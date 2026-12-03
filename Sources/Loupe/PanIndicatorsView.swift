@@ -17,7 +17,7 @@ import QuartzCore
     private let pillsLayer = CALayer()
     private var pillLayers: [CALayer] = []
     /// What the viewer last handed the render loop (`show`): motion is told against it, and the pills are its.
-    private var pages = RenderPages.none
+    private(set) var pages = RenderPages.none
     private var transform = ViewTransform(imageSize: .zero, viewSize: .zero)
     /// When the visible part of the picture last moved, on the `CACurrentMediaTime` clock; nil: never.
     private var lastMotion: CFTimeInterval?

@@ -32,6 +32,9 @@ import LoupeRender
         guard let b = registry.controllers.last, b !== a else { fail("second source tab") }
         await wait("second source") { b.session.image != nil }
         a.selectForComparison(nil)
+        let compare = NSMenuItem(title: "", action: #selector(ViewerWindowController.compareWithSelectedPhoto(_:)), keyEquivalent: "")
+        guard b.validateMenuItem(compare), compare.title.contains(ArchivePath.displayName(first)),
+              !a.validateMenuItem(compare) else { fail("comparison menu should name the other source") }
         a.session.transform = a.session.transform.withMode(.actual(0.9)).panned(by: CGVector(dx: 100, dy: -50))
         b.session.transform = b.session.transform.withMode(.actual(1.2)).panned(by: CGVector(dx: -100, dy: 50))
         let originalA = SavedView(a.session.transform), originalB = SavedView(b.session.transform)
@@ -47,6 +50,13 @@ import LoupeRender
             guard let link = buttons.first(where: { $0.title == "Link Pan & Zoom" }),
                   let match = buttons.first(where: { $0.title == "Match Visual Scale" })
             else { fail("comparison controls") }
+            if ProcessInfo.processInfo.environment["LOUPE_BENCH_OCCLUDED"] == "1",
+               !window.occlusionState.contains(.visible) {
+                print("comparison window occluded; requesting visible-tab cache and rendering for benchmark")
+                comparison.session.setActivity(active: true, visible: true, lastActive: round)
+                comparison.playbackVisibilityChanged(true, active: true)
+                content.layoutSubtreeIfNeeded()
+            }
             await wait("pair to load with matching proportions") { link.state == .on && match.isEnabled }
             guard let canvas = window.firstResponder as? NSView, canvas.isDescendant(of: view) else {
                 fail("focused comparison canvas")
@@ -54,6 +64,17 @@ import LoupeRender
             let zoom = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
                 windowNumber: window.windowNumber, context: nil, characters: "=", charactersIgnoringModifiers: "=",
                 isARepeat: false, keyCode: 24)!
+            let switchPane = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .shift, timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, characters: "\t", charactersIgnoringModifiers: "\t",
+                isARepeat: false, keyCode: 48)!
+            canvas.keyDown(with: switchPane)
+            guard let other = window.firstResponder as? NSView, other !== canvas,
+                  other.accessibilityLabel()?.contains("active photo") == true,
+                  canvas.accessibilityLabel()?.contains("active photo") == false,
+                  descendants(of: view).compactMap({ $0 as? NSTextField }).contains(where: {
+                      $0.stringValue == "✓  " + ArchivePath.displayName(second)
+                  }) else { fail("keyboard pane selection and active marker") }
+            other.keyDown(with: switchPane)
             let before = canvas.accessibilityValue() as? String
             measure(round, "linked-zoom") { canvas.keyDown(with: zoom) }
             guard before != (canvas.accessibilityValue() as? String) else { fail("linked zoom changed scale") }
@@ -63,7 +84,7 @@ import LoupeRender
             }
             guard link.state == .off else { fail("unlink") }
             measure(round, "match") { match.sendAction(match.action, to: match.target) }
-            guard link.state == .on else { fail("match relinks") }
+            guard link.state == .off else { fail("matching should keep independent movement") }
 
             b.bringToFront()
             measure(round, "return-tab") { comparison.bringToFront() }
@@ -77,19 +98,34 @@ import LoupeRender
             }
         }
         if first.deletingLastPathComponent() == second.deletingLastPathComponent() {
+            b.window?.close()
+            await wait("close the second source before exercising File View") { registry.controllers.count == 1 }
             a.bringToFront()
             a.browseFolder(nil)
             guard let content = a.window?.contentView,
                   let browser = descendants(of: content).compactMap({ $0 as? HomeBrowserView }).first
             else { fail("File View") }
-            await wait("File View source selected") { browser.selectedEntry?.url == first }
+            await wait("File View source selected") {
+                browser.selectedEntry?.url.standardizedFileURL == first.standardizedFileURL
+            }
+            let openSelection = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: a.window!.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+                isARepeat: false, keyCode: 36)!
+            browser.keyDown(with: openSelection)
+            await wait("open selected file from File View") { !a.isShowingHome && a.session.playlist?.files.count == 2 }
+            guard a.session.go(by: a.session.playlist?.index == 0 ? 1 : -1) else { fail("step to the other photo") }
+            a.browseFolder(nil)
+            await wait("return to the photo last viewed in File View") {
+                browser.selectedEntry?.url.standardizedFileURL == second.standardizedFileURL
+            }
             for code: UInt16 in [124, 125, 123, 126] where browser.selectedEntries.count < 2 {
                 let shiftArrow = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .shift, timestamp: 0,
                     windowNumber: a.window!.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "",
                     isARepeat: false, keyCode: code)!
                 browser.keyDown(with: shiftArrow)
             }
-            guard Set(browser.selectedEntries.map(\.url)) == Set([first, second]) else { fail("File View multi-selection") }
+            guard Set(browser.selectedEntries.map { $0.url.standardizedFileURL }) ==
+                  Set([first.standardizedFileURL, second.standardizedFileURL]) else { fail("File View multi-selection") }
             measure(1, "open-selection") { a.compareSelectedPhotos(nil) }
             guard registry.controllers.last?.isShowingComparison == true else { fail("File View comparison") }
         }

@@ -292,7 +292,7 @@ public struct KeyMap: Sendable, Equatable {
         .toggleNeuralUpscale: ("Toggle neural upscale", .zoom),
         .saveNeuralUpscale: ("Save neural upscale as default", .zoom),
         .toggleUpscaleOriginal: ("Show original photo", .zoom),
-        .toggleKeepZoom: ("Keep zoom and position on/off (this folder)", .zoom),
+        .toggleKeepZoom: ("Keep zoom and position on/off (this tab)", .zoom),
         .saveKeepZoom: ("Save keep zoom as default", .zoom),
         .toggleZoomCarry: ("Keep the share of the photo / the scale / the share of the screen (this folder)", .zoom),
         .saveZoomCarry: ("Save what the zoom keeps as default", .zoom),

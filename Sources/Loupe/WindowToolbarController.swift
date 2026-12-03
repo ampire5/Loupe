@@ -83,14 +83,6 @@ import AppKit
         }
     }
 
-    /// A source can change one retained group while another source is parked.
-    func replaceItem(_ old: NSToolbarItem.Identifier, with new: NSToolbarItem.Identifier, source: NSToolbar) {
-        guard self.source === source,
-              let index = toolbar.items.firstIndex(where: { $0.itemIdentifier == old }) else { return }
-        toolbar.removeItem(at: index)
-        toolbar.insertItem(withItemIdentifier: new, at: index)
-    }
-
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         guard let source else { return [] }
         return source.delegate?.toolbarDefaultItemIdentifiers?(source) ?? []

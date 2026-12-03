@@ -207,3 +207,77 @@ frames, 42/42 first-reverse frames and all repeat steps at the 60 ms deadline.
 All folder supersession checks passed. Release Loupe and 87 thumbnail store and
 queue tests passed. Raw TSVs, profiles, red/green test logs and the paired runner
 are in `.build/interactive-perf`.
+
+## November 27 File View presentation
+
+A fresh release process opens the 12,000-photo local fixture described above at 1200 × 800 pt.
+The `grid-picture` scenario polls the Core Animation presentation layers of visible HomeScreenKit
+photo cards. It counts a picture when a CGImage on the aspect-fit/fill layer intersects the viewport.
+This reaches the committed card picture after asynchronous delivery. Display scanout was unmeasured.
+The fill row times the whole interval from folder selection to the populated first viewport.
+The empty catalog run precedes a fresh process using that same disk catalog. Source file pages were
+generally warm. No Intel hardware was available for these samples.
+
+Five alternating control/final pairs combine the catalog scheduling and directory lookup changes.
+All 20 launches displayed a picture and filled the visible grid. The values are median / maximum
+(nearest-rank p95 and p99 both select the maximum here).
+
+| Catalog / action | Control wall ms | Final wall ms | Main CPU ms, control → final | Footprint MiB, control → final |
+|---|---:|---:|---:|---:|
+| Empty, first picture | 539 / 546 | 410 / 418 | 300 / 307 → 295 / 299 | 350 / 352 → 432 / 434 |
+| Empty, viewport filled | 620 / 627 | 452 / 458 | | 354 / 357 → 359 / 360 |
+| Warm, first picture | 508 / 527 | 415 / 468 | 320 / 339 → 317 / 324 | 362 / 437 → 467 / 468 |
+| Warm, viewport filled | 519 / 531 | 415 / 494 | | 364 / 437 → 467 / 477 |
+
+The empty first picture improved by 118–143 ms in each pair. Four warm pairs improved, and one
+took 43 ms longer. Earlier catalog work increases the simultaneous memory demand. The measured
+main-thread time to first picture is still about 300 ms.
+
+On the M4 Max, a 1 ms control sample included 112 samples in `ThumbnailStore.setRequest`, 57 of
+those in catalog synchronization. Preparing the on-screen entries in `FolderBrowserSource.remember`
+accounted for 19 main-thread samples. Previously the store received its first request after the
+grid had sorted and laid out its viewport. File View now submits the complete stamped listing as
+a request with no visible cells while the browser orders it. The subsequent viewport request picks
+the photos to make. A folder change invalidates pending preparation through the existing listing token.
+
+Three alternating pairs of fresh processes per catalog state. Each cell shows median / maximum
+milliseconds. The maximum is also the nearest-rank p95/p99 for this small sample.
+
+| Action | Control wall | Concurrent catalog check wall | Control main CPU to first picture | Concurrent main CPU to first picture |
+|---|---:|---:|---:|---:|
+| Empty, first visible picture | 530 / 539 | 432 / 439 | 301 / 303 | 285 / 288 |
+| Empty, first viewport filled | 587 / 593 | 480 / 523 | | |
+| Warm, first visible picture | 488 / 504 | 389 / 436 | 310 / 313 | 310 / 332 |
+| Warm, first viewport filled | 504 / 509 | 389 / 436 | | |
+
+Every empty-catalog pair improved. Two of three warm pairs improved. Median footprint at the first
+empty-catalog picture increased from 353 to 433 MiB while the listing and catalog work overlapped.
+At viewport fill it was 358 and 363 MiB respectively. The corresponding warm first-picture footprints
+were 363 and 450 MiB. Metal allocation was 43 MiB in both builds. These are event snapshots.
+The replay does not measure peak memory.
+
+The `grid-supersede` scenario opens the large folder, then switches to a disjoint folder as soon
+as the large folder's first visible card IDs appear. In three final-build launches, a destination
+picture arrived in 102, 104 and 113 ms, with 60 ms median and 84 ms maximum main CPU. After
+400 ms all visible IDs still belonged to the new folder. On each launch the four displayed
+CGImages matched the thumbnail store's cell images for that viewport. Substitute `grid-picture`
+or `grid-supersede` for `interactive` in the release command above. The raw TSVs and process
+samples are in the local build directory `.build/grid-perf-1127`.
+
+The control profile also had 34 inclusive samples resolving the saved-upscale directory while
+marking files. The folder listing and an individual ZIP each know that directory in advance.
+They now resolve and list it once, returning the existing entries when there are no copies.
+A recursive listing can span several source folders and still looks up each directory separately.
+Three additional alternating pairs isolate this change with the concurrent catalog check enabled
+in both builds.
+
+| Action | Concurrent check wall | With one directory lookup wall | Main CPU to first picture before / after (median) |
+|---|---:|---:|---:|
+| Empty, first visible picture | 429 / 481 | 414 / 428 | 288 / 298 |
+| Empty, first viewport filled | 496 / 555 | 452 / 469 | |
+| Warm, first visible picture | 446 / 492 | 427 / 475 | 317 / 310 |
+| Warm, first viewport filled | 446 / 492 | 427 / 475 | |
+
+The empty first picture arrived 67, 1 and 44 ms earlier in the three pairs. Warm results
+varied in both directions. At the first picture this second change took median footprint
+from 431 to 428 MiB with an empty catalog and from 395 to 449 MiB with a warm catalog.

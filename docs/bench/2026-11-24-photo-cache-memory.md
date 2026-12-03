@@ -51,3 +51,72 @@ pyramid and checking whether any of its levels are still resident.
 
 On these workloads, 2 GiB was sufficient for the JPEG pair. The large JPEG XL workflow benefited from 4 GiB,
 especially on tab returns.
+
+## Cost-sensitive tab retention at 2 GiB
+
+The historical tab probe is now available as `LoupeBench replay --script tabreturn --limit 32 --screen 6144x3456 --conf <config> <folder>`.
+It warms indices 0, 8, 16 and 24 at 100%, waits for level 0 and dwells for another 400 ms. It revisits
+24, 16, 8, 0, 0, 8, 16 and 24. Two of the eight activations select the already-active tab in each run.
+A hit counts level 0 on activation. Time to sharp includes the activation and the first level-0 observation
+at a 5 ms polling interval. Footprint is sampled at the end of each dwell. Outstanding decodes drain after
+the measured sequence. The final cache byte count includes both tiers when the GPU has a separate budget.
+
+The follow-up used the first 32 files in playlist order from a mounted folder of real 130 MP JPEG XL photos.
+Both builds used a 2 GiB unified cache, 50% inactive keep share, one full neighbour, 20 previews, 24 files
+and 10/2 current/background JXL threads. A one-second CPU sample showed libjxl's full decode inside
+neighbour preview generation, including inverse DCT and edge-preserving filtering.
+
+The candidate ranks inactive full photos by the time spent waiting for their last full decode, divided by
+the estimated Metal bytes above preview. A resident level 0 earns the score. A full image that has already
+been evicted scores zero. The active tab and visible pins keep their existing protections. In the final
+candidate, cheaper hidden previews displaced by a full photo can return if they fit the remaining share.
+
+The single-tab `backfast` replay completed zero of 15 forward steps at level 0 before the next 1.5-second
+step in either build. On the 14 faster reverse steps, both completed two sharp. Two control steps and one
+candidate step were sharp on arrival. A separate workload tests forward browsing with all three hidden
+tabs retaining their shares. With 32 files, `tabreturn` continues in the fourth tab from index 24 through 31
+at 2.5 seconds per step, using the navigation replay's dwell, visibility and pinning rules.
+
+| Four JXL tabs | Sharp on activation | Median to sharp (ms) | Mean of misses (ms) | Maximum (ms) | Sampled peak footprint (MiB) |
+|---|---:|---:|---:|---:|---:|
+| Control, first pair | 2/8 | 1670.8 | — | 1813.6 | 2874 |
+| Candidate, first pair | 4/8 | 847.3 | — | 2204.5 | 2979 |
+| Final candidate, reverse-order pair | 4/8 | 728.0 | 1602.6 | 1879.7 | 2930 |
+| Control, reverse-order pair | 2/8 | 1838.6 | 1936.0 | 2140.0 | 2931 |
+
+Both controls hit only the two repeated activations. Each candidate also hit on two of the six changes of
+tab. With four hits, the median averages one hit and one miss. The first candidate had a slower worst
+return. The reverse-order pair includes per-miss timing, preview restoration and the four-tab forward
+workload. Both builds reached level 0 on all seven forward steps by the next step. None were sharp on
+arrival. The control took 1958.9 ms mean and 2329.9 ms maximum to sharp. The candidate took 1742.4 ms
+mean and 1929.2 ms maximum. Each process held zero cache bytes after unregistering all four sessions.
+These timings measure cache availability on the M4 Max. AppKit presentation adds its own work.
+
+A JPEG sanity run used the first 25 local JPEGs from the existing 720p–4K benchmark fixture with the
+same screen, settings and activation sequence. Both builds hit 8/8. Median return was 2.2 ms for the
+control and 2.3 ms for the candidate, maximum 2.4 ms for both. Both sampled 924 MiB peak footprint and
+released all cache bytes after unregister.
+
+### Large local JXL files
+
+On M4 Max, release LoupeBench ran `--methods read,jxl-dc,jxl-full <folder>` on two local
+sets. Each method warms once per folder. The DC method uses Loupe's decoder and includes
+the header and BGRA conversion. The full method measures libjxl RGBA output. Both run on
+bytes already in memory and exclude upload and presentation.
+
+| Files | Read median | DC median / p90 | Full median / p90 |
+|---|---:|---:|---:|
+| 35 JPEG transcodes, 8.3–151.3 MP | 1.4 ms | 13.9 / 14.6 ms | 95.9 / 99.3 ms |
+| 7 RGB+alpha, 33.2 MP | 4.9 ms | unavailable on all seven | 543.5 / 587.4 ms |
+
+The viewer can satisfy a fine preview request by returning level zero directly. This also
+happens for a current JXL without a DC preview. The cache previously ranked these entries
+as having no measured reload cost until a separate full request decoded them. It now records
+the time to obtain level zero from either request. The timings shown in the status bar still
+describe the request that ran. Trimming the resident full level removes its retention score.
+
+A local four-tab replay used the first 25 transcodes at 6144×3456, with the 2 GiB settings
+above. Before and after, 4/8 activations were sharp on arrival (2/6 actual tab changes), peak
+sampled footprint was 2174 MiB, and unregistering all tabs released every cache byte.
+One run per build gave 123.2 / 113.3 ms median to sharp and 270.9 / 248.2 ms maximum.
+This pair establishes matching hits and footprint. It does not establish a latency speedup.

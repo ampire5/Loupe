@@ -116,6 +116,21 @@ private func readError(_ op: () async throws -> some Sendable) async -> Error? {
     #expect(bytes.stamp.size == data.count)
 }
 
+@Test func speculativeLocalReadSkipsSharePayloadAndForegroundCanStillRead() async throws {
+    let temp = try TempFiles()
+    let (url, data) = try temp.make("photo.jpg", size: 1024)
+    let calls = Counter()
+    let reader = FileReader(isLocal: { _ in false }, chunkReader: { fd, buffer, count, offset in
+        calls.bump()
+        return realPread(fd, buffer, count, offset)
+    })
+    await #expect(throws: CancellationError.self) {
+        try await reader.read(url, priority: ReadPriority(3, localOnly: true))
+    }
+    #expect(calls.value == 0)
+    #expect(try await reader.read(url).data == data)
+}
+
 @Test func localReadMatchesAndStampAgrees() async throws {
     let files = try TempFiles()
     let (url, data) = try files.make("a.bin", size: mib + 123)

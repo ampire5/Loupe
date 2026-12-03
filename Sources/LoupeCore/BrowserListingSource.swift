@@ -45,7 +45,7 @@ public enum BrowserListingSource {
             guard !name.hasPrefix(".") else { continue }
             let ext = (name as NSString).pathExtension.lowercased()
             var type = Int32(item.pointee.d_type)
-            if type == DT_UNKNOWN, ext == "zip" {
+            if type == DT_UNKNOWN, ArchivePath.supportedExtensions.contains(ext) {
                 var info = Darwin.stat()
                 if fstatat(dirfd(dir), name, &info, AT_SYMLINK_NOFOLLOW) == 0 {
                     if info.st_mode & S_IFMT == S_IFDIR { type = DT_DIR }
@@ -54,7 +54,7 @@ public enum BrowserListingSource {
             }
             let isDirectory = type == DT_DIR || (type == DT_UNKNOWN && ext.isEmpty)
             let url = folder.appendingPathComponent(name, isDirectory: isDirectory)
-            if ext == "zip", type == DT_DIR || type == DT_REG {
+            if ArchivePath.supportedExtensions.contains(ext), type == DT_DIR || type == DT_REG {
                 ArchivePath.noteDirectoryType(url, isDirectory: isDirectory)
             }
             var stamp: FileStamp?
@@ -89,7 +89,7 @@ public enum BrowserListingSource {
             entry($0.url, isDirectory: $0.isDirectory, isPackage: $0.isPackage, stamp: $0.stamp, modified: $0.modified,
                   archives: archives)
         }
-        return markSavedUpscales(entries)
+        return markSavedUpscales(entries, in: SavedUpscale.directory(in: folder))
     }
 
     /// Read at most one copy directory per source folder or archive's parent, with no per-photo disk reads.
@@ -105,14 +105,31 @@ public enum BrowserListingSource {
                 names = Set((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
                 copies[folder] = names
             }
-            guard !names.isEmpty else { return entry }
-            let copy = SavedUpscale(source: entry.url, stamp: FileStamp(modified: date, size: Int(size)))
-            guard names.contains(copy.file.lastPathComponent) else { return entry }
-            var marked = entry
-            marked.badge = SavedUpscale.badge
-            marked.subtitle = SavedUpscale.badge
-            return marked
+            return markSavedUpscale(entry, date: date, size: size, names: names)
         }
+    }
+
+    /// Ordinary folder listings (and a single ZIP) share one copy directory. An absent or empty
+    /// directory leaves the listing intact without resolving an archive or rebuilding each entry.
+    private static func markSavedUpscales(_ entries: [BrowserEntry], in directory: URL) -> [BrowserEntry] {
+        guard entries.contains(where: { $0.isFile && $0.date != nil && $0.size != nil }),
+              let files = try? FileManager.default.contentsOfDirectory(atPath: directory.path),
+              !files.isEmpty else { return entries }
+        let names = Set(files)
+        return entries.map { entry in
+            guard entry.isFile, let date = entry.date, let size = entry.size else { return entry }
+            return markSavedUpscale(entry, date: date, size: size, names: names)
+        }
+    }
+
+    private static func markSavedUpscale(_ entry: BrowserEntry, date: Date, size: Int64, names: Set<String>) -> BrowserEntry {
+        guard !names.isEmpty else { return entry }
+        let copy = SavedUpscale(source: entry.url, stamp: FileStamp(modified: date, size: Int(size)))
+        guard names.contains(copy.file.lastPathComponent) else { return entry }
+        var marked = entry
+        marked.badge = SavedUpscale.badge
+        marked.subtitle = SavedUpscale.badge
+        return marked
     }
 
     /// A complete listing off the caller's thread. On a share, send the names while the stamps are still pending.
@@ -203,10 +220,10 @@ public enum BrowserListingSource {
             guard !isPackage else { return nil }
             return BrowserEntry(url: url, name: name, kind: .folder, date: modified, canRename: true, canTrash: true)
         }
-        if ArchivePath.hasZipExtension(url) {
+        if ArchivePath.hasArchiveExtension(url) {
             guard archives else { return nil }
             return BrowserEntry(url: url, name: name, kind: .archive, date: stamp?.modified, size: stamp.map { Int64($0.size) },
-                                canRename: true, canTrash: true)
+                                canRename: true, canTrash: true, badge: url.pathExtension.uppercased())
         }
         guard Playlist.mediaExtensions.contains(url.pathExtension.lowercased()) else { return nil }
         return fileEntry(url, stamp: stamp)
@@ -217,12 +234,13 @@ public enum BrowserListingSource {
     public static func fileEntry(_ url: URL, stamp: FileStamp?) -> BrowserEntry {
         let inner = ArchivePath.split(url)?.entry
         return BrowserEntry(url: url, name: inner ?? url.lastPathComponent, kind: .file, date: stamp?.modified,
-                            size: stamp.map { Int64($0.size) }, canRename: inner == nil, canTrash: inner == nil)
+                            size: stamp.map { Int64($0.size) }, canRename: inner == nil, canTrash: inner == nil,
+                            key: BrowseTarget.fileCardKey(for: url))
     }
 
     /// A zip's photos, by their inner paths; the archive's date for each, its own size.
     private static func archiveEntries(_ archive: URL) throws -> [BrowserEntry] {
         let entries = try ArchiveReader.shared.entries(of: archive).map { fileEntry($0.url, stamp: $0.stamp) }
-        return markSavedUpscales(entries)
+        return markSavedUpscales(entries, in: SavedUpscale.directory(in: archive.deletingLastPathComponent()))
     }
 }

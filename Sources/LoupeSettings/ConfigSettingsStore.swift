@@ -84,9 +84,19 @@ public final class ConfigSettingsStore: SettingsStore {
     public func validate(_ value: String, forKey key: String) -> String? {
         if key == "thumbnail-format" { return ThumbnailEncoding.Format(rawValue: value) == nil ? "Choose JPEG, HEIC or AVIF" : nil }
         if key == "thumbnail-quality" { return Int(value).map { (10...100).contains($0) } == true ? nil : "Enter a whole number from 10 to 100" }
-        guard value.rangeOfCharacter(from: .newlines) == nil,
-              Config.parse("\(key)=\(value)").1.isEmpty else { return "Not a valid value" }
-        return nil
+        guard value.rangeOfCharacter(from: .newlines) == nil else { return "Not a valid value" }
+        if Config.parse("\(key)=\(value)").1.isEmpty { return nil }
+        // A known stop can be toggled even when a newer config file contains an unfamiliar token.
+        // Accept only the exact edit the Zoom menu would make to the current value.
+        if key == StandardZoomStops.key {
+            let original = current()
+            for item in StandardZoomStops.choices {
+                var changed = original
+                changed.toggleZoomStop(item.stop)
+                if changed.text(forKey: key) == value { return nil }
+            }
+        }
+        return "Not a valid value"
     }
 
     /// The folder's own value of a `Config.folderKeys` key; nil for the other keys and without a folder.

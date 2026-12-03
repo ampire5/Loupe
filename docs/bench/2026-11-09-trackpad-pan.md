@@ -37,3 +37,39 @@ varied. Without the sampler the late-round rise did not repeat.
 
 The replay covers work inside the event handler. Hardware input to display
 latency and Intel performance were outside these measurements.
+
+## November 27 presentation timing
+
+Two release launches from 9f10032 on the M4 Max ran the local-media
+`interactive` replay with `LOUPE_DEBUG=1` and the default display-link and
+drawable settings. The display ran at 60 Hz. Each process replayed both a
+first pan and a repeat. The table uses 93 distinct presented generations per
+process from the steady part of these pans, starting 200 ms after gesture
+begin. Durations are p50 / p95 in milliseconds.
+
+| Interval | Launch 1 | Launch 2 |
+| --- | ---: | ---: |
+| Scroll handler's pan marker to render snapshot update | 0.10 / 0.20 | 0.10 / 0.20 |
+| Snapshot update to latch decision | 3.90 / 7.60 | 4.10 / 7.60 |
+| Latch decision to frame submission marker | 0.10 / 0.20 | 0.10 / 0.20 |
+| Submission marker to GPU completion handler | 1.70 / 1.80 | 1.70 / 1.80 |
+| GPU completion handler to drawable's reported presentation time | 48.10 / 48.30 | 48.00 / 48.10 |
+| Pan marker to reported presentation | 53.80 / 57.50 | 54.00 / 57.60 |
+
+The submission marker follows `commands.commit()`. The GPU completion
+handler reports asynchronous completion and command-buffer duration. Median
+GPU duration was 1.22 ms in both launches. The pan marker comes from replayed
+AppKit input. Hardware input delay and physical panel response are outside
+the trace. To reproduce, use the interactive replay described in
+[the File View measurements](2026-11-16-file-view-scroll.md), enable debug
+logging and run `python3 scripts/pan-stages.py <log> [<log> ...]`. The report
+joins the update, frame, GPU and first presentation messages by
+generation. It requires chronologically ordered markers, a draw latch and a
+snapshot update within 2 ms of its preceding scroll marker. The timestamps have
+0.1 ms resolution. Synchronous debug output is active throughout.
+
+The two earlier latency-one runs and the two two-drawable runs also spent
+48.0–48.1 ms median between GPU completion notification and reported
+presentation. All three configurations have similar presentation delays.
+The current render loop already samples the transform after its late latch.
+These results support retaining the current latch timing and defaults.

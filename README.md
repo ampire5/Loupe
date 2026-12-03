@@ -39,7 +39,7 @@ Loupe is built for libraries of tens of thousands of photos on a NAS, not for a 
 
 - **It remembers where you were.** The last photo, zoom and spot in each folder, for up to 1 000 folders, across launches. Come back a month later and land on the same picture.
 - **Folders stay live.** New, removed and renamed files show up within about 300 ms, on SMB shares too, so a folder that is still being filled (a download, a sync, a render queue) updates on its own.
-- **Zip archives are folders.** Browse and view zips on a share without unpacking or copying them.
+- **Comic archives open like folders.** Browse ZIP, CBZ and CBR files directly, including in two-page mode.
 - **Thumbnails are cached.** A SQLite catalog keeps thumbnails and folder covers, so a big folder opens with its grid already there the second time. The disk cache stays under 2 GB by default (`thumb-cache-size`), dropping the longest unseen first; **File → Clean Up Thumbnails** forgets files that are gone, **Clear Thumbnail Cache…** starts over.
 - **Sessions.** **File → Save Session As…** keeps every window and tab under a name, to reopen from Home. *Last Session* is always there, and `session-restore=last` brings it back at launch.
 - **Favorite folders.** Choose **Add to Favorites** from a folder’s menu to keep it in the sidebar and on the Favorites page, with a cover. Open a sidebar folder in a new tab to keep your current view.
@@ -109,7 +109,7 @@ While you look, the toolbar's centre shows the file, its place in the folder, si
 </tr>
 <tr>
 <td><b>Home.</b> Recent folders with their covers and progress, Sessions you can save and reopen, and browser-like tabs and windows (with <code>session-restore=last</code> they all come back at launch).</td>
-<td><b>Folders.</b> A fast browser with live four-photo covers, built on a SQLite thumbnail catalog. It browses zip archives on a share without copying them.</td>
+<td><b>Folders.</b> A fast browser with live four-photo covers, built on a SQLite thumbnail catalog. It browses comic archives on a share without unpacking them.</td>
 </tr>
 <tr>
 <td><img src="docs/images/thumbs-square.webp" alt="Square thumbnails"></td>
@@ -166,10 +166,10 @@ The folder filmstrip stays out of File View, Recent and Stash browsing; it accom
 
 ### Formats
 
-JPEG, HEIC/HEIF, AVIF, JPEG XL, WebP, PNG, GIF, TIFF and BMP, plus `.zip` archives browsed as folders.
+JPEG, HEIC/HEIF, AVIF, JPEG XL, WebP, PNG, GIF, TIFF and BMP, plus ZIP, CBZ (ZIP comic book) and CBR (RAR comic book) archives browsed as folders.
 Videos and animated GIF and WebP files in filesystem folders use [optional playback](#optional-video-and-animation-playback).
 
-Loupe can be your default viewer for any of these: **Get Info → Open with → Change All…** in Finder. Each format then gets its own document icon.
+Choose **Settings → File Associations** to make Loupe the default for individual formats or all listed formats. macOS may ask you to confirm the changes.
 
 ### Keys
 
@@ -253,7 +253,7 @@ Native Swift and AppKit: no Electron and no web views, except the Stash tab, whi
 | **Decoding** | libjpeg-turbo for JPEG; [libjxl 0.13.0](https://github.com/libjxl/libjxl/releases/tag/v0.13.0) with two added functions (`JxlDecoderGetDCImage`, `JxlDecoderGetDCByteCount`) for the 1:8 preview; ImageIO for HEIC, AVIF, WebP, PNG, TIFF, GIF and BMP. The decoder is chosen by the file's magic bytes. |
 | **Caching** | An actor-based cache that plans which levels of which photos to keep, decode slots reserved for the current photo, prefetch in the direction you're going, a budget of a fifth of the Mac's memory, 1–4 GB, by default (`cache-memory`) and memory-pressure handling. The keep sets for open windows share 50% of the cache budget by default (`keep-share`). |
 | **Colour** | Auto colour and vibrance from Core Image's analysis, baked into a 33³ colour cube that is applied on the GPU, so every frame costs the same. |
-| **Storage** | SQLite (the C API, no ORM) for the thumbnail catalog, sessions and per-folder settings. Zip archives are read in place through Compression and zlib. |
+| **Storage** | SQLite (the C API, no ORM) for the thumbnail catalog, sessions and per-folder settings. ZIP and CBZ use Compression and zlib. CBR uses libarchive and libunarr. Pages are read in place. |
 | **Input** | `input.conf` bindings for keys, mouse buttons, trackpad gestures and chords; the MX Master 4 over IOKit HID with [LogiHIDPP](https://github.com/ampire5/LogiHIDPP), a HID++ 2.0 library written for this. |
 | **Structure** | A SwiftPM package with no Xcode project: `LoupeCore` (files, decoding, cache, config, with no UI), `LoupeRender` (Metal), `LoupeSettings` and the app, on top of the shared packages HomeScreenKit, InfoPanelKit, SettingsKit and StashKit. About 38 000 lines of Swift; scripts build the decoders and assemble the `.app`. |
 | **Tests** | 1 789 tests in Swift Testing, including pixel-exact render tests against Core Graphics and a CPU reference; `LoupeBench` for decoding, rendering and browsing numbers; CI on GitHub Actions. |
@@ -262,7 +262,7 @@ Native Swift and AppKit: no Electron and no web views, except the Stash tab, whi
 
 Loupe needs macOS 26 or later: on Apple Silicon, or on an Intel Mac with macOS 26 (every release has a `macOS-x86_64` zip, which the cask picks on Intel).
 
-To open photos in Loupe when you double-click them in Finder, choose **Loupe → Make Loupe Default for** and select a photo format. Confirm the change if macOS asks.
+Finder uses the defaults you choose in **Settings → File Associations** when you double-click a supported file.
 
 ```sh
 brew install --cask ampire5/tap/loupe

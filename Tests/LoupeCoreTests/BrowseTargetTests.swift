@@ -17,6 +17,17 @@ import Testing
     #expect(select == entry.path)
 }
 
+@Test func listingAndViewerUseTheSameCardIDAcrossTheTemporaryDirectoryAlias() throws {
+    let folder = URL(fileURLWithPath: "/tmp").appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let photo = folder.appendingPathComponent("test.jpg")
+    try Data().write(to: photo)
+    let entry = try #require(BrowserListingSource.full(folder, archives: false).first)
+    #expect(entry.id == BrowseTarget.location(for: photo).select)
+    #expect(BrowseTarget.restoredCardID(entry.url.path) == entry.id)
+}
+
 @Test func browseTargetPhotosReturnsToItsSourceWithStableSelection() {
     let photo = PhotosLocation.assetURL(album: PhotosLocation.library, asset: "asset/one", revision: "edited")
     let (location, select) = BrowseTarget.location(for: photo)

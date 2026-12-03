@@ -10,8 +10,10 @@ import LoupeCore
     private let input = NSTextField(string: "")
     private let applyButton = NSButton(title: "Apply", target: nil, action: nil)
     private let keep = NSButton(checkboxWithTitle: "Keep zoom and position", target: nil, action: nil)
+    private let mode = NSPopUpButton()
     private let errorLabel = NSTextField(labelWithString: "")
     private var count: Int?
+    private var zoomDraftEdited = false
     private static let presets: [(String, KeyAction)] = [
         ("Fit", .fit), ("100%", .actual100), ("200%", .actual200), ("400%", .actual400),
         ("Fit Width", .fitWidth), ("Fit Height", .fitHeight), ("Fill", .fill),
@@ -25,7 +27,7 @@ import LoupeCore
     required init?(coder: NSCoder) { fatalError("not used") }
 
     override func loadView() {
-        let size = NSSize(width: 290, height: kind == .zoom ? 204 : 116)
+        let size = NSSize(width: 312, height: kind == .zoom ? 250 : 116)
         view = NSView(frame: NSRect(origin: .zero, size: size))
         view.appearance = NSAppearance(named: .darkAqua)
         preferredContentSize = size
@@ -52,6 +54,12 @@ import LoupeCore
         column.translatesAutoresizingMaskIntoConstraints = false
         column.addArrangedSubview(heading)
         if kind == .zoom {
+            let stepOut = NSButton(title: "Zoom Out", target: self, action: #selector(stepZoom(_:)))
+            let stepIn = NSButton(title: "Zoom In", target: self, action: #selector(stepZoom(_:)))
+            stepIn.tag = 1
+            let steps = NSStackView(views: [stepOut, stepIn])
+            steps.spacing = 5
+            column.addArrangedSubview(steps)
             for range in [0..<4, 4..<7] {
                 let row = NSStackView()
                 row.orientation = .horizontal; row.spacing = 5; row.distribution = .fillEqually
@@ -68,7 +76,17 @@ import LoupeCore
         entry.orientation = .horizontal; entry.spacing = 8; entry.alignment = .centerY
         column.addArrangedSubview(entry)
         entry.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
-        if kind == .zoom { column.addArrangedSubview(keep) }
+        if kind == .zoom {
+            column.addArrangedSubview(keep)
+            mode.addItems(withTitles: SmartZoomMode.allCases.map(\.title))
+            mode.setAccessibilityLabel("Zoom mode")
+            mode.target = self
+            mode.action = #selector(modeChanged)
+            let settings = NSButton(title: "SmartZoom Settings…", target: self, action: #selector(openSmartZoom))
+            let workflow = NSStackView(views: [NSTextField(labelWithString: "Mode"), mode, settings])
+            workflow.spacing = 8
+            column.addArrangedSubview(workflow)
+        }
         column.addArrangedSubview(errorLabel)
         errorLabel.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
         view.addSubview(column)
@@ -86,6 +104,7 @@ import LoupeCore
     func update(index: Int?, count: Int?, zoom: ImageStatus.ZoomDetails?) {
         loadViewIfNeeded()
         errorLabel.stringValue = ""
+        zoomDraftEdited = false
         switch kind {
         case .zoom:
             heading.stringValue = "Zoom Percentage"
@@ -93,12 +112,25 @@ import LoupeCore
             input.setAccessibilityLabel("Zoom percentage")
             input.placeholderString = "Percentage"
             keep.state = zoom?.keepingZoom == true ? .on : .off
+            mode.selectItem(at: SmartZoomMode.allCases.firstIndex(of: zoom?.mode ?? .off) ?? 0)
             applyButton.isEnabled = zoom != nil
         case .position:
             input.stringValue = String((index ?? 0) + 1)
             input.setAccessibilityLabel("Photo number")
             applyButton.title = "Go"
             updatePhotoCount(count)
+        }
+    }
+
+    func updateZoomScale(_ scale: Double) {
+        guard !zoomDraftEdited else { return }
+        let value = String(format: "%.2f", scale * 100)
+        if let editor = input.currentEditor() as? NSTextView {
+            guard editor.string != value else { return }
+            editor.string = value
+            editor.selectAll(nil)
+        } else if input.stringValue != value {
+            input.stringValue = value
         }
     }
 
@@ -143,7 +175,10 @@ import LoupeCore
         }
         return false
     }
-    func controlTextDidChange(_ notification: Notification) { errorLabel.stringValue = "" }
+    func controlTextDidChange(_ notification: Notification) {
+        if kind == .zoom { zoomDraftEdited = true }
+        errorLabel.stringValue = ""
+    }
 
     // Closing the popover also ends editing. Only Return and the Apply/Go button commit.
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
@@ -158,4 +193,11 @@ import LoupeCore
         onAction?(.key(Self.presets[sender.tag].1))
     }
     @objc private func keepClicked() { onAction?(.key(.toggleKeepZoom)) }
+    @objc private func stepZoom(_ sender: NSButton) { onAction?(.key(sender.tag == 0 ? .zoomOut : .zoomIn)) }
+    @objc private func modeChanged() {
+        let index = mode.indexOfSelectedItem
+        guard SmartZoomMode.allCases.indices.contains(index) else { return }
+        onAction?(.mode(SmartZoomMode.allCases[index]))
+    }
+    @objc private func openSmartZoom() { onAction?(.advanced) }
 }

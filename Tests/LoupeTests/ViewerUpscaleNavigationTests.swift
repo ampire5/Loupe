@@ -7,6 +7,23 @@ import Testing
 @testable import Loupe
 
 @Suite(.serialized) @MainActor struct ViewerUpscaleNavigationTests {
+    @Test func modelControlsStayAtTheTopOfATallPanel() throws {
+        let viewer = ViewerUpscale()
+        defer { viewer.close() }
+        let panel = UpscaleSlotPanel(upscale: viewer)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 340, height: 720),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = panel
+        panel.layoutSubtreeIfNeeded()
+        let scroll = try #require(panel.subviews.compactMap { $0 as? NSScrollView }.first)
+        let stack = try #require(scroll.documentView as? NSStackView)
+        let grid = try #require(stack.arrangedSubviews.first as? NSGridView)
+        let rect = grid.convert(grid.bounds, to: panel)
+        #expect(rect.height > 0)
+        let topInset = panel.bounds.maxY - rect.maxY
+        #expect((34...52).contains(topInset)) // Just below the slot header.
+    }
+
     @Test func savedModeBecomesTheDefaultForNewViewers() {
         let preferences = UserDefaults.standard
         let key = ViewerUpscale.enabledDefaultKey

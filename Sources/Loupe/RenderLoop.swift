@@ -101,6 +101,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         /// The photo is held back (`hold`): frames draw only the background, the layer already tagged for `image`.
         var held = false
         var generation = 0
+        var benchPresentation: (@Sendable (ViewTransform, CFTimeInterval, CFTimeInterval) -> Void)?
         /// When the newest `update` arrived, for the input→present measurement (`LOUPE_DEBUG`).
         var inputTime: CFTimeInterval = 0
         /// Owned by the render thread: whether the link is (about to be) paused, and whether a wake-up
@@ -320,6 +321,10 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         }
     }
 
+    func setBenchPresentation(_ observe: (@Sendable (ViewTransform, CFTimeInterval, CFTimeInterval) -> Void)?) {
+        state.withLock { $0.benchPresentation = observe }
+    }
+
     /// A copy of the last 240 presented frames' statistics. Any thread.
     func frameStats() -> FrameStats { measured.withLock { $0.stats } }
 
@@ -497,6 +502,12 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         // Held: tagged for the image above all the same, so no retag on reveal; only the background is drawn.
         let shown = snapshot.held ? nil : snapshot.pages.leadImage
         drawPages(snapshot, pair: pair, at: drawTime, into: commands, target: target)
+        if shown != nil, let observe = snapshot.benchPresentation {
+            let transform = snapshot.transform, input = snapshot.inputTime
+            drawable.addPresentedHandler { presented in
+                observe(transform, input, presented.presentedTime)
+            }
+        }
         if !snapshot.held {
             func observe(_ page: RenderPage) {
                 guard let image = page.image, let receipt = page.viewReceipt, receipt.isPending else { return }
@@ -611,7 +622,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
                           at now: Double, into commands: MTLCommandBuffer, target: MTLTexture) {
         guard let renderer else { return }
         var transform = snapshot.transform, viewport: CGRect?
-        let neural = page.prefersNeuralUpscale && transform.drawnScale > 1
+        let neural = page.prefersNeuralUpscale
         let enhanced = neural || page.showsUpscaleAtFit ? page.upscaleImage : nil
         let image = enhanced ?? page.image
         let orientation = page.orientation
@@ -621,6 +632,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
                                       shared: transform)
             transform = place.transform
             viewport = place.viewport
+            if !first, place.viewport.isEmpty { return }
         } else if let image, let place = Self.placement(page, image, transform) {
             transform = place.transform
             viewport = place.viewport

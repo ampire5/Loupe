@@ -158,8 +158,73 @@ package struct SavedUpscale: Sendable, Hashable {
         }
     }
 
+    private struct FileIdentity: Equatable, Sendable {
+        let stamp: FileStamp
+        let device: dev_t
+        let inode: ino_t
+
+        init(_ info: stat) {
+            stamp = FileStamp(info)
+            device = info.st_dev
+            inode = info.st_ino
+        }
+
+        init?(at url: URL) {
+            var info = stat()
+            guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+            self.init(info)
+        }
+    }
+
+    package struct Replacement: Sendable {
+        package let source: URL
+        package let backup: URL
+        private let promotedIdentity: FileIdentity
+        private let backupIdentity: FileIdentity
+
+        fileprivate init(source: URL, backup: URL, promoted: stat, copied: stat) {
+            self.source = source
+            self.backup = backup
+            self.promotedIdentity = FileIdentity(promoted)
+            self.backupIdentity = FileIdentity(copied)
+        }
+
+        /// Restore the original atomically, leaving the backup available even after a successful restore.
+        package func restore(beforeSwap: () throws -> Void = {}) throws {
+            try validate()
+            let temporary = backup.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+            let manager = FileManager.default
+            var canRemoveTemporary = true
+            defer { if canRemoveTemporary { try? manager.removeItem(at: temporary) } }
+            try manager.copyItem(at: backup, to: temporary)
+            guard let staged = FileIdentity(at: temporary) else { throw SaveError.backupChanged }
+            try validate()
+            try beforeSwap()
+            try SavedUpscale.swap(temporary, with: source)
+            if FileIdentity(at: temporary) == promotedIdentity { return }
+
+            // An editor saved after the last check. Restore its file to the source path if that path
+            // still holds our staged original. Keep any file that we cannot identify as ours.
+            canRemoveTemporary = false
+            if FileIdentity(at: source) == staged, (try? SavedUpscale.swap(temporary, with: source)) != nil,
+               FileIdentity(at: temporary) == staged {
+                canRemoveTemporary = true
+                throw SaveError.promotedChanged
+            }
+            throw SaveError.restoreConflict(temporary)
+        }
+
+        private func validate() throws {
+            guard FileIdentity(at: source) == promotedIdentity,
+                  SavedUpscale(source: source, stamp: promotedIdentity.stamp).isPromoted else {
+                throw SaveError.promotedChanged
+            }
+            guard FileIdentity(at: backup) == backupIdentity else { throw SaveError.backupChanged }
+        }
+    }
+
     /// Stage a same-format replacement and keep the complete original before committing the rename.
-    package func replaceOriginal() throws {
+    @discardableResult package func replaceOriginal() throws -> Replacement {
         guard let type = replacementType else { throw SaveError.format }
         let info = try sourceAttributes()
         guard let original = CGImageSourceCreateWithURL(source as CFURL, nil),
@@ -197,14 +262,17 @@ package struct SavedUpscale: Sendable, Hashable {
         let filename = source.lastPathComponent
         let name = filename.utf8.count <= 200 ? filename : "original.\(source.pathExtension)"
         let backup = backups.appendingPathComponent("\(UUID().uuidString)-\(name)")
+        var copied = stat()
         do {
             try FileManager.default.copyItem(at: source, to: backup)
+            guard lstat(backup.path, &copied) == 0, copied.st_mode & S_IFMT == S_IFREG else { throw SaveError.backupChanged }
             _ = try sourceAttributes()
             try Self.rename(temporary, to: source)
         } catch {
             try? FileManager.default.removeItem(at: backup)
             throw error
         }
+        return Replacement(source: source, backup: backup, promoted: replacement, copied: copied)
     }
 
     private static func encode(_ image: CGImage, to url: URL, type: String,
@@ -229,10 +297,21 @@ package struct SavedUpscale: Sendable, Hashable {
         guard Darwin.rename(from.path, to.path) == 0 else { throw posixError }
     }
 
+    private static func swap(_ staged: URL, with source: URL) throws {
+        guard renamex_np(staged.path, source.path, UInt32(RENAME_SWAP)) == 0 else {
+            let error = posixError
+            switch error.code {
+            case .ENOTSUP, .EINVAL: throw SaveError.atomicRestoreUnavailable
+            default: throw error
+            }
+        }
+    }
+
     private static var posixError: POSIXError { POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
 
     private enum SaveError: LocalizedError {
-        case sourceChanged, format, encode, missingCopy
+        case sourceChanged, format, encode, missingCopy, promotedChanged, backupChanged
+        case atomicRestoreUnavailable, restoreConflict(URL)
 
         var errorDescription: String? {
             switch self {
@@ -240,6 +319,10 @@ package struct SavedUpscale: Sendable, Hashable {
             case .format: "Only regular JPEG and PNG photos can be replaced."
             case .encode: "Loupe could not encode the enhanced photo."
             case .missingCopy: "The saved upscale is missing or unreadable."
+            case .promotedChanged: "The replaced photo changed or is missing. Restore its backup manually if needed."
+            case .backupChanged: "The backup changed or is missing."
+            case .atomicRestoreUnavailable: "This volume does not support safe in-place restoration. Use the backup in Finder."
+            case .restoreConflict(let preserved): "The photo changed during restoration. A copy was preserved at \(preserved.path)."
             }
         }
     }

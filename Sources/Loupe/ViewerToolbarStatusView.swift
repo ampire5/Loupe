@@ -31,7 +31,6 @@ struct ViewerStatusChoices {
     let metadataButton = NSButton(title: "", target: nil, action: nil)
     private let exposureLabels = (0..<5).map { _ in NSTextField(labelWithString: "") }
     private let noExposure = NSTextField(labelWithString: "—")
-    let modeButton = NSButton(title: "Manual", target: nil, action: nil)
     let zoomButton = NSButton(title: "100%", target: nil, action: nil)
     let profileButton = NSButton(title: "Vision", target: nil, action: nil)
     let groupButton = NSButton(title: "—", target: nil, action: nil)
@@ -40,6 +39,10 @@ struct ViewerStatusChoices {
     private let dividers = [NSView(), NSView()]
     private let progress = NSView()
     private var status = ImageStatus()
+    private var zoomTitle = "100%"
+    private var percentTitle = "100%"
+    private var preferredZoomWidth: CGFloat = 42
+    private var shownZoomMode: ZoomMode?
     private var hasStatus = false
     private var exposure: ImageStatus.Fact?
     private var zoomDetails: ImageStatus.ZoomDetails?
@@ -66,7 +69,6 @@ struct ViewerStatusChoices {
         configure(positionButton, "Go to Photo", #selector(positionClicked))
         configure(compactInfo, "Photo information", #selector(infoClicked), symbol: "info.circle")
         configure(metadataButton, "Photo information", #selector(infoClicked))
-        configure(modeButton, "SmartZoom mode", #selector(modeClicked))
         configure(zoomButton, "Zoom", #selector(zoomClicked))
         configure(profileButton, "SmartZoom profile", #selector(profileClicked))
         configure(groupButton, "Subject group", #selector(groupClicked))
@@ -78,7 +80,7 @@ struct ViewerStatusChoices {
         for label in exposureLabels {
             label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         }
-        for value in [modeButton, profileButton, groupButton] { value.font = .systemFont(ofSize: 12, weight: .medium) }
+        for value in [profileButton, groupButton] { value.font = .systemFont(ofSize: 12, weight: .medium) }
 
         for divider in dividers {
             divider.wantsLayer = true
@@ -121,14 +123,17 @@ struct ViewerStatusChoices {
         if window == nil { dismissPopover() }
     }
 
-    func update(_ new: ImageStatus) {
-        guard !hasStatus || new != status else { return }
+    func update(_ new: ImageStatus, zoomMode: ZoomMode? = nil) {
+        guard !hasStatus || new != status || zoomMode != shownZoomMode else { return }
+        shownZoomMode = zoomMode
         hasStatus = true
         if new.photo != status.photo {
             dismissPopover()
-        } else if new.count != status.count, popover?.isShown == true,
-                  let page = popover?.contentViewController as? ViewerStatusPopover, page.kind == .position {
-            page.updatePhotoCount(new.count)
+        } else if popover?.isShown == true, let page = popover?.contentViewController as? ViewerStatusPopover {
+            if page.kind == .position, new.count != status.count { page.updatePhotoCount(new.count) }
+            if page.kind == .zoom, let scale = new.zoomDetails?.scale, scale != status.zoomDetails?.scale {
+                page.updateZoomScale(scale)
+            }
         }
         status = new
         if !new.pending.contains(.exposure) || exposure == nil { exposure = new.facts.first { $0.kind == .exposure } }
@@ -160,34 +165,44 @@ struct ViewerStatusChoices {
         set(noExposure, exposure.map { $0.parts.isEmpty ? $0.value : "" }
             ?? (new.photo == nil ? "—" : (new.pending.contains(.exposure) || (metadata.isEmpty && new.titleTone != .warning)) ? "Reading EXIF…" : "No EXIF"))
         if let zoom = zoomDetails {
-            set(modeButton, zoom.mode == .off ? "Manual" : zoom.mode == .frame ? "Auto" : "Pan")
             set(profileButton, zoom.profile)
             set(groupButton, zoom.group)
             let percent = String(format: zoom.scale < 0.1 ? "%.1f%%" : "%.0f%%", zoom.scale * 100)
-            set(zoomButton, new.upscale.map { "\(percent) · \($0.indicator)" } ?? percent)
+            let preset: String? = switch zoomMode {
+            case .fit: "Fit"
+            case .fitWidth: "Fit Width"
+            case .fitHeight: "Fit Height"
+            case .fill: "Fill"
+            default: nil
+            }
+            percentTitle = percent
+            let auto = zoom.mode == .off ? nil : zoom.mode == .frame ? "Auto" : "Pan"
+            zoomTitle = [auto, preset, percent, new.upscale?.indicator].compactMap { $0 }.joined(separator: " · ")
             profileButton.toolTip = "Profile: " + zoom.profile
             profileButton.setAccessibilityLabel("SmartZoom profile: " + zoom.profile)
             groupButton.toolTip = "Group: " + zoom.group
             groupButton.setAccessibilityLabel("Subject group: " + zoom.group)
         } else {
-            set(modeButton, "Manual"); set(zoomButton, "—")
+            percentTitle = "—"
+            zoomTitle = "—"
             set(profileButton, "—"); set(groupButton, "—")
             profileButton.toolTip = "SmartZoom profile"
             profileButton.setAccessibilityLabel("SmartZoom profile")
             groupButton.toolTip = "Subject group"
             groupButton.setAccessibilityLabel("Subject group")
         }
+        set(zoomButton, zoomTitle)
+        preferredZoomWidth = max(42, ceil(zoomButton.cell!.cellSize.width) + 4)
         let zoomTip = new.value(.zoom) ?? "Zoom presets and exact percentage"
         zoomButton.toolTip = (new.upscale?.detail ?? new.upscale?.indicator).map { zoomTip + "\n" + $0 } ?? zoomTip
         zoomButton.setAccessibilityValue(zoomDetails == nil ? nil : zoomButton.title)
-        modeButton.setAccessibilityValue(zoomDetails == nil ? nil : modeButton.title)
         zoomButton.contentTintColor = ProCameraStyle.color(new.facts.first { $0.kind == .zoom }?.tone ?? .normal,
                                                           monochrome: false)
         let hasPhoto = new.photo != nil
         for button in [positionButton, compactInfo, metadataButton] {
             button.isEnabled = hasPhoto
         }
-        for button in [modeButton, zoomButton, profileButton, groupButton] {
+        for button in [zoomButton, profileButton, groupButton] {
             button.isEnabled = hasPhoto && zoomDetails != nil
         }
         // Progress is a frame change only; it never resizes the item or wakes the image renderer.
@@ -222,17 +237,22 @@ struct ViewerStatusChoices {
     /// NSToolbar may compress below this, but extra window space belongs outside the glass surface.
     var preferredWidth: CGFloat {
         let sections = preferredSections
+        if zoomDetails?.mode ?? .off == .off {
+            return min(480, max(290, sections.file + preferredZoomWidth + 28))
+        }
         return sections.file + sections.capture + sections.zoom
     }
 
     override func layout() {
         super.layout()
         let preferred = preferredSections
-        let width = min(bounds.width, preferred.file + preferred.capture + preferred.zoom)
+        let width = min(bounds.width, preferredWidth)
         glass.frame = NSRect(x: 0, y: 0, width: width, height: Self.height)
         for label in exposureLabels { label.isHidden = exposure?.parts.isEmpty != false || label.stringValue.isEmpty }
         noExposure.isHidden = exposure?.parts.isEmpty == false
-        if width < 550 { layoutCompact(width: width); return }
+        if width < 550 || zoomDetails?.mode ?? .off == .off { layoutCompact(width: width); return }
+        profileButton.isHidden = false
+        groupButton.isHidden = false
         let fileWidth = min(preferred.file, max(180, width - preferred.capture - preferred.zoom))
         let captureWidth = min(preferred.capture, max(210, width - fileWidth - 230))
         let zoomWidth = width - fileWidth - captureWidth
@@ -266,17 +286,15 @@ struct ViewerStatusChoices {
         profileLabel.frame = NSRect(x: left, y: top, width: caption, height: row)
         groupLabel.frame = NSRect(x: left, y: bottom, width: caption, height: row)
         let percentWidth = min(preferredZoomWidth, inner * 0.70)
-        let modeWidth: CGFloat = inner >= 250 ? 45 : 0
-        modeButton.isHidden = modeWidth == 0
+        set(zoomButton, percentWidth < preferredZoomWidth ? percentTitle : zoomTitle)
         zoomButton.frame = NSRect(x: right - percentWidth, y: top, width: percentWidth, height: row)
-        modeButton.frame = NSRect(x: right - percentWidth - modeWidth - 3, y: top, width: modeWidth, height: row)
-        profileButton.frame = NSRect(x: valueX, y: top, width: max(0, inner - caption - percentWidth - modeWidth - 6), height: row)
+        profileButton.frame = NSRect(x: valueX, y: top, width: max(0, inner - caption - percentWidth - 6), height: row)
         groupButton.frame = NSRect(x: valueX, y: bottom, width: max(0, inner - caption), height: row)
     }
 
     /// Keep the current file and zoom in the first row when the native toolbar compresses the summary.
     private func layoutCompact(width: CGFloat) {
-        for view in [folderLabel, profileLabel, groupLabel, metadataButton] as [NSView] { view.isHidden = true }
+        for view in [profileLabel, groupLabel, metadataButton] as [NSView] { view.isHidden = true }
         dividers[1].isHidden = true
         let inset: CGFloat = 8, gap: CGFloat = 6
         let top = Self.top, bottom = Self.bottom, row = Self.row
@@ -285,33 +303,24 @@ struct ViewerStatusChoices {
         compactInfo.frame = NSRect(x: inset, y: top, width: 17, height: row)
         let titleX = compactInfo.frame.maxX + 3
         let zoomWidth = min(preferredZoomWidth, width * 0.42)
+        set(zoomButton, zoomWidth < preferredZoomWidth ? percentTitle : zoomTitle)
         zoomButton.frame = NSRect(x: right - zoomWidth, y: top, width: zoomWidth, height: row)
-        let positionWidth = width >= 320 && status.index != nil ? self.positionWidth : 0
-        positionButton.isHidden = positionWidth == 0
-        positionButton.frame = NSRect(x: zoomButton.frame.minX - gap - positionWidth, y: top, width: positionWidth, height: row)
-        let titleEnd = positionButton.isHidden ? zoomButton.frame.minX : positionButton.frame.minX
-        titleLabel.frame = NSRect(x: titleX, y: top, width: max(0, titleEnd - gap - titleX), height: row)
+        titleLabel.frame = NSRect(x: titleX, y: top, width: max(0, zoomButton.frame.minX - gap - titleX), height: row)
 
+        positionButton.isHidden = status.index == nil
+        positionButton.frame = NSRect(x: inset, y: bottom, width: min(positionWidth, width * 0.40), height: row)
+        let start = positionButton.isHidden ? inset : positionButton.frame.maxX + gap
         let inner = max(0, right - inset)
-        let captureWidth = min(225, floor(inner * 0.42))
-        dividers[0].isHidden = false
-        dividers[0].frame = backingAlignedRect(
-            NSRect(x: inset + captureWidth + gap / 2, y: bottom + 3, width: 1, height: row - 6),
-            options: .alignAllEdgesNearest)
-        noExposure.frame = NSRect(x: inset, y: bottom, width: captureWidth, height: row)
-        layoutExposure(x: inset, width: captureWidth, gap: 6)
-        let modeWidth: CGFloat = width >= 430 ? 49 : 0
-        modeButton.isHidden = modeWidth == 0
-        modeButton.frame = NSRect(x: inset + captureWidth + gap, y: bottom, width: modeWidth, height: row)
-        let profileX = modeButton.frame.maxX + (modeButton.isHidden ? 0 : gap)
-        let profileWidth = floor(max(0, right - profileX - gap) * 0.45)
-        profileButton.frame = NSRect(x: profileX, y: bottom, width: profileWidth, height: row)
-        let groupX = profileButton.frame.maxX + gap
-        groupButton.frame = NSRect(x: groupX, y: bottom, width: max(0, right - groupX), height: row)
+        let remaining = max(0, right - start)
+        dividers[0].isHidden = true
+        profileButton.isHidden = true
+        groupButton.isHidden = true
+        for label in exposureLabels { label.isHidden = true }
+        noExposure.isHidden = true
+        folderLabel.isHidden = folderLabel.stringValue.isEmpty
+        folderLabel.frame = NSRect(x: start, y: bottom, width: remaining, height: row)
         layoutProgress(x: inset, width: inner)
     }
-
-    private var preferredZoomWidth: CGFloat { max(42, ceil(zoomButton.cell!.cellSize.width) + 4) }
 
     private func layoutProgress(x: CGFloat, width: CGFloat) {
         progress.isHidden = status.progress <= 0
@@ -341,8 +350,6 @@ struct ViewerStatusChoices {
             menu.addItem(item)
         }
         switch kind {
-        case "mode":
-            for mode in SmartZoomMode.allCases { add(mode.title, .mode(mode), selected: zoomDetails?.mode == mode) }
         case "profile":
             for profile in choices?().profiles ?? [] { add(profile, .profile(profile), selected: zoomDetails?.profile == profile) }
         case "group":
@@ -364,7 +371,10 @@ struct ViewerStatusChoices {
         if let existing = numericPanels[kind] { page = existing }
         else { page = ViewerStatusPopover(kind: kind); numericPanels[kind] = page }
         page.onAction = { [weak self] action in
-            if action != .key(.toggleKeepZoom) { self?.popover?.performClose(nil) }
+            switch action {
+            case .key(.zoomIn), .key(.zoomOut), .key(.toggleKeepZoom): break
+            default: self?.popover?.performClose(nil)
+            }
             self?.onAction?(action)
         }
         page.update(index: status.index, count: status.count, zoom: zoomDetails)
@@ -378,7 +388,6 @@ struct ViewerStatusChoices {
         if let action = item.representedObject as? ViewerStatusAction { onAction?(action) }
     }
     @objc private func infoClicked() { onAction?(.info) }
-    @objc private func modeClicked() { showMenu("mode", from: modeButton) }
     @objc private func profileClicked() { showMenu("profile", from: profileButton) }
     @objc private func groupClicked() { showMenu("group", from: groupButton) }
     @objc private func zoomClicked() { showNumbers(.zoom, from: zoomButton) }

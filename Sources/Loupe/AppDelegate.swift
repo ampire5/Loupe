@@ -51,7 +51,6 @@ import UniformTypeIdentifiers
     /// The layout the menus' key equivalents show; a reload that changes it shows them again (`refreshShownKeys`).
     private var menuInputMap: InputMap?
     private let pluginMenu = NSMenu(title: "Plugins")
-    private var isSettingDefaultPhotoApp = false
     /// `LOUPE_AUTOPAN` (debug): the synthetic pan driver for latency runs.
     private var autoPan: AutoPan?
     /// The Logitech mouse through MouseService (M4c spec §3.1; MouseService's core spec): the `MX_*` buttons and the
@@ -618,37 +617,8 @@ import UniformTypeIdentifiers
         openSettings(page: nil)
     }
 
-    @objc private func makeDefaultPhotoApp(_ sender: NSMenuItem) {
-        guard !isSettingDefaultPhotoApp, let type = sender.representedObject as? UTType else { return }
-        let appURL = Bundle.main.bundleURL.standardizedFileURL
-        let format = sender.title.trimmingCharacters(in: CharacterSet(charactersIn: "…"))
-        isSettingDefaultPhotoApp = true
-        Task {
-            defer { isSettingDefaultPhotoApp = false }
-            let workspace = NSWorkspace.shared
-            let explanation: String
-            do {
-                try await workspace.setDefaultApplication(at: appURL, toOpen: type)
-                let resolvedURL = await Task.detached(priority: .userInitiated) {
-                    NSWorkspace.shared.urlForApplication(toOpen: type)?.standardizedFileURL
-                }.value
-                guard resolvedURL != appURL else { return }
-                if let resolvedURL {
-                    explanation = "macOS is using \(resolvedURL.path). If this is another copy of Loupe, move it out of the way and try again."
-                } else {
-                    explanation = "macOS could not find a default app for this format."
-                }
-            } catch {
-                let error = error as NSError
-                if error.code == NSUserCancelledError && error.domain == NSCocoaErrorDomain { return }
-                if error.code == -128 && error.domain == NSOSStatusErrorDomain { return } // userCanceledErr
-                explanation = error.localizedDescription
-            }
-            let alert = NSAlert()
-            alert.messageText = "Couldn’t make Loupe the default for \(format)"
-            alert.informativeText = explanation
-            alert.runModal()
-        }
+    @objc private func showFileAssociations(_ sender: Any?) {
+        openSettings(page: "file-associations")
     }
 
     func openSettings(page: String?) {
@@ -710,7 +680,6 @@ import UniformTypeIdentifiers
 
     /// Show in Finder needs a photo.
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        if item.action == #selector(makeDefaultPhotoApp(_:)) { return !isSettingDefaultPhotoApp }
         if item.action == #selector(showInFinder(_:)) || item.action == #selector(copyPath(_:)) {
             return registry.current?.session.playlist?.current.isFileURL == true
         }
@@ -852,20 +821,7 @@ import UniformTypeIdentifiers
         app.addItem(withTitle: "About Loupe", action: #selector(showAbout(_:)), keyEquivalent: "")
         app.addItem(.separator())
         app.addItem(withTitle: "Settings…", action: #selector(showSettings(_:)), keyEquivalent: ",")
-        if let types = Bundle.main.object(forInfoDictionaryKey: "CFBundleDocumentTypes") as? [[String: Any]] {
-            let associations = NSMenu(title: "Make Loupe Default for")
-            for document in types {
-                guard let name = document["CFBundleTypeName"] as? String,
-                      let identifiers = document["LSItemContentTypes"] as? [String] else { continue }
-                for identifier in identifiers {
-                    guard let type = UTType(identifier), type.isSubtype(of: .image) else { continue }
-                    let item = associations.addItem(withTitle: name + "…", action: #selector(makeDefaultPhotoApp(_:)),
-                                                    keyEquivalent: "")
-                    item.representedObject = type
-                }
-            }
-            if !associations.items.isEmpty { app.addItem(submenu: associations, title: associations.title) }
-        }
+        app.addItem(withTitle: "Make Loupe Default for…", action: #selector(showFileAssociations(_:)), keyEquivalent: "")
         app.addItem(.separator())
         app.addItem(withTitle: "Hide Loupe", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         app.addItem(.separator())

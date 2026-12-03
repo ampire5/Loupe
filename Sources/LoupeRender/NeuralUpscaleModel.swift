@@ -50,6 +50,7 @@ public struct NeuralUpscaleModel: Hashable, Sendable {
     public var name: String
     public let url: URL
     public let revision: SHA256Digest
+    let tileAlignment: Int
     public var margin: Int
     public var compute: Compute
 
@@ -66,6 +67,7 @@ public struct NeuralUpscaleModel: Hashable, Sendable {
 
     private struct Configuration: Decodable {
         let name: String?
+        let tileAlignment: Int?
         let margin: Int?
         let compute: Compute?
     }
@@ -103,7 +105,8 @@ public struct NeuralUpscaleModel: Hashable, Sendable {
                     revision.update(data: Data("\(item.path.utf8.count):\(item.path):\(stamp ?? 0):\(values?.fileSize ?? 0)".utf8))
                 }
                 return Self(name: configuration?.name ?? url.deletingPathExtension().lastPathComponent,
-                            url: url, revision: revision.finalize(), margin: configuration?.margin ?? 16,
+                            url: url, revision: revision.finalize(), tileAlignment: configuration?.tileAlignment ?? 1,
+                            margin: configuration?.margin ?? 16,
                             compute: configuration?.compute ?? .cpuAndGPU)
             }
     }

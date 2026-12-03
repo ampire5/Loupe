@@ -1,0 +1,5 @@
+module CUnarr [system] {
+    header "shim.h"
+    link "unarr"
+    export *
+}

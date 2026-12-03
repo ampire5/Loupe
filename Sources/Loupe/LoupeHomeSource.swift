@@ -18,6 +18,9 @@ import LoupeCore
     }
 
     var onWebImageOpen: ((WebImageResult, WebImageSearch) -> Void)?
+    var onWebImagesSettings: (() -> Void)?
+    var onFileListingComplete: (() -> Void)?
+    private(set) var completedFileListing: BrowserLocation?
     private var webImagesPage: WebImagesPage?
     var webImagesTabVisible = true {
         didSet { webImagesPage?.tabVisible = webImagesTabVisible }
@@ -26,7 +29,9 @@ import LoupeCore
 
     private func webPage() -> WebImagesPage {
         if let webImagesPage { return webImagesPage }
-        let page = WebImagesPage { [weak self] result, search in self?.onWebImageOpen?(result, search) }
+        let page = WebImagesPage(openSettings: { [weak self] in self?.onWebImagesSettings?() }) {
+            [weak self] result, search in self?.onWebImageOpen?(result, search)
+        }
         page.tabVisible = webImagesTabVisible
         webImagesPage = page
         return page
@@ -96,6 +101,10 @@ import LoupeCore
                     for try await original in stream {
                         try Task.checkCancellation()
                         continuation.yield(original)
+                        if original.complete, self.view?.location == location, Self.isLocalFileView(location) {
+                            self.completedFileListing = location
+                            self.onFileListingComplete?()
+                        }
                         let dates = await history.lastViewed(original.entries.filter(\.isFile).map(\.url))
                         try Task.checkCancellation()
                         // Optional history never holds back the already available listing or rebuilds its tree.
@@ -246,10 +255,8 @@ import LoupeCore
                                location: .source(PhotosLocation.root)),
             ]),
         ]
-        if WebImagesPreferences.server != nil {
-            sections[0].rows.append(HomeSidebarRow(id: HomeCollections.webImages, title: "Web Images",
-                                                  symbol: "photo.badge.magnifyingglass", location: .source(HomeCollections.webImages)))
-        }
+        sections[0].rows.append(HomeSidebarRow(id: HomeCollections.webImages, title: "Web Images",
+                                              symbol: "photo.badge.magnifyingglass", location: .source(HomeCollections.webImages)))
         if !favorites.isEmpty { sections.append(.favorites(favorites)) }
         sections.append(HomeSidebarSection(id: "places", title: "Places", rows: places))
         if hasStash() {
@@ -268,6 +275,7 @@ import LoupeCore
     /// Into one of Home's own sources (Stash's page too, which lists nothing): the folder's listing, watch and
     /// thumbnails stop; out of Recent or Sessions: their covers and mosaics stop.
     func moved(from old: BrowserLocation?, to new: BrowserLocation) {
+        if old != new { completedFileListing = nil }
         // HomeBrowserView subscribes to the destination before notifying us. On an internal Photos move,
         // stopping the source here would cancel the destination's newly registered listing task.
         if isPhotos(old), !isPhotos(new) { photos.stop() }

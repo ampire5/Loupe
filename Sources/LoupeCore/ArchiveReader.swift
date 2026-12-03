@@ -14,7 +14,11 @@ public final class ArchiveReader: @unchecked Sendable {
 
     private let pread: PRead
     private let lock = NSLock()
-    private var cache: [String: (stamp: FileStamp, directory: ZipDirectory, used: UInt64)] = [:]
+    private enum Index {
+        case zip(ZipDirectory)
+        case rar([RarArchive.Member])
+    }
+    private var cache: [String: (stamp: FileStamp, directory: Index, used: UInt64)] = [:]
     private var clock: UInt64 = 0
     private static let cacheLimit = 64
 
@@ -23,7 +27,12 @@ public final class ArchiveReader: @unchecked Sendable {
     }
 
     public func directory(of archive: URL) throws -> ZipDirectory {
-        try withOpen(archive) { fd, stamp in try directory(fd: fd, stamp: stamp, path: archive.path, io: IO(pread)) }
+        try withOpen(archive) { fd, stamp in
+            guard case let .zip(directory) = try index(fd: fd, stamp: stamp, archive: archive, io: IO(pread)) else {
+                throw ArchiveError.damaged
+            }
+            return directory
+        }
     }
 
     /// The archive's photos as entry URLs with their stamps, in directory order: entries whose last name has an image
@@ -35,13 +44,19 @@ public final class ArchiveReader: @unchecked Sendable {
     /// `entries`, with the archive's own stamp (its size and date) from the same open: a zip card's summary.
     public func listing(of archive: URL) throws -> (stamp: FileStamp, entries: [(url: URL, stamp: FileStamp)]) {
         try withOpen(archive) { fd, stamp in
-            let entries = try directory(fd: fd, stamp: stamp, path: archive.path, io: IO(pread)).entries.compactMap {
-                entry -> (url: URL, stamp: FileStamp)? in
-                let last = entry.name.split(separator: "/").last.map(String.init) ?? ""
-                guard !entry.isDirectory, !entry.name.hasPrefix("__MACOSX/"), !last.hasPrefix("._"),
+            func photo(_ name: String, size: Int) -> (url: URL, stamp: FileStamp)? {
+                let last = name.split(separator: "/").last.map(String.init) ?? ""
+                guard !name.hasPrefix("__MACOSX/"), !last.hasPrefix("._"),
                       Playlist.imageExtensions.contains((last as NSString).pathExtension.lowercased()),
-                      let url = ArchivePath.url(archive: archive, entry: entry.name) else { return nil }
-                return (url, FileStamp(modified: stamp.modified, size: entry.size))
+                      let url = ArchivePath.url(archive: archive, entry: name) else { return nil }
+                return (url, FileStamp(modified: stamp.modified, size: size))
+            }
+            let entries: [(url: URL, stamp: FileStamp)]
+            switch try index(fd: fd, stamp: stamp, archive: archive, io: IO(pread)) {
+            case .zip(let directory):
+                entries = directory.entries.compactMap { $0.isDirectory ? nil : photo($0.name, size: $0.size) }
+            case .rar(let members):
+                entries = members.compactMap { photo($0.name, size: $0.size) }
             }
             return (stamp, entries)
         }
@@ -52,8 +67,14 @@ public final class ArchiveReader: @unchecked Sendable {
     public func stamp(_ entry: URL) throws -> FileStamp {
         guard let (archive, name) = ArchivePath.split(entry) else { throw ArchiveError.entryNotFound }
         return try withOpen(archive) { fd, stamp in
-            let e = try find(name, in: directory(fd: fd, stamp: stamp, path: archive.path, io: IO(pread)))
-            return FileStamp(modified: stamp.modified, size: e.size)
+            let size: Int
+            switch try index(fd: fd, stamp: stamp, archive: archive, io: IO(pread)) {
+            case .zip(let directory): size = try find(name, in: directory).size
+            case .rar(let members):
+                guard let member = members.first(where: { $0.name == name }) else { throw ArchiveError.entryNotFound }
+                size = member.size
+            }
+            return FileStamp(modified: stamp.modified, size: size)
         }
     }
 
@@ -61,7 +82,14 @@ public final class ArchiveReader: @unchecked Sendable {
     func read(_ entry: URL, io: IO) throws -> FileBytes {
         guard let (archive, name) = ArchivePath.split(entry) else { throw ArchiveError.entryNotFound }
         return try withOpen(archive) { fd, stamp in
-            let e = try find(name, in: directory(fd: fd, stamp: stamp, path: archive.path, io: io))
+            if Self.isRar(archive) {
+                let data = try RarArchive.read(name, fd: fd, length: stamp.size, io: io)
+                return FileBytes(data: data, stamp: FileStamp(modified: stamp.modified, size: data.count))
+            }
+            guard case let .zip(directory) = try index(fd: fd, stamp: stamp, archive: archive, io: io) else {
+                throw ArchiveError.damaged
+            }
+            let e = try find(name, in: directory)
             if e.isEncrypted { throw ArchiveError.encrypted }
             guard e.method == 0 || e.method == 8 else { throw ArchiveError.unsupportedMethod(e.method) }
             try ZipDirectory.checkSizes(e)
@@ -119,21 +147,19 @@ public final class ArchiveReader: @unchecked Sendable {
         return try body(fd, FileStamp(st))
     }
 
-    private func directory(fd: Int32, stamp: FileStamp, path: String, io: IO) throws -> ZipDirectory {
-        if let hit = lock.withLock({ () -> ZipDirectory? in
+    private static func isRar(_ archive: URL) -> Bool { archive.pathExtension.lowercased() == "cbr" }
+
+    private func index(fd: Int32, stamp: FileStamp, archive: URL, io: IO) throws -> Index {
+        let path = archive.path
+        if let hit = lock.withLock({ () -> Index? in
             guard let c = cache[path], c.stamp == stamp else { return nil }
             clock += 1
             cache[path]!.used = clock
             return c.directory
         }) { return hit }
-        let tailCount = min(stamp.size, ZipDirectory.tailLength)
-        let tailStart = stamp.size - tailCount
-        let tail = try io.read(fd, at: tailStart, count: tailCount)
-        let place = try ZipDirectory.locate(tail: tail, fileSize: stamp.size)
-        let bytes = place.offset >= tailStart
-            ? tail.subdata(in: (place.offset - tailStart)..<(place.offset - tailStart + place.size))
-            : try io.read(fd, at: place.offset, count: place.size)
-        let directory = try ZipDirectory.parse(bytes)
+        let directory: Index = try Self.isRar(archive)
+            ? .rar(RarArchive.members(fd: fd, length: stamp.size, io: io))
+            : .zip(zipDirectory(fd: fd, stamp: stamp, io: io))
         lock.withLock {
             clock += 1
             cache[path] = (stamp, directory, clock)
@@ -142,6 +168,17 @@ public final class ArchiveReader: @unchecked Sendable {
             }
         }
         return directory
+    }
+
+    private func zipDirectory(fd: Int32, stamp: FileStamp, io: IO) throws -> ZipDirectory {
+        let tailCount = min(stamp.size, ZipDirectory.tailLength)
+        let tailStart = stamp.size - tailCount
+        let tail = try io.read(fd, at: tailStart, count: tailCount)
+        let place = try ZipDirectory.locate(tail: tail, fileSize: stamp.size)
+        let bytes = place.offset >= tailStart
+            ? tail.subdata(in: (place.offset - tailStart)..<(place.offset - tailStart + place.size))
+            : try io.read(fd, at: place.offset, count: place.size)
+        return try ZipDirectory.parse(bytes)
     }
 
     private func find(_ name: String, in directory: ZipDirectory) throws -> ZipEntry {

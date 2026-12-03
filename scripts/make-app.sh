@@ -32,6 +32,9 @@ mkdir -p "$app/Contents/Resources/Licenses/libplacebo"
 cp third_party/libplacebo/LICENSE third_party/libplacebo/SOURCE "$app/Contents/Resources/Licenses/libplacebo/"
 mkdir -p "$app/Contents/Resources/Licenses/libjxl"
 cp third_party/libjxl/LICENSE third_party/libjxl/PATENTS "$app/Contents/Resources/Licenses/libjxl/"
+mkdir -p "$app/Contents/Resources/Licenses/unarr"
+cp third_party/unarr/{AUTHORS,COPYING,SOURCE} "$app/Contents/Resources/Licenses/unarr/"
+cp LICENSE "$app/Contents/Resources/Licenses/unarr/GPL-3.0"
 # The symbols go to build/Loupe.dSYM, for symbolicating crash reports, not into the app (~5 MB less).
 rm -rf build/Loupe.dSYM
 dsymutil "$built" -o build/Loupe.dSYM >/dev/null 2>&1 || echo "warning: no build/Loupe.dSYM (dsymutil failed)" >&2

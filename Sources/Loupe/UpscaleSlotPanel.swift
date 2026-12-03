@@ -1,8 +1,14 @@
 import AppKit
 import LoupeRender
+import SlotChrome
+
+private final class UpscaleControlsStack: NSStackView {
+    override var isFlipped: Bool { true }
+}
 
 @MainActor final class UpscaleSlotPanel: NSView, NSMenuDelegate {
     private let upscale: ViewerUpscale
+    private let rule = NSPopUpButton()
     private let scale = NSPopUpButton()
     private let model = NSPopUpButton()
     private let compute = NSPopUpButton()
@@ -25,12 +31,15 @@ import LoupeRender
         directory.textColor = NSColor(srgbRed: 0.604, green: 0.604, blue: 0.635, alpha: 1)
         directory.lineBreakMode = .byTruncatingMiddle
         hint.textColor = directory.textColor
-        for popup in [scale, model, compute, lookahead] {
+        for popup in [rule, scale, model, compute, lookahead] {
             popup.menu?.delegate = self
             popup.target = self
             popup.controlSize = .small
             popup.setContentHuggingPriority(.defaultLow, for: .horizontal)
         }
+        rule.setAccessibilityLabel("Model for this folder and subfolders")
+        rule.action = #selector(chooseRule)
+        rule.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         scale.setAccessibilityLabel("Upscale factor")
         scale.toolTip = "Model output size relative to the source photo."
         scale.setAccessibilityHelp(scale.toolTip)
@@ -70,7 +79,7 @@ import LoupeRender
         showOriginal.action = #selector(toggleOriginal)
         autoSave.target = self
         autoSave.action = #selector(toggleAutoSave)
-        autoSave.toolTip = "Keep enhanced AVIF copies in a hidden folder beside the originals or their ZIP archive."
+        autoSave.toolTip = "Keep enhanced AVIF copies in a hidden folder beside the originals or their archive."
         replace.target = self
         replace.action = #selector(replaceOriginal)
         replace.controlSize = .small
@@ -80,6 +89,7 @@ import LoupeRender
         let buttons = NSStackView(views: [choose, reload])
         buttons.spacing = 6
         let settings = NSGridView(views: [
+            [label("Folder rule"), rule],
             [label("Scale"), scale],
             [label("Model"), model],
             [label("Compute"), compute],
@@ -89,11 +99,12 @@ import LoupeRender
         settings.columnSpacing = 8
         settings.rowSpacing = 6
         settings.rowAlignment = .firstBaseline
-        let content = NSStackView(views: [buttons, directory, showOriginal, settings, autoSave, replace, hint])
+        let content = UpscaleControlsStack(views: [settings, showOriginal, autoSave, replace, buttons, directory, hint])
         content.orientation = .vertical
         content.alignment = .leading
         content.spacing = 8
-        content.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
+        let headerInset = SlotCapsuleView.margin + SlotCapsuleView.height + 8
+        content.edgeInsets = NSEdgeInsets(top: headerInset, left: 12, bottom: 12, right: 12)
         content.translatesAutoresizingMaskIntoConstraints = false
         let scroll = NSScrollView()
         scroll.drawsBackground = false
@@ -146,6 +157,8 @@ import LoupeRender
         let path = upscale.directory.path
         directory.stringValue = (path as NSString).abbreviatingWithTildeInPath
         directory.toolTip = path
+        refreshRule()
+        scale.isEnabled = !upscale.hasAvailableRule
         scale.selectItem(withTag: upscale.scale.rawValue)
         lookahead.selectItem(withTag: upscale.lookaheadDepth)
         autoSave.state = upscale.autoSave ? .on : .off
@@ -169,11 +182,41 @@ import LoupeRender
             margin.stringValue = ""
         }
         let enabled = upscale.selected != nil
-        model.isEnabled = enabled
+        model.isEnabled = enabled && !upscale.hasAvailableRule
         compute.isEnabled = enabled
         margin.isEnabled = enabled
         hint.stringValue = upscale.scanning ? "Looking for models…" : enabled ? ""
             : "Put a compatible \(upscale.scale.title) Core ML model in this folder, then click Reload."
+    }
+
+    private func refreshRule() {
+        rule.removeAllItems()
+        let saved = upscale.folderRule
+        let owns = saved != nil && saved?.folderPath == upscale.ruleFolder?.path
+        let inherited = saved.flatMap { URL(fileURLWithPath: $0.path).deletingPathExtension().lastPathComponent }
+        let inheritTitle = owns ? "Inherit" : inherited.map { "Inherited · \($0)" } ?? "Use viewer selection"
+        rule.addItem(withTitle: inheritTitle)
+        for item in upscale.ruleModels {
+            let scale = upscale.factor(for: item)?.title ?? ""
+            let option = NSMenuItem(title: "\(item.name) (\(scale))", action: nil, keyEquivalent: "")
+            option.representedObject = item.url
+            rule.menu?.addItem(option)
+            if owns, item.url.path == saved?.path { rule.select(option) }
+        }
+        if let saved, !upscale.hasAvailableRule {
+            let name = URL(fileURLWithPath: saved.path).deletingPathExtension().lastPathComponent
+            let missing = NSMenuItem(title: "Unavailable · \(name)", action: nil, keyEquivalent: "")
+            missing.isEnabled = false
+            rule.menu?.addItem(missing)
+            rule.select(missing)
+        }
+        rule.isEnabled = upscale.ruleFolder != nil
+        rule.toolTip = upscale.ruleFolder.map { "Applies to \($0.path) and all subfolders." }
+        rule.setAccessibilityHelp(rule.toolTip)
+    }
+
+    @objc private func chooseRule() {
+        upscale.setFolderRule(rule.selectedItem?.representedObject as? URL)
     }
 
     private func refreshReplacement() {

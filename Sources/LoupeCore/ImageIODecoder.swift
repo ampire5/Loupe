@@ -36,33 +36,30 @@ public struct DecodedImage: Sendable {
 }
 
 extension DecodedImage {
-    /// Whether any pixel's alpha byte is below 255 (M3b spec §3): one pass over the pixels (not the row padding), rows
-    /// in parallel bands, each band AND-reducing 8-byte words so the loop vectorises; a band stops at its first row with
-    /// a transparent pixel. Opaque pixels are the only ones whose alpha byte is 0xFF, so the AND of a row's words keeps
-    /// 0xFF in its alpha bytes exactly when the whole row is opaque.
+    /// AND the alpha bytes: 255 means all opaque. Row padding is excluded.
     public func hasTransparentPixel() -> Bool {
         let width = pixelSize.width, height = pixelSize.height
         guard width > 0, height > 0 else { return false }
         let bandRows = 64, bands = (height + bandRows - 1) / bandRows
-        let base = UnsafeRawPointer(buffer.bytes), stride = bytesPerRow
-        let found = UnsafeMutableBufferPointer<Bool>.allocate(capacity: bands)
-        defer { found.deallocate() }
-        found.initialize(repeating: false)
+        // The input is read-only and each band owns one output byte until concurrentPerform returns.
+        nonisolated(unsafe) let base = UnsafeRawPointer(buffer.bytes)
+        let stride = bytesPerRow
+        nonisolated(unsafe) let masks = UnsafeMutableBufferPointer<UInt8>.allocate(capacity: bands)
+        defer { masks.deallocate() }
+        masks.initialize(repeating: .max)
         DispatchQueue.concurrentPerform(iterations: bands) { band in
+            var alpha = UInt8.max
             for y in (band * bandRows)..<min(height, (band + 1) * bandRows) {
                 let row = base + y * stride
-                var and64: UInt64 = .max
-                let words = width / 2
-                for i in 0..<words { and64 &= row.loadUnaligned(fromByteOffset: i * 8, as: UInt64.self) }
-                var opaque = and64 & 0xFF00_0000_FF00_0000 == 0xFF00_0000_FF00_0000
-                if width & 1 == 1 { opaque = opaque && row.load(fromByteOffset: (width - 1) * 4 + 3, as: UInt8.self) == 0xFF }
-                if !opaque {
-                    found[band] = true
-                    return
-                }
+                var pair = UInt64.max
+                for i in 0..<(width / 2) { pair &= row.loadUnaligned(fromByteOffset: i * 8, as: UInt64.self) }
+                alpha &= UInt8(truncatingIfNeeded: pair >> 24) & UInt8(truncatingIfNeeded: pair >> 56)
+                if width & 1 == 1 { alpha &= row.load(fromByteOffset: (width - 1) * 4 + 3, as: UInt8.self) }
+                if alpha != .max { break }
             }
+            masks[band] = alpha
         }
-        return found.contains(true)
+        return masks.contains { $0 != .max }
     }
 }
 

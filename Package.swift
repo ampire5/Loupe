@@ -10,7 +10,8 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/ampire5/EverythingMac.git", from: "0.1.0"),
-        .package(url: "https://github.com/ampire5/HomeScreenKit.git", from: "0.16.2"),
+        // The retained window toolbar needs HomeScreenKit's fixed set of browser items.
+        .package(url: "https://github.com/ampire5/HomeScreenKit.git", exact: "0.16.2"),
         .package(url: "https://github.com/ampire5/InfoPanelKit.git", from: "0.2.0"),
         .package(url: "https://github.com/ampire5/LogiHIDPP.git", from: "0.1.0"),
         .package(url: "https://github.com/ampire5/SettingsKit.git", from: "0.9.0"),
@@ -20,10 +21,12 @@ let package = Package(
         .package(url: "https://github.com/ampire5/MouseService.git", from: "0.3.0"),
     ],
     targets: [
+        .systemLibrary(name: "CArchive"),
+        .systemLibrary(name: "CUnarr", pkgConfig: "libunarr"),
         .systemLibrary(name: "CTurboJPEG", pkgConfig: "libturbojpeg", providers: [.brew(["jpeg-turbo"])]),
         .systemLibrary(name: "CHeif", pkgConfig: "libheif", providers: [.brew(["libheif"])]),
         .systemLibrary(name: "CJXL", pkgConfig: "libjxl libjxl_threads", providers: [.brew(["jpeg-xl"])]),
-        .target(name: "LoupeCore", dependencies: ["CTurboJPEG", "CJXL", .product(name: "LogiHIDPP", package: "LogiHIDPP"),
+        .target(name: "LoupeCore", dependencies: ["CArchive", "CUnarr", "CTurboJPEG", "CJXL", .product(name: "LogiHIDPP", package: "LogiHIDPP"),
                                                  .product(name: "InfoPanelModel", package: "InfoPanelKit"),
                                                  .product(name: "HomeScreenModel", package: "HomeScreenKit"),
                                                  .product(name: "FilmstripModel", package: "HomeScreenKit"),

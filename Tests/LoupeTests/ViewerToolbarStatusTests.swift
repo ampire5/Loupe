@@ -45,20 +45,20 @@ import Testing
         [view] + (view is NSControl ? [] : view.subviews.flatMap(descendants))
     }
 
-    private func sample() -> ImageStatus {
+    private func sample(mode: SmartZoomMode = .off) -> ImageStatus {
         var value = ImageStatus()
         value.title = "Portrait_001.jpg"
         value.folder = URL(fileURLWithPath: "/Demo/Studio session")
         value.photo = value.folder!.appendingPathComponent(value.title)
         value.index = 0; value.count = 141; value.progress = 1.0 / 141
-        value.zoomDetails = .init(mode: .off, profile: "balanced", group: "Person · Face", scale: 2.75, keepingZoom: true)
+        value.zoomDetails = .init(mode: mode, profile: "balanced", group: "Person · Face", scale: 2.75, keepingZoom: true)
         value.facts = [.init(.position, "1 / 141"), .init(.size, "2000×3000"), .init(.megapixels, "6 MP"),
             .init(.format, "JPEG"), .init(.fileSize, "1.1 MB"), .init(.zoom, "Manual · 275 %"),
             ImageStatus.exposureFact(FileFacts(exposure: 1.0 / 250, aperture: 2.8, iso: 400, focalLength: 50, exposureBias: -0.3))!]
         return value
     }
 
-    @Test func statusKeepsGraphicalControlsOutsideTheInformationSurface() throws {
+    @Test func statusKeepsTheSingleZoomEntryBesideNavigation() throws {
         _ = NSApplication.shared
         let controller = toolbar()
         let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 1100, height: 400),
@@ -77,38 +77,51 @@ import Testing
         #expect(labels.contains("SmartZoom profile"))
         #expect(labels.contains("Subject group"))
         let identifiers = Set(controller.nsToolbar.items.map { $0.itemIdentifier.rawValue })
-        for duplicate in ["viewer.info"] {
+        for duplicate in ["viewer.info", "viewer.zoom", "viewer.zoomModes", "viewer.smartZoom", "viewer.keepZoom", "viewer.zoomSet"] {
             #expect(!identifiers.contains(duplicate))
         }
-        for restored in ["viewer.navigation", "viewer.zoom", "viewer.zoomModes", "viewer.smartZoom", "viewer.keepZoom", "viewer.zoomSet"] {
+        for restored in ["viewer.navigation", "viewer.comparison"] {
             #expect(identifiers.contains(restored))
             #expect(controller.nsToolbar.items.firstIndex { $0.itemIdentifier.rawValue == restored }! < controller.nsToolbar.items.firstIndex { $0.itemIdentifier.rawValue == "viewer.status" }!)
         }
 
     }
 
-    @Test func graphicalPresetsAndKeepZoomReflectCurrentState() throws {
-        let controller = toolbar()
-        controller.updateStatus(sample(), zoomMode: .fit)
-        let presets = try #require(controller.toolbar(controller.nsToolbar, itemForItemIdentifier: .init("viewer.zoomModes"), willBeInsertedIntoToolbar: true) as? NSToolbarItemGroup)
-        let keep = try #require(controller.toolbar(controller.nsToolbar, itemForItemIdentifier: .init("viewer.keepZoom"), willBeInsertedIntoToolbar: true) as? NSToolbarItemGroup)
-        #expect(presets.selectedIndex == 0)
-        #expect(presets.subitems.allSatisfy { $0.image != nil })
-        #expect(keep.isSelected(at: 0))
-        let workflow = try #require(controller.toolbar(controller.nsToolbar, itemForItemIdentifier: .init("viewer.zoomSet"), willBeInsertedIntoToolbar: true) as? NSToolbarItemGroup)
-        #expect(workflow.selectedIndex == 0)
-        var smart = sample(); smart.zoomDetails?.mode = .frame
-        controller.updateStatus(smart)
-        #expect(workflow.selectedIndex == 1)
-        controller.updateStatus(sample(), zoomMode: .actual(1))
-        #expect(presets.selectedIndex == 1)
-        controller.updateStatus(ImageStatus())
-        #expect(!keep.isEnabled && !keep.isSelected(at: 0))
+    @Test func zoomPopoverCollectsPresetsStepsAndMode() throws {
+        let popover = ViewerStatusPopover(kind: .zoom)
+        popover.update(index: 0, count: 141, zoom: sample().zoomDetails)
+        let buttons = descendants(popover.view).compactMap { $0 as? NSButton }
+        for title in ["Fit", "100%", "Zoom Out", "Zoom In", "Keep zoom and position", "SmartZoom Settings…"] {
+            #expect(buttons.contains { $0.title == title })
+        }
+        let mode = try #require(buttons.compactMap { $0 as? NSPopUpButton }.first)
+        #expect(mode.titleOfSelectedItem == SmartZoomMode.off.title)
+        var received: ViewerStatusAction?
+        popover.onAction = { received = $0 }
+        mode.selectItem(withTitle: SmartZoomMode.pan.title)
+        #expect(mode.sendAction(mode.action, to: mode.target))
+        #expect(received == .mode(.pan))
     }
 
-    @Test func narrowLayoutKeepsCaptureProfileAndGroupInsideTheSurface() {
+    @Test func summaryReflectsPresetChangesAtTheSameScale() {
         let view = ViewerToolbarStatusView()
-        var value = sample()
+        view.update(sample(), zoomMode: .fit)
+        #expect(view.zoomButton.title == "Fit · 275%")
+        view.update(sample(), zoomMode: .fitWidth)
+        view.frame.size = NSSize(width: 140, height: 46)
+        view.layout()
+        #expect(view.zoomButton.title == "275%")
+        #expect(view.zoomButton.accessibilityValue() as? String == "Fit Width · 275%")
+        view.frame.size.width = 900
+        view.layout()
+        #expect(view.zoomButton.title == "Fit Width · 275%")
+        view.update(sample(), zoomMode: .actual(2.75))
+        #expect(view.zoomButton.title == "275%")
+    }
+
+    @Test func narrowLayoutPrioritizesFilenamePositionAndZoom() {
+        let view = ViewerToolbarStatusView()
+        var value = sample(mode: .frame)
         value.facts.removeAll { $0.kind == .exposure }
         value.facts.append(ImageStatus.exposureFact(FileFacts(exposure: 1.0 / 8000, aperture: 22, iso: 102400, focalLength: 1200, exposureBias: 3))!)
         value.title = String(repeating: "Long neutral photo name ", count: 20)
@@ -125,7 +138,9 @@ import Testing
             view.layout()
             #expect(view.frame.height == 46)
             #expect(view.bounds.width == width)
-            #expect(!view.profileButton.isHidden && !view.groupButton.isHidden)
+            #expect(view.profileButton.isHidden == (width < 550))
+            #expect(view.groupButton.isHidden == (width < 550))
+            #expect(!view.positionButton.isHidden)
             for control in descendants(view) where (control is NSButton || control is NSTextField) && !control.isHiddenOrHasHiddenAncestor {
                 let rect = view.convert(control.bounds, from: control)
                 #expect(rect.minX >= -0.5 && rect.maxX <= width + 0.5, "width \(width): \(control) at \(rect)")
@@ -149,12 +164,8 @@ import Testing
             #expect(view.zoomButton.frame.width >= view.zoomButton.cell!.cellSize.width)
             if width == 1800 {
                 for part in exposure { #expect(shown.contains(part.text)) }
-            } else {
-                #expect(exposure.contains { shown.contains($0.text) })
-                for label in descendants(view).compactMap({ $0 as? NSTextField })
-                    where !label.isHiddenOrHasHiddenAncestor && exposure.contains(where: { $0.text == label.stringValue }) {
-                    #expect(label.frame.width >= label.cell!.cellSize.width)
-                }
+            } else if width < 550 {
+                #expect(!exposure.contains { shown.contains($0.text) })
                 let info = descendants(view).compactMap { $0 as? NSButton }.first {
                     !$0.isHiddenOrHasHiddenAncestor && $0.accessibilityLabel() == "Photo information"
                 }
@@ -162,7 +173,7 @@ import Testing
                 #expect(info?.toolTip?.contains("ISO") == true)
             }
         }
-        for button in [view.metadataButton, view.zoomButton, view.modeButton, view.profileButton, view.groupButton] {
+        for button in [view.metadataButton, view.zoomButton, view.profileButton, view.groupButton] {
             #expect(button.alignment == .left)
         }
         #expect(view.profileButton.title == value.zoomDetails?.profile)
@@ -171,7 +182,7 @@ import Testing
 
     @Test func preferredWidthGrowsForRealTextWithoutStretchingToTheWindow() {
         let view = ViewerToolbarStatusView()
-        var value = sample()
+        var value = sample(mode: .frame)
         view.update(value)
         let short = view.preferredWidth
         value.title = "Studio_Portrait_Session_2026_Selected_Photograph_001.jpg"
@@ -191,11 +202,11 @@ import Testing
 
     @Test func exposureReturnsAfterMissingMetadataInCollapsedLayout() {
         let view = ViewerToolbarStatusView()
-        var value = sample()
+        var value = sample(mode: .frame)
         value.facts.removeAll { $0.kind == .exposure }
         view.update(value)
         view.frame = NSRect(x: 0, y: 0, width: 140, height: 46); view.layout()
-        view.update(sample())
+        view.update(sample(mode: .frame))
         view.frame = NSRect(x: 0, y: 0, width: 700, height: 46); view.layout()
         let labels = descendants(view).compactMap { $0 as? NSTextField }.filter { !$0.isHiddenOrHasHiddenAncestor && $0.frame.width > 0 }
         for part in sample().facts.first(where: { $0.kind == .exposure })!.parts {
@@ -212,7 +223,7 @@ import Testing
 
     @Test func pendingExifIsHeldButAnAbsentExifReplacesIt() {
         let view = ViewerToolbarStatusView()
-        var value = sample()
+        var value = sample(mode: .frame)
         view.update(value)
         value.pending = [.exposure]
         value.facts.removeAll { $0.kind == .exposure }

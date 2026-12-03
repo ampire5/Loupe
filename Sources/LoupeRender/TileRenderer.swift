@@ -296,7 +296,10 @@ public final class TileRenderer {
         lastColorLUT = frame.color != nil
         switch mode {
         case .kernel(let kernel, let upscale):
-            encodeResample(frame, kernel: kernel, upscale: upscale, commandBuffer: commandBuffer, target: target, region: region)
+            // At exactly one view pixel per level texel the kernel has its native support,
+            // even when a fractional pan requires interpolation. The wider reduction taps are zero.
+            encodeResample(frame, kernel: kernel, upscale: upscale || frame.levelToView == 1,
+                           commandBuffer: commandBuffer, target: target, region: region)
         case .ewaLanczos:
             encodeResample(frame, kernel: nil, upscale: true, commandBuffer: commandBuffer, target: target, region: region)
         case .bilinear:

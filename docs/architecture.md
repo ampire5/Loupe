@@ -50,11 +50,15 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
   together. The shown mode keeps the whole header stable, and File View keeps its toolbar pinned.
   Layout requests coalesce into one deferred main-queue update, skipped after close or
   fullscreen exit, to avoid mutating AppKit chrome during layout. This adds no polling or recurring timers.
+  When AppKit copies the outgoing tab's split divider position, File View treats sidebar collapse callbacks
+  from an inactive tab as temporary. The incoming File View restores the saved sidebar visibility on activation.
+  An incoming photo viewer collapses its parked sidebar again if the copied position opened it.
 - `ViewerSession` owns playlist, displayed cache entries, transform, spread and navigation intent. Loading and
   residency belong to the shared cache. `close()` stops watchers/tasks and unregisters its cache/thumbnail requests.
-  Manual zoom keeps a bounded history of displayed framings per tab and carries a separate reference from the last
-  manual zoom within the folder. `PhotoSwitchView` applies the active carry mode on a first visit. Revisits restore
-  their own compatible framing, and cache refinements keep the view already on screen.
+  Manual zoom and pan update the tab's bounded `AspectZoomMemory`. A new photo or revisit uses the latest
+  framing within 2% of its oriented aspect ratio, including across folder changes. An unseen ratio uses the
+  folder opening rules. Cache refinements keep the displayed view. Window snapshots store each tab's groups
+  and optional Keep Zoom override and restore them before opening its content.
 - `EmbeddedPlayback` is created per viewer only for filesystem media. Loupe owns media selection, the
   poster, provider activation and standalone handoff. FrameScrub supplies the remote picture, transport
   and playback engine through the separately installed `local.framescrub.playback` extension.
@@ -91,20 +95,34 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
    The loader supplies Metal allocation estimates for planning and upload reservations, and actual allocation sizes
    for resident levels. The cache uses them for its limits and eviction. Full eviction clears the textures
    before dropping the pyramid, including when a hidden viewer still holds a reference to it. The process
-   footprint also includes rendering surfaces and resources held by other subsystems.
+   footprint also includes rendering surfaces and resources held by other subsystems. When inactive full
+   photos compete for the keep share, `CacheOwners` ranks resident level 0 by the observed full-decode
+   latency per extra byte above preview. A JXL preview that delivered level zero supplies that timing too.
+   The active session keeps its current photo and visible pages stay
+   pinned. See the [four-tab cache replay](bench/2026-11-24-photo-cache-memory.md#cost-sensitive-tab-retention-at-2-gib).
 3. Home browser → `LoupeHomeSource`, `FolderBrowserSource` or `PhotosBrowserSource` → streamed listings and
    thumbnail requests. The app supplies data; HomeScreenKit owns browser UI, selection and sorting interaction.
+   A viewer cancels a pending same-tab Recent availability check when a newer card is chosen or the user leaves Recent.
+   Explicit opens in new tabs and windows keep their independent checks.
    File View uses the kit's ordered multi-selection for context and Edit menu commands. `FileViewCommands`
    reads and writes file URLs through the system clipboard. `FolderBrowserSource` runs one filesystem batch
    at a time off the main thread through `BrowserFileActions`. Moves update the same path stores as renames.
+   File cards use the same standardized path as `BrowseTarget`, including for aliases such as `/tmp` and
+   `/private/tmp`. Returning from a photo in an already-open folder keeps the browser instance and its filter
+   and selects the viewed frame. Loupe presents an action to clear a name filter when it hides the frame or all matches.
    Trash failures on volumes without a Trash share one permanent-delete confirmation. Changed folders
    refresh through the current listing stream, or through a single reload for recursive views.
    Local File View folders send one stamped filesystem listing. Shares can still send names ahead of stamps.
    A remembered or catalog listing can supply the grid while live enumeration runs. Closing or changing the
    listing discards a finished enumeration that has lost its request.
-   File View checks the filesystem type of `.zip` paths in its listing worker. `ArchivePath` shares the last
+   For a newly opened folder with stamped photos, the source submits a thumbnail request with no visible
+   files while HomeScreenKit orders the grid. The store reconciles the catalog before or alongside layout.
+   The viewport then chooses the thumbnails to generate. The listing token guards delayed preparation.
+   File View checks the filesystem type of ZIP, CBZ and CBR paths in its listing worker. `ArchivePath` shares the last
    known types with file readers and UI callers so a directory with that suffix can use ordinary file entries
    without synchronous filesystem checks during presentation. ZIP entries keep their existing URL and catalog keys.
+   `ArchiveReader` reads CBZ through the ZIP directory and streams CBR members through libarchive.
+   Solid RAR4 members share a dictionary and are decoded in order with libunarr.
    `FolderBrowserSource` normalizes the URLs used by photo marks in the background task that orders them.
    A new listing cancels that preparation and only the current listing can publish its marks.
    Grid and sidebar favorite commands share `BrowserPlaces`. It keeps the existing ordered `browser_pins` rows,
@@ -191,6 +209,10 @@ The package uses Swift 6 language mode without blanket default actor isolation.
 `ViewerSession` and AppKit coordination run on the main actor. `ImageCache`, `ThumbnailStore` and
 `PhotoMetadataCache` isolate shared state in actors. `FileReader` and `DecodePool` bound I/O/decoding. Thumbnail
 activity follows foreground cache work; keep the existing foreground/background priority relationship.
+During single-photo stepping at fit resolution, the cache can start planned JPEG previews up to three positions
+ahead once a read confirms the folder is local. The reader checks each target on its existing I/O pool.
+A direction change cancels pending directional reads that are no longer needed. Neighbour decodes use the
+shared utility slots and the current photo keeps its reserved capacity. [Navigation measurements](bench/2026-11-22-local-regression.md#november-27-directional-jpeg-previews).
 `ThumbnailStore` can start the key window's visible thumbnail jobs before building the rest of a stale plan.
 Once current-photo work ends, one on-screen thumbnail job can start during the background delay.
 The File View margin and work for other windows still wait for the normal delay.
@@ -199,19 +221,20 @@ or clearing the cache invalidates the corresponding decode result as well as its
 `RenderLoop` passes locked snapshots to its own thread, pauses the display link at rest and stops it on close.
 The viewer loading indicator stops animating while Home covers it or the window is hidden. Reduce Motion
 keeps its loading mark static.
-Neural Upscale inference is an opt-in viewer mode. `ViewerUpscale` submits the settled current photo first.
+Neural Upscale inference is an opt-in viewer mode. `FolderSettings` stores recursive model overrides separately from loupe.conf values. `ViewerUpscale` resolves the nearest folder rule against the installed catalog for the viewer and batch inputs. `ViewerUpscale` submits the settled current photo first.
 The process-wide service runs foreground requests alone and bounds speculative inference to the next configured
 playlist entries in the direction of travel. Navigation, scrubbing, hiding the viewer, and model or mode changes
 withdraw obsolete requests. Navigation retains requests still ahead and adopts an in-flight request for the
-destination. A serialized saved-copy lookup runs separately from inference. Lookahead reuses the image cache's
+destination. In a spread the viewer tracks a second page request with independent lookup and cancellation state. The current page gets foreground priority. Both results use their own source scale, geometry and saved-copy identity in the render loop. A serialized saved-copy lookup runs separately from inference. Lookahead reuses the image cache's
 resident source or its shared reader and utility decode pool. The viewer can present a completed texture before
 its AVIF is committed. A worker that has rendered a requested copy finishes saving it across navigation. The background budget drops under memory pressure, and the measured Mac can run two saving
 2× CPU + GPU lookahead requests. Cancellation is checked between Core ML tiles and before committing a file.
 The process-wide LRU budgets retained output texture slices, including aprons and reduced levels.
+The texture upload detects transparency for display. The inference worker composites SDR source pixels over black during its existing full-resolution readback and passes opaque RGB to the model.
 The shared catalog reads model interfaces off the main thread and caches model factors by revision.
 Each viewer chooses a model for 2× and 4×. Model overrides, lookahead depth, automatic saving and the explicitly saved default mode persist locally.
 `SavedUpscale` writes source-revision-keyed AVIFs in the parent folder's hidden `.loupe-upscales` directory.
-For a ZIP member, this directory sits beside the archive, and the key includes both the archive name and member path.
+For an archive member, this directory sits beside the archive, and the key includes both the archive name and member path.
 The AVIF stores upright pixels and records the source orientation in EXIF; the viewer restores the stored axes
 for its alternate pyramid. The viewer prefers a valid saved alternate when opening a photo. Show Original is a
 per-photo presentation override and preserves the viewing geometry.
@@ -220,6 +243,9 @@ source dimensions. The worker measures processing through texture creation. The 
 result and is absent for a copy decoded from disk.
 Changing the model, scale or model settings explicitly can rebuild the open photo. Automatic saving defaults on.
 File View checks the directory once per folder during listing and shows the enhanced thumbnail on the marked original card.
+When the viewer returns to File View, the folder source requests images for the current viewport.
+A saved-copy change refreshes the listing and replaces the displayed thumbnail when the updated image is ready.
+Archive listings accept the same explicit refreshes as directories and stay idle between saves.
 File View also submits an explicit batch with the current viewer's model and scale. The shared scheduler
 runs one batch image at a time. Foreground inference and memory pressure interrupt the current batch item,
 which retries when the scheduler is available. Lookahead waits while the batch runs. The batch saves AVIFs
@@ -227,7 +253,11 @@ independently of the viewer's automatic-save setting, skips saved or promoted re
 File View folders on completion or cancellation.
 `UpscaleReplacement` confirms and serializes same-format JPEG and PNG replacement, keeping the original in
 `.loupe-upscales/Originals`. A revision marker prevents a promoted file from being picked up by another automated
-upscale. See [local model setup and controls](upscale.md).
+upscale. The operation panel outlives the originating viewer, stops between files, and retains remaining work
+and failures independently. Each successful replacement records the backup and promoted file identities.
+Restore stages a copy of the backup, verifies both identities, and swaps it into place atomically. A conflicting
+edit is put back or preserved for manual recovery. A volume without atomic exchange still exposes the backups in Finder.
+See [local model setup and controls](upscale.md).
 
 A / Shift-A control the existing Lanczos limiter and its default. MetalFX uses the system spatial scaler
 without an additional anti-ringing stage. Retired experimental MetalFX-limiter config and folder keys
@@ -329,6 +359,8 @@ Manual viewing without an automatic origin captures Fit as the replay baseline. 
 Stored samples preserve source revision, detector mapping/thresholds, viewport, Auto/Pan input and Detail/Overview
 intent. Changed sources must be recaptured, not restamped from newer pixels or silently treated as missing objects.
 
+The File Associations page in LoupeSettings queries Launch Services for each concrete media or comic type. Individual and bulk actions share a sequential assignment queue and verify the resulting default after each system prompt.
+
 ## Shared packages
 
 HomeScreenKit supplies Home/browser, chrome, filmstrip and slots; InfoPanelKit supplies viewer panel UI;
@@ -347,7 +379,7 @@ remembers the last query and each server’s engine selection in preferences. `S
 engines and fetches results with optional original pixel dimensions. `WebImageSearch` appends unique originals
 in server order and owns cancellation and page retry. The saved minimum resolution applies to each submitted
 sequence using only the dimensions supplied by SearXNG. An unfiltered page determines whether pagination can
-continue. Editing the query or engine selection discards the grid’s sequence. Changing the resolution starts a
+continue. Editing the query preserves the submitted sequence and scroll position until submission. Changing the engine selection discards the sequence. Changing the resolution starts a
 new sequence for the submitted query. An open viewer keeps its original query, filter and order. Back and
 double-clicking an image reuse the Home page and its scroll position. Thumbnail size and captions are saved
 display options.
@@ -410,6 +442,8 @@ middle-button scrolling must cross a wheel step (12 precise points or one notche
 State is local to the existing input owners; no polling, new queues or dependencies are introduced.
 
 `ZoomStopGesture` owns continuous stop state for right-button drag, pinch and thumb-wheel Pause.
+Zoom & Pan settings use `Config.toggleZoomStop` for the three standard checkboxes and a SettingsKit text draft
+for the complete ordered list. The page shows breakaway only in Adaptive mode.
 In Adaptive mode the gesture tracks, holds at a stop or departs with that stop suppressed until clearance.
 Signed raw input from capture drives breakaway (`zoom-stop-breakaway`, scale doublings), and only excess
 travel moves the view after release. Early capture applies when entering the approach zone. Inside the zone,
@@ -424,12 +458,19 @@ See the [Soft Detents / Semantic Stops](../AGENTS.md#soft-detents--semantic-stop
 
 ## Photo comparison
 
-File View's ordered selection and the viewer's two-step File menu actions route to `WindowRegistry`.
-The registry holds the selected photo URL and opens a transient viewer tab for a fixed pair. Session
+File View's ordered selection and the viewer's two-step toolbar and File menu actions route to `WindowRegistry`.
+The registry holds the selected photo URL, which supplies the filename in both menus, and opens a transient
+viewer tab for a fixed pair. Session
 snapshots and Reopen Closed Tab skip comparison tabs. Source viewers keep their own playlists and transforms.
 
 `PhotoComparisonView` gives each photo a clipped Metal surface with its own `ViewTransform`.
-`PhotoComparison` owns matching proportions, common zoom limits and the common pan delta. Both URLs
+`PhotoComparison` owns matching proportions, common zoom limits and the common pan delta. Proportion matching
+tolerates one pixel of rounding on the shorter edge of the smaller photo, capped at a 0.5% relative aspect difference.
+Each pane becomes interactive when its own preview arrives. A gesture that changes a lone preview’s framing
+keeps the pair unlinked when the other
+preview arrives. An untouched proportional pair starts at matching visual scale. The Match Visual Scale action
+changes the other pane once and preserves the Link Pan & Zoom choice. The active
+filename has a checkmark and the canvas accessibility label identifies the active photo. Both URLs
 are current in the tab's existing `ImageCache` session, using its current and companion slots. The normal
 bounded decode and render paths supply previews and full pyramids. Comparison uses the configured
 orientation and rendering defaults. Hiding the tab clears both render snapshots and withdraws its

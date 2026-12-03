@@ -88,6 +88,28 @@ struct ConfigSettingsStoreTests {
         #expect(f.store.validate("1500\nzoom-animation=no", forKey: "toast-duration") == "Not a valid value")
     }
 
+    @Test func standardStopsKeepCustomTokensAndPendingDrafts() throws {
+        let f = try Fixture("zoom-stops=75.5%,future-stop,100.00%\n")
+        let model = SettingsModel(store: f.store)
+        let key = "zoom-stops"
+        StandardZoomStops.toggle(.percent(100), in: model)
+        #expect(model.value(key) == "75.5%,future-stop")
+        StandardZoomStops.toggle(.fitHeight, in: model)
+        #expect(model.value(key) == "75.5%,future-stop,fit-height")
+        model.updateDraft(key, "unfinished")
+        model.commit(key)
+        StandardZoomStops.toggle(.fitWidth, in: model)
+        #expect(model.draft(key) == "unfinished")
+        #expect(model.error(key) != nil)
+        #expect(model.value(key) == "75.5%,future-stop,fit-height")
+        model.cancelEditing(key)
+        model.set(key, "none")
+        StandardZoomStops.toggle(.fitWidth, in: model)
+        #expect(model.value(key) == "fit-width")
+        StandardZoomStops.toggle(.fitWidth, in: model)
+        #expect(model.value(key) == "none")
+    }
+
     @Test func readOnlyFileIsNotOverwritten() throws {
         let f = try Fixture("toast-duration=2000\n")
         try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: f.file.path)

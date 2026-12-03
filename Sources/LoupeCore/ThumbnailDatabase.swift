@@ -616,7 +616,7 @@ public final class ThumbnailDatabase {
             """, [.text(location.volume), .text(prefix), .text(end), .text(prefix),
                   .int(Int64(prefix.unicodeScalars.count + 1))]) { r in
             let path = r.text(0)
-            guard !path.lowercased().hasSuffix(".zip") else { return }
+            guard !ArchivePath.supportedExtensions.contains((path as NSString).pathExtension.lowercased()) else { return }
             found[path] = Int(r.int(1))
         }
         return found

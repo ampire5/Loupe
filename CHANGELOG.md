@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.0 — 2026-12-03
+
+- Browse CBZ and CBR comics as photo folders and manage supported file associations in Settings.
+- Apply neural upscaling to both pages of a spread and choose a model and scale by folder. SDR PNG photos with transparency can be upscaled to an opaque result.
+- Pause or resume batch original replacement, retry failures and restore originals from backups.
+- Keep the File View sidebar when moving between tabs and the fullscreen viewer. Improve comparison navigation, manual zoom and JPEG XL panning.
+
 ## 0.6.0 — 2026-11-26
 
 - Compare two photos side by side and keep manual zoom while navigating.

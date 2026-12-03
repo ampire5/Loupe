@@ -20,6 +20,7 @@ highway_version=1.4.0
 libde265_version=1.1.3
 # renovate: datasource=github-tags depName=strukturag/libheif extractVersion=^v(?<version>.+)$
 libheif_version=1.23.7
+unarr_commit=704ea083dd384b52ee375d5a786155d9b2642986   # v1.2.1
 libjxl_commit=5a7da83447212fe4900fc29ce97430b881caa67e   # v0.13.0
 libjxl_patch=third_party/libjxl/dc-preview.patch
 # The checksum also includes the patch in the prebuilt recipe key.
@@ -39,6 +40,9 @@ export MACOSX_DEPLOYMENT_TARGET=$min
 clone() {   # repository tag-or-branch directory
     git -c advice.detachedHead=false clone -q --depth 1 -b "$2" "https://github.com/$1" "$src/$3"
 }
+git init -q "$src/unarr"
+git -C "$src/unarr" fetch -q --depth 1 https://github.com/selmf/unarr "$unarr_commit"
+git -C "$src/unarr" -c advice.detachedHead=false checkout -q FETCH_HEAD
 clone libjpeg-turbo/libjpeg-turbo "$jpeg_turbo_version" libjpeg-turbo
 clone google/brotli "v$brotli_version" brotli
 clone google/highway "$highway_version" highway
@@ -68,6 +72,7 @@ build() {   # directory, then its CMake options
     cmake --build "$out" >/dev/null
     cmake --install "$out" >/dev/null
 }
+build unarr -DENABLE_7Z=OFF -DUSE_SYSTEM_BZ2=OFF -DUSE_SYSTEM_LZMA=OFF -DUSE_SYSTEM_ZLIB=OFF
 build libjpeg-turbo -DENABLE_SHARED=OFF -DENABLE_STATIC=ON -DWITH_TURBOJPEG=ON -DCMAKE_ASM_NASM_COMPILER=nasm
 build brotli -DBROTLI_DISABLE_TESTS=ON
 build highway -DHWY_ENABLE_TESTS=OFF -DHWY_ENABLE_EXAMPLES=OFF -DHWY_ENABLE_CONTRIB=OFF
@@ -101,7 +106,7 @@ for pc in "$pcdir"/*.pc; do
 done
 for pc in "$pcdir"/*.pc; do mv "$pc.flat" "$pc"; done
 
-for lib in turbojpeg jxl jxl_threads heif; do
+for lib in turbojpeg jxl jxl_threads heif unarr; do
     [[ $(lipo -archs "$prefix/lib/lib$lib.a") == "$arch" ]] \
         || { echo "error: lib$lib.a is not $arch only: $(lipo -archs "$prefix/lib/lib$lib.a")" >&2; exit 1; }
 done

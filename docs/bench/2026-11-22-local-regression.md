@@ -583,3 +583,53 @@ swift test --skip-build --triple "$DEPS_TRIPLE" --no-parallel --filter LoupeCore
 
 The local investigation retained action TSVs, scripts, verification logs and profiles under
 `.build/local-perf-20261124`.
+
+## November 27 directional JPEG previews
+
+Mac16,6, M4 Max with 14 physical cores, 36 GiB, internal APFS SSD. The release control
+was `9f10032` with measurement entry points. Each variant used the November 24
+`--local-media-bench <fixture> navigate` replay, the 2 GiB cache setting, the same 48 JPEGs,
+and a separate empty thumbnail catalog per launch. Six paired launches alternated which build
+ran first. Each step ended when the target appeared or the 60 ms deadline expired. The next
+step started immediately. “First” means a new process and viewer cache. APFS pages were
+shared across launches.
+
+Before this change a file missing from the viewer cache waited for the 150 ms dwell before
+its neighbour read could start. The first experiment admitted just the next planned local JPEG
+preview on a signed single-photo step. First-sweep 4K frames still missed all 30 deadlines on
+both builds. The first forward pass qualified 53/84 on the control and 54/84 on the experiment.
+Its qualifying-frame p50 improved from 12.0 to 6.9 ms. The smaller frames gave the next
+decode only a few milliseconds of lead.
+
+The second experiment admitted planned JPEG previews within the existing three-position
+full-fit-preview distance ahead of the current photo. A previous ordinary local file read
+establishes eligibility in the same folder. The file reader checks each candidate’s locality
+on its worker before reading the payload. The normal file-reader and decode-pool limits
+apply. An unfinished local-only read that discovers a share after foreground promotion
+gives way to an ordinary current read. Opening, jumping, scrubbing, spread/compare navigation
+and zoom that needs full resolution retain the ordinary read policy.
+
+| Steps | Within 60 ms, control → three ahead | Wall p50 / p95 / p99, control → three ahead (ms) |
+|---|---:|---|
+| First forward, 4K JPEG only | 0/30 → 21/30 | 61.0 / 62.0 / 65.4 → 53.1 / 61.9 / 62.2 |
+| First forward, all sizes | 54/84 → 75/84 | 14.1 / 61.9 / 65.4 → 4.7 / 61.1 / 62.2 |
+| First reverse | 84/84 → 84/84 | 3.0 / 5.3 / 6.5 → 2.8 / 4.4 / 5.5 |
+| Repeat forward | 84/84 → 84/84 | 3.1 / 6.0 / 8.8 → 2.8 / 5.1 / 6.3 |
+| Repeat reverse | 84/84 → 84/84 | 3.0 / 5.2 / 5.6 → 2.7 / 4.7 / 5.5 |
+| All four sweeps | 306/336 → 327/336 | 3.2 / 61.0 / 62.0 → 2.8 / 53.0 / 61.6 |
+
+The wall columns include misses at the time the probe observed its deadline. For the 21
+qualifying first-sweep 4K frames, p50 / p95 / p99 was 18.6 / 57.8 / 58.8 ms. Across all
+steps main CPU was 2.4 / 7.7 / 8.7 → 1.9 / 6.8 / 10.1 ms. Reading ahead raised the largest
+sampled first-forward process footprint and Metal allocation from 1,018 / 585 to
+1,144 / 658 MiB, and the largest across all four sweeps from 1,404 / 930 to 1,496 / 1,035 MiB.
+Both builds charged zero physical reads on the repeat sweeps. First-sweep reads varied with
+shared APFS page residency. The measured difference is for this local mix of resolutions.
+
+Four additional alternating pairs used the combined File View and navigation release.
+The first forward sweep qualified 36/56 steps in the control and 46/56 with the changes.
+For the 4K subset the counts were 0/20 and 10/20. Both builds qualified all 168 reverse
+and repeat steps. Across all steps the largest sampled process footprint was 1,408 and
+1,512 MiB respectively. Peak Metal allocation was 930 and 1,035 MiB. The two series
+agree on improved first-pass coverage and higher memory use. Individual 4K frames can
+still miss the 60 ms deadline.

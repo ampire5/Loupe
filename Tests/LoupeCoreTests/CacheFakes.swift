@@ -69,6 +69,8 @@ final class FakeReader: FileReading, @unchecked Sendable {
     private var padding: [URL: Int] = [:]
     private var progress: [URL: Double] = [:]
     private var stampPriorityLog: [Int] = []
+    private var localFiles: Set<URL> = []
+    func markLocal(_ files: [URL]) { lock.withLock { localFiles.formUnion(files) } }
 
     /// The priorities stamp checks were queued with, in order.
     var stampPriorities: [Int] { lock.withLock { stampPriorityLog } }
@@ -103,7 +105,10 @@ final class FakeReader: FileReading, @unchecked Sendable {
         }
         if let latency { try await Task.sleep(for: latency) }
         if let gate { try await gate.wait() }
-        return FileBytes(data: Data(url.lastPathComponent.utf8) + Data(count: pad), stamp: currentStamp(url))
+        let local = lock.withLock { localFiles.contains(url) }
+        if priority.localOnly && !local { throw CancellationError() }
+        return FileBytes(data: Data(url.lastPathComponent.utf8) + Data(count: pad), stamp: currentStamp(url),
+                         localFile: local)
     }
 
     func stamp(_ url: URL, priority: Int) async throws -> FileStamp {

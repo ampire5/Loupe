@@ -70,3 +70,33 @@ Without the window's skip the loop had 57 stops, 49 of them on hidden pages.
   once a return 0.9 s; not seen in the final runs, cause not found.
 - The pop-ups' look was not compared by pictures (`screencapture` needs the Screen Recording permission the
   terminal lacks): check by eye.
+
+## File Associations, 2026-11-27
+
+On M4 Max, the release build of `LoupeBench settings --rounds 3 --settle 190 --icons 0 --start general`
+measured 109 ms of main-thread CPU on the first visit and 11 ms on return (12 ms maximum).
+The longest uninterrupted stretch was 30 ms on first visit and 10 ms on return. This run used the real
+Launch Services registry for lookups. Assignment and cancellation tests use an isolated registry.
+
+## Zoom & Pan, 2026-11-29
+
+Release builds on Mac16,6, Apple M4 Max, macOS 27.2.1. Each executable ran separately over a temporary config,
+with `settings --start general --rounds 3 --settle 220 --icons 0 --edit-key keep-zoom-position`.
+Measurements use main-thread CPU in milliseconds. Returns include every later switch to Zoom & Pan.
+
+| Zoom & Pan layout | First visit | Longest first-visit turn | Return median | Return maximum |
+|---|---:|---:|---:|---:|
+| Nov 24 release benchmark, SettingsKit 0.9.0 | 161 | 31 | 24 | 26 |
+| Nov 29 opening controls first, tuning controls expanded | 128 | 22 | 27 | 28 |
+| Nov 29 opening controls first, tuning groups closed | 100 | 40 | 25 | 27 |
+
+The Nov 24 executable has the previous control layout and older help text for two settings. The two Nov 29
+executables isolate the grouping change. Opening and stop controls remain immediately available. Five gesture
+and pan groups build their controls on disclosure or when a child matches a search. Grouping saved 28 ms of
+total CPU at first visit in this comparison. The longest first-visit turn was 40 ms. Edits to Keep Manual
+zoom and position took 1–13 ms. With all pages retained, the window used 3 ms in one idle second.
+All six Tab stops on Mouse & Trackpad belonged to the visible page.
+
+First-visit totals varied between runs. The earlier ungrouped run from File Associations took 160 ms with a
+350 ms settle interval. Intel hardware was unavailable. A native snapshot at 782 × 637 pt showed all five
+Opening & Navigation controls and the start of Zoom Stops. The locked display omitted the sidebar list.

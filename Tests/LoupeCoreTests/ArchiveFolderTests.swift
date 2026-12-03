@@ -1,3 +1,4 @@
+import CryptoKit
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -38,6 +39,56 @@ import Testing
     }
 
     func names(_ urls: [URL]) -> [String] { urls.map(\.lastPathComponent) }
+
+    @Test func readsCompressedRARPagesAcrossDictionaryBoundaries() throws {
+        for (version, solid) in [(4, false), (4, true), (5, true)] {
+            let comic = try RarFixture.write(version: version, solid: solid)
+            defer { try? FileManager.default.removeItem(at: comic) }
+            let pages = try ArchiveReader.shared.entries(of: comic)
+            let second = try #require(pages.first { ArchivePath.split($0.url)?.entry == "pages/雪02.png" })
+            let bytes = try ArchiveReader.shared.read(second.url).data
+            #expect(SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+                    == "65f13fb357059dfc85d6fb97f2758132fd17c61a177e662b9724f35ca17a9740")
+        }
+    }
+
+    @Test(arguments: ["CBZ", "CBR"])
+    func comicArchiveOpensFromBrowserAndPlaylist(ext: String) async throws {
+        let fm = FileManager.default
+        defer { try? fm.removeItem(at: root) }
+        let comic = root.appendingPathComponent("comic.\(ext)")
+        if ext == "CBZ" {
+            try ZipFixture.make([.init(name: "pages/01.png", data: png),
+                                 .init(name: "pages/雪02.png", data: png),
+                                 .init(name: "notes.txt", data: Data([1]))]).write(to: comic)
+        } else {
+            let fixture = try RarFixture.write()
+            defer { try? fm.removeItem(at: fixture) }
+            try fm.copyItem(at: fixture, to: comic)
+        }
+
+        for listing in [try BrowserListingSource.names(root, archives: true),
+                        try BrowserListingSource.full(root, archives: true)] {
+            let archive = try #require(listing.first { $0.name == comic.lastPathComponent })
+            #expect(archive.kind == .archive && archive.badge == ext)
+            let stored = try #require(StoredListing.encode([archive]))
+            #expect(StoredListing.decode(stored, in: root)?.first?.badge == ext)
+        }
+        #expect(try !BrowserListingSource.names(root, archives: false).contains { $0.url == comic })
+        #expect(try !BrowserListingSource.full(root, archives: false).contains { $0.url == comic })
+        let pages = try BrowserListingSource.full(comic, archives: true)
+        #expect(Set(pages.map(\.name)) == ["pages/01.png", "pages/雪02.png"])
+        #expect(pages.allSatisfy { !$0.canRename && !$0.canTrash })
+        let first = try #require(pages.first { $0.name == "pages/01.png" }?.url)
+        let list = try #require(await Playlist.relist(current: first))
+        #expect(Set(list.files) == Set(pages.map(\.url)))
+        #expect(try await FolderNavigator().contents(of: comic)?.images.count == 2)
+        #expect(ArchivePath.split(first)?.entry == "pages/01.png")
+        #expect(PhotoMetadata.read(first).header != nil)
+        #expect(MountedFiles.names(in: comic.path)?.count == 2)
+        #expect(OpenRouter.folder(of: first).resolvingSymlinksInPath().path == comic.resolvingSymlinksInPath().path)
+        #expect(SavedUpscale.directory(for: first).path == SavedUpscale.directory(in: root).path)
+    }
 
     @Test func relistListsAnArchive() async throws {
         let first = try #require(ArchivePath.url(archive: zip, entry: "caps/10.png"))

@@ -263,6 +263,16 @@ import StashKitUI
         controller.showComparison(files)
         controller.showWindow(nil)
         controller.bringToFront()
+        // A native toolbar menu may open a selected tab without delivering its key notification
+        // in this turn. Route cache ownership explicitly, as with an ordinary file opened in a tab.
+        DispatchQueue.main.async { [weak self, weak controller] in
+            guard let self, let controller, let window = controller.window,
+                  !isQuitting, hasViewer(controller) else { return }
+            if active !== controller, window.isKeyWindow || window.tabGroup?.selectedWindow === window {
+                activate(controller)
+            }
+            refreshVisibility()
+        }
     }
 
     /// A new window on screen, empty, cascaded from `front`'s; `fullScreen`: it is to enter full screen (`front` is in
@@ -323,10 +333,15 @@ import StashKitUI
             let selected = controllers.firstIndex { $0.window === shown }
                 ?? controllers.indices.max { activityRank(controllers[$0]) < activityRank(controllers[$1]) }
                 ?? 0
+            var memories: [Int: AspectZoomMemory] = [:]
+            for (index, controller) in controllers.enumerated() {
+                let memory = controller.zoomMemorySnapshot
+                if !memory.isEmpty { memories[index] = memory }
+            }
             groups.append((controllers.map(activityRank).max() ?? 0,
                            .init(frame: shown.frame, screen: shown.screen?.localizedName,
                                  fullScreen: shown.styleMask.contains(.fullScreen), selected: selected,
-                                 tabs: controllers.map { $0.sessionTab() })))
+                                 tabs: controllers.map { $0.sessionTab() }, zoomMemories: memories.isEmpty ? nil : memories)))
         }
         // A stable sort: windows never key keep the system's order behind those that were.
         let windows = groups.enumerated().sorted { ($0.element.rank, -$0.offset) > ($1.element.rank, -$1.offset) }
@@ -470,7 +485,10 @@ import StashKitUI
             guard let tab = makeTab(beside: tabs.last, key: false) else { break }
             tabs.append(tab)
         }
-        for (controller, tabStep) in zip(tabs, step.tabs) { controller.restore(tabStep) }
+        for (index, controller) in tabs.enumerated() {
+            controller.restoreZoomMemory(step.zoomMemories?[index] ?? AspectZoomMemory())
+            controller.restore(step.tabs[index])
+        }
         guard tabs.indices.contains(step.selected) else { return lead }
         let selected = tabs[step.selected]
         if below != nil, let group = window.tabGroup, let shown = selected.window { group.selectedWindow = shown }

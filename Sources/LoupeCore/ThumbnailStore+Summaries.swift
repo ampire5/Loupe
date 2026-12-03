@@ -25,7 +25,7 @@ extension ThumbnailStore {
         let prefix = location.folder.hasSuffix("/") ? location.folder : location.folder + "/"
         for (place, summary) in pendingSummaries.values where place.volume == location.volume
             && place.folder.hasPrefix(prefix) && place.folder.count > prefix.count
-            && !place.folder.dropFirst(prefix.count).contains("/") && !place.folder.lowercased().hasSuffix(".zip") {
+            && !place.folder.dropFirst(prefix.count).contains("/") && !ArchivePath.supportedExtensions.contains((place.folder as NSString).pathExtension.lowercased()) {
             photos[place.folder] = summary.photos
         }
         return photos

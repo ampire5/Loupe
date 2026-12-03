@@ -96,7 +96,7 @@ public enum HomeTab: String, Sendable, Codable {
 /// across a resize and in the folder's saved view; `screen`: the share of the view the picture covers (by area), so the
 /// empty space does not change from photo to photo, a photo of another shape cut where needed (smart zoom spec §1). A
 /// folder key: `K` cycles it for the folder.
-public enum ZoomCarry: String, Sendable {
+public enum ZoomCarry: String, Codable, Sendable {
     case share, scale, screen
 }
 

@@ -2,11 +2,12 @@ import Foundation
 
 /// Why an archive or one of its entries cannot be read (Stash spec §2.4).
 public enum ArchiveError: Error, Equatable, Sendable {
-    case damaged, encrypted, unsupportedMethod(UInt16), entryNotFound
+    case damaged, encrypted, unsupportedMethod(UInt16), entryNotFound, rar(String)
 
     public var text: String {
         switch self {
         case .damaged: "Damaged archive"
+        case .rar(let message): message
         case .encrypted: "Encrypted entry"
         case .unsupportedMethod(let m): "Unsupported compression (\(m))"
         case .entryNotFound: "Not in the archive"

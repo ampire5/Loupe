@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import HomeScreenKit
 import LoupeCore
 import LoupeRender
 
@@ -303,10 +304,19 @@ import LoupeRender
         let recentController = ViewerWindowController(cache: cache, thumbnails: thumbs, thumbnailsReady: nil,
             positions: FolderPositions(database: nil), folderSettings: FolderSettings(database: nil), recent: nil)
         let recentWindow = recentController.window!
+        _ = Settings.shared.saveAsDefault(["home-sidebar": "yes"])
         recentController.showHome(tab: .recent)
+        func sidebarIsOpen() -> Bool {
+            guard let home = recentWindow.contentView?.subviews.compactMap({ $0 as? HomeView }).first else { return false }
+            return home.isSidebarVisible && home.browser.convert(home.browser.bounds, to: home).minX > 80
+        }
         window.addTabbedWindow(recentWindow, ordered: .above)
         recentWindow.makeKeyAndOrderFront(nil)
         try? await Task.sleep(for: .milliseconds(300))
+        check("File View styles the native tab title", recentWindow.tab.attributedTitle?.string == recentWindow.tab.title)
+        check("File View starts with the sidebar open", sidebarIsOpen())
+        let divider = recentWindow.tab.accessoryView
+        check("File View shows a divider in the native tab", divider?.window != nil && (divider?.bounds.height ?? 0) > 0)
         window.tabGroup?.selectedWindow = window
         window.makeKeyAndOrderFront(nil)
         try? await Task.sleep(for: .milliseconds(300))
@@ -362,6 +372,18 @@ import LoupeRender
         recentWindow.makeKeyAndOrderFront(nil)
         try? await Task.sleep(for: .milliseconds(300))
         check("auto viewer can switch to the pinned Recent tab", (recentWindow.contentView?.safeAreaInsets.top ?? 0) > 0)
+        check("switching from the full-screen viewer preserves the File View sidebar", sidebarIsOpen())
+        check("native tab switching keeps the saved sidebar preference", Settings.shared.config.homeSidebar)
+        recentController.showHome(tab: .folders)
+        recentController.browserView?.show(.folder(fixture), selecting: nil)
+        recentController.toggleHomeSidebar(nil)
+        window.tabGroup?.selectedWindow = window
+        window.makeKeyAndOrderFront(nil)
+        try? await Task.sleep(for: .milliseconds(300))
+        window.tabGroup?.selectedWindow = recentWindow
+        recentWindow.makeKeyAndOrderFront(nil)
+        try? await Task.sleep(for: .milliseconds(300))
+        check("the File View sidebar stays closed after an explicit hide", !sidebarIsOpen() && !Settings.shared.config.homeSidebar)
         window.tabGroup?.selectedWindow = window
         window.makeKeyAndOrderFront(nil)
         try? await Task.sleep(for: .milliseconds(300))

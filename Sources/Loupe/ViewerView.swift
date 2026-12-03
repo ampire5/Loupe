@@ -30,8 +30,11 @@ import UniformTypeIdentifiers
     /// (a load starting, the playlist arriving) do not wake the display link for an identical frame.
     let neuralUpscale = ViewerUpscale()
     private weak var shownUpscaleImage: TiledImage?
+    private weak var shownCompanionUpscale: TiledImage?
+    private var companionAtFit = false
+    private var companionPrefersUpscale = false
     var upscaleStatus: ImageStatus.Upscale? {
-        let displayed = showedUpscaleAtFit || (showedNeuralUpscale && session.transform.drawnScale > 1)
+        let displayed = showedUpscaleAtFit || showedNeuralUpscale
         return neuralUpscale.imageStatus(displaying: displayed ? shownUpscaleImage : nil,
                                          orientation: session.drawOrientation)
     }
@@ -304,15 +307,21 @@ import UniformTypeIdentifiers
         }
         let movie = session.entry?.info?.typeIdentifier == UTType.movie.identifier
         let upscaleVisible = permitsUpscale && visibleForUpscale && !session.isScrubbing
+        let primaryScale = session.drawnPage(session.entry?.url)?.scale ?? session.transform.drawnScale
         let enhanced = neuralUpscale.update(entry: session.entry, current: session.playlist?.current,
-                                            scale: session.transform.drawnScale,
-                                            visible: upscaleVisible,
-                                            active: activeForUpscale,
-                                            excluded: layout != nil || movie)
-        let prefersUpscale = neuralUpscale.isEnabled && !neuralUpscale.showsOriginal && permitsUpscale && layout == nil && !movie
-        let showsUpscaleAtFit = enhanced != nil && (enhanced === neuralUpscale.storedImage
-            || neuralUpscale.autoSave || neuralUpscale.lookaheadDepth > 0)
-        let lookahead = neuralUpscale.isEnabled && upscaleVisible && activeForUpscale && layout == nil && !movie
+                                            scale: primaryScale, visible: upscaleVisible,
+                                            active: activeForUpscale, excluded: movie)
+        let otherURL = layout != nil && session.entry?.url == session.playlist?.current ? session.companionURL : nil
+        let otherScale = session.drawnPage(otherURL)?.scale ?? session.transform.drawnScale
+        let otherEnhanced = neuralUpscale.updateCompanion(entry: session.shownCompanion, current: otherURL,
+                                                         scale: otherScale, visible: upscaleVisible, active: activeForUpscale)
+        let enabled = neuralUpscale.isEnabled && !neuralUpscale.showsOriginal && permitsUpscale && !movie
+        let prefersUpscale = enabled && primaryScale > 1
+        let otherPrefers = enabled && otherScale > 1
+        let prepareAtFit = neuralUpscale.autoSave || neuralUpscale.lookaheadDepth > 0
+        let showsUpscaleAtFit = enhanced != nil && (enhanced === neuralUpscale.storedImage || prepareAtFit)
+        let otherAtFit = otherEnhanced != nil && (otherEnhanced === neuralUpscale.companionStoredImage || prepareAtFit)
+        let lookahead = neuralUpscale.isEnabled && upscaleVisible && activeForUpscale && !movie
         neuralUpscale.updateLookahead(lookahead ? session.upscaleLookahead(depth: neuralUpscale.lookaheadDepth) : [],
                                       cache: session.cache, eligible: lookahead)
         let primaryURL = image == nil ? nil : session.entry?.url
@@ -348,7 +357,8 @@ import UniformTypeIdentifiers
             || companion !== shownCompanion || companionRevision != shownCompanionRevision
             || companionOrientation != shownCompanionOrientation || companionColor != shownCompanionColor
             || layout != shownLayout || enhanced !== shownUpscaleImage || prefersUpscale != showedNeuralUpscale
-            || showsUpscaleAtFit != showedUpscaleAtFit
+            || showsUpscaleAtFit != showedUpscaleAtFit || otherEnhanced !== shownCompanionUpscale
+            || otherPrefers != companionPrefersUpscale || otherAtFit != companionAtFit
         if changed {
             if image !== shownImage {
                 let photo = image.flatMap { _ in session.entry?.url }
@@ -367,6 +377,9 @@ import UniformTypeIdentifiers
             shownCompanionColor = companionColor
             shownLayout = layout
             let transform = session.transform
+            shownCompanionUpscale = otherEnhanced
+            companionPrefersUpscale = otherPrefers
+            companionAtFit = otherAtFit
             shownUpscaleImage = enhanced
             showedNeuralUpscale = prefersUpscale
             showedUpscaleAtFit = showsUpscaleAtFit
@@ -378,8 +391,11 @@ import UniformTypeIdentifiers
             page.showsUpscaleAtFit = showsUpscaleAtFit
             if let layout, layout.rects.count == 2 {
                 // Two pages, left to right on screen, each in its rect of the virtual picture the transform shows.
-                let other = RenderPage(image: companion, orientation: companionOrientation, color: companionColor,
+                var other = RenderPage(image: companion, orientation: companionOrientation, color: companionColor,
                                        rect: .zero, viewReceipt: companionURL.flatMap { viewReceipts[$0] })
+                other.upscaleImage = otherEnhanced
+                other.prefersNeuralUpscale = otherPrefers
+                other.showsUpscaleAtFit = otherAtFit
                 let reading = session.companionFirst ? (other, page) : (page, other)
                 var left = layout.order[0] == 0 ? reading.0 : reading.1
                 var right = layout.order[0] == 0 ? reading.1 : reading.0
@@ -531,6 +547,7 @@ import UniformTypeIdentifiers
                 let moved = rubber.momentum(delta, at: event.timestamp, on: session.transform)
                 if moved != session.transform { session.transform = moved }
             } else if delta != .zero {
+                session.noteManualPan()
                 if phase.isEmpty {
                     // A device without gesture phases never says its fingers lifted: it pans as before, never stretches.
                     session.transform = session.transform.panned(by: delta)
@@ -830,6 +847,9 @@ import UniformTypeIdentifiers
     /// `LOUPE_DEBUG`: logs `sharp <session> +<ms>` at the first frame from now drawn at the level the zoom wants
     /// (`RenderLoop.watchSharp`, windows spec §3.8).
     func watchSharp(session: Int) { renderLoop.watchSharp(session: session, since: CACurrentMediaTime()) }
+    func setBenchPresentation(_ observe: (@Sendable (ViewTransform, CFTimeInterval, CFTimeInterval) -> Void)?) {
+        renderLoop.setBenchPresentation(observe)
+    }
     func frameStats() -> FrameStats { renderLoop.frameStats() }
 
     /// Stops every display link the view owns, the render thread last, and lets the images shown go (their levels are
@@ -1186,6 +1206,7 @@ import UniformTypeIdentifiers
         DebugLog.log("drag \(p.x - last.x), \(p.y - last.y)")
         guard p != last else { return }
         // viewPoint is already physical pixels, y down: a cursor moving down moves the content down (+dy).
+        session.noteManualPan()
         session.transform = rubber.pan(by: CGVector(dx: p.x - last.x, dy: p.y - last.y), on: session.transform)
     }
 
@@ -2139,6 +2160,7 @@ import UniformTypeIdentifiers
     private func panByKey(dx: Double, dy: Double) {
         invalidateSmartZoomRequest()
         stopInertiaAtZoomTarget()
+        session.noteManualPan()
         session.transform = session.transform.pannedByViewFraction(dx: dx, dy: dy)
     }
 
