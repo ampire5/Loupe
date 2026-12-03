@@ -20,9 +20,7 @@ in system memory) against `cache-memory`. SettingsKit gets a per-row machine not
   `machine-notes-lts` from `origin/lts/macos26`, linked with `swift package edit SettingsKit --path ../SettingsKit`
   (as HomeScreenKit already is). Never commit `Package.resolved`, `Packages/`,
   `release.yaml`. Never push.
-- Commits: `git -c user.name="Vladimir Selin" -c user.email=418805+ampire5@users.noreply.github.com commit`, body ends
-  with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` and
-  `Claude-Session: https://claude.ai/code/session_01UHEgCsxN5juXdhYFYdkB1N`. Stage files by name.
+- Stage files by name.
 - Public project: no home path, user name, volume or share names, personal folder or file names in code, comments,
   tests, docs or messages; `git diff --cached | rg -n "/Users/[^/]+/"` prints nothing before every commit.
 - Performance rules: background never takes every core; background work at `.utility`; the main thread never blocks;
