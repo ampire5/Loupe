@@ -55,10 +55,12 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
   An incoming photo viewer collapses its parked sidebar again if the copied position opened it.
 - `ViewerSession` owns playlist, displayed cache entries, transform, spread and navigation intent. Loading and
   residency belong to the shared cache. `close()` stops watchers/tasks and unregisters its cache/thumbnail requests.
-  Manual zoom and pan update the tab's bounded `AspectZoomMemory`. A new photo or revisit uses the latest
-  framing within 2% of its oriented aspect ratio, including across folder changes. An unseen ratio uses the
-  folder opening rules. Cache refinements keep the displayed view. Window snapshots store each tab's groups
-  and optional Keep Zoom override and restore them before opening its content.
+  Manual zoom and pan update the tab's bounded `AspectZoomMemory`. Pan-only SmartZoom records manual zoom
+  edits and applies its subject framing to the remembered view. A new photo or revisit uses the latest framing
+  within 2% of its oriented aspect ratio, including across folder changes. An unseen ratio uses the folder
+  opening zoom. Fit modes are recalculated for the new photo, and free zoom follows the selected carry rule.
+  Cache refinements keep the displayed view. Window snapshots store each tab's groups and optional Keep Zoom
+  override and restore them before opening its content.
 - `EmbeddedPlayback` is created per viewer only for filesystem media. Loupe owns media selection, the
   poster, provider activation and standalone handoff. FrameScrub supplies the remote picture, transport
   and playback engine through the separately installed `local.framescrub.playback` extension.
@@ -442,6 +444,8 @@ middle-button scrolling must cross a wheel step (12 precise points or one notche
 State is local to the existing input owners; no polling, new queues or dependencies are introduced.
 
 `ZoomStopGesture` owns continuous stop state for right-button drag, pinch and thumb-wheel Pause.
+An axis fit stop gives the displayed transform its Fit Width or Fit Height mode while the gesture rests there.
+The wheel zoom step and right-button coast use the same mode when they land on an axis fit stop.
 Zoom & Pan settings use `Config.toggleZoomStop` for the three standard checkboxes and a SettingsKit text draft
 for the complete ordered list. The page shows breakaway only in Adaptive mode.
 In Adaptive mode the gesture tracks, holds at a stop or departs with that stop suppressed until clearance.

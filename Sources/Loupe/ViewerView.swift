@@ -919,6 +919,7 @@ import UniformTypeIdentifiers
         DebugLog.log("magnify \(event.magnification) -> \(r.scale)\(r.hitStop.map { " stop \($0)" } ?? "")"
                      + (p.stops.stretch == 1 ? "" : " stretch \(p.stops.stretch)"))
         session.transform = t.zoomed(toScale: r.scale, anchor: anchor)
+            .withFitMode(for: r.hitStop)
             .withStretch(Self.zoomStretch(p.stops.stretch, anchor: anchor))
         let bump = p.bumps.frame(scale: r.scale, stretch: p.stops.stretch, limits: t.scaleLimits, landedOnStop: p.stops.justHit)
         if p.stops.justHit, config.zoomStopHaptics { zoomStopFeedback(justHit: true) }
@@ -1754,7 +1755,8 @@ import UniformTypeIdentifiers
         // Past a zoom limit (`zoom-rubber-band`) the stretch is about the press anchor, where `RMBZoom` pins the image.
         let zoomed = rmbCentring.map { centred($0, zoom.start, scale: r.scale) } ?? zoom.transform(toScale: r.scale)
         session.noteManualZoom()
-        session.transform = zoomed.withStretch(Self.zoomStretch(stops.stretch, anchor: zoom.anchor))
+        session.transform = zoomed.withFitMode(for: r.hitStop)
+            .withStretch(Self.zoomStretch(stops.stretch, anchor: zoom.anchor))
         zoomStopFeedback(justHit: stops.justHit)
         rmbZoomFeedback(scale: r.scale, stretch: stops.stretch, limits: zoom.start.scaleLimits, justHit: stops.justHit)
     }
@@ -2043,7 +2045,7 @@ import UniformTypeIdentifiers
         }
         guard var z = thumbZoom?.zoom else { return }
         let r = z.turn(doublings: doublings, at: timestamp)
-        let shown = t.zoomed(toScale: r.scale, anchor: gestureAnchor(cursorOrCentre()))
+        let shown = t.zoomed(toScale: r.scale, anchor: gestureAnchor(cursorOrCentre())).withFitMode(for: r.stop)
         DebugLog.log("thumb zoom \(delta)/\(stepsPerRevolution): \(t.scale) -> \(r.scale)"
                      + (r.stop.map { " stop \($0)" } ?? "") + (r.bump.map { " \($0)" } ?? ""))
         if shown != t { session.transform = shown }

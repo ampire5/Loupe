@@ -269,11 +269,15 @@ import LoupeRender
     func noteManualZoom() {
         if smartZoom.mode != .off, let url = entry?.url { recordFramingOrigin(url, input: zoomTarget ?? transform) }
         manualZoomPhoto = entry?.url
-        noteManualPan()
+        if smartZoom.mode != .frame { noteAspectFramingEdit() }
     }
 
     func noteManualPan() {
-        if smartZoom.mode == .off, let url = laidOut, entry?.url == url, manualCarryPhoto != url, zoomRules(url).keep {
+        if smartZoom.mode == .off { noteAspectFramingEdit() }
+    }
+
+    private func noteAspectFramingEdit() {
+        if let url = laidOut, entry?.url == url, manualCarryPhoto != url, zoomRules(url).keep {
             manualCarryPhoto = url
         }
     }
@@ -291,17 +295,17 @@ import LoupeRender
     func rebaseManualZoom(keeping: Bool) {
         rememberOutgoingFraming()
         manualCarryPhoto = nil
-        guard keeping, smartZoom.mode == .off, let url = laidOut, entry?.url == url,
+        guard keeping, smartZoom.mode != .frame, let url = laidOut, entry?.url == url,
               let saved = aspectMemory.framing(size: transform.imageSize, viewport: transform.viewSize,
                                                rules: zoomRules(url)) else { return }
         settleZoom()
-        transform = saved
+        transform = applyingRememberedFraming(saved, to: url)
     }
 
     var currentAspectMemory: AspectZoomMemory {
         var memory = aspectMemory
         if let url = manualCarryPhoto, url == laidOut, entry?.url == url, entry?.failure == nil,
-           smartZoom.mode == .off, !shownLayoutProvisional {
+           !shownLayoutProvisional {
             memory.remember(judgedTransform)
         }
         return memory
@@ -1408,14 +1412,14 @@ import LoupeRender
     /// Sharpness planning and display consult the same tab memory, including pending edits on the outgoing photo.
     private func transform(showing url: URL, size: CGSize, over base: ViewTransform? = nil) -> ViewTransform {
         let current = base ?? judgedTransform
-        let rules = zoomRules(url)
+        var rules = zoomRules(url)
         let manual = smartZoom.mode == .off
-        if manual, rules.keep, url != laidOut, collapseView?.page != url,
-           let saved = currentAspectMemory.framing(size: size, viewport: current.viewSize, rules: rules) {
-            return saved
-        }
-        if smartZoom.mode != .off, let from = entry?.url, from != url {
+        if !manual, let from = entry?.url, from != url {
             leaveForBrowse(from, to: url, view: current)
+        }
+        if smartZoom.mode != .frame, rules.keep, url != laidOut, collapseView?.page != url,
+           let saved = currentAspectMemory.framing(size: size, viewport: current.viewSize, rules: rules) {
+            return applyingRememberedFraming(saved, to: url)
         }
         if smartZoom.mode != .frame, let saved = restored(url, size: size, over: current) {
             // Retained scale is a starting view; active SmartZoom still owns the point of interest.
@@ -1427,6 +1431,8 @@ import LoupeRender
         let arrival: PhotoSwitchView.Arrival = if url == laidOut { .laidOut }
             else if url == freshOpen || (manual && (rules.keep || changesFolder)) { .opened }
             else { .switched }
+        // Pan still chooses the subject position. An unseen aspect starts at the folder's opening zoom.
+        if smartZoom.mode == .pan { rules.keep = false }
         // The photo on screen keeps the transform it has (a frame of a zoom animation included), as before.
         let shown = PhotoSwitchView.shown(arrival, current: arrival == .laidOut ? base ?? transform : current,
                                           imageSize: size, rules: rules, subject: arrival == .switched ? subjectBoxes(url) : nil)
@@ -1435,6 +1441,11 @@ import LoupeRender
         recordFramingOrigin(url, input: shown)
         return subjectBoxes(url).flatMap { smartFraming(url, shown: shown, boxes: $0) }
             ?? (smartZoom.mode == .frame ? shown.withMode(.fit) : shown)
+    }
+
+    private func applyingRememberedFraming(_ saved: ViewTransform, to url: URL) -> ViewTransform {
+        guard smartZoom.mode == .pan, let boxes = subjectBoxes(url) else { return saved }
+        return smartFraming(url, shown: saved, boxes: boxes) ?? saved
     }
 
     /// The saved view `url` gets at `size` over `base` (`restore`), nil when none applies.

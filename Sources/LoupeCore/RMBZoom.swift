@@ -56,8 +56,7 @@ public struct RMBZoom: Equatable, Sendable {
         transform(toScale: scale(dyPoints: dyPoints))
     }
 
-    /// The press transform zoomed to `scale` around the anchor, a free zoom even on a stop: the view runs
-    /// `scale(dyPoints:)` through `ZoomStopGesture` first.
+    /// The press transform zoomed to `scale` around the anchor. The caller applies any captured fit mode.
     public func transform(toScale scale: Double) -> ViewTransform {
         start.zoomed(toScale: scale, anchor: anchor)
     }

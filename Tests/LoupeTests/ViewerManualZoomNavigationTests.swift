@@ -85,6 +85,29 @@ import UniformTypeIdentifiers
         }
     }
 
+    @Test(arguments: [SmartZoomMode.off, .pan])
+    func nearbyProportionsKeepTheirOwnFitModeOrPixelScale(mode: SmartZoomMode) async throws {
+        let sizes = [PixelSize(width: 400, height: 600), PixelSize(width: 600, height: 400),
+                     PixelSize(width: 302, height: 450), PixelSize(width: 900, height: 602)]
+        try await withViewer(carry: .scale, sizes: sizes) { session, files in
+            session.smartZoom.select(mode)
+            session.noteManualZoom()
+            session.transform = session.transform.withMode(.fitWidth)
+
+            try await step(session, by: 1, to: files[1])
+            #expect(session.transform.mode == .fit)
+            session.noteManualZoom()
+            session.transform = session.transform.zoomed(toScale: 0.75, anchor: CGPoint(x: 60, y: 40))
+
+            try await step(session, by: 1, to: files[2])
+            #expect(session.transform.mode == .fitWidth)
+            #expect(abs(session.transform.scale - 120.0 / 302) < 1e-9)
+
+            try await step(session, by: 1, to: files[3])
+            #expect(abs(session.transform.scale - 0.75) < 1e-9)
+        }
+    }
+
     @Test func leavingForASmartZoomFolderStillRemembersTheManualFraming() async throws {
         try await withViewer(carry: .scale, anotherFolder: true) { session, files in
             session.noteManualZoom()

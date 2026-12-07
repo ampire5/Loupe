@@ -35,14 +35,14 @@ import Testing
         #expect(trail[3].0 == 1 && trail[3].1 == .stop && StatsLine.modeText(t) == "100 %")
     }
 
-    /// A step lands on a stop either way at its scale, a free zoom the stats bar names by the stop.
+    /// A step lands on an axis stop either way and keeps that axis when the next photo has a different size.
     @Test func aStopIsLandedOnBothWays() {
         let down = at(0.6).zoomStepped(up: false, anchor: centre, stops: stops)
         #expect(close(down.transform.scale, 0.5) && down.bump == .stop)
-        #expect(StatsLine.modeText(down.transform).hasPrefix("Fit width"))
+        #expect(down.transform.mode == .fitWidth)
         let fit = at(0.4).zoomStepped(up: false, anchor: centre, stops: stops)
         #expect(close(fit.transform.scale, 1.0 / 3) && fit.bump == .stop)
-        #expect(StatsLine.modeText(fit.transform).hasPrefix("Fit height"))
+        #expect(fit.transform.mode == .fitHeight)
     }
 
     @Test func aStartOnAStopLeavesIt() {
