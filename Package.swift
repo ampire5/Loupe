@@ -12,7 +12,7 @@ let package = Package(
         .package(url: "https://github.com/ampire5/EverythingMac.git", from: "0.1.0"),
         // The retained window toolbar needs HomeScreenKit's fixed set of browser items.
         .package(url: "https://github.com/ampire5/HomeScreenKit.git", exact: "0.16.2"),
-        .package(url: "https://github.com/ampire5/InfoPanelKit.git", from: "0.2.0"),
+        .package(url: "https://github.com/ampire5/InfoPanelKit.git", from: "0.2.1"),
         .package(url: "https://github.com/ampire5/LogiHIDPP.git", from: "0.1.0"),
         .package(url: "https://github.com/ampire5/SettingsKit.git", from: "0.9.0"),
         .package(url: "https://github.com/ampire5/StashKit.git", from: "0.3.0"),
