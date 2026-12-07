@@ -9,7 +9,7 @@ let package = Package(
         .executable(name: "LoupeBench", targets: ["LoupeBench"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/ampire5/EverythingMac.git", from: "0.1.0"),
+        .package(url: "https://github.com/ampire5/EverythingMac.git", from: "0.1.3"),
         // The retained window toolbar needs HomeScreenKit's fixed set of browser items.
         .package(url: "https://github.com/ampire5/HomeScreenKit.git", exact: "0.16.2"),
         .package(url: "https://github.com/ampire5/InfoPanelKit.git", from: "0.2.0"),
