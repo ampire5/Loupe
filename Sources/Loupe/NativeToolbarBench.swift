@@ -23,6 +23,12 @@ import LoupeRender
         let savedPreferences = Dictionary(uniqueKeysWithValues: preferenceKeys.compactMap { key in
             UserDefaults.standard.object(forKey: key).map { (key, $0) }
         })
+        func restorePreferences() {
+            for key in preferenceKeys {
+                if let value = savedPreferences[key] { UserDefaults.standard.set(value, forKey: key) }
+                else { UserDefaults.standard.removeObject(forKey: key) }
+            }
+        }
         UserDefaults.standard.set(true, forKey: "viewerToolbar")
         UserDefaults.standard.set(true, forKey: "fullScreenToolbar")
         let detectorSuite = "loupe.native-toolbar-bench.\(ProcessInfo.processInfo.processIdentifier)"
@@ -42,6 +48,13 @@ import LoupeRender
         let reader = FileReader(threads: 1)
         let cache = ImageCache(loader: MetalPyramidLoader(), reader: reader, pool: DecodePool(), limits: CacheLimits(config: Config()))
         let thumbs = ThumbnailStore(directory: nil, reader: reader, thumbSize: 320, limitBytes: 0)
+        if CommandLine.arguments.contains("--restored-session-probe") {
+            let windowed = CommandLine.arguments.contains("--windowed-auto")
+            let passed = await checkRestoredSession(scratch: scratch, cache: cache, thumbs: thumbs, windowed: windowed)
+            restorePreferences()
+            UserDefaults(suiteName: detectorSuite)?.removePersistentDomain(forName: detectorSuite)
+            exit(passed ? 0 : 1)
+        }
         let controller = ViewerWindowController(cache: cache, thumbnails: thumbs, thumbnailsReady: nil,
             positions: FolderPositions(database: nil), folderSettings: FolderSettings(database: nil), recent: nil)
         let window = controller.window!
@@ -404,12 +417,80 @@ import LoupeRender
             try? text.write(to: scratch.appendingPathComponent("result.txt"), atomically: true, encoding: .utf8)
         }.value
         controller.session.close()
-        for key in preferenceKeys {
-            if let value = savedPreferences[key] { UserDefaults.standard.set(value, forKey: key) }
-            else { UserDefaults.standard.removeObject(forKey: key) }
-        }
+        restorePreferences()
         UserDefaults(suiteName: detectorSuite)?.removePersistentDomain(forName: detectorSuite)
         exit(failed ? 1 : 0)
+    }
+
+    private static func checkRestoredSession(scratch: URL, cache: ImageCache<MetalPyramidLoader>,
+                                             thumbs: ThumbnailStore, windowed: Bool) async -> Bool {
+        let registry = WindowRegistry()
+        registry.makeController = { [weak registry] in
+            let viewer = ViewerWindowController(cache: cache, thumbnails: thumbs, thumbnailsReady: nil,
+                positions: FolderPositions(database: nil), folderSettings: FolderSettings(database: nil), recent: nil)
+            if windowed { viewer.window?.collectionBehavior.insert(.moveToActiveSpace) }
+            registry?.add(viewer)
+            return viewer
+        }
+        let photo = scratch.appendingPathComponent("sample.png")
+        let image = NSImage(size: NSSize(width: 640, height: 480), flipped: false) { rect in
+            NSColor.systemBlue.setFill()
+            rect.fill()
+            return true
+        }
+        guard let png = image.tiffRepresentation.flatMap({ NSBitmapImageRep(data: $0) })?
+            .representation(using: .png, properties: [:]),
+            (try? png.write(to: photo)) != nil, let screen = NSScreen.main else { return false }
+        let area = screen.visibleFrame
+        // Keep the actual pointer away from the test window's reveal zone.
+        let width = min(area.width / 2 - 24, 850)
+        let x = NSEvent.mouseLocation.x < area.midX ? area.maxX - width - 12 : area.minX + 12
+        let frame = NSRect(x: x, y: area.minY + 48, width: width, height: min(area.height - 96, 700))
+        let file = SessionSnapshot.Tab.file(path: photo.path, view: nil)
+        let tabs: [SessionSnapshot.Tab] = windowed ? [file] : [.home(.recent), .homeKeeping(.recent, folder: nil, under: file)]
+        let snapshot = SessionSnapshot(windows: [.init(frame: frame, screen: nil, fullScreen: !windowed,
+            selected: tabs.count - 1, tabs: tabs)])
+        var completed = false
+        registry.open(session: snapshot, completion: { completed = true })
+        let deadline = ContinuousClock.now.advanced(by: .seconds(6))
+        while !completed && ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(20)) }
+        guard completed, let active = registry.active, let window = active.window, let toolbar = window.toolbar else {
+            print("FAIL session restoration did not complete")
+            return false
+        }
+        if windowed {
+            active.bringToFront()
+            NSApp.activate(ignoringOtherApps: true)
+            let keyDeadline = ContinuousClock.now.advanced(by: .seconds(2))
+            while !window.isKeyWindow && ContinuousClock.now < keyDeadline { try? await Task.sleep(for: .milliseconds(20)) }
+            guard window.isKeyWindow else {
+                print("FAIL test window did not become key")
+                return false
+            }
+            active.toggleToolbarPin()
+        }
+        func check(_ phase: String, showingHome: Bool) async -> Bool {
+            // AppKit attaches the native item views on its next update. Windowed auto-hide also has a short hold.
+            try? await Task.sleep(for: .milliseconds(350))
+            window.contentView?.superview?.layoutSubtreeIfNeeded()
+            let fullScreen = window.styleMask.contains(.fullScreen)
+            let host = toolbar.items.compactMap(\.view).compactMap(\.window).first
+            let top = window.contentView?.safeAreaInsets.top ?? -1
+            let visibility = windowed ? toolbar.isVisible == showingHome
+                : host != nil && host !== window && toolbar.isVisible && (showingHome ? top > 0 : top == 0)
+            // In fullscreen AppKit can give its native titlebar host key status during the transition.
+            let selected = window.tabGroup?.selectedWindow
+            let focused = windowed ? window.isKeyWindow : NSApp.isActive && (selected == nil || selected === window)
+            let passed = focused && fullScreen == !windowed && active.isShowingHome == showingHome && visibility
+            print("\(passed ? "PASS" : "FAIL") \(phase): appActive=\(NSApp.isActive) key=\(window.isKeyWindow) fullscreen=\(fullScreen) toolbar=\(toolbar.isVisible) topInset=\(top)")
+            return passed
+        }
+        let restored = await check("restored selected tab", showingHome: !windowed)
+        if windowed { active.showHome(tab: .recent) }
+        let home = await check("File View toolbar", showingHome: true)
+        active.hideHome()
+        let viewer = await check("viewer auto-hide without changing focus", showingHome: false)
+        return restored && home && viewer && active.session.playlist?.current.standardizedFileURL == photo.standardizedFileURL
     }
 }
 #endif

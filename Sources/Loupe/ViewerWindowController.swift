@@ -1378,7 +1378,7 @@ import UniformTypeIdentifiers
         if isFullScreen {
             applyFullScreenToolbar()
         } else {
-            window?.toolbar?.isVisible = toolbarWanted
+            applyToolbarVisibility()
         }
         toolbarWasWanted = toolbarWanted
         window?.titlebarAppearsTransparent = false

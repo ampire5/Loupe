@@ -477,7 +477,6 @@ import StashKitUI
                 lead.showWindow(nil)
             }
             window.tabbingMode = .preferred
-            if step.fullScreen { restore.fullScreen.append(lead) }
         }
         var tabs = [lead]
         for _ in step.tabs.dropFirst() {
@@ -489,9 +488,10 @@ import StashKitUI
             controller.restoreZoomMemory(step.zoomMemories?[index] ?? AspectZoomMemory())
             controller.restore(step.tabs[index])
         }
-        guard tabs.indices.contains(step.selected) else { return lead }
-        let selected = tabs[step.selected]
+        let selected = tabs.indices.contains(step.selected) ? tabs[step.selected] : lead
         if below != nil, let group = window.tabGroup, let shown = selected.window { group.selectedWindow = shown }
+        // AppKit enters full screen through the selected tab of the restored group.
+        if reused == nil, step.fullScreen { restore.fullScreen.append(selected) }
         return selected
     }
 

@@ -48,6 +48,7 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
   `ViewerWindowController` reconciles `fullscreen-tabs`, the temporary B override and stats layout
   on native tab layout, selection and settings changes. In the viewer, the default auto mode hides tabs and toolbar
   together. The shown mode keeps the whole header stable, and File View keeps its toolbar pinned.
+  Returning from File View reapplies the viewer's windowed reveal policy as soon as the viewer toolbar is restored.
   Layout requests coalesce into one deferred main-queue update, skipped after close or
   fullscreen exit, to avoid mutating AppKit chrome during layout. This adds no polling or recurring timers.
   When AppKit copies the outgoing tab's split divider position, File View treats sidebar collapse callbacks
@@ -149,6 +150,7 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
 5. Session/position changes → app-owned stores → `StateDatabase`. The primary app opens the database and promotes
    the previous run on a worker before handing the stores to AppKit. AppKit captures window snapshots on the main
    actor. The session store runs listings, restoration reads and explicit mutations on its serial queue.
+   A restored fullscreen window enters fullscreen through its selected native tab.
    Startup reads the previous run's snapshot only. It and the Sessions listing leave the current run's debounced
    snapshot alone. Save Session As checks the name and writes in the same transaction. Replacement confirmation
    is tied to the record's revision, so a later edit or recreation requires confirmation again.
