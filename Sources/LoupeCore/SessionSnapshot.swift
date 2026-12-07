@@ -18,13 +18,16 @@ public struct SessionSnapshot: Codable, Equatable, Sendable {
         /// Index into `tabs` of the tab on screen.
         public var selected: Int
         public var tabs: [Tab]
+        public var zoomMemories: [Int: AspectZoomMemory]?
 
-        public init(frame: CGRect, screen: String?, fullScreen: Bool, selected: Int, tabs: [Tab]) {
+        public init(frame: CGRect, screen: String?, fullScreen: Bool, selected: Int, tabs: [Tab],
+                    zoomMemories: [Int: AspectZoomMemory]? = nil) {
             self.frame = frame
             self.screen = screen
             self.fullScreen = fullScreen
             self.selected = selected
             self.tabs = tabs
+            self.zoomMemories = zoomMemories
         }
     }
 
@@ -71,7 +74,7 @@ public struct SessionSnapshot: Codable, Equatable, Sendable {
 
     /// Nothing but Home with nothing under it: not worth keeping as Last Session.
     public var isOnlyHome: Bool {
-        windows.allSatisfy { $0.tabs.allSatisfy { if case .home = $0 { true } else { false } } }
+        windows.allSatisfy { $0.zoomMemories?.isEmpty != false && $0.tabs.allSatisfy { if case .home = $0 { true } else { false } } }
     }
 
     /// Nil for JSON that does not decode or a newer version than this Loupe's.

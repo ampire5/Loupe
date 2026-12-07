@@ -94,7 +94,7 @@ public enum InputConfTemplate {
     # Alt+Shift+u save-neural-upscale               # save the current neural upscale mode as the default
     # u cycle-zoom-stops                           # fixed / adaptive / off zoom stops in this tab
     # U save-zoom-stops                             # save zoom stop mode as default
-    # l toggle-keep-zoom                            # keep zoom and position in this folder, on/off
+    # l toggle-keep-zoom                            # keep zoom and position in this tab, on/off
     # L save-keep-zoom                              # keep zoom as the default for all folders
     # k toggle-zoom-carry                           # a kept zoom keeps the share of the photo / the scale, this folder
     # K save-zoom-carry                             # share / scale as the default for all folders

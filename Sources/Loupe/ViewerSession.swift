@@ -135,7 +135,9 @@ import LoupeRender
 
     func upscaleLookahead(depth: Int) -> [URL] {
         guard let playlist else { return [] }
-        return UpscaleLookahead.urls(in: playlist.files, from: playlist.index, direction: direction, depth: depth)
+        let other = companionIndex ?? playlist.index
+        let edge = direction < 0 ? min(playlist.index, other) : max(playlist.index, other)
+        return UpscaleLookahead.urls(in: playlist.files, from: edge, direction: direction, depth: depth)
     }
 
     /// How well the screen shows the current photo (`ShownQuality`), nil while it still shows another one (or
@@ -249,11 +251,14 @@ import LoupeRender
     /// Zoom to Subject is on (smart zoom spec §3): a step opens the next photo framed on its subject, or at Fit until
     /// its subjects are in. Any other zoom command or a gesture turns it off (`ViewerView`).
     var smartZoom = SmartZoomState() {
+        willSet {
+            if newValue.mode != smartZoom.mode { rememberOutgoingFraming() }
+        }
         didSet {
             if smartZoom.mode != oldValue.mode {
                 browse.forgetLeft()
                 browseStep = nil
-                if smartZoom.mode == .off { rebaseManualZoom(keeping: true) }
+                manualCarryPhoto = nil
             }
         }
     }
@@ -264,50 +269,48 @@ import LoupeRender
     func noteManualZoom() {
         if smartZoom.mode != .off, let url = entry?.url { recordFramingOrigin(url, input: zoomTarget ?? transform) }
         manualZoomPhoto = entry?.url
-        if smartZoom.mode == .off, entry?.url == laidOut { manualCarryPhoto = laidOut }
+        noteManualPan()
     }
 
-    // Bounded independently of the playlist. Reorder only when leaving a displayed photo.
-    private static let rememberedFramingLimit = 256
-    private var rememberedFraming: [URL: SavedView] = [:]
-    private var framingRecency: [URL] = []
-    private var carryReference: (folder: URL?, view: ViewTransform)?
-    // Input begins before it changes the view. Read the actual gesture/animation result when the photo is left.
-    private var manualCarryPhoto: URL?
+    func noteManualPan() {
+        if smartZoom.mode == .off, let url = laidOut, entry?.url == url, manualCarryPhoto != url, zoomRules(url).keep {
+            manualCarryPhoto = url
+        }
+    }
 
+    private var aspectMemory = AspectZoomMemory()
+
+    func restoreAspectMemory(_ memory: AspectZoomMemory) {
+        manualCarryPhoto = nil
+        aspectMemory = memory
+    }
+
+    private var manualCarryPhoto: URL?
     private func zoomFolder(of url: URL) -> URL? { url.isFileURL ? url.deletingLastPathComponent() : nil }
 
     func rebaseManualZoom(keeping: Bool) {
+        rememberOutgoingFraming()
         manualCarryPhoto = nil
-        carryReference = nil
         guard keeping, smartZoom.mode == .off, let url = laidOut, entry?.url == url,
-              entry?.failure == nil else { return }
-        carryReference = (zoomFolder(of: url), judgedTransform)
+              let saved = aspectMemory.framing(size: transform.imageSize, viewport: transform.viewSize,
+                                               rules: zoomRules(url)) else { return }
+        settleZoom()
+        transform = saved
+    }
+
+    var currentAspectMemory: AspectZoomMemory {
+        var memory = aspectMemory
+        if let url = manualCarryPhoto, url == laidOut, entry?.url == url, entry?.failure == nil,
+           smartZoom.mode == .off, !shownLayoutProvisional {
+            memory.remember(judgedTransform)
+        }
+        return memory
     }
 
     private func rememberOutgoingFraming() {
-        guard smartZoom.mode == .off, let entry, entry.url == laidOut, entry.failure == nil,
-              zoomRules(entry.url).keep else { return }
-        if manualCarryPhoto == entry.url {
-            carryReference = (zoomFolder(of: entry.url), judgedTransform)
-        }
-        guard !shownLayoutProvisional else { return }
-        if rememberedFraming.updateValue(SavedView(judgedTransform), forKey: entry.url) != nil {
-            framingRecency.removeAll { $0 == entry.url }
-        }
-        framingRecency.append(entry.url)
-        if framingRecency.count > Self.rememberedFramingLimit {
-            rememberedFraming.removeValue(forKey: framingRecency.removeFirst())
-        }
+        aspectMemory = currentAspectMemory
     }
 
-    private func manualReference(for url: URL, over current: ViewTransform) -> ViewTransform {
-        let folder = zoomFolder(of: url)
-        if let photo = laidOut, manualCarryPhoto == photo, zoomFolder(of: photo) == folder { return current }
-        if let carryReference, carryReference.folder == folder,
-           carryReference.view.viewSize.width > 0, carryReference.view.viewSize.height > 0 { return carryReference.view }
-        return current
-    }
     private func recordFramingOrigin(_ url: URL, input: ViewTransform) {
         let rules = zoomRules(url)
         let profile = FramingProfile(name: rules.detector?.name ?? "vision", chain: rules.chain,
@@ -1402,17 +1405,14 @@ import LoupeRender
         onChange?()
     }
 
-    /// Use the same view for sharpness planning and display. A manual revisit uses its remembered framing ahead of
-    /// the persisted folder view. First visits use `PhotoSwitchView`, with the outgoing view for pan and the manual
-    /// reference for zoom. Refining a photo already laid out keeps its view.
+    /// Sharpness planning and display consult the same tab memory, including pending edits on the outgoing photo.
     private func transform(showing url: URL, size: CGSize, over base: ViewTransform? = nil) -> ViewTransform {
         let current = base ?? judgedTransform
         let rules = zoomRules(url)
         let manual = smartZoom.mode == .off
         if manual, rules.keep, url != laidOut, collapseView?.page != url,
-           let saved = rememberedFraming[url], saved.applies(to: size) {
-            return ViewTransform(imageSize: size, viewSize: current.viewSize, mode: saved.mode, center: saved.center,
-                                 fitUpscale: rules.fitUpscale)
+           let saved = currentAspectMemory.framing(size: size, viewport: current.viewSize, rules: rules) {
+            return saved
         }
         if smartZoom.mode != .off, let from = entry?.url, from != url {
             leaveForBrowse(from, to: url, view: current)
@@ -1425,12 +1425,11 @@ import LoupeRender
         if smartZoom.mode != .frame, let collapsed = collapseView?.transform(for: url, size: size, over: current) { return collapsed }
         let changesFolder = laidOut.map { zoomFolder(of: $0) != zoomFolder(of: url) } ?? true
         let arrival: PhotoSwitchView.Arrival = if url == laidOut { .laidOut }
-            else if url == freshOpen || (manual && changesFolder) { .opened }
+            else if url == freshOpen || (manual && (rules.keep || changesFolder)) { .opened }
             else { .switched }
         // The photo on screen keeps the transform it has (a frame of a zoom animation included), as before.
         let shown = PhotoSwitchView.shown(arrival, current: arrival == .laidOut ? base ?? transform : current,
-                                          imageSize: size, rules: rules, subject: arrival == .switched ? subjectBoxes(url) : nil,
-                                          manualReference: manual && arrival == .switched ? manualReference(for: url, over: current) : nil)
+                                          imageSize: size, rules: rules, subject: arrival == .switched ? subjectBoxes(url) : nil)
         guard arrival != .laidOut else { return shown }
         guard smartZoom.mode != .off else { return shown }
         recordFramingOrigin(url, input: shown)
@@ -1649,11 +1648,6 @@ import LoupeRender
         if let info = e.info, e.failure == nil {
             let next = transform(showing: e.url, size: layoutSize(info))
             if laidOut != e.url {
-                let folder = zoomFolder(of: e.url)
-                if smartZoom.mode == .off,
-                   carryReference == nil || carryReference?.folder != folder || freshOpen == e.url {
-                    carryReference = (folder, next)
-                }
                 manualCarryPhoto = nil
             }
             laidOut = e.url   // before the transform changes: what its observers ask of this photo keeps this view

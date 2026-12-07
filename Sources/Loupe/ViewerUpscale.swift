@@ -75,11 +75,12 @@ private enum UpscaleCacheKey: Hashable {
     private var savingPreviews: [UpscaleKey: UpscaleCancellation] = [:]
     private var batch: Batch?
 
+    typealias BatchModel = (URL) -> (model: NeuralUpscaleModel, scale: Int)?
+
     private final class Batch {
         let urls: [URL]
         let cache: ImageCache<MetalPyramidLoader>
-        let model: NeuralUpscaleModel
-        let scale: Int
+        let resolve: BatchModel
         let feedback: (String) -> Void
         var index = 0
         var saved = 0
@@ -88,12 +89,11 @@ private enum UpscaleCacheKey: Hashable {
         var folders: Set<String> = []
         var cancelled = false
 
-        init(urls: [URL], cache: ImageCache<MetalPyramidLoader>, model: NeuralUpscaleModel, scale: Int,
+        init(urls: [URL], cache: ImageCache<MetalPyramidLoader>, resolve: @escaping BatchModel,
              feedback: @escaping (String) -> Void) {
             self.urls = urls
             self.cache = cache
-            self.model = model
-            self.scale = scale
+            self.resolve = resolve
             self.feedback = feedback
         }
     }
@@ -330,9 +330,9 @@ private enum UpscaleCacheKey: Hashable {
 
     var batchIsRunning: Bool { batch != nil }
 
-    func startBatch(_ urls: [URL], cache: ImageCache<MetalPyramidLoader>, model: NeuralUpscaleModel, scale: Int,
+    func startBatch(_ urls: [URL], cache: ImageCache<MetalPyramidLoader>, resolve: @escaping BatchModel,
                     feedback: @escaping (String) -> Void) {
-        batch = Batch(urls: urls, cache: cache, model: model, scale: scale, feedback: feedback)
+        batch = Batch(urls: urls, cache: cache, resolve: resolve, feedback: feedback)
         feedback("Batch Upscale · \(urls.count) \(urls.count == 1 ? "image" : "images") queued")
         runNext()
     }
@@ -376,9 +376,10 @@ private enum UpscaleCacheKey: Hashable {
         let copy = SavedUpscale(source: url, stamp: stamp)
         if await worker.isPromoted(copy) { return false }
         if await worker.hasStored(copy) { return false }
-        let (source, orientation) = try await batch.cache.upscaleSource(url, stamp: stamp, factor: batch.scale, limit: resultLimit)
-        let key = UpscaleKey(url: url, modified: stamp.modified, size: stamp.size, unidentifiedSource: nil, model: batch.model)
-        let save = NeuralUpscaleWorker.SaveRequest(copy: copy, orientation: orientation, model: batch.model.savedIdentity)
+        guard let choice = batch.resolve(url) else { throw NeuralUpscaleError.incompatibleModel }
+        let (source, orientation) = try await batch.cache.upscaleSource(url, stamp: stamp, factor: choice.scale, limit: resultLimit)
+        let key = UpscaleKey(url: url, modified: stamp.modified, size: stamp.size, unidentifiedSource: nil, model: choice.model)
+        let save = NeuralUpscaleWorker.SaveRequest(copy: copy, orientation: orientation, model: choice.model.savedIdentity)
         let result = try await make(key, source: source, saving: save, cancellation: cancellation, worker: worker,
                                     onBatchSave: { saved in
             batch.folders.insert(saved.source.deletingLastPathComponent().standardizedFileURL.path)
@@ -525,6 +526,8 @@ private enum UpscaleCacheKey: Hashable {
         models.filter { classifications[$0.url]?.scale == scale }
     }
 
+    func scale(of model: NeuralUpscaleModel) -> Scale? { classifications[model.url]?.scale }
+
     var firstAvailableScale: Scale? { Scale.allCases.first { !models(for: $0).isEmpty } }
 
     func setDirectory(_ directory: URL) {
@@ -623,6 +626,7 @@ private enum UpscaleCacheKey: Hashable {
 
     private var storedResult: StoredResult?
     private var rebuildStoredForCurrentPhoto = false
+    private var companion: ViewerUpscale?
     private var currentURL: URL?
     private var lookaheadNotBefore = ContinuousClock.now
     private var adoptedWork: UpscaleCancellation?
@@ -662,6 +666,7 @@ private enum UpscaleCacheKey: Hashable {
             viewer.cancelAdoptedWork()
             viewer.resetLookahead()
             viewer.resetRequest()
+            viewer.companion?.resetRequest()
             viewer.onCatalogChange?()
             viewer.onChange?()
         }
@@ -673,7 +678,31 @@ private enum UpscaleCacheKey: Hashable {
     private(set) var selected: NeuralUpscaleModel?
     private var chosenScale: Scale?
     private var preferredPaths: [Scale: String] = [:]
-    var scale: Scale { chosenScale ?? .double }
+    var folderSettings: FolderSettings?
+    private(set) var ruleFolder: URL?
+    private(set) var folderRule: FolderSettings.UpscaleRule?
+    var ruleModels: [NeuralUpscaleModel] { catalog.models }
+    var hasAvailableRule: Bool { folderRule != nil && selected?.url.path == folderRule?.path }
+    var scale: Scale { selected.flatMap { catalog.scale(of: $0) } ?? chosenScale ?? .double }
+
+    func refreshFolderRule(_ folder: URL?) {
+        if let companion, let other = companion.ruleFolder { companion.folderRule = folderSettings?.upscaleRule(for: other) }
+        let rule = folder.flatMap { folderSettings?.upscaleRule(for: $0) }
+        guard folder != ruleFolder || rule != folderRule else { return }
+        let edited = folder == ruleFolder && rule != folderRule
+        ruleFolder = folder
+        folderRule = rule
+        if edited { rebuildStoredForCurrentPhoto = isEnabled && storedScope != nil }
+        updateSelection()
+        onCatalogChange?()
+        if edited { onChange?() }
+    }
+
+    func setFolderRule(_ model: URL?) {
+        if let ruleFolder { folderSettings?.setUpscaleModel(model, for: ruleFolder) }
+    }
+
+    func factor(for model: NeuralUpscaleModel) -> Scale? { catalog.scale(of: model) }
     var models: [NeuralUpscaleModel] { catalog.models(for: scale) }
     var scanning: Bool { catalog.scanning }
     var directory: URL { catalog.directory }
@@ -751,6 +780,41 @@ private enum UpscaleCacheKey: Hashable {
         if isEnabled && selected == nil { reload() }
     }
 
+    // A spread shares its viewer controls. Each page needs its own lookup, inference and cancellation state.
+    private init(companionOf owner: ViewerUpscale) {
+        onChange = { [weak owner] in owner?.onChange?() }
+    }
+
+    var companionStoredImage: TiledImage? { companion?.storedImage }
+
+    func updateCompanion(entry: CacheEntryView<TiledImage>?, current: URL?, scale: Double,
+                         visible: Bool, active: Bool) -> TiledImage? {
+        guard let current else {
+            companion?.close()
+            companion = nil
+            return nil
+        }
+        let page = companion ?? ViewerUpscale(companionOf: self)
+        companion = page
+        let folder = current.deletingLastPathComponent()
+        if folder != page.ruleFolder {
+            page.ruleFolder = folder
+            page.folderRule = folderSettings?.upscaleRule(for: folder)
+        }
+        let model = folder == ruleFolder ? selected : resolvedModel(page.folderRule)
+        if page.selected != model || page.isEnabled != isEnabled {
+            page.resetRequest()
+            page.rebuildStoredForCurrentPhoto = isEnabled && page.storedScope != nil && page.selected != model
+            page.selected = model
+            page.isEnabled = isEnabled
+        }
+        // Let the primary page take the foreground worker first, including its check for a saved copy.
+        let primaryBusy = storedWork != nil || cancellation != nil || adoptedWork != nil
+        let image = page.update(entry: entry, current: current, scale: scale, visible: visible,
+                                active: active && !primaryBusy, excluded: false)
+        return showsOriginal ? nil : image
+    }
+
     func setDirectory(_ directory: URL) { catalog.setDirectory(directory) }
     func reload() { catalog.reload() }
 
@@ -767,8 +831,7 @@ private enum UpscaleCacheKey: Hashable {
             feedback("A batch upscale is already in progress")
             return
         }
-        if let selected {
-            UpscaleService.shared.startBatch(urls, cache: cache, model: selected, scale: scale.rawValue, feedback: feedback)
+        if startResolvedBatch(urls, cache: cache, feedback: feedback) {
             return
         }
         feedback("Finding upscale models…")
@@ -780,12 +843,25 @@ private enum UpscaleCacheKey: Hashable {
                 return
             }
             updateSelection()
-            guard let selected else {
+            if !startResolvedBatch(urls, cache: cache, feedback: feedback) {
                 feedback("Choose a Core ML model in the Neural Upscale slot")
-                return
             }
-            UpscaleService.shared.startBatch(urls, cache: cache, model: selected, scale: scale.rawValue, feedback: feedback)
         }
+    }
+
+    private func startResolvedBatch(_ urls: [URL], cache: ImageCache<MetalPyramidLoader>,
+                                    feedback: @escaping (String) -> Void) -> Bool {
+        guard !catalog.models.isEmpty else { return false }
+        let fallbackPath = defaultModel()?.url.path
+        let choices = catalog.models.reduce(into: [String: (NeuralUpscaleModel, Int)]()) { result, model in
+            if let scale = catalog.scale(of: model) { result[model.url.path] = (model, scale.rawValue) }
+        }
+        UpscaleService.shared.startBatch(urls, cache: cache, resolve: { [folderSettings] url in
+            if let rule = folderSettings?.upscaleRule(for: url.deletingLastPathComponent()),
+               let choice = choices[rule.path] { return choice }
+            return fallbackPath.flatMap { choices[$0] }
+        }, feedback: feedback)
+        return true
     }
 
     func setScale(_ scale: Scale) {
@@ -818,7 +894,7 @@ private enum UpscaleCacheKey: Hashable {
     }
 
     fileprivate func upscalePreviewReady(for url: URL) {
-        if currentURL?.standardizedFileURL == url { onChange?() }
+        if currentURL?.standardizedFileURL == url || companion?.currentURL?.standardizedFileURL == url { onChange?() }
     }
 
     fileprivate func catalogChanged() {
@@ -827,12 +903,22 @@ private enum UpscaleCacheKey: Hashable {
         if isEnabled { onChange?() }
     }
 
+    private func defaultModel() -> NeuralUpscaleModel? {
+        let factor = chosenScale ?? .double
+        let preferred = preferredPaths[factor] ?? catalog.lastSelection(for: factor)
+        let available = catalog.models(for: factor)
+        return available.first { $0.url.path == preferred } ?? available.first
+    }
+
+    private func resolvedModel(_ rule: FolderSettings.UpscaleRule?) -> NeuralUpscaleModel? {
+        rule.flatMap { rule in catalog.models.first { $0.url.path == rule.path } } ?? defaultModel()
+    }
+
     private func updateSelection() {
         if chosenScale == nil { chosenScale = catalog.lastScale ?? catalog.firstAvailableScale }
-        let preferred = preferredPaths[scale] ?? catalog.lastSelection(for: scale)
-        let available = models
-        let next = available.first { $0.url.path == preferred } ?? available.first
-        if preferredPaths[scale] == nil { preferredPaths[scale] = next?.url.path }
+        let fallback = defaultModel()
+        if let chosenScale, preferredPaths[chosenScale] == nil { preferredPaths[chosenScale] = fallback?.url.path }
+        let next = resolvedModel(folderRule)
         if selected != next {
             selected = next
             cancelAdoptedWork()
@@ -889,8 +975,8 @@ private enum UpscaleCacheKey: Hashable {
             if requested != nil || waitingForPixels { resetRequest() }
             return storedImage
         }
-        if excluded || source.hasAlpha {
-            let message = excluded ? "Upscale is available for single photos" : "Upscale requires an opaque photo"
+        if excluded {
+            let message = "Upscale is available for photos"
             if reason != message {
                 resetRequest()
                 reason = message
@@ -1007,6 +1093,13 @@ private enum UpscaleCacheKey: Hashable {
         }
     }
 
+    private var settledForLookahead: Bool {
+        cancellation == nil && adoptedWork == nil && !waitingForPixels && storedWork == nil
+            && (resultImage != nil || storedImage != nil || reason != nil || storedPromoted)
+    }
+
+    private var displayedBytes: Int { resultImage?.byteCount ?? storedImage?.byteCount ?? 0 }
+
     func updateLookahead(_ urls: [URL], cache: ImageCache<MetalPyramidLoader>, eligible: Bool) {
         guard eligible, isEnabled, let selected else {
             resetLookahead()
@@ -1022,8 +1115,7 @@ private enum UpscaleCacheKey: Hashable {
             aheadIndex = 0
             aheadBytes = 0
         }
-        guard cancellation == nil, adoptedWork == nil, !waitingForPixels, storedWork == nil,
-              resultImage != nil || storedImage != nil || reason != nil || storedPromoted,
+        guard settledForLookahead, companion?.settledForLookahead != false,
               aheadDwell == nil, aheadURLs.indices.contains(aheadIndex) else { return }
 
         let remaining = ContinuousClock.now.duration(to: lookaheadNotBefore)
@@ -1037,8 +1129,10 @@ private enum UpscaleCacheKey: Hashable {
             return
         }
         let service = UpscaleService.shared
-        let parallelism = service.lookaheadWorkers(autoSave: autoSave, scale: scale.rawValue, compute: selected.compute)
-        let currentBytes = resultImage?.byteCount ?? storedImage?.byteCount ?? 0
+        // Use one worker for mixed-model playlists; the measured parallel limit is for homogeneous work.
+        let sameFolder = aheadURLs.allSatisfy { $0.deletingLastPathComponent() == ruleFolder }
+        let parallelism = sameFolder && companion == nil ? service.lookaheadWorkers(autoSave: autoSave, scale: scale.rawValue, compute: selected.compute) : 1
+        let currentBytes = displayedBytes + (companion?.displayedBytes ?? 0)
         let capacity = service.lookaheadBudget(keeping: currentBytes)
         // Persistent copies let a split batch finish even when its textures exceed the retained LRU budget.
         let budget = autoSave ? capacity : capacity - aheadBytes
@@ -1049,9 +1143,18 @@ private enum UpscaleCacheKey: Hashable {
             let url = aheadURLs[aheadIndex]
             aheadIndex += 1
             guard aheadWork[url] == nil else { continue }
+            let folder = url.deletingLastPathComponent()
+            let model: NeuralUpscaleModel?
+            if folder == ruleFolder {
+                model = selected
+            } else {
+                let rule = folderSettings?.upscaleRule(for: folder)
+                model = resolvedModel(rule)
+            }
+            guard let model, let factor = catalog.scale(of: model) else { continue }
             let token = UpscaleCancellation()
             aheadWork[url] = token
-            service.prepareAhead(url, cache: cache, model: selected, scale: scale.rawValue,
+            service.prepareAhead(url, cache: cache, model: model, scale: factor.rawValue,
                                  autoSave: autoSave, budget: budget, keeping: keeping, cancellation: token) { [weak self] bytes in
                 guard let self else { return }
                 if adoptedWork === token {
@@ -1078,6 +1181,8 @@ private enum UpscaleCacheKey: Hashable {
     }
 
     func close() {
+        companion?.close()
+        companion = nil
         catalog.viewers.remove(self)
         cancelAdoptedWork()
         resetLookahead()

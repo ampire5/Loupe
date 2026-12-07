@@ -219,8 +219,20 @@ enum SettingsBench {
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
         task.arguments = ["-x", "-o", "-l", String(window.windowNumber), url.path]
-        try? task.run()
-        task.waitUntilExit()
+        if (try? task.run()) != nil {
+            task.waitUntilExit()
+            if task.terminationStatus == 0 { return }
+        }
+        // WindowServer can decline a capture on a locked display. Render the same window hierarchy locally.
+        guard let view = window.contentView?.superview,
+              let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        guard let data = bitmap.representation(using: .png, properties: [:]) else { return }
+        do {
+            try data.write(to: url)
+        } catch {
+            print("Could not save settings window image at \(url.path): \(error.localizedDescription)")
+        }
     }
 
     /// A key press (down and up) as the window would get it from the keyboard: ← is 123, ↓ 125, ↑ 126.

@@ -148,6 +148,8 @@ struct ImageCacheTests {
         #expect(await rig.settle())
         #expect(await rig.finest(files[1]) == 0)   // fits under 3 GB: kept
 
+        #expect(await rig.cache.fullReloadValue(files[1]) > 0)
+
         // Room for the plan (0, 1 previews at Lfit, 2 and 3 near previews, 4…9 coarse) plus 1 MB, less than any level 0.
         let grid = TileGrid(imageSize: rigPhoto)
         let planned = 4 * grid.byteCount(levels: 1..<3) + 6 * grid.byteCount(levels: 2..<3) + 7 * 1000
@@ -156,6 +158,7 @@ struct ImageCacheTests {
         // n1 (planned preview): uploaded at level 0, trimmed to Lfit = 1.
         #expect(await rig.cache.entry(files[1])?.pyramid?.uploadedLevels.contains(0) == true)
         #expect(await rig.finest(files[1]) == 1)
+        #expect(await rig.cache.fullReloadValue(files[1]) == 0)
         #expect(await rig.state(files[1]) == .preview)
         // n5 (distance 5, planned coarse): trimmed to Lfit + 1 = 2.
         #expect(await rig.finest(files[5]) == 2)
@@ -765,6 +768,65 @@ struct ImageCacheTests {
         #expect(await eventually { rig.reader.readCount(files[5]) == 1 && rig.reader.readCount(files[6]) == 1 })
         #expect(rig.reader.priorities(files[5]).allSatisfy { $0 > 0 })
         #expect(await rig.settle())
+        await rig.clear()
+    }
+
+    @Test func singleLocalStepPreviewsOnlyDirectionalNearJPEGsBeforeDwell() async {
+        let rig = Rig()
+        let files = fileURLs(10)
+        rig.reader.markLocal(files)
+        await rig.focus(files, 3)
+        #expect(await rig.settle())
+        await rig.focus(files, 4, previous: 3)
+        #expect(await rig.settle())
+        #expect(Set(rig.reader.readOrder) == Set(files[3...7]))
+        #expect(await rig.state(files[5]) == .preview)
+        #expect(rig.reader.priorities(files[5]).count == 1)
+        #expect(rig.reader.priorities(files[5]).allSatisfy { $0 > 0 })
+        await rig.focus(files, 3, direction: -1, previous: 4)
+        #expect(await rig.settle())
+        #expect(await rig.state(files[2]) == .preview)
+        #expect(await rig.state(files[0]) == .preview)
+        #expect(rig.reader.readCount(files[8]) == 0)
+        await rig.clear()
+    }
+
+    @Test func reversingDiscardsAnUnfinishedDirectionalRead() async {
+        let rig = Rig()
+        let files = fileURLs(8)
+        rig.reader.markLocal(files)
+        let gate = AsyncGate()
+        rig.reader.hang(files[5], on: gate)
+        await rig.focus(files, 3)
+        #expect(await rig.settle())
+        await rig.focus(files, 4, previous: 3)
+        #expect(await eventually { rig.reader.readCount(files[5]) == 1 })
+        #expect(await eventually { atLeast(.preview, await rig.state(files[4])) })
+        await rig.focus(files, 3, direction: -1, previous: 4)
+        gate.open()
+        #expect(await rig.settle())
+        #expect(await rig.state(files[5]) == nil)
+        #expect(await rig.state(files[2]) == .preview)
+        await rig.clear()
+    }
+
+    @Test func promotedLocalPreviewReopensShareTargetAsForeground() async {
+        let rig = Rig()
+        let files = fileURLs(5)
+        rig.reader.markLocal(Array(files.prefix(2)))
+        let gate = AsyncGate()
+        rig.reader.hang(files[2], on: gate)
+        await rig.focus(files, 0)
+        #expect(await rig.settle())
+        await rig.focus(files, 1, previous: 0)
+        #expect(await eventually { rig.reader.readCount(files[2]) == 1 })
+        await rig.focus(files, 2, previous: 1)
+        gate.open()   // The local-only lookup now discovers the target is on a share.
+        #expect(await rig.settle())
+        #expect(await rig.state(files[2]) == .preview)
+        #expect(rig.reader.readCount(files[2]) == 2)
+        #expect(rig.reader.priorities(files[2]).last == 0)
+        #expect(await rig.cache.entry(files[2])?.failure == nil)
         await rig.clear()
     }
 

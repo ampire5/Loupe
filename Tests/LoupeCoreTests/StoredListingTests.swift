@@ -12,7 +12,7 @@ import Testing
         [BrowserEntry(url: folder.appendingPathComponent("Sub", isDirectory: true), name: "Sub", kind: .folder, count: 12,
                       canRename: true, canTrash: true),
          BrowserEntry(url: folder.appendingPathComponent("b.zip"), name: "b.zip", kind: .archive,
-                      date: Date(timeIntervalSinceReferenceDate: 700_000_000.5), size: 42, canRename: true, canTrash: true),
+                      date: Date(timeIntervalSinceReferenceDate: 700_000_000.5), size: 42, canRename: true, canTrash: true, badge: "ZIP"),
          BrowserEntry(url: folder.appendingPathComponent("a é.jpg"), name: "a é.jpg", kind: .file,
                       date: Date(timeIntervalSinceReferenceDate: 700_000_001.25), size: 1_234_567,
                       canRename: true, canTrash: true)]

@@ -11,4 +11,18 @@ public enum BrowseTarget {
         let photo = photo.standardizedFileURL
         return (.folder(photo.deletingLastPathComponent()), photo.path)
     }
+
+    /// A listing can return a different spelling for the path used to open the viewer's photo.
+    package static func fileCardKey(for url: URL) -> String? {
+        let path = url.quicklyStandardized.path
+        return path == url.path ? nil : path
+    }
+
+    /// Earlier session snapshots saved the literal listing path. Normalize old photo-card IDs while preserving
+    /// folder, archive and source-card IDs.
+    package static func restoredCardID(_ id: String) -> String {
+        guard id.hasPrefix("/private/") else { return id }
+        let url = URL(fileURLWithPath: id, isDirectory: false)
+        return Playlist.mediaExtensions.contains(url.pathExtension.lowercased()) ? url.quicklyStandardized.path : id
+    }
 }

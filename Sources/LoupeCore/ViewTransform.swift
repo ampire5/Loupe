@@ -3,7 +3,7 @@ import Foundation
 
 /// How the image is sized in the view. `actual(1)` is 100 %: one image pixel per physical
 /// screen pixel (spec §2).
-public enum ZoomMode: Equatable, Sendable {
+public enum ZoomMode: Codable, Equatable, Sendable {
     case fit, fitWidth, fitHeight, fill
     case actual(Double)      // 1 = 100 %
     case free(Double)        // scale relative to fit

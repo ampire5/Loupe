@@ -237,7 +237,7 @@ private let usCharacters: [UInt16: (plain: String?, shifted: String?)] = [
     }
     #expect(map.menuKey(.toggleKeepZoom)?.keyEquivalent == "l" && map.menuKey(.toggleKeepZoom)?.modifiers == [])
     #expect(map.menuKey(.saveKeepZoom)?.keyEquivalent == "l" && map.menuKey(.saveKeepZoom)?.modifiers == .shift)
-    #expect(map.label(.toggleKeepZoom) == (keys: "L", title: "Keep zoom and position on/off (this folder)", group: .zoom))
+    #expect(map.label(.toggleKeepZoom) == (keys: "L", title: "Keep zoom and position on/off (this tab)", group: .zoom))
     #expect(map.label(.saveKeepZoom) == (keys: "⇧L", title: "Save keep zoom as default", group: .zoom))
 }
 

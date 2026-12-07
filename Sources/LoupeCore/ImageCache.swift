@@ -387,7 +387,7 @@ public actor ImageCache<Loader: PyramidLoader> {
                 .reduce(0) { $0 + $1.reduce(0) { $0 + keepEstimate($1.key, $1.value) } }
         } ?? 0
         keepSetsNow = CacheOwners.keepSets(owned, share: limits.keepBytes(effectiveMemory: effectiveMemory) + own,
-                                           estimate: keepEstimate)
+                                           fullReloadValue: fullReloadValue, estimate: keepEstimate)
         var planLimits = limits
         planLimits.memory = max(0, effectiveMemory - keptElsewhere().reduce(0) { $0 + keepEstimate($1.key, $1.value) })
         let plan = focus.map { focus in
@@ -428,30 +428,42 @@ public actor ImageCache<Loader: PyramidLoader> {
                 }
             }
         }
-        // While flipping (not dwelling) a neighbour starts no read: it would only queue ahead of the photo the user
+        // On a share, while flipping a neighbour starts no read: it would only queue ahead of the photo the user
         // lands on. Nor before the current photo's preview is up: until then the share is the current photo's alone
         // (a neighbour read already running would only pause for it). A read already in flight goes on (re-ranked); a
         // neighbour whose bytes are resident may still decode. The current photo (and its pair's other page,
         // `isCurrent`) always reads at once, and so does a visible session's.
         let neighboursRead = focus?.dwelling == true && currentPreviewUp()
+        let lookahead = directionalJPEGs(files: files)
+        // Submit the foreground read first. The lookahead shares the existing reader and neighbour decode slots.
         for item in plan {
             let url = files[item.index]
-            start(url, item.goal, mayRead: isCurrent(url) || (neighboursRead && !WebImageLocation.owns(url)))
+            start(url, item.goal, mayRead: isCurrent(url) || (neighboursRead && !WebImageLocation.owns(url)),
+                  localPreview: item.goal == .preview && lookahead.contains(url))
         }
         // A keep set reads as the active session's neighbours do, but the photo a visible session has on screen
         // reads at once.
         for item in keep {
             start(item.url, item.goal, mayRead: item.onScreen || (neighboursRead && !WebImageLocation.owns(item.url)))
         }
-        let visibleWebImages = Set(keep.compactMap { $0.onScreen && WebImageLocation.owns($0.url) ? $0.url : nil })
+        let visible = Set(keep.compactMap { $0.onScreen ? $0.url : nil })
         for (url, e) in entries {
             // A read nothing waits for any more is stopped (its bytes would only be kept, not needed), unless most of
             // the file is in (`FileReader.finishReadAbove`): it is finished at its unplanned rank, behind everything,
             // and its bytes are kept like any other.
-            let leftWebImage = WebImageLocation.owns(url) && !isCurrent(url) && !visibleWebImages.contains(url)
+            let leftWebImage = WebImageLocation.owns(url) && !isCurrent(url) && !visible.contains(url)
             let unneeded = wants[url]?[.bytes] == nil && e.jobs.isEmpty
                 && (e.readPriority?.progress ?? 0) < FileReader.finishReadAbove
-            if let read = e.read, leftWebImage || unneeded {
+            let staleLookahead = e.read != nil && e.readPriority?.localOnly == true && !isCurrent(url) && !visible.contains(url)
+                && !neighboursRead && !lookahead.contains(url)
+            if let read = e.read, leftWebImage || unneeded || staleLookahead {
+                if staleLookahead {
+                    for (goal, job) in e.jobs where job.phase.abandonIfWaiting() {
+                        job.task.cancel()
+                        e.jobs[goal] = nil
+                        emit(url, .jobCancelled, goal)
+                    }
+                }
                 read.cancel()
                 e.read = nil
                 e.readID += 1   // a late result of the cancelled read is ignored
@@ -468,6 +480,26 @@ public actor ImageCache<Loader: PyramidLoader> {
             }
         }
         evictToFit()
+    }
+
+    /// A single step in a known local folder can overlap the next planned near JPEG previews with the current decode.
+    /// Reads from unknown sources, jumps, comparisons and spreads retain their usual dwell policy.
+    private func directionalJPEGs(files: [URL]) -> Set<URL> {
+        guard let focus, !focus.dwelling, !focus.opened, !focus.scrubbing, !focus.needsFull,
+              focus.step == 1, focus.companion == nil, let previous = focus.previous,
+              files.indices.contains(previous), focus.current - previous == focus.direction,
+              abs(focus.direction) == 1, entries[files[previous]]?.localFile == true else { return [] }
+        let folder = files[previous].deletingLastPathComponent()
+        var next: Set<URL> = []
+        for distance in 1...CachePlan.nearDistance {
+            let index = focus.current + distance * focus.direction
+            guard files.indices.contains(index) else { break }
+            let url = files[index]
+            guard url.isFileURL, ["jpg", "jpeg", "jpe"].contains(url.pathExtension.lowercased()),
+                  url.deletingLastPathComponent() == folder else { break }
+            next.insert(url)
+        }
+        return next
     }
 
     /// The current photo, and its pair's other page, have their preview resident (or failed: nothing more is coming
@@ -513,6 +545,15 @@ public actor ImageCache<Loader: PyramidLoader> {
         }
     }
 
+    /// Milliseconds of full decode avoided per extra resident byte above preview. Only an existing
+    /// sharp image earns retention. A prior timing alone must never trigger a speculative re-decode.
+    func fullReloadValue(_ url: URL) -> Double {
+        guard let entry = entries[url], let fullMs = entry.levelZeroDecodeMs, !entry.seeded,
+              let pyramid = entry.pyramid, loader.finestResidentLevel(of: pyramid) == 0 else { return 0 }
+        let extraBytes = keepEstimate(url, .full) - keepEstimate(url, .preview)
+        return extraBytes > 0 ? fullMs / Double(extraBytes) : 0
+    }
+
     /// What `goal` of `url` costs resident, as the plan counts it (`CachePlan`): from its header when probed, else a
     /// stand-in photo's (`CachePlan.defaultPixelSize`) on its holder's screen.
     func keepEstimate(_ url: URL, _ goal: CacheGoal) -> Int {
@@ -539,9 +580,8 @@ public actor ImageCache<Loader: PyramidLoader> {
         return .keep
     }
 
-    /// Starts what `goal` of `url` still needs; `mayRead`: a read of the file may start for it (without, nothing of
-    /// an entry not held can start, and none is made for it).
-    private func start(_ url: URL, _ goal: CacheGoal, mayRead: Bool) {
+    /// Starts missing work for this goal. A local preview may ask the reader only for an ordinary local file.
+    private func start(_ url: URL, _ goal: CacheGoal, mayRead: Bool, localPreview: Bool = false) {
         guard PlaybackMedia.candidate(url) != .video else { return }
         // Photos image data is requested only for a selected page. A local-only neighbour request cannot be
         // promoted in place to download from iCloud; selection starts a fresh, network-capable source request.
@@ -551,7 +591,7 @@ public actor ImageCache<Loader: PyramidLoader> {
         if let existing = entries[url] {
             e = existing
         } else {
-            guard mayRead else { return }
+            guard mayRead || localPreview else { return }
             e = CacheEntry()
             entries[url] = e
         }
@@ -575,6 +615,9 @@ public actor ImageCache<Loader: PyramidLoader> {
         // was just opened (`CacheFocus.opened`: both decode at once, on two slots).
         let openedNow = url == currentURL && focus?.opened == true
         if goal == .full && firstGoal[url] != .full && !openedNow && !isSatisfied(url, e, .preview) { return }
+        if localPreview, !mayRead, e.localFile != false, e.data == nil, e.read == nil {
+            _ = readTask(url, e, localOnly: true)
+        }
         guard e.data != nil || e.read != nil || mayRead else { return }
         launch(url, e, goal)
     }

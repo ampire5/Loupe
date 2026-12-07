@@ -20,12 +20,29 @@ struct PagesTests {
     /// Spec §5: the pages in order, and together every `Config.keys` key exactly once.
     @Test func pagesCoverEveryKeyOnce() {
         let pages = SettingsPanel.pages()
-        #expect(pages.map(\.id) == ["general", "zoom-pan", "quality", "colour", "strip", "interface", "mouse",
+        #expect(pages.map(\.id) == ["general", "file-associations", "zoom-pan", "quality", "colour", "strip", "interface", "mouse",
                                     "key-bindings", "performance", "stash", "web-images", "advanced"])
         let keys = pages.flatMap(\.keys)
         #expect(Config.keys.count == 175)
         #expect(Set(keys).count == keys.count, "a key is listed twice: \(keys.filter { k in keys.filter { $0 == k }.count > 1 })")
         #expect(Set(keys) == Set(Config.keys).union(ConfigSettingsStore.thumbnailKeys), "missing \(Set(Config.keys).subtracting(keys)), extra \(Set(keys).subtracting(Config.keys))")
+    }
+
+    @Test func zoomOpensWithNavigationAndBreakawayDependsOnAdaptiveMode() throws {
+        #expect(SettingsPanel.zoomPan.sections.first?.rows.prefix(3).map(\.key)
+                == ["default-zoom-mode", "keep-zoom-position", "keep-zoom-as"])
+        let mode = try #require(row("zoom-stop-mode"))
+        #expect(mode.nested.map(\.key) == ["zoom-stop-breakaway"])
+        #expect(mode.turnsNestedOff(value: "fixed") && mode.turnsNestedOff(value: "off"))
+        #expect(!mode.turnsNestedOff(value: "adaptive"))
+    }
+
+    @Test func zoomSearchFindsControlsInsideClosedGroups() throws {
+        let page = SettingsPanel.zoomPan
+        let group = try #require(page.sections.flatMap(\.cards).flatMap(\.rows).first { $0.title == "Gesture Zoom" })
+        #expect(group.expands.contains { $0.key == "zoom-anchor" })
+        let matches = SettingsSearch(pages: [page]).matches("zoom-anchor")
+        #expect(matches.contains { $0.page == page.id && $0.rowID == "zoom-anchor" })
     }
 
     @Test func metalLimiterHasNoSettingsRows() {
@@ -37,6 +54,7 @@ struct PagesTests {
     @Test func sectionsAsInTheSpec() {
         let sections = Dictionary(uniqueKeysWithValues: SettingsPanel.pages().map { ($0.id, $0.sections.map(\.title)) })
         #expect(sections["general"] == ["Launch & Window", "Playback", "Home", "Folder", "Notifications"])
+        #expect(sections["file-associations"] == ["Default applications"])
         #expect(sections["quality"] == ["Scaling", "Debanding", "Grain", "Transparency"])
         #expect(sections["colour"] == ["Auto Colour", "Vibrance"])
         #expect(sections["strip"] == ["Strip", "Thumbnails", "Prepare ahead"])

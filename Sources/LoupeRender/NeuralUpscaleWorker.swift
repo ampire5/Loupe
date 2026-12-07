@@ -11,7 +11,7 @@ public enum NeuralUpscaleError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .incompatibleModel: "Model needs one fixed RGB image input and a 2× or 4× RGB image output"
-        case .unsupportedPhoto: "Upscale requires an opaque SDR photo"
+        case .unsupportedPhoto: "Upscale requires an SDR photo"
         case .tooLarge: "Upscale exceeds the memory limit for one photo"
         case .tooManyTiles: "Upscale needs too many tiles for this model"
         case .pixelsUnavailable: "Upscale could not read the image pixels"
@@ -66,6 +66,8 @@ public final class NeuralUpscaleWorker: @unchecked Sendable {
     private lazy var readbackRenderer: TileRenderer = {
         let renderer = TileRenderer(context: context, pixelFormat: .bgra8Unorm_srgb)
         renderer.resample.pixelArtPercent = 100
+        // Core ML receives opaque RGB. Composite in linear light using the renderer's alpha path.
+        renderer.transparency = TransparencySettings(mode: .black)
         return renderer
     }()
     private static let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
@@ -168,7 +170,9 @@ public final class NeuralUpscaleWorker: @unchecked Sendable {
         config.computeUnits = descriptor.compute.units
         let model = try MLModel(contentsOf: url, configuration: config)
         let interface = try NeuralUpscaleModel.ImageInterface(model.modelDescription)
-        guard descriptor.margin >= 0, descriptor.margin <= (min(interface.width, interface.height) - 1) / 2
+        let side = min(interface.width, interface.height)
+        guard descriptor.margin >= 0, descriptor.margin <= (side - 1) / 2,
+              (1...(side - 2 * descriptor.margin)).contains(descriptor.tileAlignment)
         else { throw NeuralUpscaleError.incompatibleModel }
 
         let result = Loaded(model: model, input: interface.input, output: interface.output,
@@ -181,7 +185,7 @@ public final class NeuralUpscaleWorker: @unchecked Sendable {
     private func predict(_ source: TiledImage, model: NeuralUpscaleModel,
                          limit: Int, cancellation: UpscaleCancellation) throws -> (DecodedImage, Int) {
         try cancellation.check()
-        guard !source.hasAlpha, !CGColorSpaceUsesITUR_2100TF(source.colorSpace), !CGColorSpaceUsesExtendedRange(source.colorSpace) else {
+        guard !CGColorSpaceUsesITUR_2100TF(source.colorSpace), !CGColorSpaceUsesExtendedRange(source.colorSpace) else {
             throw NeuralUpscaleError.unsupportedPhoto
         }
         guard source.finestResidentLevel == 0 else { throw NeuralUpscaleError.pixelsUnavailable }
@@ -194,8 +198,8 @@ public final class NeuralUpscaleWorker: @unchecked Sendable {
             throw NeuralUpscaleError.tooLarge
         }
 
-        let rows = UpscaleGeometry.windows(length: size.height, tile: modelInfo.height, margin: model.margin)
-        let columns = UpscaleGeometry.windows(length: size.width, tile: modelInfo.width, margin: model.margin)
+        let rows = UpscaleGeometry.windows(length: size.height, tile: modelInfo.height, margin: model.margin, alignment: model.tileAlignment)
+        let columns = UpscaleGeometry.windows(length: size.width, tile: modelInfo.width, margin: model.margin, alignment: model.tileAlignment)
         // The measured 4K SPAN job uses 91 tiles. Bound pathological combinations of tiny tiles
         // and large context even when their final resolution fits in memory.
         guard rows.count * columns.count <= 256 else { throw NeuralUpscaleError.tooManyTiles }

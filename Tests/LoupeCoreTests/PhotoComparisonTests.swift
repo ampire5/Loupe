@@ -18,6 +18,76 @@ struct PhotoComparisonTests {
         #expect(comparison[.right].scale == 0.30)
     }
 
+    @Test(arguments: [false, true], PhotoComparison.Side.allCases)
+    func roundedResizeSupportsAutomaticLinkingAndScaleMatching(portrait: Bool, active: PhotoComparison.Side) {
+        let viewport = CGSize(width: 900, height: 900)
+        let original = portrait ? CGSize(width: 4000, height: 6000) : CGSize(width: 6000, height: 4000)
+        let resized = portrait ? CGSize(width: 1999, height: 3000) : CGSize(width: 3000, height: 1999)
+        let empty = ViewTransform(imageSize: .zero, viewSize: viewport)
+        var comparison = PhotoComparison(empty, empty)
+        comparison.updateImages(left: original, right: resized)
+        #expect(comparison.isLinked)
+
+        comparison.isLinked = false
+        let center = CGPoint(x: 450, y: 450)
+        comparison.zoom(from: active, by: 2, anchor: center)
+        #expect(comparison.canMatchScale(from: active))
+        comparison.matchScale(from: active)
+        let left = comparison[.left], right = comparison[.right]
+        #expect(abs(left.imageSize.width * left.scale - right.imageSize.width * right.scale) < 0.001)
+    }
+
+    @Test func scaleMatchingRejectsAspectDifferencesBeyondRounding() {
+        let cropped = pair(CGSize(width: 3000, height: 1998))
+        #expect(!cropped.isLinked)
+        #expect(cropped.matchScaleLimit(from: .left) == .differentProportions)
+
+        let viewport = CGSize(width: 900, height: 600)
+        let icons = PhotoComparison(
+            ViewTransform(imageSize: CGSize(width: 16, height: 16), viewSize: viewport),
+            ViewTransform(imageSize: CGSize(width: 16, height: 15), viewSize: viewport)
+        )
+        #expect(!icons.isLinked)
+        #expect(icons.matchScaleLimit(from: .right) == .differentProportions)
+    }
+
+    @Test(arguments: PhotoComparison.Side.allCases)
+    func firstPreviewCanBeFramedWhileTheOtherIsUnavailable(first: PhotoComparison.Side) {
+        let viewport = CGSize(width: 900, height: 600)
+        let empty = ViewTransform(imageSize: .zero, viewSize: viewport)
+        let large = CGSize(width: 6000, height: 4000)
+        let small = CGSize(width: 3000, height: 2000)
+        var comparison = PhotoComparison(empty, empty)
+        comparison.updateImages(left: first == .left ? large : nil, right: first == .right ? large : nil)
+        #expect(!comparison.bothAvailable)
+        #expect(!comparison.canMatchScale(from: first))
+        let fit = comparison[first]
+        comparison.zoom(from: first, by: 2, anchor: CGPoint(x: 450, y: 300))
+        comparison.pan(from: first, by: CGVector(dx: 100, dy: 50))
+        let framed = comparison[first]
+        #expect(framed.scale == fit.scale * 2)
+        #expect(framed.center != fit.center)
+        comparison.updateImages(left: first == .left ? large : small, right: first == .right ? large : small)
+        #expect(comparison.bothAvailable)
+        #expect(!comparison.isLinked)
+        #expect(comparison[first] == framed)
+        #expect(comparison[first.other].mode == .fit)
+    }
+
+    @Test func untouchedPreviewLinksWhenTheSecondArrives() {
+        let viewport = CGSize(width: 900, height: 600)
+        var comparison = PhotoComparison(ViewTransform(imageSize: .zero, viewSize: viewport),
+                                         ViewTransform(imageSize: .zero, viewSize: viewport))
+        let left = CGSize(width: 6000, height: 4000)
+        comparison.updateImages(left: left, right: nil)
+        comparison.pan(from: .left, by: CGVector(dx: 10, dy: 10))
+        comparison.zoom(from: .right, by: 2, anchor: .zero)
+        comparison.updateImages(left: left, right: CGSize(width: 3000, height: 2000))
+        #expect(comparison.isLinked)
+        #expect(comparison[.left] == pair()[.left])
+        #expect(comparison[.right] == pair()[.right])
+    }
+
     @Test func matchingUsesTheActivePhotoAsReference() {
         var comparison = pair()
         comparison.isLinked = false
@@ -25,7 +95,7 @@ struct PhotoComparisonTests {
         comparison.matchScale(from: .right)
         #expect(comparison[.right].scale == 0.60)
         #expect(comparison[.left].scale == 0.30)
-        #expect(comparison.isLinked)
+        #expect(!comparison.isLinked)
     }
 
     @Test func linkedPanStopsBothAtTheFirstEdge() {

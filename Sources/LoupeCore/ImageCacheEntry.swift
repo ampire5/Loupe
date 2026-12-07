@@ -155,10 +155,14 @@ final class CacheEntry<Pyramid: AnyObject & Sendable> {
     var readyFailed = false
     var failure: String?
     var timings = LoadTimings()
+    /// A level-zero decode can serve either a full or a preview request (notably for JXL).
+    var levelZeroDecodeMs: Double?
     /// The read in flight; decode jobs await it, so the file is read once.
     var read: Task<Data, Error>?
     /// The entry held the file's bytes once: a read now is a re-read (`CacheStats.rereads`).
     var hadBytes = false
+    /// The file reader confirmed an ordinary local file, or rejected a speculative local read.
+    var localFile: Bool?
     var readID = 0
     /// The queue position of the read in flight, shared with the reader: moving it moves the read whether it is
     /// queued yet or still on its way to the queue.

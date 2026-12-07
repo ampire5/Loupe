@@ -80,11 +80,12 @@ import Testing
         #expect(fallback.isEmpty)
     }
 
-    @Test func classifiesZipDirectoryAndArchiveAndValidatesHandoverPaths() async throws {
+    @Test(arguments: ["zip", "CBZ", "cbr"])
+    func classifiesArchiveDirectoryAndFileAndValidatesHandoverPaths(ext: String) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
-        let folder = root.appending(path: "folder.zip", directoryHint: .isDirectory)
-        let archive = root.appending(path: "archive.zip", directoryHint: .notDirectory)
-        let link = root.appending(path: "alias.zip", directoryHint: .notDirectory)
+        let folder = root.appending(path: "folder.\(ext)", directoryHint: .isDirectory)
+        let archive = root.appending(path: "archive.\(ext)", directoryHint: .notDirectory)
+        let link = root.appending(path: "alias.\(ext)", directoryHint: .notDirectory)
         let missing = root.appending(path: "missing.jpg", directoryHint: .notDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }

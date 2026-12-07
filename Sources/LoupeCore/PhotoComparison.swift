@@ -11,6 +11,9 @@ public struct PhotoComparison: Sendable {
 
     private var left: ViewTransform
     private var right: ViewTransform
+    private var leftAvailable: Bool
+    private var rightAvailable: Bool
+    public var bothAvailable: Bool { leftAvailable && rightAvailable }
     private var initiallyFitted = true
     public var isLinked: Bool {
         didSet { if isLinked != oldValue { initiallyFitted = false } }
@@ -19,8 +22,10 @@ public struct PhotoComparison: Sendable {
     public init(_ left: ViewTransform, _ right: ViewTransform) {
         self.left = left
         self.right = right
+        leftAvailable = left.imageSize != .zero
+        rightAvailable = right.imageSize != .zero
         isLinked = false
-        fit()
+        if bothAvailable { fit() }
     }
 
     public private(set) subscript(_ side: Side) -> ViewTransform {
@@ -33,15 +38,40 @@ public struct PhotoComparison: Sendable {
         }
     }
 
-    public func canMatchScale(from side: Side) -> Bool {
-        hasSameProportions && self[side.other].scaleLimits.contains(matchedScale(from: side))
+    /// A missing preview suspends linked motion. Keep its framing across cache refreshes.
+    public mutating func updateImages(left leftSize: CGSize?, right rightSize: CGSize?) {
+        let wasReady = bothAvailable
+        leftAvailable = leftSize != nil
+        rightAvailable = rightSize != nil
+        var sizeChanged = false
+        for (side, size) in [(Side.left, leftSize), (.right, rightSize)] {
+            guard let size, size != self[side].imageSize else { continue }
+            let previous = self[side]
+            self[side] = ViewTransform(imageSize: size, viewSize: previous.viewSize, fitUpscale: previous.fitUpscale)
+            sizeChanged = true
+        }
+        if bothAvailable && initiallyFitted && (!wasReady || sizeChanged) { fit() }
     }
+
+    private func isAvailable(_ side: Side) -> Bool { side == .left ? leftAvailable : rightAvailable }
+
+    public enum MatchScaleLimit: Sendable {
+        case missingPhoto, differentProportions, zoomLimit
+    }
+
+    public func matchScaleLimit(from side: Side) -> MatchScaleLimit? {
+        guard bothAvailable else { return .missingPhoto }
+        guard hasCompatibleProportions else { return .differentProportions }
+        guard self[side.other].scaleLimits.contains(matchedScale(from: side)) else { return .zoomLimit }
+        return nil
+    }
+
+    public func canMatchScale(from side: Side) -> Bool { matchScaleLimit(from: side) == nil }
 
     public mutating func matchScale(from side: Side) {
         guard canMatchScale(from: side) else { return }
         let other = side.other
         self[other] = self[other].zoomed(toScale: matchedScale(from: side), anchor: viewportCenter(other))
-        isLinked = true
         initiallyFitted = false
     }
 
@@ -51,10 +81,10 @@ public struct PhotoComparison: Sendable {
         left.viewSize = leftSize
         right.viewSize = rightSize
         if initiallyFitted {
-            fit()
+            if bothAvailable { fit() }
             return
         }
-        let factor = isLinked ? sharedZoomFactor(1, leftScale: leftScale, rightScale: rightScale) : 1
+        let factor = bothAvailable && isLinked ? sharedZoomFactor(1, leftScale: leftScale, rightScale: rightScale) : 1
         left.mode = .actual(leftScale * factor)
         right.mode = .actual(rightScale * factor)
         left = left.clamped
@@ -62,9 +92,11 @@ public struct PhotoComparison: Sendable {
     }
 
     public mutating func pan(from side: Side, by delta: CGVector) {
-        if !isLinked {
+        guard isAvailable(side) else { return }
+        if !bothAvailable || !isLinked {
             let moved = self[side].panned(by: delta)
             guard moved != self[side] else { return }
+            if !bothAvailable { isLinked = false }
             self[side] = moved
             initiallyFitted = false
             return
@@ -82,17 +114,18 @@ public struct PhotoComparison: Sendable {
     }
 
     public mutating func zoom(from side: Side, by multiplier: Double, anchor: CGPoint) {
-        guard multiplier.isFinite, multiplier > 0 else { return }
+        guard isAvailable(side), multiplier.isFinite, multiplier > 0 else { return }
         let source = self[side]
         let other = side.other
         let target = self[other]
         let lower = source.scaleLimits.lowerBound / source.scale
         let upper = source.scaleLimits.upperBound / source.scale
-        let factor = isLinked
+        let factor = bothAvailable && isLinked
             ? sharedZoomFactor(multiplier, leftScale: left.scale, rightScale: right.scale)
             : min(max(multiplier, lower), upper)
         guard factor != 1 else { return }
         self[side] = source.zoomed(toScale: source.scale * factor, anchor: anchor)
+        if !bothAvailable { isLinked = false }
         if isLinked {
             let fromCenter = viewportCenter(side), toCenter = viewportCenter(other)
             let corresponding = CGPoint(x: anchor.x - fromCenter.x + toCenter.x,
@@ -102,9 +135,15 @@ public struct PhotoComparison: Sendable {
         initiallyFitted = false
     }
 
-    private var hasSameProportions: Bool {
+    private var hasCompatibleProportions: Bool {
         let a = left.imageSize, b = right.imageSize
-        return a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0 && a.width * b.height == b.width * a.height
+        guard a.width > 0, a.height > 0, b.width > 0, b.height > 0 else { return false }
+        let lhs = a.width * b.height, rhs = b.width * a.height
+        // A one-pixel change on the shorter edge of the smaller image changes the cross
+        // product by the longer edge of the larger one. Cap the relative error for tiny images.
+        let onePixel = max(a.width, a.height, b.width, b.height)
+        let relativeTolerance = 0.005 * max(lhs, rhs)
+        return abs(lhs - rhs) <= min(onePixel, relativeTolerance)
     }
 
     private func matchedScale(from side: Side) -> Double {
@@ -127,7 +166,11 @@ public struct PhotoComparison: Sendable {
         right.mode = .fit
         left.center = CGPoint(x: 0.5, y: 0.5)
         right.center = left.center
-        guard hasSameProportions else { return }
+        guard hasCompatibleProportions else {
+            isLinked = false
+            initiallyFitted = true
+            return
+        }
         let leftWidth = left.imageSize.width, rightWidth = right.imageSize.width
         let desired = min(left.scale * leftWidth, right.scale * rightWidth)
         let lower = max(left.scaleLimits.lowerBound * leftWidth, right.scaleLimits.lowerBound * rightWidth)

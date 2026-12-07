@@ -2,6 +2,7 @@
 build/
 Tests/Fixtures/*
 !Tests/Fixtures/blue-720p.mp4
+!Tests/Fixtures/three-pages.cbr
 !Tests/Fixtures/input-user.conf
 .DS_Store
 .deps/

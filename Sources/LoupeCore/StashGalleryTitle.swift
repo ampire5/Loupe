@@ -7,7 +7,7 @@ public enum StashGalleryTitle {
         guard tidy, let path, let last = path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last,
               title == String(last) else { return title }
         var name = title
-        if (name as NSString).pathExtension.lowercased() == "zip" { name = (name as NSString).deletingPathExtension }
+        if ArchivePath.supportedExtensions.contains((name as NSString).pathExtension.lowercased()) { name = (name as NSString).deletingPathExtension }
         name = name.replacingOccurrences(of: "_", with: " ")
             .split(separator: " ", omittingEmptySubsequences: true).joined(separator: " ")
         return name.isEmpty ? title : name

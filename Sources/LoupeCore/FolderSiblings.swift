@@ -70,7 +70,7 @@ public struct FolderSiblings: Equatable, Sendable {
         if entry.isDirectory {
             return entry.isPackage ? nil : BrowserEntry(url: url, name: name, kind: .folder, date: entry.modified)
         }
-        guard archives, ArchivePath.hasZipExtension(url) else { return nil }
+        guard archives, ArchivePath.hasArchiveExtension(url) else { return nil }
         return BrowserEntry(url: url, name: name, kind: .archive, date: entry.stamp?.modified,
                             size: entry.stamp.map { Int64($0.size) })
     }

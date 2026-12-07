@@ -42,9 +42,12 @@ public enum StoredListing {
             case "f": kind = .file
             default: return nil
             }
-            return BrowserEntry(url: folder.appendingPathComponent(r.n, isDirectory: kind == .folder), name: r.n,
+            let url = folder.appendingPathComponent(r.n, isDirectory: kind == .folder)
+            return BrowserEntry(url: url, name: r.n,
                                 kind: kind, date: r.t.map(Date.init(timeIntervalSinceReferenceDate:)), size: r.s,
-                                count: r.c, canRename: true, canTrash: true)
+                                count: r.c, canRename: true, canTrash: true,
+                                key: kind == .file ? BrowseTarget.fileCardKey(for: url) : nil,
+                                badge: kind == .archive ? url.pathExtension.uppercased() : nil)
         }
     }
 }

@@ -74,6 +74,7 @@ extension Notification.Name {
     private let ancestorProbe = AncestorProbe()
     private var watchChanges: AsyncStream<Void>.Continuation?
     private var savedUpscalesChanged = false
+    private var refreshSavedPictures = false
     private var fileListingChangedWhilePaused = false
     /// A failed first listing of the place on screen waiting to be tried again (`retryFirstListing`); `retryWhenShown`:
     /// its time came while the tab was hidden.
@@ -235,13 +236,15 @@ extension Notification.Name {
                 showSummaries()
                 sendPhotoMarks()
                 progressMayHaveChanged()
-                // The browser keeps its cards (the folder on screen shown again asks for nothing): its last ask goes
-                // again, so the request is no longer held and the pictures still missing are waited for anew.
+                // A parked grid keeps its cards and may not issue another viewport request on return.
                 let changed = changedWhilePaused
                 changedWhilePaused = []
                 askAgain(changed)
-                if case .folder = view?.location, let last = lastWant {
-                    return wantImages(last.ids, visible: last.visible, width: last.width)
+                if let view {
+                    switch view.location {
+                    case .folder, .places, .source(HomeFavorites.sourceID): return requestViewportImages(in: view)
+                    default: break
+                    }
                 }
                 return sendCovers()
             }
@@ -475,7 +478,11 @@ extension Notification.Name {
                 let read = Task.detached(priority: .userInitiated) {
                     let entries = try RecursiveFolderFiles.read(in: folder, extensions: Playlist.mediaExtensions,
                                                                 cancelled: { Task.isCancelled })
-                    return BrowserListingSource.markSavedUpscales(entries)
+                    return BrowserListingSource.markSavedUpscales(entries.map { entry in
+                        var entry = entry
+                        entry.key = BrowseTarget.fileCardKey(for: entry.url)
+                        return entry
+                    })
                 }
                 do {
                     let entries = try await withTaskCancellationHandler {
@@ -546,7 +553,7 @@ extension Notification.Name {
                 /// Still the place on screen: else nothing of this listing reaches the source's state or the view.
                 @MainActor func wanted() -> Bool { !Task.isCancelled && self?.gate.isCurrent(token) == true }
                 @MainActor func deliver(_ listing: BrowserListing) {
-                    if wanted() { self?.deliver(listing, token: token, to: continuation) }
+                    if wanted() { self?.deliver(listing, token: token, to: continuation, prepareCatalog: true) }
                 }
                 let started = ContinuousClock.now
                 do {
@@ -571,13 +578,17 @@ extension Notification.Name {
                             }
                         }
                     }
-                    guard let self, wanted(), !ArchivePath.isArchive(folder) else { return }
+                    guard let self, wanted() else { return }
                     let (changes, sink) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
                     self.watchChanges = sink
-                    self.watcher.watch(folder)
-                    // After `watch`, which starts a folder afresh: the first poll is stretched by this listing's time, and a
-                    // return to the window right after it lists nothing (`FolderPollSchedule.rereadOnReturn`).
-                    if let took { self.watcher.listed(in: took, succeeded: true) }
+                    if self.savedUpscalesChanged, !self.isPaused { self.refreshSavedUpscales() }
+                    // Archive members only need an explicit refresh after a saved copy changes.
+                    // Keep their listing stream so the grid can update its cards in place.
+                    let watchesDirectory = !ArchivePath.isArchive(folder)
+                    if watchesDirectory {
+                        self.watcher.watch(folder)
+                        if let took { self.watcher.listed(in: took, succeeded: true) }
+                    }
                     // The folder's volume while it answers (the mount table, no file system asked): a failed relist's
                     // probe never walks above it, so a share dropped later keeps the grid.
                     let mountPoint = AncestorProbe.mountPoint(of: folder)
@@ -593,11 +604,11 @@ extension Notification.Name {
                             deliver(listing)
                             self.keep(listing, for: path)
                             self.keepSummary(of: folder, entries)
-                            self.watcher.listed(in: ContinuousClock.now - started, succeeded: true)
+                            if watchesDirectory { self.watcher.listed(in: ContinuousClock.now - started, succeeded: true) }
                             failing = false
                         } catch {
                             guard wanted() else { return }
-                            self.watcher.listed(in: ContinuousClock.now - started, succeeded: false)
+                            if watchesDirectory { self.watcher.listed(in: ContinuousClock.now - started, succeeded: false) }
                             // Gone only when the system says so and the nearest ancestor that is there, on the folder's
                             // own volume, answers; a share that times out or dropped keeps the grid, the next poll tries
                             // again (`FolderRelistFailure`). One probe at a time: one still out counts as no answer.
@@ -688,37 +699,48 @@ extension Notification.Name {
         watcher.stop()
     }
 
-    /// A listing of the place on screen to the source's state and the view; a names-only part after a complete listing
-    /// of the same place (a relist's first pass on a share) goes nowhere: it would drop the stamps, the dates and the
-    /// follow-ups the complete one gave (`BrowserListingGate.admits`).
     private func savedUpscaleChanged(_ photo: URL) {
-        guard shown[photo.path]?.isFile == true else { return }
-        view?.setImage(nil, for: photo.path)
+        guard shown[photo.quicklyStandardized.path]?.isFile == true else { return }
         savedUpscalesChanged = true
+        refreshSavedPictures = true
         if !isPaused { refreshSavedUpscales() }
     }
 
     private func refreshSavedUpscales() {
-        savedUpscalesChanged = false
-        if let watchChanges { watchChanges.yield() }
-        else if let view, case .folder(let folder) = view.location,
-                view.includesSubfolders || ArchivePath.isArchive(folder) { view.reload() }
+        if let watchChanges {
+            savedUpscalesChanged = false
+            watchChanges.yield()
+        } else if let view, view.includesSubfolders {
+            savedUpscalesChanged = false
+            view.reload()
+        }
+        // A folder or archive can still be finishing its first listing. Its watcher picks up the pending refresh.
     }
 
+    /// The gate rejects names-only updates that would drop stamps from an already complete listing.
     private func deliver(_ listing: BrowserListing, token: Int,
-                         to continuation: AsyncThrowingStream<BrowserListing, Error>.Continuation) {
+                         to continuation: AsyncThrowingStream<BrowserListing, Error>.Continuation,
+                         prepareCatalog: Bool = false) {
         guard gate.admits(complete: listing.complete, token: token) else { return }
         DebugLog.log("folder listing to the view: \(listing.entries.count) entries" + (listing.complete ? ", complete" : ""))
         let live = listing.complete ? (view?.liveIDs ?? []) : []
         let priorUpscales = Set(live.filter { shown[$0]?.badge == SavedUpscale.badge })
         if listing.complete { showsUnchecked = false }
         remember(listing.entries)
-        for id in live where priorUpscales.contains(id) != (shown[id]?.badge == SavedUpscale.badge) {
-            view?.setImage(nil, for: id)
+        if listing.complete, !isPaused, let view,
+           refreshSavedPictures || live.contains(where: { priorUpscales.contains($0) != (shown[$0]?.badge == SavedUpscale.badge) }) {
+            refreshSavedPictures = false
+            requestViewportImages(in: view)
         }
         let wasDated = shownDated
         shownDated = listing.complete
         listingAnswered(listing.complete)
+        // The store can check the catalog while the browser sorts and lays out a fresh folder.
+        // This request has no visible files. The first real viewport chooses what to generate.
+        if prepareCatalog, listing.complete, !wasDated, requestedVisible.isEmpty, case .folder = coverLocation,
+           !stamps.isEmpty, !isPaused {
+            holdRequest(preparing: token)
+        }
         continuation.yield(listing)
         if listing.complete { sendPhotoMarks() }
         guard listing.complete, !wasDated else { return }
@@ -856,12 +878,22 @@ extension Notification.Name {
         return image.cgImage(forProposedRect: nil, context: nil, hints: nil)
     }()
 
+    /// HomeScreenKit normally requests only missing images. A return or changed saved copy
+    /// also needs the cards that already have an image, even when the grid hasn't moved.
+    private func requestViewportImages(in view: HomeBrowserView) {
+        let visible = view.visibleIDs
+        let inView = Set(visible)
+        let ids = visible + view.liveIDs.filter { !inView.contains($0) }
+        wantImages(ids, visible: visible.count, width: view.slotWidth)
+    }
+
     func wantImages(_ ids: [String], width: CGFloat) { wantImages(ids, visible: ids.count, width: width) }
 
     /// The first `visible` of `ids` are in view, the rest is the margin around it. Photos come from the strip's store,
     /// those in view first; folder and zip cards go to the cover queue.
     func wantImages(_ ids: [String], visible: Int, width: CGFloat) {
         lastWant = (ids, visible, width)
+        guard !isPaused else { return }
         // `thumbs-ahead = off`: only what is in view, no margin.
         let ids = Settings.shared.config.thumbsAhead == .off ? Array(ids.prefix(visible)) : ids
         let scale = view?.window?.backingScaleFactor ?? 2
@@ -1397,16 +1429,19 @@ extension Notification.Name {
         stopQueuedCovers()
     }
 
-    /// The browser's request while the viewer shows (`isPaused`): the folder's files and stamps as they are, so the
-    /// store keeps its folder open and synced, but nothing of it to make (no file in view, nothing outward from them).
-    /// Back on Home, the same files and stamps reorder its queue only (`ThumbnailStore.setRequest`).
-    private func holdRequest() {
+    /// Register the listing without generating pictures. A hidden browser keeps its folder open this way.
+    /// A fresh listing uses its token to skip preparation if the folder or viewport moved on.
+    private func holdRequest(preparing token: Int? = nil) {
         guard !isStopped, !shownFiles.isEmpty else { return }
         let request = ThumbnailRequest(files: shownFiles, current: -1, visible: [], isKey: false, isHome: true,
                                        visibleOnly: true)
         let stamps = self.stamps, thumbnails = self.thumbnails, window = thumbnailWindow
         Task { @MainActor [weak self] in
+            if let token {
+                guard let self, gate.isCurrent(token), !isPaused, requestedVisible.isEmpty else { return }
+            }
             let changed = await thumbnails.setRequest(window: window, request, stamps: stamps)
+            if let token, self?.gate.isCurrent(token) != true { return }
             self?.askAgain(changed)
         }
     }
@@ -1445,7 +1480,7 @@ extension Notification.Name {
         guard !isPaused else { return changedWhilePaused += changed }
         for url in changed {
             pictured.remove(url)
-            guard let entry = shown[url.path], entry.kind == .file else { continue }
+            guard let entry = shown[url.quicklyStandardized.path], entry.kind == .file else { continue }
             view?.setImage(nil, for: entry.id)
             waiting[url.quicklyStandardized] = entry.id
         }
@@ -1866,6 +1901,7 @@ extension Notification.Name {
         var renamed = entry
         renamed.url = new
         renamed.name = new.lastPathComponent
+        if renamed.isFile { renamed.key = BrowseTarget.fileCardKey(for: new) }
         // The card asks for its picture under the new id at once (before the watcher's relist).
         shown[entry.id] = nil
         shown[renamed.id] = renamed

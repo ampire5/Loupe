@@ -54,11 +54,14 @@ public enum CacheOwners {
     /// Keep sets (spec window-cache-ownership §1): per session the photo on screen (and the second page of a
     /// spread) at `currentGoal` plus one neighbour each side at `.preview`. When the sum of estimated sizes, an
     /// entry listed by several sessions counted once at its highest level, exceeds `share`, they are truncated
-    /// in the order of the longest unused session first: the inactive sessions' neighbours, then their current
-    /// photos down to `.preview`, then the whole sets of those neither active nor visible, and last the active
-    /// session's neighbours (its own plan reads them anyway). The active session keeps its current photo at the
-    /// level it needs whatever the share; with `share` 0 what is left is `protected`.
+    /// by dropping inactive neighbours in least-recently-active order, then degrading inactive full photos.
+    /// Among full photos, the resident one with the greatest measured reload latency per byte is held longest.
+    /// A lower-ranked hidden tab's preview can also go if needed to retain that full photo. Equal scores use recency.
+    /// Remaining hidden sets go before the active session's neighbours (its own plan reads them anyway).
+    /// The active session always keeps its current photo at the level it needs. With a zero share,
+    /// only the protected photos remain.
     public static func keepSets(_ sessions: [CacheOwnerFacts], share: Int,
+                                fullReloadValue: (URL) -> Double = { _ in 0 },
                                 estimate: (URL, CacheGoal) -> Int) -> [CacheSessionID: KeepSet] {
         struct Held {
             var current: KeepSet = [:]
@@ -94,11 +97,34 @@ public enum CacheOwners {
             sum = total()
         }
         for s in order where !s.isActive { dropNeighbours(s) }
-        for s in order where sum > share && !s.isActive {
-            guard var h = held[s.id], h.current.contains(where: { $0.value > .preview }) else { continue }
-            for (url, goal) in h.current { h.current[url] = min(goal, .preview) }
-            held[s.id] = h
-            sum = total()
+        if sum > share {
+            // An expensive sharp image can be retained only if its marginal bytes fit the same
+            // share. Equal scores keep the least-recently-active ordering, including unseen images.
+            let fullOrder = order.filter { !$0.isActive && $0.currentGoal == .full }.map { s in
+                let pages = held[s.id]?.current.keys.map(fullReloadValue) ?? []
+                return (session: s, value: pages.max() ?? 0)
+            }.sorted { $0.value < $1.value }
+            let highestValue = fullOrder.last?.value ?? 0
+            var displacedPreviews: [CacheSessionID: Held] = [:]
+            for (s, value) in fullOrder where sum > share {
+                guard var h = held[s.id] else { continue }
+                for url in h.current.keys { h.current[url] = .preview }
+                held[s.id] = h
+                sum = total()
+                if sum > share, !s.isVisible, value < highestValue {
+                    displacedPreviews[s.id] = h
+                    held[s.id] = Held()
+                    sum = total()
+                }
+            }
+            // A full spread or a single large photo can exceed the entire share. Put previews
+            // back into any room left after the sharp-photo decision, newest first.
+            for s in order.reversed() where sum <= share {
+                guard let preview = displacedPreviews[s.id] else { continue }
+                held[s.id] = preview
+                let withPreview = total()
+                if withPreview <= share { sum = withPreview } else { held[s.id] = Held() }
+            }
         }
         for s in order where sum > share && !s.isActive && !s.isVisible {
             guard let h = held[s.id], !h.current.isEmpty else { continue }

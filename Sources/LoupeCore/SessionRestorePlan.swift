@@ -20,6 +20,7 @@ public enum SessionRestorePlan {
         public var fullScreen: Bool
         public var selected: Int
         public var tabs: [TabStep]
+        public var zoomMemories: [Int: AspectZoomMemory]? = nil
     }
 
     /// `exists(path)`: true, false, or nil when it is not known (a share that did not answer in time — tried anyway).
@@ -37,7 +38,8 @@ public enum SessionRestorePlan {
                     return i == selected ? .open(tab) : .lazy(tab)
                 }
             }
-            return WindowStep(frame: w.frame, screen: w.screen, fullScreen: w.fullScreen, selected: selected, tabs: tabs)
+            return WindowStep(frame: w.frame, screen: w.screen, fullScreen: w.fullScreen, selected: selected, tabs: tabs,
+                              zoomMemories: w.zoomMemories)
         }
     }
 }

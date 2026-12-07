@@ -47,6 +47,7 @@ import LoupeRender
         for mode in [ZoomMode.actual(1), .free(3), .fitWidth] {
             var before = session.transform.withMode(mode)
             before.center = CGPoint(x: 0.4, y: 0.65)
+            session.noteManualZoom()
             session.transform = before
             let old = session.entry?.url
             let delta = session.playlist?.index == 0 ? 1 : -1

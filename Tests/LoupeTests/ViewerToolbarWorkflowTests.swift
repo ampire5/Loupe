@@ -4,44 +4,52 @@ import Testing
 @testable import Loupe
 
 @MainActor @Suite(.serialized) struct ViewerToolbarWorkflowTests {
-    @Test func workflowReplacesOnlyTheModeGroupAndRestoresItAfterHome() throws {
+    @Test func comparisonMenuKeepsActionsWhileUpdatingTheSelectedFilename() throws {
         _ = NSApplication.shared
-        var smartActions: [SmartZoomMode] = []
+        var first: String?
+        let controller = ViewerToolbarController(actions: .init(back: {}, step: { _ in }, zoom: { _ in },
+            colour: { _ in }, setValue: { _, _ in }, stats: {}, strip: {}, info: {}, smartZoom: {},
+            comparisonChoices: { (first, true, first != nil) }))
+        let item = try #require(controller.toolbar(controller.nsToolbar,
+            itemForItemIdentifier: .init("viewer.comparison"), willBeInsertedIntoToolbar: true) as? NSMenuToolbarItem)
+        let menu = try #require(item.menu)
+        controller.menuNeedsUpdate(menu)
+        let compare = try #require(menu.items.first)
+        let select = try #require(menu.items.last)
+        #expect(!compare.isEnabled)
+        #expect(select.target === controller && select.action != nil)
+        first = "Landscape.jpg"
+        controller.menuNeedsUpdate(menu)
+        #expect(menu.items.first === compare && compare.isEnabled)
+        #expect(compare.title == "Compare with “Landscape.jpg”")
+        #expect(compare.target === controller && compare.action != nil)
+    }
+
+    @Test func changingZoomModeKeepsTheNativeStatusAndBackItems() throws {
+        _ = NSApplication.shared
         let source = ViewerToolbarController(actions: .init(back: {}, step: { _ in }, zoom: { _ in },
-            colour: { _ in }, setValue: { _, _ in }, stats: {}, strip: {}, info: {}, smartZoom: {}, statusAction: { if case .mode(let mode) = $0 { smartActions.append(mode) } }))
+            colour: { _ in }, setValue: { _, _ in }, stats: {}, strip: {}, info: {}, smartZoom: {}))
         let host = WindowToolbarController()
-        source.onZoomModesChange = { old, new in host.replaceItem(old, with: new, source: source.nsToolbar) }
         host.show(source.nsToolbar)
         let back = try #require(host.toolbar.items.first { $0.itemIdentifier.rawValue == "viewer.back" })
-        let manual = try #require(host.toolbar.items.first { $0.itemIdentifier.rawValue == "viewer.zoomModes" })
+        let statusItem = try #require(host.toolbar.items.first { $0.itemIdentifier.rawValue == "viewer.status" })
+        let originalOrder = host.toolbar.itemIdentifiers
         var status = ImageStatus()
         status.photo = URL(fileURLWithPath: "/Demo/photo.jpg")
         status.zoomDetails = .init(mode: .frame, profile: "balanced", group: "Subject", scale: 1, keepingZoom: false)
-        source.updateStatus(status, zoomMode: .fit)
-        let smart = try #require(host.toolbar.items.first { $0.itemIdentifier.rawValue == "viewer.smartModes" } as? NSToolbarItemGroup)
-        #expect(smart.subitems.map(\.label) == ["Auto", "Pan only"])
-        #expect(smart.selectedIndex == 0)
-        let action = try #require(smart.action)
-        for index in 0..<2 {
-            smart.selectedIndex = index
-            #expect(NSApp.sendAction(action, to: smart.target, from: smart))
+
+        for mode in SmartZoomMode.allCases {
+            status.zoomDetails?.mode = mode
+            source.updateStatus(status, zoomMode: .fit)
+            #expect(host.toolbar.itemIdentifiers == originalOrder)
+            #expect(host.toolbar.items.contains { $0 === statusItem })
+            #expect(host.toolbar.items.contains { $0 === back })
         }
-        #expect(smartActions == [.frame, .pan])
-        #expect(!host.toolbar.items.contains { $0 === manual })
-        #expect(host.toolbar.items.contains { $0 === back })
-        status.zoomDetails?.mode = .off
-        source.updateStatus(status, zoomMode: .actual(1))
-        #expect(host.toolbar.items.contains { $0 === manual })
-        #expect((manual as? NSToolbarItemGroup)?.selectedIndex == 1)
-        let home = NSToolbar(identifier: "workflow-test.home")
-        host.show(home)
-        status.zoomDetails?.mode = .pan
-        source.updateStatus(status, zoomMode: .fill)
+
+        host.show(NSToolbar(identifier: "workflow-test.home"))
         #expect(host.toolbar.items.isEmpty)
         host.show(source.nsToolbar)
-        #expect(host.toolbar.items.contains { $0 === smart })
-        #expect(smart.selectedIndex == 1)
-        #expect(host.toolbar.items.filter { ["viewer.zoomModes", "viewer.smartModes"].contains($0.itemIdentifier.rawValue) }.count == 1)
+        #expect(host.toolbar.items.contains { $0 === statusItem })
     }
 
     @Test func switchingSourcesKeepsSharedControlsAndReplacesDistinctItemsWithTheSameIdentifier() {

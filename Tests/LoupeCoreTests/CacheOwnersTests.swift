@@ -173,6 +173,21 @@ private func order(_ urls: [String], _ sessions: [CacheOwnerFacts]) -> [String] 
         #expect(sets[CacheSessionID(2)] == [url("b1"): .full, url("b0"): .preview, url("b2"): .preview])
     }
 
+    @Test func retentionBalancesMeasuredReloadValueWithinTheSameShare() {
+        var sessions = [session(1, ["slow"], current: 0, idleFor: 20, goal: .full),
+                        session(2, ["fast"], current: 0, idleFor: 10, goal: .full),
+                        session(3, ["active"], current: 0, active: true, goal: .full)]
+        func kept(share: Int = 1200) -> CacheOwners.KeepSet {
+            CacheOwners.kept(CacheOwners.keepSets(sessions, share: share,
+                fullReloadValue: { $0 == url("slow") ? 2 : 1 }, estimate: cost))
+        }
+        #expect(kept() == [url("slow"): .full, url("active"): .full])
+        #expect(kept(share: 800) == [url("slow"): .preview, url("fast"): .preview, url("active"): .full])
+        sessions[1].isVisible = true
+        #expect(kept()[url("fast")] == .preview)
+        #expect(kept()[url("active")] == .full)
+    }
+
     @Test func keepSetsActiveNeverBelowItsCurrent() {
         let sets = CacheOwners.keepSets(five(activeGoal: .full), share: 1, estimate: cost)
         #expect(sets[CacheSessionID(5)] == [url("e1"): .full])

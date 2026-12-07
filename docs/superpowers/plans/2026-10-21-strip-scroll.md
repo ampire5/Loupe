@@ -23,8 +23,6 @@ LoupeCore, тестируемые без AppKit; `StripView` переписыв�
   `. scripts/libjxl-env.sh && swift build --triple "$LTS_TRIPLE" --product Loupe`. Голый `swift build` не линкуется.
 - Локальные пакеты: `swift package edit SettingsKit --path ../SettingsKit` (как уже сделано для HomeScreenKit);
   `Packages/` и `Package.resolved` не коммитить.
-- Коммиты от `Vladimir Selin <418805+ampire5@users.noreply.github.com>`, с хвостом `Co-Authored-By: Claude Opus 5.5
-  <noreply@anthropic.com>` и `Claude-Session: …`.
 - Доли высоты ячейки `h` — из спецификации, именованными константами: узкая `0.5625`, зазор `0.028`, радиус
   `0.045` (по умолчанию `strip-corner-radius` = 3 pt ≈ 0.045 · 68; ключ остаётся), отступ у текущего `0.12`, маска
   краёв `0.85`; пропорция текущего до прихода своей — `1.5`.

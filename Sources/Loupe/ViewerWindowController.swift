@@ -119,7 +119,17 @@ import UniformTypeIdentifiers
         info: { [weak self] in self?.toggleInfoPanel(nil) },
         smartZoom: { [weak self] in self?.folderSlots?.showSmartZoom() },
         statusAction: { [weak self] action in self?.performStatusAction(action) },
-        statusChoices: { [weak self] in self?.statusChoices() ?? .init() })
+        statusChoices: { [weak self] in self?.statusChoices() ?? .init() },
+        comparisonChoices: { [weak self] in
+            let first = self?.registry?.selectedComparisonPhoto
+            let photo = self?.comparisonPhoto
+            return (first.map(ArchivePath.displayName), photo != nil, first != nil && photo != nil && first != photo)
+        },
+        selectForComparison: { [weak self] in self?.selectForComparison(nil) },
+        compareWithSelected: { [weak self] in
+            // The toolbar's native menu restores its window when tracking ends.
+            DispatchQueue.main.async { [weak self] in self?.compareWithSelectedPhoto(nil) }
+        })
     private lazy var viewerToolbar = ViewerToolbarController(actions: viewerActions)
     private let windowToolbarController = WindowToolbarController()
     private var isFullScreen = false
@@ -214,6 +224,7 @@ import UniformTypeIdentifiers
     /// Set when the window closes: a late notification (a full-screen exit finishing) must not restart the
     /// timer or the frame recording.
     private var isClosed = false
+    private let recentOpen = RecentCardOpens()
     private var dropOpen: Task<Void, Never>?
     /// Observers of this window's notifications, removed when it closes.
     private var windowObservers: [NSObjectProtocol] = []
@@ -338,10 +349,6 @@ import UniformTypeIdentifiers
             session.smartZoom = SmartZoomState(restoring: remembered)
             tabZoomValues["smart-zoom"] = session.smartZoom.mode.rawValue
         }
-        viewerToolbar.onZoomModesChange = { [weak self] old, new in
-            guard let self else { return }
-            windowToolbarController.replaceItem(old, with: new, source: viewerToolbar.nsToolbar)
-        }
         viewerToolbar.attach(to: window)
         windowToolbarController.show(viewerToolbar.nsToolbar)
         window.toolbar = windowToolbarController.toolbar
@@ -349,6 +356,7 @@ import UniformTypeIdentifiers
         windowToolbarController.toolbar.isVisible = toolbarWasWanted
 
         session.onChange = { [weak self] in self?.sessionDidChange() }
+        viewerView.neuralUpscale.folderSettings = folderSettings
         viewerView.neuralUpscale.onChange = { [weak self] in
             guard let self, !isClosed else { return }
             viewerView.sessionDidChange()
@@ -519,6 +527,7 @@ import UniformTypeIdentifiers
         observe(NSWindow.didChangeOcclusionStateNotification, updateVisibility)
         observe(NSWindow.didBecomeKeyNotification) {
             $0.session.isKeyWindow = true
+            $0.restoreHomeSidebarAfterTabSelection()
             $0.syncFullScreen()   // a tab moved into or out of a full-screen window
             $0.applyFullScreenToolbar()
             $0.applyToolbarVisibility()   // `⌥⌘T` in another window or tab since this one was in front
@@ -575,6 +584,7 @@ import UniformTypeIdentifiers
         let folders = center.addObserver(forName: .folderSettingsChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.updateEffectiveConfig()
+                self?.viewerView.neuralUpscale.refreshFolderRule(self?.folder)
                 self?.applyGridStyle()
                 self?.updateStatus()
                 self?.viewerView.subjectOverlayView.refresh()   // ⌥G: another chain
@@ -634,6 +644,7 @@ import UniformTypeIdentifiers
         // First: closing in full screen (⌘W, the red button) exits full screen on the way out, and that exit must
         // not be remembered as the user choosing a window.
         isTerminating = true
+        recentOpen.cancel()
         isClosed = true
         dropOpen?.cancel()
         dropOpen = nil
@@ -926,6 +937,7 @@ import UniformTypeIdentifiers
     func showComparison(_ files: [URL]) {
         guard let window, let container = window.contentView else { return }
         let view = PhotoComparisonView(files: files, config: Settings.shared.config, visible: playbackVisible)
+        view.onClose = { [weak self] in self?.window?.performClose(nil) }
         comparisonView = view
         windowedToolbarReveal.setEnabled(false, for: window)
         window.toolbar?.isVisible = false
@@ -966,12 +978,13 @@ import UniformTypeIdentifiers
         showHome(tab: .folders)
     }
 
-    /// File › Open…'s panel: one image or zip.
-    static func makeOpenPanel() -> NSOpenPanel {
+    /// File › Open… accepts photos, movies and supported archives.
+    static func makeOpenPanel(allowFolders: Bool = false) -> NSOpenPanel {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = false
-        panel.canChooseDirectories = false
-        panel.allowedContentTypes = [.image, .movie, .zip] + PlaybackMedia.videoExtensions.compactMap {
+        panel.canChooseDirectories = allowFolders
+        let extensions = ArchivePath.supportedExtensions.union(PlaybackMedia.videoExtensions)
+        panel.allowedContentTypes = [.image, .movie] + extensions.sorted().compactMap {
             UTType(filenameExtension: $0)
         }
         return panel
@@ -1083,6 +1096,20 @@ import UniformTypeIdentifiers
         return viewerTab() ?? .home(.recent)
     }
 
+    var zoomMemorySnapshot: AspectZoomMemory {
+        var memory = session.currentAspectMemory
+        memory.enabledOverride = tabZoomValues[ZoomKeys.keepKey].map { $0 == "yes" }
+        memory.carryOverride = tabZoomValues[ZoomKeys.carryKey].flatMap(ZoomCarry.init(rawValue:))
+        return memory
+    }
+
+    func restoreZoomMemory(_ memory: AspectZoomMemory) {
+        tabZoomValues[ZoomKeys.keepKey] = memory.enabledOverride.map { $0 ? "yes" : "no" }
+        tabZoomValues[ZoomKeys.carryKey] = memory.carryOverride?.rawValue
+        updateEffectiveConfig()
+        session.restoreAspectMemory(memory)
+    }
+
     /// The photo on screen (in a Stash gallery or not), or nil. With two pages on screen, the current page: a restored
     /// tab opens the pair containing it.
     private func viewerTab() -> SessionSnapshot.Tab? {
@@ -1158,6 +1185,17 @@ import UniformTypeIdentifiers
                                     companion: pages?.second.flatMap { k in list?.files[k] })
         }
         window?.tab.title = text
+        window?.tab.attributedTitle = home.map { _ in
+            NSAttributedString(string: text, attributes: [
+                .font: NSFont.systemFont(ofSize: NSFont.systemFontSize, weight: .semibold),
+                .foregroundColor: NSColor.labelColor,
+            ])
+        }
+        if home != nil, let tab = window?.tab {
+            if tab.accessoryView == nil { tab.accessoryView = BrowserTabDivider() }
+        } else {
+            window?.tab.accessoryView = nil
+        }
         if home != nil, let homeWindowText {
             window?.title = homeWindowText.title
             window?.subtitle = homeWindowText.subtitle
@@ -1212,6 +1250,21 @@ import UniformTypeIdentifiers
         _ = Settings.shared.saveAsDefault(["home-sidebar": homeView.isSidebarVisible ? "yes" : "no"])
     }
 
+    private func restoreHomeSidebarAfterTabSelection() {
+        guard let homeView else { return }
+        if isShowingHome {
+            homeView.isSidebarVisible = Settings.shared.config.homeSidebar
+        } else if homeView.isParked, (window?.tabbedWindows?.count ?? 0) > 1 {
+            // The same AppKit divider transfer can open the parked split in a viewer tab.
+            // Collapse it again so the viewer toolbar doesn't reserve space for a sidebar.
+            let ancestors = sequence(first: homeView.browser as NSView, next: { $0.superview })
+            if let split = ancestors.first(where: { $0 is NSSplitView }) as? NSSplitView,
+               let sidebar = split.arrangedSubviews.first, !split.isSubviewCollapsed(sidebar) {
+                split.setPosition(0, ofDividerAt: 0)
+            }
+        }
+    }
+
     /// File › Hide Path Bar / Show Path Bar (⌥⌘P): kept as `home-path-bar`.
     @objc func toggleHomePathBar(_ sender: Any?) {
         guard let homeView, isShowingHome else { return }
@@ -1224,9 +1277,9 @@ import UniformTypeIdentifiers
     }
 
     /// Home over the viewer on `tab` (nil: `home-tab`); Stash only with `stash-url` set, else Recent. Recent and the
-    /// sessions are read afresh each time they are shown; Folders comes back where it was (`browseAt` and a restored
-    /// tab's folder go first; the first time, the last folder of the last run).
-    func showHome(tab: HomeTab? = nil) {
+    /// sessions are read afresh each time they are shown; Folders keeps its location or reveals the current photo.
+    func showHome(tab: HomeTab? = nil, revealCurrentPhoto: Bool = false) {
+        recentOpen.cancel()
         clearComparison()
         folderSlots?.setActive(false)
         guard let window else { return }
@@ -1267,21 +1320,26 @@ import UniformTypeIdentifiers
            tab == nil || tab == .recent {
             browser.show(.source(PhotosLocation.collection(album)), selecting: current.absoluteString)
         } else if shown == .folders {
-            let viewerLocation = returningFromViewer ? session.playlist.map { playlist in
-                let photo = playlist.current.standardizedFileURL
-                if browser.includesSubfolders, case .folder(let root) = browser.location,
-                   photo.isFileURL, photo.pathComponents.starts(with: root.standardizedFileURL.pathComponents) {
-                    return (location: browser.location, select: photo.path)
+            let viewerLocation = (returningFromViewer || revealCurrentPhoto) ? session.playlist.map { playlist in
+                let target = BrowseTarget.location(for: playlist.current)
+                if case .folder(let currentFolder) = target.location, case .folder(let root) = browser.location {
+                    let existingRoot = root.quicklyStandardized
+                    if currentFolder.path == existingRoot.path || (browser.includesSubfolders
+                        && currentFolder.pathComponents.starts(with: existingRoot.pathComponents)) {
+                        return (location: browser.location, select: target.select)
+                    }
                 }
-                return BrowseTarget.location(for: playlist.current)
+                return target
             } : nil
-            if let start = browseAt ?? viewerLocation {
+            if let start = viewerLocation {
                 browser.lastOpenedID = start.select
                 browser.show(start.location, selecting: start.select)
             } else if let restore = restoreBrowserAt {
                 restoreBrowserAt = nil
-                browser.show(.folder(restore.folder), selecting: restore.browser?.selection,
-                             anchor: restore.browser?.anchor)
+                var anchor = restore.browser?.anchor
+                if let id = anchor?.id { anchor?.id = BrowseTarget.restoredCardID(id) }
+                browser.show(.folder(restore.folder), selecting: restore.browser?.selection.map(BrowseTarget.restoredCardID),
+                             anchor: anchor)
             } else if !hasBrowsed {
                 startBrowser(browser, last: (registry?.browserPlaces ?? BrowserPlaces(database: nil)).lastFolder)
             } else if HomeCollections.tab(of: browser.location) != .folders {
@@ -1296,12 +1354,14 @@ import UniformTypeIdentifiers
         applyInfoPanel()
         updateBrowserInspectorActivity()
         if shown != .stash, shown != .everything, shown != .webImages { window.makeFirstResponder(browser) }
+        scheduleBrowserRecovery()
         DebugLog.log("home shown: \(shown)")
         updateTitle()
         updateBackButton()
     }
 
     func hideHome() {
+        recentOpen.cancel()
         folderSlots?.setActive(session.playlist?.current.isFileURL == true)
         guard let homeView, !homeView.isHidden else { return }
         homeView.isHidden = true
@@ -1415,6 +1475,9 @@ import UniformTypeIdentifiers
 
     /// Home: the sidebar and the browser, made on first show; nil until then.
     private var homeView: HomeView?
+    private var browserRecoveryPending = false
+    private var noFilterMatches: BrowserActionPrompt?
+    private var photoHiddenByFilter: BrowserActionPrompt?
     private var browserInspector: BrowserInspectorController?
     private var browserWindowIsVisible = true
     private var titleVisibilityBeforeHome: NSWindow.TitleVisibility?
@@ -1445,8 +1508,11 @@ import UniformTypeIdentifiers
         // Keep the browser inside its native safe area. Extending list/card
         // edges under the titlebar reflects their text into the toolbar backdrop.
         let view = HomeView(source: source)
+        collections.openPhotoOrFolder = { [weak self] in self?.choosePhotoOrFolder() }
         source.webImagesTabVisible = browserWindowIsVisible
         source.onWebImageOpen = { [weak self] result, search in self?.openWebImage(result, in: search) }
+        source.onWebImagesSettings = { (NSApp.delegate as? AppDelegate)?.openSettings(page: "web-images") }
+        source.onFileListingComplete = { [weak self] in self?.scheduleBrowserRecovery() }
         source.onEverythingOpen = { [weak self] url in self?.open(url) }
         source.fileViewPluginActions = { [weak self] in
             self?.folderSlots?.pluginActions(for: .fileView).map { HomeMenuItem(id: $0.id, title: $0.label) } ?? []
@@ -1470,7 +1536,10 @@ import UniformTypeIdentifiers
             self?.updateBrowserInspectorActivity()
         }
         view.isInspectorVisible = UserDefaults.standard.bool(forKey: "browserInspector.visible")
-        view.browser.onSelectionChange = { [weak self] entry in self?.browserInspector?.loader.select(entry) }
+        view.browser.onSelectionChange = { [weak self] entry in
+            self?.browserInspector?.loader.select(entry)
+            self?.scheduleBrowserRecovery()
+        }
         source.view = view.browser
         view.browser.unreadable = .app
         // A photo's exposure (else its pixels and size) under its name when names are below (file-cards spec).
@@ -1484,6 +1553,7 @@ import UniformTypeIdentifiers
             guard let self else { return }
             self.homeWindowText = (title, subtitle)
             if self.isShowingHome { self.updateTitle() }
+            self.scheduleBrowserRecovery()
         }
         browser.onLocation = { [weak self, weak browser] location in
             guard let self else { return }
@@ -1493,6 +1563,7 @@ import UniformTypeIdentifiers
             // A write to Loupe.db: off the main thread, in the order of the moves.
             if case .folder(let url) = location { Self.placesWriter.async { places.lastFolder = url } }
             let tab = HomeCollections.tab(of: location)
+            if tab != .recent { self.recentOpen.cancel() }
             if tab == .folders { self.hasBrowsed = true }
             if tab == .stash { self.stash?.page.focusPage() }
             // `grid-style-memory=folder`: each folder its own Square / Aspect, before its cards are laid out.
@@ -1519,7 +1590,17 @@ import UniformTypeIdentifiers
         browser.onOtherMouse = { event, down in
             down ? MouseButtons.shared.otherMouseDown(event) : MouseButtons.shared.otherMouseUp(event)
         }
-        view.onSidebarToggle = { [weak self] in self?.toggleHomeSidebar(nil) }
+        view.onSidebarToggle = { [weak self, weak view] in
+            guard let self, let view, let window = self.window, self.isShowingHome else { return }
+            if let group = window.tabGroup, group.selectedWindow !== window || !window.isKeyWindow {
+                // AppKit copies the outgoing tab's divider position during a tab swap. HomeScreenKit
+                // reports that collapse through the toggle callback. Match the split view without
+                // saving a preference, so didBecomeKey can restore the user's setting.
+                view.isSidebarVisible.toggle()
+                return
+            }
+            self.toggleHomeSidebar(nil)
+        }
         view.onOpenSidebarFolderInNewTab = { [weak self] folder in
             guard let self else { return }
             self.registry?.browseInNewTab(folder, beside: self)
@@ -1642,16 +1723,84 @@ import UniformTypeIdentifiers
             return
         }
         DebugLog.measureTurn("browse")
-        // An open from the recursive grid returns there with the new photo selected.
-        if isShowingHome || session.playlist?.recursiveRoot == nil {
-            browseAt = session.playlist.map { BrowseTarget.location(for: $0.current) }
-        }
-        showHome(tab: .folders)
-        browseAt = nil
+        showHome(tab: .folders, revealCurrentPhoto: true)
     }
 
-    /// Where the next Folders show opens the browser (Return on a photo); nil: where it was.
-    private var browseAt: (location: BrowserLocation, select: String)?
+    private func choosePhotoOrFolder() {
+        guard let window, window.attachedSheet == nil else { return }
+        let panel = Self.makeOpenPanel(allowFolders: true)
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let self, let url = panel.url else { return }
+            registry?.open(url.hasDirectoryPath ? .folder(url) : .file(url), from: self)
+        }
+    }
+
+    private func clearBrowserNameFilter() {
+        guard let browser = homeView?.browser else { return }
+        browser.filterText = ""
+        browser.takeFocus()
+        scheduleBrowserRecovery()
+    }
+
+    private func scheduleBrowserRecovery() {
+        guard !browserRecoveryPending else { return }
+        browserRecoveryPending = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            browserRecoveryPending = false
+            updateBrowserRecovery()
+        }
+    }
+
+    private func updateBrowserRecovery() {
+        guard isShowingHome, let browser = homeView?.browser else { return }
+        let filter = BrowserFilter(text: browser.filterText)
+        let canRecover = filter.isActive && homeSources?.home.completedFileListing == browser.location
+        let noMatches = canRecover && browser.selectedEntry == nil
+        let hidesPhoto = canRecover && !noMatches && session.playlist.map { playlist in
+            let target = BrowseTarget.location(for: playlist.current)
+            return browser.selection == target.select && browser.selectedEntry?.id != target.select
+                && filter.apply([BrowserListingSource.fileEntry(playlist.current, stamp: nil)]).isEmpty
+        } == true
+        if noMatches {
+            let prompt = noFilterMatches ?? BrowserActionPrompt(
+                title: "No Files Match the Name Filter", button: "Clear Name Filter") { [weak self] in
+                    self?.clearBrowserNameFilter()
+                }
+            noFilterMatches = prompt
+            showBrowserPrompt(prompt, in: browser, compact: false)
+        } else {
+            noFilterMatches?.isHidden = true
+        }
+        if hidesPhoto {
+            let prompt = photoHiddenByFilter ?? BrowserActionPrompt(
+                title: "The current photo is hidden by the name filter.", button: "Clear Name Filter", compact: true) {
+                    [weak self] in self?.clearBrowserNameFilter()
+                }
+            photoHiddenByFilter = prompt
+            showBrowserPrompt(prompt, in: browser, compact: true)
+        } else {
+            photoHiddenByFilter?.isHidden = true
+        }
+    }
+
+    private func showBrowserPrompt(_ prompt: BrowserActionPrompt, in browser: HomeBrowserView, compact: Bool) {
+        if prompt.superview == nil {
+            prompt.translatesAutoresizingMaskIntoConstraints = false
+            browser.addSubview(prompt)
+            let vertical = compact ? prompt.topAnchor.constraint(equalTo: browser.topAnchor, constant: 48)
+                : prompt.centerYAnchor.constraint(equalTo: browser.centerYAnchor)
+            NSLayoutConstraint.activate([
+                vertical, prompt.centerXAnchor.constraint(equalTo: browser.centerXAnchor),
+                prompt.widthAnchor.constraint(lessThanOrEqualTo: browser.widthAnchor, constant: -16),
+            ])
+            if !compact {
+                prompt.heightAnchor.constraint(equalToConstant: 110).isActive = true
+                prompt.widthAnchor.constraint(equalTo: browser.widthAnchor, constant: -16).isActive = true
+            }
+        }
+        prompt.isHidden = false
+    }
 
     /// The folder a restored session tab had in the browser, with its selection and scroll, opened on Folders' next
     /// show.
@@ -1737,16 +1886,11 @@ import UniformTypeIdentifiers
 
     private func availableHomeTab(_ tab: HomeTab) -> HomeTab {
         if tab == .stash, StashLibrary.Source.current == nil { return .recent }
-        if tab == .webImages, WebImagesPreferences.server == nil { return .recent }
         return tab
     }
 
     private func webImagesPreferencesChanged() {
         homeSources?.home.webImagesPreferencesChanged()
-        homeView?.reloadSidebar()
-        if isShowingHome, shownTab == .webImages, WebImagesPreferences.server == nil {
-            showHome(tab: .recent)
-        }
     }
 
     func openWebImage(_ result: WebImageResult, in search: WebImageSearch) {
@@ -2106,16 +2250,17 @@ import UniformTypeIdentifiers
             return
         }
         // A share that does not answer within a second is tried as if it were there.
-        Task { [weak self] in
+        recentOpen.submit(inCurrentTab: force == nil) {
             let file = entry.file.map { entry.url.appendingPathComponent($0) }
             let inArchive = entry.kind == .archive
             let paths = [entry.path] + (file.map { inArchive ? [] : [$0.path] } ?? [])
             let found = await HomeGrid.availability(of: paths, timeout: .seconds(1))
-            guard let self else { return }
             let folderExists = found[entry.path].flatMap { $0 } ?? true
             let fileExists = inArchive ? folderExists : (file.flatMap { found[$0.path].flatMap { $0 } } ?? true)
-            self.openRecent(RecentOpen.plan(entry, folderExists: folderExists, fileExists: fileExists && file != nil),
-                            force: force)
+            return RecentOpen.plan(entry, folderExists: folderExists, fileExists: fileExists && file != nil)
+        } deliver: { [weak self] plan in
+            guard let self, !isClosed, force != nil || isShowingRecent else { return }
+            openRecent(plan, force: force)
         }
     }
 
@@ -2302,10 +2447,7 @@ import UniformTypeIdentifiers
         askPhotoFacts(status.photo)
         statsBar.update(status)
         let shownMode = (session.zoomTarget ?? session.transform).mode
-        let screenShare: Bool
-        if case .free = shownMode { screenShare = effectiveConfig.keepZoomAs == .screen }
-        else { screenShare = false }
-        viewerToolbar.updateStatus(status, zoomMode: shownMode, screenShare: screenShare)
+        viewerToolbar.updateStatus(status, zoomMode: shownMode)
         if !status.navigationKey.isEmpty, status.navigationKey != lastNavigationKey {
             lastNavigationKey = status.navigationKey
             statsBar.reveal()
@@ -2615,6 +2757,7 @@ import UniformTypeIdentifiers
         guard current != folder else { return }
         let previous = folder
         folder = current
+        viewerView.neuralUpscale.refreshFolderRule(current)
         announceFolder(current, after: previous)
         updateEffectiveConfig(changingFolder: true)
         NotificationCenter.default.post(name: .viewerFolderChanged, object: self)
@@ -2802,6 +2945,11 @@ import UniformTypeIdentifiers
     /// value) and Stash's page keep every key, so F types there; the viewer takes its own keys (`ViewerView`).
     private func windowKey(_ event: NSEvent) -> Bool {
         guard let window, window.isKeyWindow else { return false }
+        if isShowingComparison, event.keyCode == 53,
+           event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
+            if !event.isARepeat { window.performClose(nil) }
+            return true
+        }
         if let closedWith = keyThatClosedCheatSheet {
             if event.isARepeat, event.keyCode == closedWith { return true }
             if !event.isARepeat { keyThatClosedCheatSheet = nil }
@@ -3001,7 +3149,9 @@ import UniformTypeIdentifiers
         case #selector(compareSelectedPhotos(_:)): return comparisonSelection != nil
         case #selector(selectForComparison(_:)): return comparisonPhoto != nil && registry != nil
         case #selector(compareWithSelectedPhoto(_:)):
-            guard let photo = comparisonPhoto, let selected = registry?.selectedComparisonPhoto else { return false }
+            let selected = registry?.selectedComparisonPhoto
+            item.title = selected.map { "Compare with “" + ArchivePath.displayName($0) + "”" } ?? "Compare with Selected Photo"
+            guard let photo = comparisonPhoto, let selected else { return false }
             return photo != selected
         case #selector(undoFramingFeedback(_:)): return framingLearning?.canUndoFeedback == true
         case #selector(saveDetailCrop(_:)), #selector(saveOverviewCrop(_:)),
@@ -3724,6 +3874,12 @@ import UniformTypeIdentifiers
             setDetector(ZoomKeys.profileAfter(effectiveConfig, direction: action == .cycleDetectorMode ? 1 : -1), activate: false)
             return true
         }
+        if action == .toggleKeepZoom {
+            let value = ZoomKeys.toggled(effectiveConfig)
+            setTabZoom(ZoomKeys.keepKey, value)
+            toast.show(ZoomKeys.toast(keep: value == "yes"))
+            return true
+        }
         guard let folder else { return false }
         switch action {
         case .rememberZoom:
@@ -3734,10 +3890,6 @@ import UniformTypeIdentifiers
             toast.show("Zoom stops: \(mode.title)")
         case .saveZoomStops:
             saveAsDefault(["zoom-stop-mode"], from: folder, toast: "Zoom stops saved as default")
-        case .toggleKeepZoom:
-            let value = ZoomKeys.toggled(effectiveConfig)
-            setTabZoom(ZoomKeys.keepKey, value)
-            toast.show(ZoomKeys.toast(keep: value == "yes"))
         case .saveKeepZoom:
             saveAsDefault([ZoomKeys.keepKey], from: folder, toast: ZoomKeys.keepSaved)
         case .toggleZoomCarry:
@@ -4183,11 +4335,48 @@ private final class ViewerWindow: NSWindow {
     }
 }
 
+/// AppKit places the accessory at the trailing edge of the native tab.
+private final class BrowserTabDivider: NSView {
+    override var intrinsicContentSize: NSSize { NSSize(width: 2, height: 14) }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.labelColor.withAlphaComponent(0.55).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 1, yRadius: 1).fill()
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
 private final class ViewerContainerView: NSView {
     var onLayout: (() -> Void)?
 
     override func layout() {
         super.layout()
         onLayout?()
+    }
+}
+
+/// Only ordinary clicks compete for the current viewer. Explicit tab and window opens finish independently.
+@MainActor final class RecentCardOpens {
+    private var current: Task<Void, Never>?
+
+    func cancel() {
+        current?.cancel()
+        current = nil
+    }
+
+    @discardableResult
+    func submit(inCurrentTab: Bool, resolve: @escaping @MainActor () async -> RecentOpen.Plan,
+                deliver: @escaping @MainActor (RecentOpen.Plan) -> Void) -> Task<Void, Never> {
+        if inCurrentTab { cancel() }
+        let task = Task {
+            guard !Task.isCancelled else { return }
+            let plan = await resolve()
+            guard !Task.isCancelled else { return }
+            if inCurrentTab { current = nil }
+            deliver(plan)
+        }
+        if inCurrentTab { current = task }
+        return task
     }
 }

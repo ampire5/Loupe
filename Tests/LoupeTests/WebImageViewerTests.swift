@@ -6,6 +6,21 @@ import Testing
 @testable import Loupe
 
 @MainActor @Suite(.serialized) struct WebImageViewerTests {
+    @Test func editingOrClearingDraftRetainsTheSubmittedGrid() async throws {
+        let client = SearXNGClient(baseURL: URL(string: "https://search.example")!) { _ in
+            (Data(#"{"results":[{"img_src":"https://images.example/fox.jpg"}]}"#.utf8), 200)
+        }
+        let sequence = WebImageSearch(client: client, query: "fox", selection: .serverDefaults)
+        await sequence.loadNext()?.value
+        let page = WebImagesPageState { _, _ in }
+        page.search = sequence
+        for draft in ["foxes", "", "fox"] {
+            page.draftQuery = draft
+            #expect(page.search === sequence)
+            #expect(page.search?.results.count == 1)
+        }
+    }
+
     @Test func doubleClickReturnsToTheWebImagesSource() async throws {
         _ = NSApplication.shared
         let oldServer = WebImagesPreferences.server

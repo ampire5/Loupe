@@ -7,6 +7,7 @@ import Testing
 @MainActor
 struct CheatSheetTests {
     @Test func suppliesEffectiveBindingsAndGesturesToTheSharedHelp() {
+        _ = NSApplication.shared
         let input = InputMap(lines: InputConf.parse("g fit\nf ignore\n").lines)
         let sheet = CheatSheetView.Sheet.bindings(inputMap: input)
         let rows = sheet.columns.flatMap { $0 }.flatMap(\.rows)

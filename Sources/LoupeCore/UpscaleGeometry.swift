@@ -7,12 +7,15 @@ public enum UpscaleGeometry {
         public let content: Range<Int>
     }
 
-    public static func windows(length: Int, tile: Int, margin: Int) -> [Window] {
-        guard length > 0, tile > 0, margin >= 0, margin <= (tile - 1) / 2 else { return [] }
+    public static func windows(length: Int, tile: Int, margin: Int, alignment: Int = 1) -> [Window] {
+        guard length > 0, tile > 0, margin >= 0, margin <= (tile - 1) / 2,
+              alignment > 0, alignment <= tile - 2 * margin else { return [] }
         var result: [Window] = []
         var start = 0
         while start < length {
-            let origin = min(max(start - margin, 0), max(length - tile, 0))
+            let desired = max(start - margin, 0)
+            // Windowed attention uses the same grid phase on every tile, including the padded last one.
+            let origin = alignment == 1 ? min(desired, max(length - tile, 0)) : desired - desired % alignment
             let end = origin + tile >= length ? length : origin + tile - margin
             result.append(Window(origin: origin, content: start..<end))
             start = end

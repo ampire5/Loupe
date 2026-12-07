@@ -13,14 +13,14 @@ import UniformTypeIdentifiers
             session.noteManualZoom()
             session.transform = session.transform.withMode(.free(2))
             try await step(session, by: 1, to: files[1])
-            let expected: Double = switch carry { case .scale: 0.4; case .share: 1; case .screen: 2 }
+            let expected: Double = switch carry { case .scale: 0.4; case .share: 2; case .screen: 2 }
             #expect(abs(session.transform.scale - expected) < 1e-9)
             try await step(session, by: 1, to: files[2])
             #expect(abs(session.transform.scale - 0.4) < 1e-9)
         }
     }
 
-    @Test func revisitRestoresItsOwnFramingInTheNewWindow() async throws {
+    @Test func revisitUsesLatestEditForMatchingProportions() async throws {
         try await withViewer(carry: .scale) { session, files in
             session.noteManualZoom()
             session.transform = session.transform.withMode(.free(3))
@@ -30,9 +30,8 @@ import UniformTypeIdentifiers
             session.transform = session.transform.withMode(.actual(1.2))
             session.transform = session.transform.withViewSize(CGSize(width: 80, height: 120), carry: .scale)
             try await step(session, by: -1, to: files[0])
-            #expect(session.transform.mode == .free(3))
-            #expect(abs(session.transform.scale - 0.4) < 1e-9)
-            #expect(session.transform.clamped.center == CGPoint(x: 0.3, y: 0.625))
+            #expect(session.transform.mode == .actual(1.2))
+            #expect(session.transform.center == CGPoint(x: 0.3, y: 0.65))
         }
     }
 
@@ -48,7 +47,7 @@ import UniformTypeIdentifiers
         }
     }
 
-    @Test func keepZoomCanSuspendAndResumePhotoMemory() async throws {
+    @Test func keepZoomCanSuspendAndResumeAspectMemory() async throws {
         try await withViewer(carry: .scale) { session, files in
             session.noteManualZoom()
             session.transform = session.transform.withMode(.actual(1.2))
@@ -65,21 +64,22 @@ import UniformTypeIdentifiers
             session.transform = session.transform.withMode(.actual(0.8))
             config.keepZoomPosition = true
             session.rebaseManualZoom(keeping: true)
+            #expect(session.transform.mode == .actual(1.2))
             try await step(session, by: 1, to: files[2])
-            #expect(session.transform.mode == .actual(0.8))
+            #expect(session.transform.mode == .actual(1.2))
             try await step(session, by: -2, to: files[0])
             #expect(session.transform.mode == .actual(1.2))
         }
     }
 
-    @Test func folderChangeStartsANewReferenceAndKeepsTheOldPhotoFraming() async throws {
+    @Test func matchingProportionsCarryAcrossFolders() async throws {
         try await withViewer(carry: .scale, anotherFolder: true) { session, files in
             session.noteManualZoom()
             session.transform = session.transform.withMode(.actual(1.2))
             try await step(session, by: 1, to: files[1])
-            #expect(session.transform.mode == .fit)
+            #expect(session.transform.mode == .actual(1.2))
             try await step(session, by: 1, to: files[2])
-            #expect(session.transform.mode == .fit)
+            #expect(session.transform.mode == .actual(1.2))
             try await step(session, by: -2, to: files[0])
             #expect(session.transform.mode == .actual(1.2))
         }
@@ -121,19 +121,56 @@ import UniformTypeIdentifiers
             session.rebaseManualZoom(keeping: false)
             session.rebaseManualZoom(keeping: true)
             try await waitForPhoto(files[1], in: session)
-            #expect(abs(session.transform.scale - 1) < 1e-9)
+            #expect(abs(session.transform.scale - 2) < 1e-9)
             try await step(session, by: 1, to: files[2])
             #expect(abs(session.transform.scale - 0.4) < 1e-9)
         }
     }
 
+    @Test func orientationChangesAndCloseCropsUseTheirOwnGroupAfterRestore() async throws {
+        let sizes = [PixelSize(width: 600, height: 400), PixelSize(width: 400, height: 600),
+                     PixelSize(width: 298, height: 200), PixelSize(width: 400, height: 300)]
+        try await withViewer(carry: .share, sizes: sizes) { session, files in
+            session.noteManualZoom()
+            session.transform = session.transform.withMode(.free(2))
+            session.transform.center.x = 0.3
+            try await step(session, by: 1, to: files[1])
+            #expect(session.transform.mode == .fit)
+            session.noteManualZoom()
+            session.transform = session.transform.withMode(.actual(1))
+            session.transform.center.y = 0.7
+            let window = SessionSnapshot.Window(frame: .zero, screen: nil, fullScreen: false,
+                selected: 0, tabs: [.file(path: files[1].path, view: nil)], zoomMemories: [0: session.currentAspectMemory])
+            let snapshot = try #require(SessionSnapshot.decode(SessionSnapshot(windows: [window]).encoded()))
+            let plan = SessionRestorePlan.steps(snapshot) { _ in true }
+            let memory = try #require(plan.first?.zoomMemories?[0])
+            try await withViewer(carry: .share, sizes: sizes) { restored, newFiles in
+                #expect(restored.currentAspectMemory.isEmpty)
+                restored.restoreAspectMemory(memory)
+                try await step(restored, by: 2, to: newFiles[2])
+                #expect(abs(restored.transform.scale / restored.transform.fitScale - 2) < 1e-9)
+                #expect(restored.transform.center.x == 0.3)
+                restored.noteManualPan()
+                restored.transform.center.x = 0.6
+                try await step(restored, by: -1, to: newFiles[1])
+                #expect(restored.transform.mode == .actual(1))
+                #expect(restored.transform.center.y == 0.7)
+                try await step(restored, by: -1, to: newFiles[0])
+                #expect(restored.transform.center.x == 0.6)
+                try await step(restored, by: 3, to: newFiles[3])
+                #expect(restored.transform.mode == .fit)
+            }
+        }
+    }
+
     private func withViewer(carry: ZoomCarry, anotherFolder: Bool = false,
+                            sizes: [PixelSize] = [.init(width: 600, height: 400), .init(width: 120, height: 80),
+                                                  .init(width: 600, height: 400)],
                             run: (ViewerSession, [URL]) async throws -> Void) async throws {
         _ = NSApplication.shared
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: folder) }
-        let sizes = [PixelSize(width: 600, height: 400), PixelSize(width: 120, height: 80), PixelSize(width: 600, height: 400)]
         let files = try sizes.enumerated().map { index, size in
             let directory = anotherFolder && index > 0 ? folder.appendingPathComponent("second", isDirectory: true) : folder
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

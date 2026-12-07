@@ -2,11 +2,11 @@ import AppKit
 import LoupeCore
 import SwiftUI
 
-@MainActor @Observable private final class WebImagesPageState {
+@MainActor @Observable final class WebImagesPageState {
     var active = false
     var searchFocus = 0
     var server = WebImagesPreferences.server
-    var query = WebImagesPreferences.query
+    var draftQuery = WebImagesPreferences.query
     private(set) var minimumResolution = WebImagesPreferences.minimumResolution
     var selection: WebImageEngineSelection = .serverDefaults
     var engines: [SearXNGImageEngine]?
@@ -43,6 +43,10 @@ import SwiftUI
     }
 
     func submit() {
+        submit(query: draftQuery)
+    }
+
+    private func submit(query: String) {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, let server else { return }
         let effective: WebImageEngineSelection
@@ -75,7 +79,7 @@ import SwiftUI
         guard minimumResolution != next else { return }
         minimumResolution = next
         WebImagesPreferences.minimumResolution = next
-        if search != nil { submit() }
+        if let search { submit(query: search.query) }
     }
 
     func invalidateSearch() {
@@ -88,10 +92,10 @@ import SwiftUI
     private let state: WebImagesPageState
     var tabVisible = true { didSet { updateActivity() } }
 
-    init(open: @escaping (WebImageResult, WebImageSearch) -> Void) {
+    init(openSettings: @escaping () -> Void, open: @escaping (WebImageResult, WebImageSearch) -> Void) {
         state = WebImagesPageState(open: open)
         super.init(frame: .zero)
-        let content = NSHostingView(rootView: WebImagesContent(state: state))
+        let content = NSHostingView(rootView: WebImagesContent(state: state, openSettings: openSettings))
         content.sizingOptions = []
         content.translatesAutoresizingMaskIntoConstraints = false
         addSubview(content)
@@ -131,6 +135,7 @@ import SwiftUI
 
 private struct WebImagesContent: View {
     let state: WebImagesPageState
+    let openSettings: () -> Void
     @FocusState private var searchFocused: Bool
     @State private var discoveryRetry = 0
     @AppStorage("webImages.thumbnailSize") private var thumbnailSize = WebImageThumbnailSize.medium
@@ -148,18 +153,28 @@ private struct WebImagesContent: View {
     }
 
     private var canSearch: Bool {
-        guard state.server != nil, !state.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        guard state.server != nil, !state.draftQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         return state.selection == .serverDefaults || (state.engines != nil && selected.count > unavailable.count)
     }
 
     var body: some View {
+        if state.server == nil {
+            ContentUnavailableView {
+                Label("Set Up Web Images", systemImage: "photo.badge.magnifyingglass")
+            } description: {
+                Text("Connect a SearXNG server to search for images in Loupe.")
+            } actions: {
+                Button("Open Web Images Settings…", action: openSettings)
+            }
+        } else {
+            searchPage
+        }
+    }
+
+    private var searchPage: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                TextField("Search images", text: Binding(get: { state.query }, set: { text, _ in
-                    guard state.query != text else { return }
-                    state.query = text
-                    state.invalidateSearch()
-                }))
+                TextField("Search images", text: Bindable(state).draftQuery)
                 .textFieldStyle(.roundedBorder)
                 .focused($searchFocused)
                 .onChange(of: state.searchFocus) { _, _ in searchFocused = true }
@@ -184,8 +199,7 @@ private struct WebImagesContent: View {
             if let search = state.search {
                 results(search).id(search.id)
             } else {
-                ContentUnavailableView(state.server == nil ? "Set a SearXNG server in Settings" : "Search for images",
-                                       systemImage: "photo")
+                ContentUnavailableView("Search for images", systemImage: "photo")
             }
         }
         .task(id: Discovery(server: state.active ? state.server : nil, retry: discoveryRetry)) {

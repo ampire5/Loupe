@@ -39,7 +39,7 @@ struct ReplayScript {
     var openDwell: Duration = .seconds(2)
 
     static let all = ["fit", "100", "burst", "pingpong"]
-    static let known = all + ["jump10", "jump10-100", "jumpfar", "backfast", "close"]
+    static let known = all + ["jump10", "jump10-100", "jumpfar", "backfast", "close", "tabreturn"]
 
     /// From the first photo (3 s on it), five times: ten → 60 ms apart (key repeat or wheel), then 3 s on the photo
     /// it stops on, the landing.

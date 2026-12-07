@@ -249,3 +249,21 @@ private final class Counter: @unchecked Sendable {
     #expect(s.inheritedValues(for: dir("/Volumes/share")).isEmpty)
     #expect(s.inheritedValues(for: dir("/Volumes/share/x")) == ["upscale-high": "ewa-lanczos"])
 }
+
+@Test func nestedUpscaleRulesOverrideAndRevealTheirParent() {
+    let settings = FolderSettings(database: nil)
+    let parent = URL(fileURLWithPath: "/books")
+    let child = parent.appendingPathComponent("series")
+    let archive = child.appendingPathComponent("volume.zip")
+    let first = URL(fileURLWithPath: "/models/First.mlpackage")
+    let second = URL(fileURLWithPath: "/models/Second.mlmodelc")
+    settings.setUpscaleModel(first, for: parent)
+    #expect(settings.upscaleRule(for: archive)?.path == first.path)
+    settings.setUpscaleModel(second, for: child)
+    #expect(settings.upscaleRule(for: archive)?.folderPath == child.path)
+    #expect(settings.upscaleRule(for: archive)?.path == second.path)
+    #expect(settings.upscaleRule(for: URL(fileURLWithPath: "/bookshelf")) == nil)
+    #expect(settings.values(for: archive).isEmpty)
+    settings.setUpscaleModel(nil, for: child)
+    #expect(settings.upscaleRule(for: archive)?.path == first.path)
+}

@@ -71,7 +71,7 @@ public struct SettingsPanelContext {
 
     /// The pages in spec §5 order.
     public static func pages() -> [SettingsPage] {
-        [general, zoomPan, quality, colour, strip, interface, mouse, keyBindings, performance, stash, webImages, advanced]
+        [general, fileAssociations, zoomPan, quality, colour, strip, interface, mouse, keyBindings, performance, stash, webImages, advanced]
     }
 
     /// The folder notes ask the store again: the app calls it when the main window or its folder changed, or a

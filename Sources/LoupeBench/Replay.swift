@@ -6,7 +6,7 @@ import LoupeCore
 import LoupeRender
 import Metal
 
-// LoupeBench replay [--script fit|100|burst|pingpong|jump10|jump10-100|jumpfar|backfast|close|all|a,b,...] [--screen 6144x3456]
+// LoupeBench replay [--script fit|100|burst|pingpong|jump10|jump10-100|jumpfar|backfast|close|tabreturn|all|a,b,...] [--screen 6144x3456]
 //                   [--video out.mov] [--raw out.tsv] [--conf loupe.conf] [--nocache] [--trace out.txt]
 //                   [--seed] [--limit N] <folder>
 //
@@ -433,7 +433,7 @@ struct ScriptResult {
 }
 
 enum Replay {
-    static let usage = "usage: LoupeBench replay [--script fit|100|burst|pingpong|jump10|jump10-100|jumpfar|backfast|close|all|a,b,...] "
+    static let usage = "usage: LoupeBench replay [--script fit|100|burst|pingpong|jump10|jump10-100|jumpfar|backfast|close|tabreturn|all|a,b,...] "
         + "[--screen WxH] [--video out.mov] [--raw out.tsv] [--conf loupe.conf] [--nocache] [--trace out.txt] [--seed] "
         + "[--limit N] <folder>"
 
@@ -456,7 +456,7 @@ enum Replay {
                 guard let v = args.popFirst() else { fail(usage) }
                 if v == "all" { o.scripts = ReplayScript.all } else {
                     let keys = v.split(separator: ",").map(String.init)
-                    for key in keys where ReplayScript.named(key) == nil {
+                    for key in keys where !ReplayScript.known.contains(key) {
                         fail("unknown script \(key) (\(ReplayScript.known.joined(separator: ", ")), all, or a comma-separated list)")
                     }
                     o.scripts = keys
@@ -494,9 +494,9 @@ enum Replay {
         }
         guard let folder else { fail(usage) }
         o.folder = folder
-        if o.scripts.contains("close"),
-           o.scripts != ["close"] || o.raw != nil || o.video != nil || o.trace != nil || o.seed {
-            fail("close runs by itself and writes its cycle table to standard output")
+        if o.scripts.contains("close") || o.scripts.contains("tabreturn"),
+           o.scripts.count != 1 || o.raw != nil || o.video != nil || o.trace != nil || o.seed {
+            fail("close and tabreturn run separately and print their results to standard output")
         }
         return o
     }
@@ -516,6 +516,10 @@ enum Replay {
         _ = MetalContext.shared   // shader compilation is not part of the first step
         if o.scripts == ["close"], let script = ReplayScript.named("close") {
             await CloseReplay.run(script, files: files, options: o)
+            return
+        }
+        if o.scripts == ["tabreturn"] {
+            await TabReturnReplay.run(files: files, options: o)
             return
         }
         var seeds: ReplaySeeds?

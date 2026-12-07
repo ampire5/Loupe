@@ -17,6 +17,13 @@ struct UpscaleGeometryTests {
         #expect(UpscaleGeometry.windows(length: 720, tile: 384, margin: 192).isEmpty)
     }
 
+    @Test func alignedWindowsKeepTheirPhaseThroughTheLastPartialTile() {
+        let parts = UpscaleGeometry.windows(length: 1080, tile: 336, margin: 48, alignment: 48)
+        #expect(parts.map(\.origin) == [0, 240, 480, 720, 960])
+        #expect(parts.flatMap { Array($0.content) } == Array(0..<1080))
+        #expect(UpscaleGeometry.windows(length: 1080, tile: 336, margin: 150, alignment: 48).isEmpty)
+    }
+
     @Test func estimatesResidentTextureBytesAndRejectsOverlargeImages() {
         #expect(UpscaleGeometry.residentBytes(PixelSize(width: 512, height: 512)) == 528 * 528 * 4)
         #expect(UpscaleGeometry.residentBytes(PixelSize(width: 513, height: 512)) == 3 * 528 * 528 * 4)

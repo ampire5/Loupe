@@ -1,0 +1,5 @@
+libunarr v1.2.1
+https://github.com/selmf/unarr/tree/704ea083dd384b52ee375d5a786155d9b2642986
+
+Loupe links the unmodified library statically for solid RAR4 comic archives.
+The pinned sources and build flags are in scripts/build-deps.sh.

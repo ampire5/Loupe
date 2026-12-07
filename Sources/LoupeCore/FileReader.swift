@@ -35,6 +35,7 @@ public struct FileStamp: Hashable, Sendable {
 public struct FileBytes: Sendable {
     public let data: Data
     public let stamp: FileStamp
+    var localFile = false
 }
 
 public enum ReadError: Error, Equatable {
@@ -64,6 +65,8 @@ public final class ReadPriority: @unchecked Sendable {
     /// so the viewer never waits behind them, even when they hang on a dead share. Fixed at creation: the value only
     /// orders reads within their class (a viewer read that left the cache's plan is at `Int.max`, still the viewer's).
     public let isBackground: Bool
+    /// A directional preview must wait for normal admission when its target resolves to a share or archive.
+    let localOnly: Bool
 
     private let lock = NSLock()
     private var current: Int
@@ -71,7 +74,8 @@ public final class ReadPriority: @unchecked Sendable {
     private var done = 0.0
     private var onMove: (@Sendable () -> Void)?
 
-    public init(_ value: Int, isBackground: Bool = false) {
+    public init(_ value: Int, isBackground: Bool = false, localOnly: Bool = false) {
+        self.localOnly = localOnly
         current = value
         self.isBackground = isBackground
     }
@@ -236,14 +240,16 @@ public final class FileReader: FileReading, @unchecked Sendable {
         return try await submit(url, priority: priority) { job in
             if ArchivePath.isArchiveEntryOnDisk(url) {
                 // An archive entry uses the same pool, cancellation and watchdog; a prefix read gives the whole entry.
+                guard !priority.localOnly else { throw CancellationError() }
                 return try ArchiveReader.shared.read(url, io: ArchiveReader.IO(chunkReader) {
                     try job.betweenChunks()
                     job.touch()
                 })
             }
             // Even `volumeIsLocal` can hang on SMB, so it is asked on the pool thread.
-            return isLocal(url) ? try Self.readMapped(url)
-                                : try Self.readChunked(url, job: job, chunkReader: chunkReader, isEnough: isEnough)
+            if isLocal(url) { return try Self.readMapped(url) }
+            guard !priority.localOnly else { throw CancellationError() }
+            return try Self.readChunked(url, job: job, chunkReader: chunkReader, isEnough: isEnough)
         }
     }
 
@@ -296,7 +302,7 @@ public final class FileReader: FileReading, @unchecked Sendable {
     private static func readMapped(_ url: URL) throws -> FileBytes {
         var st = stat()
         guard stat(url.path, &st) == 0 else { throw posixError() }
-        return FileBytes(data: try Data(contentsOf: url, options: .mappedIfSafe), stamp: FileStamp(st))
+        return FileBytes(data: try Data(contentsOf: url, options: .mappedIfSafe), stamp: FileStamp(st), localFile: true)
     }
 
     /// Allocates once at the size `fstat` reported (no zero fill) and fills it chunk by chunk. A

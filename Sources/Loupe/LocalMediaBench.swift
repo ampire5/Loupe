@@ -31,7 +31,11 @@ import Metal
             positions: FolderPositions(database: nil), folderSettings: folderSettings, recent: nil)
         let session = controller.session
         guard let window = controller.window else { exit(2) }
-        window.setContentSize(CGSize(width: 1200, height: 800))
+        if ["pan-open", "first-pan"].contains(scenario), let screen = window.screen ?? NSScreen.main {
+            window.setFrame(screen.visibleFrame, display: false)
+        } else {
+            window.setContentSize(CGSize(width: 1200, height: 800))
+        }
         window.makeKeyAndOrderFront(nil)
         app.activate(ignoringOtherApps: true)
         session.setActivity(active: true, visible: true, lastActive: 1)
@@ -44,6 +48,20 @@ import Metal
         func showing(_ url: URL?) -> Bool { session.entry?.url == url && session.image != nil }
         for pass in ["first", "repeat"] {
             switch scenario {
+            case "pan-open", "first-pan":
+                await measure(pass, "open-photo", budget: .seconds(30), action: { controller.open(root) }) { showing(root) }
+                guard showing(root) else { exit(3) }
+                session.transform = session.transform.withMode(.actual(1))
+                if scenario == "first-pan" {
+                    await firstPan(controller.viewerView, session: session)
+                    session.close()
+                    exit(0)
+                }
+                for round in 1...5 {
+                    await drag(controller.viewerView, session: session, round: round)
+                }
+                session.close()
+                exit(0)
             case "folder":
                 await measure(pass, "open-large", action: { controller.open(.folder(large)) }) {
                     showing(session.playlist?.current) && session.playlist?.current.deletingLastPathComponent() == large
@@ -89,6 +107,70 @@ import Metal
                         session.zoomTarget == nil && session.transform.mode == .fit
                     }
                 }
+            case "grid-picture", "grid-supersede":
+                controller.showHome(tab: .folders)
+                guard let browser = controller.browserView else { exit(4) }
+                func pictures(record: (AnyObject) -> Void = { _ in }) -> (ready: Int, visible: Int) {
+                    guard let document = gridScroll(in: browser)?.documentView else { return (0, 0) }
+                    var ready = 0, visible = 0
+                    for card in document.subviews where !card.isHidden && card.frame.intersects(document.visibleRect)
+                        && NSStringFromClass(type(of: card)).hasSuffix(".PhotoCard") {
+                        visible += 1
+                        // PhotoCard assigns its CGImage to an aspect-fit/fill picture sublayer.
+                        // Inspect the committed presentation tree, including the actual photo's visible area.
+                        let shown = card.convert(document.visibleRect, from: document)
+                        if card.layer?.sublayers?.contains(where: { layer in
+                            guard let picture = layer.presentation(), !picture.isHidden, picture.opacity > 0,
+                                  picture.frame.intersects(shown),
+                                  picture.contentsGravity == .resizeAspect || picture.contentsGravity == .resizeAspectFill,
+                                  let contents = picture.contents else { return false }
+                            guard CFGetTypeID(contents as CFTypeRef) == CGImage.typeID else { return false }
+                            record(contents as AnyObject)
+                            return true
+                        }) == true { ready += 1 }
+                    }
+                    return (ready, visible)
+                }
+                if scenario == "grid-supersede" {
+                    // Leave as soon as the first large-folder viewport asks for its pictures.
+                    await measure(pass, "file-view-start-large", action: { browser.show(.folder(large), selecting: nil) }) {
+                        browser.visibleIDs.first?.hasPrefix(large.path + "/") == true
+                    }
+                    func atDestination() -> Bool {
+                        let visible = browser.visibleIDs
+                        return browser.location == .folder(a) && !visible.isEmpty
+                            && visible.allSatisfy { $0.hasPrefix(a.path + "/") }
+                    }
+                    await measure(pass, "file-view-supersede-picture", action: { browser.show(.folder(a), selecting: nil) }) {
+                        atDestination() && pictures().ready > 0
+                    }
+                    try? await Task.sleep(for: .milliseconds(400))
+                    let pixels = Int((browser.slotWidth * window.backingScaleFactor).rounded())
+                    var expected: Set<ObjectIdentifier> = []
+                    for path in browser.visibleIDs {
+                        if let image = await thumbnails.cell(URL(fileURLWithPath: path), maxPixel: pixels) {
+                            expected.insert(ObjectIdentifier(image))
+                        }
+                    }
+                    var displayed: Set<ObjectIdentifier> = []
+                    let counts = pictures { displayed.insert(ObjectIdentifier($0)) }
+                    let stale = displayed.subtracting(expected).count
+                    print("DESTINATION\tvisible_pictures=\(counts.ready)\tunexpected_images=\(stale)")
+                    guard atDestination(), counts.ready > 0, stale == 0 else { exit(3) }
+                    session.close()
+                    exit(0)
+                }
+                await measure(pass, "file-view-first-picture", action: { browser.show(.folder(large), selecting: nil) }) {
+                    pictures().ready > 0
+                }
+                await measure(pass, "file-view-picture-fill", action: {}) {
+                    let counts = pictures()
+                    return counts.visible > 0 && counts.ready == counts.visible
+                }
+                // One opening per fresh process. Let the normal delayed catalog commit finish for warm replays.
+                try? await Task.sleep(for: .milliseconds(1500))
+                session.close()
+                exit(0)
             case "interactive":
                 controller.showHome(tab: .folders)
                 guard let browser = controller.browserView else { exit(4) }
@@ -168,6 +250,85 @@ import Metal
         }
         for child in view.subviews { if let scroll = gridScroll(in: child) { return scroll } }
         return nil
+    }
+
+    private static func firstPan(_ view: ViewerView, session: ViewerSession) async {
+        guard let window = view.window else { exit(3) }
+        func mouse(_ type: NSEvent.EventType, _ x: Int) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: CGPoint(x: x, y: 400), modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        }
+        view.mouseDown(with: mouse(.leftMouseDown, 400))
+        let initial = session.transform.center
+        let drag = mouse(.leftMouseDragged, 406)
+        let (frames, sink) = AsyncStream<(ViewTransform, Double, Double)>.makeStream(bufferingPolicy: .bufferingOldest(8))
+        view.setBenchPresentation { transform, update, presented in
+            sink.yield((transform, update, presented))
+        }
+        let began = CACurrentMediaTime()
+        view.mouseDragged(with: drag)
+        let target = session.transform
+        guard target.center != initial else { print("FIRST_PAN no movement"); exit(3) }
+        let timeout = Task {
+            try? await Task.sleep(for: .seconds(3))
+            sink.finish()
+        }
+        var discarded = 0
+        var first: Double?
+        for await (transform, update, presented) in frames {
+            guard update >= began, transform.center == target.center, transform.scale == target.scale else { continue }
+            if presented > 0 {
+                first = presented
+                break
+            }
+            discarded += 1
+        }
+        timeout.cancel()
+        sink.finish()
+        view.setBenchPresentation(nil)
+        view.mouseUp(with: mouse(.leftMouseUp, 406))
+        guard let first else {
+            print("FIRST_PAN no matching presentation; matching_drawables_with_zero_presented_time=\(discarded)")
+            print("Unlock the Mac and make the viewer visible before replaying.")
+            exit(3)
+        }
+        print("FIRST_PAN input_to_present_ms=\((first - began) * 1000) view=\(target.viewSize)")
+    }
+
+    private static func drag(_ view: ViewerView, session: ViewerSession, round: Int) async {
+        guard let window = view.window else { exit(3) }
+        func event(_ type: NSEvent.EventType, _ x: Int) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: CGPoint(x: 400 + x, y: 400), modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        }
+        view.setFrameStatsEnabled(false)
+        view.setFrameStatsEnabled(true)
+        view.mouseDown(with: event(.leftMouseDown, 0))
+        var last = CACurrentMediaTime()
+        var gaps: [Double] = []
+        var moved = 0
+        var x = 0
+        for i in 0..<120 {
+            try? await Task.sleep(for: .milliseconds(8))
+            let now = CACurrentMediaTime()
+            gaps.append((now - last) * 1000)
+            last = now
+            x += (i / 20).isMultiple(of: 2) ? 3 : -3
+            let center = session.transform.center
+            view.mouseDragged(with: event(.leftMouseDragged, x))
+            if center != session.transform.center { moved += 1 }
+        }
+        view.mouseUp(with: event(.leftMouseUp, x))
+        try? await Task.sleep(for: .milliseconds(50))
+        let stats = view.frameStats()
+        gaps.sort()
+        print("DRAG \(round) view=\(session.transform.viewSize) level=\(session.image?.finestResidentLevel ?? -1)"
+              + " moved=\(moved) gap95=\(gaps[113]) max=\(gaps[119])"
+              + " gpu90=\(stats.gpuP90 ?? -1) missed=\(stats.dropped)")
+        view.setFrameStatsEnabled(false)
+        guard moved > 0, stats.gpuP90 != nil else { exit(3) }
     }
 
     private static func pan(_ view: ViewerView, pass: String) async {

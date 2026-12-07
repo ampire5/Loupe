@@ -51,7 +51,7 @@ struct SavedUpscaleTests {
         #expect(listing.map { $0.url.resolvingSymlinksInPath() } == [source.resolvingSymlinksInPath()])
         #expect(listing.first?.badge == "Upscale")
 
-        try copy.replaceOriginal()
+        let revealed = try copy.replaceOriginal()
         #expect(!copy.exists)
         let newStamp = try await FileReader().stamp(source, priority: 0)
         #expect(SavedUpscale(source: source, stamp: newStamp).isPromoted)
@@ -64,7 +64,22 @@ struct SavedUpscaleTests {
         #expect(properties[kCGImagePropertyOrientation] as? Int == ImageOrientation.right.rawValue)
         let backups = copy.file.deletingLastPathComponent().appendingPathComponent("Originals")
         let backup = try #require(FileManager.default.contentsOfDirectory(at: backups, includingPropertiesForKeys: nil).first)
+        #expect(revealed.backup.standardizedFileURL == backup.standardizedFileURL)
         #expect(try Data(contentsOf: backup) == original)
+        try revealed.restore()
+        #expect(try Data(contentsOf: source) == original)
+        #expect(try Data(contentsOf: backup) == original)
+
+        let current = try await FileReader().stamp(source, priority: 0)
+        let next = SavedUpscale(source: source, stamp: current)
+        try next.write(pixels, orientation: .right, model: "test-model")
+        let replacement = try next.replaceOriginal()
+        let edit = Data("changed after confirmation".utf8)
+        #expect(throws: (any Error).self) {
+            try replacement.restore { try edit.write(to: source, options: .atomic) }
+        }
+        #expect(try Data(contentsOf: source) == edit)
+        #expect(try Data(contentsOf: replacement.backup) == original)
     }
 
     @Test func savesAndMarksArchiveEntriesWithoutChangingTheZip() throws {

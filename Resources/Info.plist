@@ -9,8 +9,8 @@
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundleIconName</key><string>AppIcon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.6.0</string>
-    <key>CFBundleVersion</key><string>8</string>
+    <key>CFBundleShortVersionString</key><string>0.7.0</string>
+    <key>CFBundleVersion</key><string>9</string>
     <key>LSMinimumSystemVersion</key><string>26.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSPrincipalClass</key><string>NSApplication</string>
@@ -31,6 +31,29 @@
     <dict>
         <key>MallocLargeCache</key><string>0</string>
     </dict>
+    <key>UTImportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key><string>public.cbz-archive</string>
+            <key>UTTypeDescription</key><string>CBZ Comic Book</string>
+            <key>UTTypeConformsTo</key><array><string>public.zip-archive</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key><array><string>cbz</string></array>
+                <key>public.mime-type</key><array><string>application/vnd.comicbook+zip</string><string>application/x-cbz</string></array>
+            </dict>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key><string>public.cbr-archive</string>
+            <key>UTTypeDescription</key><string>CBR Comic Book</string>
+            <key>UTTypeConformsTo</key><array><string>public.archive</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key><array><string>cbr</string></array>
+                <key>public.mime-type</key><array><string>application/vnd.comicbook-rar</string><string>application/x-cbr</string></array>
+            </dict>
+        </dict>
+    </array>
     <key>CFBundleDocumentTypes</key>
     <array>
         <!-- One type per format with its own icon (Resources/DocumentIcons/<ext>.icns): Finder shows it for
@@ -122,12 +145,18 @@
             <key>LSHandlerRank</key><string>Alternate</string>
             <key>LSItemContentTypes</key><array><string>public.movie</string></array>
         </dict>
-        <!-- Zip archives open like a folder of photos (Stash spec §2.4); Open With only, never the default. -->
+        <!-- Archives open like folders of photos. -->
         <dict>
             <key>CFBundleTypeName</key><string>Zip Archive</string>
             <key>CFBundleTypeRole</key><string>Viewer</string>
             <key>LSHandlerRank</key><string>Alternate</string>
             <key>LSItemContentTypes</key><array><string>public.zip-archive</string></array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key><string>Comic Book Archive</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>LSItemContentTypes</key><array><string>public.cbz-archive</string><string>public.cbr-archive</string></array>
         </dict>
     </array>
 </dict>

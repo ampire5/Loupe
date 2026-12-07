@@ -152,8 +152,8 @@ extension SettingsPanel {
                 ], symbol: "rectangle.stack",
                 description: "The zoom and position saved on leaving a folder: for any photo opened there again, or "
                     + "only the one you left on. Default Every photo."),
-                .toggle("archive-folders", "Zip archives as folders", symbol: "archivebox",
-                        description: "Folder steps go into .zip files next to folders, and a zip opens like a folder. "
+                .toggle("archive-folders", "Archives as folders", symbol: "archivebox",
+                        description: "Browse ZIP, CBZ and CBR archives alongside folders when stepping between folders. "
                             + "Default on."),
             ]),
             SettingsCard([

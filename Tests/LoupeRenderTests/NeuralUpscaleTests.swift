@@ -1,5 +1,8 @@
+import CoreGraphics
 import Foundation
+import ImageIO
 import Testing
+import UniformTypeIdentifiers
 import LoupeCore
 @testable import LoupeRender
 
@@ -29,6 +32,41 @@ struct NeuralUpscaleTests {
             try await worker.process(source, model: model, limit: 64 * 1024 * 1024, cancellation: cancellation)
         }
     }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["LOUPE_TEST_UPSCALE_MODEL"] != nil))
+    func transparentPNGProducesAnOpaqueUpscale() async throws {
+        let model = try installedModel()
+        let context = try #require(CGContext(data: nil, width: 192, height: 96, bitsPerComponent: 8, bytesPerRow: 0,
+                                             space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.clear(CGRect(x: 0, y: 0, width: 192, height: 96))
+        context.setFillColor(gray: 1, alpha: 0.5)
+        context.fill(CGRect(x: 64, y: 0, width: 64, height: 96))
+        context.setFillColor(gray: 1, alpha: 1)
+        context.fill(CGRect(x: 128, y: 0, width: 64, height: 96))
+        let data = NSMutableData()
+        let encoder = try #require(CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(encoder, try #require(context.makeImage()), nil)
+        try #require(CGImageDestinationFinalize(encoder))
+        let source = try await TiledImage.make(from: ImageIODecoder.decodeFull(data as Data))
+        try #require(source.hasAlpha)
+
+        let worker = NeuralUpscaleWorker()
+        let result = try await worker.process(source, model: model,
+                                              limit: 64 * 1024 * 1024, cancellation: UpscaleCancellation())
+        let size = PixelSize(width: 192 * result.scale, height: 96 * result.scale)
+        #expect(result.image.grid.imageSize == size)
+        #expect(!result.image.hasAlpha)
+        let pixels = try await TestImages.readLevel(try #require(result.image.residentViews()[0]),
+                                                    grid: result.image.grid, level: 0)
+        let bytes = pixels.buffer.bytes.assumingMemoryBound(to: UInt8.self)
+        let row = pixels.bytesPerRow * (size.height / 2)
+        let clear = bytes[row + 32 * result.scale * 4 + 2]
+        let half = bytes[row + 96 * result.scale * 4 + 2]
+        let solid = bytes[row + 160 * result.scale * 4 + 2]
+        #expect(clear < half && half < solid)
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["LOUPE_TEST_UPSCALE_PHOTOS"] != nil))
     func measureInstalledModelOnPhotos() async throws {
         let model = try installedModel()

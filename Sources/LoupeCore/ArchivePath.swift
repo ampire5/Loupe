@@ -1,6 +1,6 @@
 import Foundation
 
-/// Paths through a zip archive (Stash spec §2.4). An entry is one path component under the archive, its inner path
+/// Paths through an archive (Stash spec §2.4). An entry is one path component under the archive, its inner path
 /// with "∕" (U+2215 DIVISION SLASH) for "/": `/Volumes/A$/G.zip/caps∕0001.jpg`. So a photo's folder
 /// (`deletingLastPathComponent`) is the archive itself, and every key made of a folder and a file name works as for a
 /// folder. UI callers use the last known filesystem type for ambiguous paths without doing I/O.
@@ -14,7 +14,11 @@ public enum ArchivePath {
         return cache
     }()
 
-    static func hasZipExtension(_ url: URL) -> Bool { url.pathExtension.lowercased() == "zip" }
+    public static let supportedExtensions: Set<String> = ["zip", "cbz", "cbr"]
+
+    static func hasArchiveExtension(_ url: URL) -> Bool {
+        supportedExtensions.contains(url.pathExtension.lowercased())
+    }
 
     private static func key(_ url: URL) -> NSString {
         let path = url.path
@@ -26,18 +30,18 @@ public enum ArchivePath {
     }
 
     public static func isArchive(_ url: URL) -> Bool {
-        hasZipExtension(url) && (kinds.object(forKey: key(url))?.boolValue ?? true)
+        hasArchiveExtension(url) && (kinds.object(forKey: key(url))?.boolValue ?? true)
     }
 
     /// A type already obtained from a directory listing or an open request.
     public static func noteDirectoryType(_ url: URL, isDirectory: Bool) {
-        guard hasZipExtension(url) else { return }
+        guard hasArchiveExtension(url) else { return }
         kinds.setObject(NSNumber(value: !isDirectory), forKey: key(url))
     }
 
-    /// Refresh the type before listing a .zip path. Blocking: call off the main thread.
+    /// Refresh the type before listing an archive path. Blocking: call off the main thread.
     static func resolveArchive(_ url: URL) -> Bool {
-        guard hasZipExtension(url) else { return false }
+        guard hasArchiveExtension(url) else { return false }
         let key = key(url)
         var info = stat()
         guard stat(url.path, &info) == 0 else { return kinds.object(forKey: key)?.boolValue ?? true }
@@ -46,11 +50,11 @@ public enum ArchivePath {
         return isArchive
     }
 
-    /// Resolve an entry whose parent's type hasn't been seen yet. Blocking on a cache miss for .zip parents.
+    /// Resolve an entry whose parent's type hasn't been seen yet. Blocking on a cache miss for parents with archive extensions.
     public static func isArchiveEntryOnDisk(_ url: URL) -> Bool {
         guard !url.hasDirectoryPath else { return false }
         let parent = url.deletingLastPathComponent()
-        guard hasZipExtension(parent), !url.lastPathComponent.isEmpty else { return false }
+        guard hasArchiveExtension(parent), !url.lastPathComponent.isEmpty else { return false }
         return kinds.object(forKey: key(parent))?.boolValue ?? resolveArchive(parent)
     }
 

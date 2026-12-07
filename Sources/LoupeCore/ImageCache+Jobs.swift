@@ -9,11 +9,11 @@ extension ImageCache {
     /// The read of `url` in flight, started if needed: one per entry, shared by every job that needs the bytes.
     /// The read is queued at `readPriority` and moved as the plan changes (`reconcile`) through a priority box the
     /// reader shares, so a move made before the read reaches the reader's queue still counts.
-    func readTask(_ url: URL, _ e: CacheEntry<Pyramid>) -> Task<Data, Error> {
+    func readTask(_ url: URL, _ e: CacheEntry<Pyramid>, localOnly: Bool = false) -> Task<Data, Error> {
         if let read = e.read { return read }
         if e.hadBytes { rereads += 1 }
         e.readID += 1
-        let priority = ReadPriority(readPriority(url))
+        let priority = ReadPriority(readPriority(url), localOnly: localOnly)
         priority.isCurrent = isCurrent(url)
         e.readPriority = priority
         let id = e.readID
@@ -27,6 +27,7 @@ extension ImageCache {
                     e.read = nil
                     e.data = bytes.data
                     e.hadBytes = true
+                    e.localFile = bytes.localFile
                     e.stamp = bytes.stamp
                     e.timings.readMs = start.millisecondsElapsed
                     notify(url)
@@ -36,6 +37,12 @@ extension ImageCache {
             } catch {
                 if entries[url] === e && e.readID == id {
                     e.read = nil
+                    if localOnly {
+                        // A share, failed lookup or transient error waits for the ordinary foreground/dwell read.
+                        e.localFile = false
+                        reconcile()
+                        throw CancellationError()
+                    }
                     if !(error is CancellationError) && !Task.isCancelled {
                         e.failure = LoadErrorText.message(name: url.lastPathComponent, error: error, size: nil)
                         notify(url)
@@ -175,8 +182,10 @@ extension ImageCache {
             guard isAlive(url, e) else { return }
             // Coarser than asked would leave the goal unmet and the job restarting forever.
             guard image.level <= wanted, image.level < l.grid.levelCount else { throw DecodeError.unreadable }
+            let elapsed = start.millisecondsElapsed
+            if image.level == 0 { e.levelZeroDecodeMs = elapsed }
             if goal == .full {
-                e.timings.fullMs = start.millisecondsElapsed
+                e.timings.fullMs = elapsed
                 if e.readyFailed {
                     // The file decodes: a ready decode may be planned again, and this one is kept as it (below)
                     // rather than made once more in the background.
@@ -184,7 +193,7 @@ extension ImageCache {
                     reconcile()
                 }
             } else {
-                e.timings.previewMs = start.millisecondsElapsed
+                e.timings.previewMs = elapsed
             }
             notify(url)
             try await upload(image, url, e, goal, grid: l.grid, phase: phase)
@@ -223,6 +232,7 @@ extension ImageCache {
 
     /// The entry's compressed bytes: resident, or from its read (started if needed, shared with its other jobs).
     private func fileBytes(_ url: URL, _ e: CacheEntry<Pyramid>) async throws -> Data {
+        try Task.checkCancellation()
         if let cached = e.data { return cached }
         return try await readTask(url, e).value
     }
@@ -332,6 +342,7 @@ extension ImageCache {
                 if let fresh = entries[url] {
                     fresh.data = e.data ?? data
                     fresh.stamp = e.stamp
+                    fresh.localFile = e.localFile
                     fresh.timings.readMs = e.timings.readMs
                 }
                 reconcile()

@@ -43,7 +43,13 @@ extension ThumbnailStore {
         guard let location = await Self.offActor({ locate(folder.appendingPathComponent("_")) }),
               let data = perform("stored recursive listing", { try $0.listing(at: location, recursive: true) }) ?? nil
         else { return nil }
-        return await Self.offActor { RecursiveListingSnapshot.decode(data, in: folder) }
+        return await Self.offActor {
+            RecursiveListingSnapshot.decode(data, in: folder)?.map { entry in
+                var entry = entry
+                entry.key = BrowseTarget.fileCardKey(for: entry.url)
+                return entry
+            }
+        }
     }
 
     public func storeRecursiveListing(_ entries: [BrowserEntry], of folder: URL, scannedAt: Date) async {

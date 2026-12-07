@@ -177,8 +177,10 @@ private func near(_ a: UInt8, _ b: Int, _ tolerance: Int = 1) -> Bool { abs(Int(
                                      buffer: buffer, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
             #expect(!image.hasTransparentPixel(), "\(width)x\(height) opaque")
             for (x, y) in [(width - 1, height - 1), (0, 0), (width / 2, height / 2)] {
-                base[y * bytesPerRow + x * 4 + 3] = 254
-                #expect(image.hasTransparentPixel(), "\(width)x\(height) at \(x),\(y)")
+                for alpha in [UInt8(0), 128, 251, 252, 253, 254] {
+                    base[y * bytesPerRow + x * 4 + 3] = alpha
+                    #expect(image.hasTransparentPixel(), "\(width)x\(height) alpha \(alpha) at (\(x), \(y))")
+                }
                 base[y * bytesPerRow + x * 4 + 3] = 255
             }
         }

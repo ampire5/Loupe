@@ -12,6 +12,9 @@ import QuartzCore
     private let right: Pane
     private let link = NSButton(checkboxWithTitle: "Link Pan & Zoom", target: nil, action: nil)
     private let match = NSButton(title: "Match Visual Scale", target: nil, action: nil)
+    private let matchStatus = NSTextField(wrappingLabelWithString: "")
+    private let close = NSButton(title: "Done", target: nil, action: nil)
+    var onClose: (() -> Void)?
     private var comparison: PhotoComparison?
     private var active: Side = .left
     private var visible: Bool
@@ -30,10 +33,19 @@ import QuartzCore
         link.action = #selector(toggleLink)
         match.target = self
         match.action = #selector(matchScale)
-        match.toolTip = "Match the active photo’s displayed size. Available for photos with the same proportions."
-        let controls = NSStackView(views: [link, match])
+        close.target = self
+        close.action = #selector(closeComparison)
+        close.toolTip = "Close comparison (Esc or ⌘W)"
+        close.setAccessibilityLabel("Close Comparison")
+        matchStatus.font = .systemFont(ofSize: 11)
+        matchStatus.textColor = .secondaryLabelColor
+        matchStatus.alignment = .center
+        let buttons = NSStackView(views: [link, match, close])
+        buttons.spacing = 12
+        let controls = NSStackView(views: [buttons, matchStatus])
+        controls.orientation = .vertical
         controls.spacing = 12
-        controls.alignment = .centerY
+        controls.alignment = .centerX
 
         let divider = NSBox()
         divider.boxType = .separator
@@ -116,8 +128,7 @@ import QuartzCore
     func receive(_ entry: CacheEntryView<TiledImage>, for url: URL) {
         guard visible, let index = files.firstIndex(of: url) else { return }
         let pane = index == 0 ? left : right
-        let sizeChanged = pane.receive(entry, applyingOrientation: config.exifOrientation)
-        if sizeChanged { comparison = nil }
+        pane.receive(entry, applyingOrientation: config.exifOrientation)
         updateGeometry()
     }
 
@@ -148,39 +159,41 @@ import QuartzCore
         guard visible else { return }
         let l = left.canvas.syncDrawableSize(), r = right.canvas.syncDrawableSize()
         guard l.width > 0, l.height > 0, r.width > 0, r.height > 0 else { return }
-        if let first = left.imageSize, let second = right.imageSize {
-            if comparison == nil {
-                comparison = PhotoComparison(
-                    ViewTransform(imageSize: first, viewSize: l, fitUpscale: config.fitUpscale),
-                    ViewTransform(imageSize: second, viewSize: r, fitUpscale: config.fitUpscale)
-                )
-            } else {
-                comparison?.resize(left: l, right: r)
-            }
+        if comparison == nil {
+            comparison = PhotoComparison(
+                ViewTransform(imageSize: .zero, viewSize: l, fitUpscale: config.fitUpscale),
+                ViewTransform(imageSize: .zero, viewSize: r, fitUpscale: config.fitUpscale)
+            )
         }
+        comparison?.updateImages(left: left.imageSize, right: right.imageSize)
+        comparison?.resize(left: l, right: r)
         draw()
     }
 
     private func draw() {
-        guard visible else { return }
-        for side in Side.allCases {
-            let pane = pane(side)
-            // Each file can appear as soon as its preview is available, while the other is still loading.
-            let transform = comparison?[side] ?? ViewTransform(imageSize: pane.imageSize ?? .zero,
-                                                               viewSize: pane.canvas.drawableSize,
-                                                               fitUpscale: config.fitUpscale)
-            pane.draw(transform)
-        }
+        guard visible, let comparison else { return }
+        for side in Side.allCases { pane(side).draw(comparison[side]) }
         updateControls()
     }
 
     private func updateControls() {
-        let linked = comparison?.isLinked == true
-        if link.isEnabled != (comparison != nil) { link.isEnabled = comparison != nil }
+        let ready = comparison?.bothAvailable == true
+        let linked = ready && comparison?.isLinked == true
+        if link.isEnabled != ready { link.isEnabled = ready }
         let linkState: NSControl.StateValue = linked ? .on : .off
         if link.state != linkState { link.state = linkState }
-        let canMatch = comparison?.canMatchScale(from: active) == true
-        if match.isEnabled != canMatch { match.isEnabled = canMatch }
+        let reason: String = switch comparison.map({ $0.matchScaleLimit(from: active) }) ?? .missingPhoto {
+        case .missingPhoto: "Both photos must be available to match their size."
+        case .differentProportions: "Matching size requires the same proportions."
+        case .zoomLimit: "The other photo cannot reach this size. Adjust the active photo’s zoom."
+        case nil: ""
+        }
+        if matchStatus.stringValue != reason {
+            matchStatus.stringValue = reason
+            matchStatus.isHidden = reason.isEmpty
+            match.toolTip = reason.isEmpty ? "Match the active photo’s displayed size once." : reason
+        }
+        if match.isEnabled != reason.isEmpty { match.isEnabled = reason.isEmpty }
         left.setActive(active == .left)
         right.setActive(active == .right)
     }
@@ -196,6 +209,8 @@ import QuartzCore
         focus()
     }
 
+    @objc private func closeComparison() { onClose?() }
+
     private func pan(_ side: Side, by delta: CGVector) {
         if active != side { select(side) }
         comparison?.pan(from: side, by: delta)
@@ -210,6 +225,8 @@ import QuartzCore
 
     private final class Pane: NSView {
         let canvas: Canvas
+        private let title: String
+        private var active: Bool?
         private let name: NSTextField
         private let scale = NSTextField(labelWithString: "")
         private let status = NSTextField(wrappingLabelWithString: "Loading…")
@@ -219,7 +236,7 @@ import QuartzCore
         private(set) var imageSize: CGSize?
 
         init(url: URL, config: Config) {
-            let title = ArchivePath.displayName(url)
+            title = ArchivePath.displayName(url)
             name = NSTextField(labelWithString: title)
             canvas = Canvas(config: config)
             super.init(frame: .zero)
@@ -259,28 +276,37 @@ import QuartzCore
         required init?(coder: NSCoder) { fatalError("not used") }
 
         func setActive(_ active: Bool) {
+            guard self.active != active else { return }
+            self.active = active
+            name.stringValue = active ? "✓  " + title : title
+            name.setAccessibilityLabel(title)
+            canvas.setAccessibilityLabel(active ? title + ", active photo" : title)
             let color: NSColor = active ? .controlAccentColor : .labelColor
             if name.textColor != color { name.textColor = color }
         }
 
-        func receive(_ entry: CacheEntryView<TiledImage>, applyingOrientation: Bool) -> Bool {
-            image = entry.failure == nil ? entry.pyramid : nil
+        func receive(_ entry: CacheEntryView<TiledImage>, applyingOrientation: Bool) {
+            image = nil
             needsRedraw()
             status.stringValue = entry.failure ?? "Loading…"
-            status.isHidden = image != nil
-            guard let info = entry.info else { return false }
+            guard entry.failure == nil, let pyramid = entry.pyramid, pyramid.finestResidentLevel != nil,
+                  let info = entry.info else {
+                status.isHidden = false
+                imageSize = nil
+                return
+            }
+            image = pyramid
+            status.isHidden = true
             orientation = info.drawOrientation(applying: applyingOrientation, seeded: entry.pyramidIsSeeded)
             let size = info.displaySize(applying: applyingOrientation)
-            let shown = CGSize(width: size.width, height: size.height)
-            let changed = imageSize != shown
-            imageSize = shown
-            return changed
+            imageSize = CGSize(width: size.width, height: size.height)
         }
 
         func needsRedraw() { lastTransform = nil }
 
         func releasePhoto() {
             image = nil
+            imageSize = nil
             if let lastTransform { canvas.drawPhoto(nil, orientation: .up, transform: lastTransform) }
             status.stringValue = "Loading…"
             status.isHidden = false
@@ -289,7 +315,10 @@ import QuartzCore
 
         func draw(_ transform: ViewTransform) {
             guard lastTransform != transform else { return }
-            if imageSize != nil, lastTransform?.scale != transform.scale {
+            if imageSize == nil {
+                scale.stringValue = ""
+                canvas.setAccessibilityValue(nil)
+            } else if lastTransform?.scale != transform.scale {
                 let value = transform.scale.formatted(.percent.precision(.fractionLength(0...2)))
                 if scale.stringValue != value {
                     scale.stringValue = value
@@ -319,7 +348,7 @@ import QuartzCore
             layerContentsPlacement = .center
             setAccessibilityElement(true)
             setAccessibilityRole(.image)
-            setAccessibilityHelp("Drag or scroll to pan. Use pinch, Command-scroll, or plus and minus to zoom.")
+            setAccessibilityHelp("Use arrow keys to pan, plus and minus to zoom, and Shift-Tab to switch photos.")
         }
 
         @available(*, unavailable)
@@ -334,6 +363,12 @@ import QuartzCore
             layer.isOpaque = true
             layer.backgroundColor = config.background.cgColor
             return layer
+        }
+
+        override func becomeFirstResponder() -> Bool {
+            guard super.becomeFirstResponder() else { return false }
+            onSelect?()
+            return true
         }
 
         override var acceptsFirstResponder: Bool { true }

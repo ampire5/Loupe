@@ -22,7 +22,7 @@ extension SettingsPanel {
                 (word: "tidy", title: "Tidy file name"), (word: "file", title: "File name"),
             ], symbol: "textformat",
             description: "What the message on opening or stepping to a gallery calls one with no title in Stash: its "
-                + "file or folder name, or that name without .zip and with spaces for underscores. Default Tidy."),
+                + "file or folder name, or that name without its archive extension and with spaces for underscores. Default Tidy."),
             .button("Connection", "Check", symbol: "checkmark.seal",
                     description: "Asks Stash for its version and shows where its first gallery is on this Mac.") {
                 checkStash()

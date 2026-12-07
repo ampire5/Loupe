@@ -81,10 +81,11 @@ import Testing
         #expect(got.last?.complete == true && got.last?.entries.allSatisfy { $0.date != nil } == true)
     }
 
-    @Test func insideZipNamedDirectoryListsAndReadsRegularFiles() async throws {
-        let root = try tree([], dirs: ["shots.zip"])
+    @Test(arguments: ["zip", "CBZ", "cbr"])
+    func insideArchiveNamedDirectoryListsAndReadsRegularFiles(ext: String) async throws {
+        let root = try tree([], dirs: ["shots.\(ext)"])
         defer { try? fm.removeItem(at: root) }
-        let folder = root.appendingPathComponent("shots.zip", isDirectory: true)
+        let folder = root.appendingPathComponent("shots.\(ext)", isDirectory: true)
         let photo = folder.appendingPathComponent("frame.avif")
         let bytes = Data([4, 5, 6])
         try bytes.write(to: photo)

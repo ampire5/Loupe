@@ -26,6 +26,10 @@ enum SessionCardAction {
     private let recent: () -> [RecentEntry]
     private let sessions: () async -> [SavedSession]
     private let stashPage: () -> NSView?
+    var openPhotoOrFolder: (() -> Void)?
+    private lazy var emptyRecent = BrowserActionPrompt(
+        title: "No Recent Items", detail: "Drop a photo or folder here to get started.",
+        button: "Open Photo or Folder…") { [weak self] in self?.openPhotoOrFolder?() }
     /// What the last listings showed, by card id: clicks, menus and pictures look them up.
     private var shownRecent: [String: RecentEntry] = [:]
     private var shownSessions: [String: SavedSession] = [:]
@@ -58,7 +62,7 @@ enum SessionCardAction {
             HomeSourceInfo(title: "Stash", page: stashPage(), pageFilters: ["Scenes", "Images", "Galleries"])
         default:
             HomeSourceInfo(title: "Recent", sortKeys: [.date, .name], groupsByDate: true, noun: "item",
-                           emptyHint: "Drop a photo or folder here, or press ⌘O to open one.")
+                           page: recent().isEmpty ? emptyRecent : nil)
         }
     }
 

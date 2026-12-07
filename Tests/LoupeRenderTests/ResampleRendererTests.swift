@@ -116,7 +116,7 @@ import Testing
 
     // MARK: Against the reference
 
-    @Test(TestLevel.fullOnly, arguments: ResampleKernel.allCases, [3, 1.25, 0.66, 0.51])
+    @Test(TestLevel.fullOnly, arguments: ResampleKernel.allCases, [3, 1.25, 1, 0.66, 0.51])
     func matchesReference(kernel: ResampleKernel, scale: Double) async throws {
         let image = try await TiledImage.make(from: TestImages.synthetic(1300, 900, pixel: TestImages.noiseAndEdges))
         #expect(image.grid.columns(0) == 3 && image.grid.rows(0) == 2)

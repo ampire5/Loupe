@@ -13,6 +13,29 @@ public final class FolderSettings: @unchecked Sendable {
 
     private static let effectMemoryPrefix = "_last-enabled-effect."
 
+    private static let upscaleKey = "_upscale-model"
+
+    public struct UpscaleRule: Equatable, Sendable {
+        public let path: String
+        public let folderPath: String
+    }
+
+    public func upscaleRule(for folder: URL) -> UpscaleRule? {
+        let ancestors = Self.chain(of: folder)
+        return lock.withLock {
+            for ancestor in ancestors {
+                if let path = entries[ancestor]?.values[Self.upscaleKey] {
+                    return UpscaleRule(path: path, folderPath: ancestor)
+                }
+            }
+            return nil
+        }
+    }
+
+    public func setUpscaleModel(_ model: URL?, for folder: URL) {
+        set(Self.upscaleKey, model?.path, for: folder)
+    }
+
     private struct Entry { var values: [String: String]; var tick: Int }
 
     private let database: StateDatabase?
@@ -75,7 +98,7 @@ public final class FolderSettings: @unchecked Sendable {
                 guard let own = entries[path]?.values else { continue }
                 merged.merge(own) { nearer, _ in nearer }
             }
-            return includingEffectMemory ? merged : merged.filter { !$0.key.hasPrefix(Self.effectMemoryPrefix) }
+            return includingEffectMemory ? merged : merged.filter { !$0.key.hasPrefix(Self.effectMemoryPrefix) && $0.key != Self.upscaleKey }
         }
     }
 
@@ -87,7 +110,7 @@ public final class FolderSettings: @unchecked Sendable {
 
     /// Only what `folder` itself records, nothing inherited.
     public func ownValues(for folder: URL) -> [String: String] {
-        lock.withLock { (entries[folder.standardizedFileURL.path]?.values ?? [:]).filter { !$0.key.hasPrefix(Self.effectMemoryPrefix) } }
+        lock.withLock { (entries[folder.standardizedFileURL.path]?.values ?? [:]).filter { !$0.key.hasPrefix(Self.effectMemoryPrefix) && $0.key != Self.upscaleKey } }
     }
 
     /// Last selected non-off mode, inherited like the effect itself. Metadata shares the bounded

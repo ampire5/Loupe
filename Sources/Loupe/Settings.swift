@@ -330,27 +330,16 @@ extension Notification.Name {
     private final class ZoomTopMenu: NSMenu {}
 
     /// Zoom: the viewer's zoom keys; Keep Zoom and Position (`L`, the main window's folder value) and its ⇧L, and
-    /// Upscale Small Images in Fit (M4b spec §4.4); then the Zoom Stops section (Fit Width, Fit Height, 100 %, Haptic
+    /// Enlarge Small Images in Fit (M4b spec §4.4); then the Zoom Stops section (Fit Width, Fit Height, 100 %, Haptic
     /// Feedback). The checkboxes without a key write loupe.conf.
     func makeZoomMenu() -> NSMenu {
-        makeZoomMenu(includeToolbarActions: true)
-    }
-
-    /// The toolbar's Zoom Options: the menu without the entries the zoom block has.
-    func makeZoomToolbarMenu() -> NSMenu {
-        makeZoomMenu(includeToolbarActions: false)
-    }
-
-    private func makeZoomMenu(includeToolbarActions: Bool) -> NSMenu {
         let menu = ZoomTopMenu(title: "Zoom")
         menu.delegate = self   // `menuHasKeyEquivalent`
-        let keys: [(String, KeyAction)] = includeToolbarActions ? [
+        let keys: [(String, KeyAction)] = [
             ("Fit", .fit), ("Actual Size", .actual100), ("200 %", .actual200), ("400 %", .actual400),
             ("Fit Width", .fitWidth), ("Fit Height", .fitHeight), ("Fill", .fill), ("Fit ↔ 100 %", .toggleFitActual),
             ("Zoom In", .zoomIn), ("Zoom Out", .zoomOut), ("Apply SmartZoom Auto", .zoomSubject),
             ("Fill on Subject", .fillSubject),
-        ] : [
-            ("200 %", .actual200), ("400 %", .actual400), ("Fit ↔ 100 %", .toggleFitActual),
         ]
         for (title, action) in keys { menu.addItem(.viewerKey(title, action)) }
         menu.addItem(.viewerKey("Neural Upscale", .toggleNeuralUpscale))
@@ -413,7 +402,7 @@ extension Notification.Name {
             ("Save SmartZoom as Default", #selector(ViewerWindowController.saveSmartZoomDefaults(_:)))
         ] { menu.addItem(NSMenuItem(title: title, action: selector, keyEquivalent: "")) }
         menu.addItem(.separator())
-        let upscale = menu.addItem(withTitle: "Upscale Small Images in Fit", action: #selector(toggleFitUpscale(_:)),
+        let upscale = menu.addItem(withTitle: "Enlarge Small Images in Fit", action: #selector(toggleFitUpscale(_:)),
                                    keyEquivalent: "")
         upscale.target = self
         menu.addItem(.separator())
@@ -676,7 +665,7 @@ extension Notification.Name {
         change("zoom-stop-haptics") { $0.zoomStopHaptics.toggle() }
     }
 
-    /// Zoom › Upscale Small Images in Fit: `fit-upscale` in loupe.conf, in every window at once (`.settingsChanged`).
+    /// Zoom › Enlarge Small Images in Fit: `fit-upscale` in loupe.conf, in every window at once (`.settingsChanged`).
     @objc private func toggleFitUpscale(_ sender: NSMenuItem) {
         change("fit-upscale") { $0.fitUpscale.toggle() }
     }
