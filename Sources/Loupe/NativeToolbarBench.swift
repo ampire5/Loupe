@@ -447,7 +447,7 @@ import LoupeRender
         let x = NSEvent.mouseLocation.x < area.midX ? area.maxX - width - 12 : area.minX + 12
         let frame = NSRect(x: x, y: area.minY + 48, width: width, height: min(area.height - 96, 700))
         let file = SessionSnapshot.Tab.file(path: photo.path, view: nil)
-        let tabs: [SessionSnapshot.Tab] = windowed ? [file] : [.home(.recent), .homeKeeping(.recent, folder: nil, under: file)]
+        let tabs: [SessionSnapshot.Tab] = windowed ? [file] : [file, .homeKeeping(.recent, folder: nil, under: file)]
         let snapshot = SessionSnapshot(windows: [.init(frame: frame, screen: nil, fullScreen: !windowed,
             selected: tabs.count - 1, tabs: tabs)])
         var completed = false
@@ -476,13 +476,14 @@ import LoupeRender
             let fullScreen = window.styleMask.contains(.fullScreen)
             let host = toolbar.items.compactMap(\.view).compactMap(\.window).first
             let top = window.contentView?.safeAreaInsets.top ?? -1
+            let nativeReveal = NSApp.currentSystemPresentationOptions.contains(.autoHideToolbar)
             let visibility = windowed ? toolbar.isVisible == showingHome
-                : host != nil && host !== window && toolbar.isVisible && (showingHome ? top > 0 : top == 0)
+                : host != nil && host !== window && toolbar.isVisible && (showingHome ? top > 0 : top == 0 && nativeReveal)
             // In fullscreen AppKit can give its native titlebar host key status during the transition.
             let selected = window.tabGroup?.selectedWindow
             let focused = windowed ? window.isKeyWindow : NSApp.isActive && (selected == nil || selected === window)
             let passed = focused && fullScreen == !windowed && active.isShowingHome == showingHome && visibility
-            print("\(passed ? "PASS" : "FAIL") \(phase): appActive=\(NSApp.isActive) key=\(window.isKeyWindow) fullscreen=\(fullScreen) toolbar=\(toolbar.isVisible) topInset=\(top)")
+            print("\(passed ? "PASS" : "FAIL") \(phase): appActive=\(NSApp.isActive) key=\(window.isKeyWindow) fullscreen=\(fullScreen) toolbar=\(toolbar.isVisible) topInset=\(top) nativeReveal=\(nativeReveal)")
             return passed
         }
         let restored = await check("restored selected tab", showingHome: !windowed)

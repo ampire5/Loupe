@@ -83,3 +83,25 @@ unmeasured. Release bundle label: `File View Toolbar Trial`.
 The internal-bar trial was rejected and removed on 2026-10-30. Home now pins the
 existing native toolbar, while the viewer restores its native autohiding policy.
 See [the Photos investigation and verification](2026-10-30-photos-toolbar.md).
+
+## First reveal after restoring File View
+
+On an M4 Max with macOS 27.2.1, a fullscreen File View window restored a
+two-tab fullscreen session with File View over a synthetic photo on the
+selected tab. After leaving File View, a pointer probe measured the time from
+entering the top screen edge until the centre of a native toolbar item reached
+30 pt inside the display. The restored window stayed key during both initial attempts.
+
+| Entry policy | First hover | Second hover | After switching apps |
+|---|---:|---:|---:|
+| File View entered with native edge tracking disabled | Still hidden after 1.35 s | Still hidden after 1.35 s | 292 ms |
+| Native edge tracking installed on entry | 425 ms | 410 ms | 401 ms |
+| Native edge tracking installed on entry, original window left open | 437 ms | 353 ms | 360 ms |
+| Mixed File View and photo-view tabs, updated entry policy | 432 ms | 424 ms | 395 ms |
+
+The original window could be closed or left open and the old policy still
+missed the initial hover. Requesting AppKit's native auto-hide policy on entry
+initializes edge tracking. Once the host exists, File View pins the retained
+toolbar and the viewer can restore auto-hide on the same host.
+The legacy run with an inactive photo-view tab also revealed the toolbar. Its
+first hover took 430 ms.

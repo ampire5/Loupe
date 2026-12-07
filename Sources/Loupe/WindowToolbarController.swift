@@ -24,9 +24,9 @@ import AppKit
         fullScreenAutohiding = enabled
     }
 
-    /// AppKit itself applies the delegate's initial policy during entry. Do not
-    /// enable/disable its native host a second time when didEnter is delivered.
-    func prepareForFullScreen(autohiding: Bool) { fullScreenAutohiding = autohiding }
+    /// The presentation delegate starts AppKit's native host in auto-hide mode.
+    /// Reconcile pinning once the host is ready.
+    func prepareForFullScreen() { fullScreenAutohiding = true }
 
     func resetFullScreenAutohiding() { fullScreenAutohiding = nil }
 

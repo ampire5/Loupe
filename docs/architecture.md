@@ -48,6 +48,7 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
   `ViewerWindowController` reconciles `fullscreen-tabs`, the temporary B override and stats layout
   on native tab layout, selection and settings changes. In the viewer, the default auto mode hides tabs and toolbar
   together. The shown mode keeps the whole header stable, and File View keeps its toolbar pinned.
+  Fullscreen entry installs AppKit's edge tracking before the active surface applies pinning to the native host.
   Returning from File View reapplies the viewer's windowed reveal policy as soon as the viewer toolbar is restored.
   Layout requests coalesce into one deferred main-queue update, skipped after close or
   fullscreen exit, to avoid mutating AppKit chrome during layout. This adds no polling or recurring timers.

@@ -748,8 +748,8 @@ import UniformTypeIdentifiers
     /// The longest a launch holds the photo back for the full-screen animation (about 0.5–1 s on its own).
     private static let revealTimeout: TimeInterval = 3
 
-    /// The initial native policy. Later Home/viewer switches change the existing
-    /// toolbar's autohiding policy, keeping AppKit in charge of its host and reveal.
+    /// Install native edge tracking on fullscreen entry. Once AppKit has created
+    /// the host, apply the active surface's pinning policy to the retained toolbar.
     func window(_ window: NSWindow, willUseFullScreenPresentationOptions proposed: NSApplication.PresentationOptions)
         -> NSApplication.PresentationOptions {
         // Delegate can run before willEnter sets isFullScreen. Use the tab policy
@@ -757,8 +757,8 @@ import UniformTypeIdentifiers
         let pinned = toolbarPinnedOverride ?? fullScreenTabsPinned
         let autohiding = (!isShowingHome && !pinned) || !windowToolbarController.supportsFullScreenAutohiding
         windowToolbarController.setFullScreenTabBarAutohiding(autohiding, in: window)
-        windowToolbarController.prepareForFullScreen(autohiding: autohiding)
-        return autohiding ? proposed.union(.autoHideToolbar) : proposed.subtracting(.autoHideToolbar)
+        windowToolbarController.prepareForFullScreen()
+        return proposed.union(.autoHideToolbar)
     }
 
     /// A failed enter reverts the layout chosen at `willEnterFullScreen`. (There is no matching failure
