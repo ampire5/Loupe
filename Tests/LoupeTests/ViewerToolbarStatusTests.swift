@@ -58,7 +58,7 @@ import Testing
         return value
     }
 
-    @Test func statusKeepsTheSingleZoomEntryBesideNavigation() throws {
+    @Test func statusSitsBesideTheDirectZoomControls() throws {
         _ = NSApplication.shared
         let controller = toolbar()
         let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 1100, height: 400),
@@ -76,15 +76,12 @@ import Testing
         let labels = descendants(view).compactMap { ($0 as? NSButton)?.accessibilityLabel() }
         #expect(labels.contains("SmartZoom profile"))
         #expect(labels.contains("Subject group"))
-        let identifiers = Set(controller.nsToolbar.items.map { $0.itemIdentifier.rawValue })
-        for duplicate in ["viewer.info", "viewer.zoom", "viewer.zoomModes", "viewer.smartZoom", "viewer.keepZoom", "viewer.zoomSet"] {
-            #expect(!identifiers.contains(duplicate))
-        }
-        for restored in ["viewer.navigation", "viewer.comparison"] {
-            #expect(identifiers.contains(restored))
-            #expect(controller.nsToolbar.items.firstIndex { $0.itemIdentifier.rawValue == restored }! < controller.nsToolbar.items.firstIndex { $0.itemIdentifier.rawValue == "viewer.status" }!)
-        }
-
+        let identifiers = controller.nsToolbar.items.map { $0.itemIdentifier.rawValue }
+        let statusIndex = try #require(identifiers.firstIndex(of: "viewer.status"))
+        #expect(!identifiers.contains("viewer.info"))
+        #expect(!identifiers.contains("viewer.smartModes"))
+        #expect(Array(identifiers[..<statusIndex]) == ["viewer.back", "viewer.navigation", "viewer.comparison",
+            "viewer.zoom", "viewer.zoomSet", "viewer.zoomModes", "viewer.keepZoom", "viewer.smartZoom"])
     }
 
     @Test func zoomPopoverCollectsPresetsStepsAndMode() throws {
@@ -381,6 +378,10 @@ import Testing
             if width == 1800 {
                 #expect(controller.nsToolbar.visibleItems?.contains { $0.itemIdentifier.rawValue == "viewer.vibrance" } == true,
                     "Status must compress before the Vibrance slider disappears at this width")
+            }
+            if width == 800 {
+                let visible = controller.nsToolbar.visibleItems?.map { $0.itemIdentifier.rawValue } ?? []
+                #expect(visible.contains("viewer.zoom") && visible.contains("viewer.zoomSet"))
             }
             if width >= 400 {
                 #expect(controller.nsToolbar.visibleItems?.contains { $0.itemIdentifier.rawValue == "viewer.back" } == true)

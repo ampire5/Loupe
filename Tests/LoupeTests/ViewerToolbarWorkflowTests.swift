@@ -4,6 +4,75 @@ import Testing
 @testable import Loupe
 
 @MainActor @Suite(.serialized) struct ViewerToolbarWorkflowTests {
+    @Test func nativeViewerToolbarOffersBothZoomSteps() throws {
+        _ = NSApplication.shared
+        var zoomActions: [KeyAction] = []
+        let source = ViewerToolbarController(actions: .init(back: {}, step: { _ in }, zoom: { zoomActions.append($0) },
+            colour: { _ in }, setValue: { _, _ in }, stats: {}, strip: {}, info: {}, smartZoom: {}))
+        let host = WindowToolbarController()
+        host.show(source.nsToolbar)
+        var status = ImageStatus()
+        status.photo = URL(fileURLWithPath: "/Demo/photo.jpg")
+        source.updateStatus(status)
+
+        let zoom = try #require(host.toolbar.items.first { $0.itemIdentifier.rawValue == "viewer.zoom" } as? NSToolbarItemGroup)
+        let action = try #require(zoom.action)
+        try #require(zoom.subitems.count == 2)
+        for index in zoom.subitems.indices {
+            zoom.selectedIndex = index
+            #expect(NSApp.sendAction(action, to: zoom.target, from: zoom))
+        }
+        #expect(zoomActions == [.zoomOut, .zoomIn])
+    }
+
+    @Test func zoomWorkflowSelectsManualOrSmartZoomAndShowsTheMatchingControls() throws {
+        _ = NSApplication.shared
+        var keys: [KeyAction] = []
+        var modes: [ViewerStatusAction] = []
+        let source = ViewerToolbarController(actions: .init(back: {}, step: { _ in }, zoom: { keys.append($0) },
+            colour: { _ in }, setValue: { _, _ in }, stats: {}, strip: {}, info: {}, smartZoom: {},
+            statusAction: { modes.append($0) }))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 300),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.autorecalculatesKeyViewLoop = true
+        defer { window.close() }
+        window.toolbar = source.nsToolbar
+        var status = ImageStatus()
+        status.photo = URL(fileURLWithPath: "/Demo/photo.jpg")
+        status.zoomDetails = .init(mode: .off, profile: "Vision", group: "Subject", scale: 1, keepingZoom: true)
+        source.updateStatus(status, zoomMode: .fitWidth)
+
+        func group(_ name: String) throws -> NSToolbarItemGroup {
+            try #require(source.nsToolbar.items.first { $0.itemIdentifier.rawValue == name } as? NSToolbarItemGroup)
+        }
+        func activate(_ group: NSToolbarItemGroup, at index: Int) throws {
+            let action = try #require(group.action)
+            group.selectedIndex = index
+            #expect(NSApp.sendAction(action, to: group.target, from: group))
+        }
+        let workflow = try group("viewer.zoomSet")
+        let keep = try group("viewer.keepZoom")
+        let manual = try group("viewer.zoomModes")
+        #expect(workflow.selectedIndex == 0)
+        #expect(manual.selectedIndex == 2)
+        #expect(keep.isSelected(at: 0))
+        try activate(manual, at: 4)
+        try activate(workflow, at: 1)
+        #expect(keys == [.fill, .zoomSubject])
+
+        status.zoomDetails?.mode = .pan
+        source.updateStatus(status, zoomMode: .free(1))
+        let smart = try group("viewer.smartModes")
+        #expect(!source.nsToolbar.items.contains { $0 === manual })
+        #expect(workflow.selectedIndex == 1)
+        #expect(smart.selectedIndex == 1)
+        try activate(smart, at: 0)
+        try activate(workflow, at: 0)
+        #expect(modes == [.mode(.frame)])
+        #expect(keys == [.fill, .zoomSubject, .manualZoom])
+    }
+
     @Test func comparisonMenuKeepsActionsWhileUpdatingTheSelectedFilename() throws {
         _ = NSApplication.shared
         var first: String?
@@ -30,6 +99,10 @@ import Testing
         let source = ViewerToolbarController(actions: .init(back: {}, step: { _ in }, zoom: { _ in },
             colour: { _ in }, setValue: { _, _ in }, stats: {}, strip: {}, info: {}, smartZoom: {}))
         let host = WindowToolbarController()
+        source.onZoomModesChange = { [weak source] old, new in
+            guard let source else { return }
+            host.replaceItem(old, with: new, source: source.nsToolbar)
+        }
         host.show(source.nsToolbar)
         let back = try #require(host.toolbar.items.first { $0.itemIdentifier.rawValue == "viewer.back" })
         let statusItem = try #require(host.toolbar.items.first { $0.itemIdentifier.rawValue == "viewer.status" })
@@ -41,14 +114,20 @@ import Testing
         for mode in SmartZoomMode.allCases {
             status.zoomDetails?.mode = mode
             source.updateStatus(status, zoomMode: .fit)
-            #expect(host.toolbar.itemIdentifiers == originalOrder)
+            let expected = originalOrder.map { identifier in
+                mode != .off && identifier.rawValue == "viewer.zoomModes" ? .init("viewer.smartModes") : identifier
+            }
+            #expect(host.toolbar.itemIdentifiers == expected)
             #expect(host.toolbar.items.contains { $0 === statusItem })
             #expect(host.toolbar.items.contains { $0 === back })
         }
 
         host.show(NSToolbar(identifier: "workflow-test.home"))
+        status.zoomDetails?.mode = .off
+        source.updateStatus(status, zoomMode: .fit)
         #expect(host.toolbar.items.isEmpty)
         host.show(source.nsToolbar)
+        #expect(host.toolbar.itemIdentifiers == originalOrder)
         #expect(host.toolbar.items.contains { $0 === statusItem })
     }
 

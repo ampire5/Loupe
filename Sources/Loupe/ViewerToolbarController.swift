@@ -2,8 +2,8 @@ import AppKit
 import HomeChrome
 import LoupeCore
 
-/// The viewer's native toolbar: Back, one interactive status surface, then colour controls and secondary menus.
-/// Native overflow keeps Back and the current frame and zoom available.
+/// Native viewer toolbar with navigation and zoom steps beside the centred photo status.
+/// Secondary controls yield to overflow first.
 @MainActor final class ViewerToolbarController: NSObject, NSToolbarDelegate, NSMenuDelegate {
     struct Actions {
         let back: () -> Void
@@ -28,22 +28,30 @@ import LoupeCore
     private let statusView = ViewerToolbarStatusView()
     private var sliders: [String: NSSlider] = [:]
     private weak var hostWindow: NSWindow?
+    private var modeItem = Item.zoomModes
+    var onZoomModesChange: ((NSToolbarItem.Identifier, NSToolbarItem.Identifier) -> Void)?
     private let comparisonMenu = NSMenu(title: "Compare Photos")
     private let compareWithItem = NSMenuItem(title: "Compare with Selected Photo", action: nil, keyEquivalent: "")
     private let selectForComparisonItem = NSMenuItem(title: "Select for Comparison", action: nil, keyEquivalent: "")
 
     private enum Item: String, CaseIterable {
-        case back, navigation, status, comparison, autoColour, strength, vibranceSwitch, vibrance, strip, stats, scaling
+        case back, navigation, zoom, zoomSet, zoomModes, smartModes, keepZoom, smartZoom, status, comparison
+        case autoColour, strength, vibranceSwitch, vibrance, strip, stats, scaling
 
         var identifier: NSToolbarItem.Identifier { .init("viewer.\(rawValue)") }
         var priority: Int {
             switch self {
             case .status: 1000
             case .back: 120
+            case .zoomSet: 110
+            case .zoom: 100
             case .navigation: 90
+            case .zoomModes, .smartModes: 80
+            case .keepZoom: 70
             case .comparison: 62
             case .autoColour: 50
             case .vibranceSwitch: 49
+            case .smartZoom: 40
             case .strength: 30
             case .vibrance: 29
             case .strip: 20
@@ -52,6 +60,18 @@ import LoupeCore
             }
         }
     }
+
+    private static let manualPresets: [(symbol: String, label: String, mode: ZoomMode, action: KeyAction)] = [
+        ("arrow.down.right.and.arrow.up.left", "Fit", .fit, .fit),
+        ("1.magnifyingglass", "100%", .actual(1), .actual100),
+        ("arrow.left.and.right", "Fit Width", .fitWidth, .fitWidth),
+        ("arrow.up.and.down", "Fit Height", .fitHeight, .fitHeight),
+        ("arrow.up.left.and.arrow.down.right", "Fill", .fill, .fill),
+    ]
+    private static let smartPresets: [(symbol: String, mode: SmartZoomMode)] = [
+        ("viewfinder", .frame),
+        ("arrow.up.and.down.and.arrow.left.and.right", .pan),
+    ]
 
     /// The colour switches, each in front of its slider; the `tag` of a switch's item is its index here.
     private static let colourSwitches: [(item: Item, symbol: String, label: String, action: KeyAction)] = [
@@ -62,7 +82,7 @@ import LoupeCore
     /// AppKit centres the status relative to the window when space allows;
     /// its compact layout and visibility priority handle narrower windows.
     private static let order: [NSToolbarItem.Identifier] = [
-        Item.back, .navigation, .comparison,
+        Item.back, .navigation, .comparison, .zoom, .zoomSet, .zoomModes, .keepZoom, .smartZoom,
     ].map(\.identifier) + [Item.status.identifier, .flexibleSpace] + [
         Item.autoColour, .strength, .vibranceSwitch, .vibrance, .strip, .stats, .scaling,
     ].map(\.identifier)
@@ -120,6 +140,35 @@ import LoupeCore
                           action: #selector(backClicked))
         case .navigation:
             return group(item, [("chevron.left", "Previous", "Previous photo"), ("chevron.right", "Next", "Next photo")], action: #selector(stepClicked(_:)))
+        case .zoom:
+            return group(item, [("minus.magnifyingglass", "Zoom Out", "Zoom out"),
+                                ("plus.magnifyingglass", "Zoom In", "Zoom in")], action: #selector(zoomClicked(_:)))
+        case .zoomSet:
+            let workflow = NSToolbarItemGroup(itemIdentifier: item.identifier, titles: ["Manual", "SmartZoom"],
+                selectionMode: .selectOne, labels: ["Manual Zoom", "SmartZoom"], target: self,
+                action: #selector(workflowClicked(_:)))
+            workflow.controlRepresentation = .expanded
+            workflow.label = "Zoom Mode"
+            workflow.toolTip = "Switch between Manual and SmartZoom"
+            return workflow
+        case .zoomModes:
+            let presets = group(item, Self.manualPresets.map { ($0.symbol, $0.label, $0.label) },
+                                mode: .selectOne, action: #selector(manualPresetClicked(_:)))
+            presets.label = "Manual Zoom Presets"
+            return presets
+        case .smartModes:
+            let presets = group(item, Self.smartPresets.map { ($0.symbol, $0.mode.title, $0.mode.title) },
+                                mode: .selectOne, action: #selector(smartPresetClicked(_:)))
+            presets.label = "SmartZoom Behavior"
+            return presets
+        case .keepZoom:
+            let keep = group(item, [("pin", "Keep Zoom", "Keep zoom and position between photos")],
+                             mode: .selectAny, action: #selector(keepZoomClicked))
+            keep.label = "Keep Zoom"
+            return keep
+        case .smartZoom:
+            return button(item, symbol: "gearshape", label: "SmartZoom Settings", tip: "Open SmartZoom settings",
+                          action: #selector(smartZoomClicked))
         case .comparison:
             let compare = menuItem(item, symbol: "rectangle.split.2x1", label: "Compare Photos",
                                    tip: "Select a photo or compare it with a previously selected photo", menu: comparisonMenu)
@@ -226,11 +275,11 @@ import LoupeCore
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        Self.order
+        Self.order.map { $0 == Item.zoomModes.identifier ? modeItem.identifier : $0 }
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        Self.order
+        Self.order + [Item.smartModes.identifier]
     }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
@@ -266,11 +315,46 @@ import LoupeCore
     }
 
     func updateStatus(_ status: ImageStatus, zoomMode: ZoomMode? = nil) {
+        updateZoomControls(status, zoomMode: zoomMode)
         statusView.update(status, zoomMode: zoomMode)
         if let item = items[Item.status.identifier], item.maxSize.width != statusView.preferredWidth {
             updateWidthBudget()
             item.maxSize = NSSize(width: statusView.preferredWidth, height: ViewerToolbarStatusView.height)
         }
+    }
+
+    private func updateZoomControls(_ status: ImageStatus, zoomMode: ZoomMode?) {
+        let smartMode = status.zoomDetails?.mode ?? .off
+        let hasPhoto = status.photo != nil
+        for item in [Item.zoom, .zoomSet, .zoomModes, .smartModes, .keepZoom, .smartZoom] {
+            if let control = items[item.identifier], control.isEnabled != hasPhoto { control.isEnabled = hasPhoto }
+        }
+        select(smartMode == .off ? 0 : 1, in: .zoomSet)
+        select(Self.manualPresets.firstIndex { $0.mode == zoomMode } ?? -1, in: .zoomModes)
+        select(Self.smartPresets.firstIndex { $0.mode == smartMode } ?? -1, in: .smartModes)
+        let keeping = status.zoomDetails?.keepingZoom == true
+        if let keep = items[Item.keepZoom.identifier] as? NSToolbarItemGroup, keep.isSelected(at: 0) != keeping {
+            keep.setSelected(keeping, at: 0)
+        }
+        showZoomModes(smartMode == .off ? .zoomModes : .smartModes)
+    }
+
+    private func select(_ index: Int, in item: Item) {
+        if let group = items[item.identifier] as? NSToolbarItemGroup, group.selectedIndex != index {
+            group.selectedIndex = index
+        }
+    }
+
+    private func showZoomModes(_ item: Item) {
+        guard modeItem != item else { return }
+        let old = modeItem.identifier
+        let new = item.identifier
+        modeItem = item
+        if let index = nsToolbar.items.firstIndex(where: { $0.itemIdentifier == old }) {
+            nsToolbar.removeItem(at: index)
+            nsToolbar.insertItem(withItemIdentifier: new, at: index)
+        }
+        onZoomModesChange?(old, new)
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -284,6 +368,30 @@ import LoupeCore
     @objc private func selectForComparison() { actions.selectForComparison?() }
     @objc private func compareWithSelected() { actions.compareWithSelected?() }
     @objc private func stepClicked(_ sender: NSToolbarItemGroup) { actions.step(sender.selectedIndex == 0 ? -1 : 1) }
+    @objc private func zoomClicked(_ sender: NSToolbarItemGroup) {
+        switch sender.selectedIndex {
+        case 0: actions.zoom(.zoomOut)
+        case 1: actions.zoom(.zoomIn)
+        default: break
+        }
+    }
+    @objc private func workflowClicked(_ sender: NSToolbarItemGroup) {
+        switch sender.selectedIndex {
+        case 0: actions.zoom(.manualZoom)
+        case 1: actions.zoom(.zoomSubject)
+        default: break
+        }
+    }
+    @objc private func manualPresetClicked(_ sender: NSToolbarItemGroup) {
+        guard Self.manualPresets.indices.contains(sender.selectedIndex) else { return }
+        actions.zoom(Self.manualPresets[sender.selectedIndex].action)
+    }
+    @objc private func smartPresetClicked(_ sender: NSToolbarItemGroup) {
+        guard Self.smartPresets.indices.contains(sender.selectedIndex) else { return }
+        actions.statusAction?(.mode(Self.smartPresets[sender.selectedIndex].mode))
+    }
+    @objc private func keepZoomClicked() { actions.zoom(.toggleKeepZoom) }
+    @objc private func smartZoomClicked() { actions.smartZoom() }
 
     @objc private func backClicked() { actions.back() }
     @objc private func colourClicked(_ sender: NSToolbarItem) {

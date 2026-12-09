@@ -45,6 +45,9 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
   stops and limits, photo boundaries and committed folder changes. Logitech feedback uses MouseService.
 - `WindowToolbarController` retains the native toolbar and applies the native bottom tab accessory's fullscreen
   minimum height. Switching sources preserves common native spacers and items shared by identity in the same order.
+  `ViewerToolbarController` reflects the session's zoom state in the native controls. Switching between Manual and
+  SmartZoom replaces only the preset group in the active toolbar. When File View is active, the viewer's next
+  toolbar layout picks up the current group on return. The zoom percentage opens the full controls in narrow windows.
   `ViewerWindowController` reconciles `fullscreen-tabs`, the temporary B override and stats layout
   on native tab layout, selection and settings changes. In the viewer, the default auto mode hides tabs and toolbar
   together. The shown mode keeps the whole header stable, and File View keeps its toolbar pinned.

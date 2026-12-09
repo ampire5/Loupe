@@ -349,6 +349,10 @@ import UniformTypeIdentifiers
             session.smartZoom = SmartZoomState(restoring: remembered)
             tabZoomValues["smart-zoom"] = session.smartZoom.mode.rawValue
         }
+        viewerToolbar.onZoomModesChange = { [weak self] old, new in
+            guard let self else { return }
+            windowToolbarController.replaceItem(old, with: new, source: viewerToolbar.nsToolbar)
+        }
         viewerToolbar.attach(to: window)
         windowToolbarController.show(viewerToolbar.nsToolbar)
         window.toolbar = windowToolbarController.toolbar

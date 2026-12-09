@@ -72,6 +72,13 @@ import AppKit
         }
     }
 
+    func replaceItem(_ old: NSToolbarItem.Identifier, with new: NSToolbarItem.Identifier, source: NSToolbar) {
+        guard self.source === source,
+              let index = toolbar.items.firstIndex(where: { $0.itemIdentifier == old }) else { return }
+        toolbar.removeItem(at: index)
+        toolbar.insertItem(withItemIdentifier: new, at: index)
+    }
+
     private struct ItemIdentity: Equatable {
         let identifier: NSToolbarItem.Identifier
         let object: ObjectIdentifier?
