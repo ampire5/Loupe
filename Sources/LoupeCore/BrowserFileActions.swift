@@ -52,18 +52,19 @@ public struct BrowserFileActions: Sendable {
         let target = url.deletingLastPathComponent().appendingPathComponent(name)
         let fm = FileManager.default
         let caseOnly = name != url.lastPathComponent && name.lowercased() == url.lastPathComponent.lowercased()
-        if caseOnly {
-            let step = url.deletingLastPathComponent().appendingPathComponent(".loupe-rename-\(UUID().uuidString)")
-            try fm.moveItem(at: url, to: step)
-            do { try fm.moveItem(at: step, to: target) } catch {
-                try? fm.moveItem(at: step, to: url)
-                throw error
+        guard caseOnly || !fm.fileExists(atPath: target.path) else { throw RenameProblem.exists }
+        try movePaths(from: url, to: target) {
+            if caseOnly {
+                let step = url.deletingLastPathComponent().appendingPathComponent(".loupe-rename-\(UUID().uuidString)")
+                try fm.moveItem(at: url, to: step)
+                do { try fm.moveItem(at: step, to: target) } catch {
+                    try? fm.moveItem(at: step, to: url)
+                    throw error
+                }
+            } else {
+                try fm.moveItem(at: url, to: target)
             }
-        } else {
-            guard !fm.fileExists(atPath: target.path) else { throw RenameProblem.exists }
-            try fm.moveItem(at: url, to: target)
         }
-        for store in stores { store.movePaths(from: url, to: target) }
         return target
     }
 
@@ -101,8 +102,7 @@ public struct BrowserFileActions: Sendable {
         }
         guard lstat(target.path, &info) != 0 else { throw RenameProblem.exists }
         if moving {
-            try fm.moveItem(at: url, to: target)
-            for store in stores { store.movePaths(from: url, to: target) }
+            try movePaths(from: url, to: target) { try fm.moveItem(at: url, to: target) }
         } else {
             // Publish the finished copy under its final name. A failed recursive copy may leave a partial tree.
             let temporary = folder.appendingPathComponent(".loupe-copy-\(UUID().uuidString)")
@@ -111,6 +111,19 @@ public struct BrowserFileActions: Sendable {
             try fm.moveItem(at: temporary, to: target)
         }
         return target
+    }
+
+    /// Capture matching PDF identities while the source still exists, then publish the paths only after the move.
+    private func movePaths(from url: URL, to target: URL, performing move: () throws -> Void) rethrows {
+        let coverage = stores.map { ($0 as? FolderPositions)?.preparePDFCoverageMove(from: url) }
+        try move()
+        for (store, snapshot) in zip(stores, coverage) {
+            if let positions = store as? FolderPositions, let snapshot {
+                positions.movePaths(from: url, to: target, pdfCoverageMove: snapshot)
+            } else {
+                store.movePaths(from: url, to: target)
+            }
+        }
     }
 
     private enum TransferError: LocalizedError {

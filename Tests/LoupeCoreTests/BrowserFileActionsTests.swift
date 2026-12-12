@@ -161,6 +161,41 @@ import Testing
         #expect(moves.seen.map(\.1) == [moved.path])
     }
 
+    @Test func pdfCoverageFollowsMoveAndCaseOnlyRename() async throws {
+        let root = try folder()
+        defer { try? fm.removeItem(at: root) }
+        let source = root.appendingPathComponent("reading.pdf")
+        let alternate = ProcessInfo.processInfo.environment["LOUPE_TEST_CROSS_VOLUME_DIRECTORY"]
+        let mount = alternate.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? root
+        let destination = mount.appendingPathComponent("loupe-destination-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: destination, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: destination) }
+        try Data("fixture".utf8).write(to: source)
+        let state = root.appendingPathComponent("state", isDirectory: true)
+        let positions = FolderPositions(database: try StateDatabase(directory: state))
+        let bookmarks = positions.pdfBookmarks
+        let sourceRoute = bookmarks.open(source)
+        let first = Data("bookmark".utf8)
+        #expect(bookmarks.replace(first, on: sourceRoute))
+        let revision = try #require(PDFPageCoverage.Revision(source))
+        let owner = positions.beginPDFPageCoverage(for: source, revision: revision, count: 6).owner
+        positions.recordPDFPages(IndexSet([0, 3]), for: owner)
+        let actions = BrowserFileActions(stores: [positions])
+
+        let copy = try #require(try actions.transfer(source, into: destination, moving: false))
+        let copiedRevision = try #require(PDFPageCoverage.Revision(copy))
+        #expect(positions.pdfPageCoverage(for: copy, revision: copiedRevision) == nil)
+        try fm.removeItem(at: copy)
+        let moved = try #require(try actions.transfer(source, into: destination, moving: true))
+        let renamed = try actions.rename(moved, to: "Reading.pdf")
+        let relocated = try #require(PDFPageCoverage.Revision(renamed))
+        #expect(positions.pdfPageCoverage(for: source, revision: revision) == nil)
+        #expect(positions.pdfPageCoverage(for: renamed, revision: relocated)?.pages == IndexSet([0, 3]))
+        #expect(!bookmarks.isCurrent(sourceRoute))
+        #expect(try await bookmarks.load(bookmarks.open(renamed)) == first)
+        positions.flush()
+    }
+
     @Test func pasteIntoSameFolderDuplicatesButMovingIsANoOp() throws {
         let root = try folder()
         defer { try? fm.removeItem(at: root) }

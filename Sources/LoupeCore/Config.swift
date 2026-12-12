@@ -249,6 +249,7 @@ public struct Config: Equatable, Sendable {
     private var zoomStopTokens = defaultZoomStops.map(Config.text(of:))
     public var longImageReading = false
     public var longImageOverlap = 10.0
+    public var subjectPanDetents = false
     public var zoomStopMode = ZoomStopMode.adaptive
     /// `zoom-stop-breakaway`: travel in scale doublings to leave an Adaptive stop.
     public var zoomStopBreakaway = ZoomStopGesture.defaultBreakaway
@@ -703,7 +704,7 @@ public struct Config: Equatable, Sendable {
     /// Every key loupe.conf understands, in file order.
     public static let keys = ["zoom-stops", "zoom-stop-mode", "zoom-stop-breakaway", "zoom-stop-haptics",
                               "zoom-animation", "zoom-rubber-band", "keep-zoom-position", "keep-zoom-as", "step-pan", "step-zoom", "subject-target", "subject-size", "subject-pull", "subject-recheck", "subject-analysis", "default-zoom-mode", "fit-upscale",
-                              "long-image-reading", "long-image-overlap",
+                              "long-image-reading", "long-image-overlap", "subject-pan-detents",
                               "smart-zoom", "smart-zoom-gesture", "smart-zoom-options", "zoom-anchor", "zoom-anchor-center",
                               "rmb-zoom-speed", "rmb-zoom-inertia",
                               "rubber-band", "drag-inertia", "inertia-deceleration", "rmb-zoom-invert",
@@ -805,6 +806,7 @@ public struct Config: Equatable, Sendable {
         case "keep-zoom-position": return keepZoomPosition ? "yes" : "no"
         case "long-image-reading": return longImageReading ? "yes" : "no"
         case "long-image-overlap": return formatNumber(longImageOverlap)
+        case "subject-pan-detents": return subjectPanDetents ? "yes" : "no"
         case "keep-zoom-as": return keepZoomAs.rawValue
         case "step-pan": return stepPan.rawValue
         case "smart-zoom": return smartZoomMode.rawValue
@@ -1029,6 +1031,8 @@ public struct Config: Equatable, Sendable {
         case "long-image-overlap":
             guard let v = Double(value), (0...90).contains(v) else { return .badValue }
             longImageOverlap = v
+        case "subject-pan-detents":
+            if let v = Self.bool(value) { subjectPanDetents = v } else { return .badValue }
         case "keep-zoom-position":
             if let v = Self.bool(value) { keepZoomPosition = v } else { return .badValue }
         case "keep-zoom-as":

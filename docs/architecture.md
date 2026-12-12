@@ -484,6 +484,16 @@ the window loses key status or changes fullscreen state.
 Pinch and thumb-wheel end events discard their state. Right-button release can hand its state to mouse inertia.
 See the [Soft Detents / Semantic Stops](../AGENTS.md#soft-detents--semantic-stops) interaction guidelines.
 
+`SubjectPanController` is optional and defaults off. `ViewerView` snapshots the current photo's cached subject boxes
+for one mouse or precise scroll gesture. A bound on-arrival analysis may supply boxes even with SmartZoom off.
+The finder only exposes boxes verified for the decoded image owner, including after same-path replacement.
+Only reachable centres become stops. `PanDetent` resolves each axis
+in window points and applies only excess displacement at breakaway. A held axis contributes no mouse coast or
+trackpad momentum. The perpendicular axis keeps the original motion. Replacing the photo, changing zoom,
+losing visibility and taking over with a reading or camera command discard the gesture. Photo Navigation and
+accessibility actions use the same reachable centres and an independent one-point pan. See `PanDetentTests`
+and `--subject-pan-bench`.
+
 ## Confirmed photo views
 
 `FileViewHistory` stores the date of the latest confirmed presentation of each photo in `file_views`. A
@@ -595,7 +605,22 @@ The reader publishes a PDF view string with the page, scale, fit mode, spread la
 continuous scrolling and margin preference. Optional extras carry the normalized center in page
 space, local page rotations, bookmarks, paper color mode and sidebar pin. A session snapshot takes precedence over the per-file record.
 Legacy page numbers still work. FolderPositions keeps an independent set of up to 1000 PDF paths in
-`pdf_views`, sharing the folder write queue, rename handling and quit flush. No passwords enter this state.
+`pdf_views`, sharing the folder write queue, rename handling and quit flush. The reader writes its current
+view and uses shared per-document bookmark state for panes of the same path. Named location bookmarks keep
+the page-space anchor and scale relative to fit. `PDFBookmarkStore` hydrates a bookmark record off the main
+thread and preserves edits and explicit empty lists in `pdf_bookmarks`, independently of the limited reading
+position cache. File View moves migrate the saved record and retire the old path's readers as writers. Return from Bookmark and Return to Reading keep separate transient origins. See
+`PDFLocationBookmarkTests` and `--pdf-bench FILE --location-bookmarks OTHER`.
+
+`PDFPageVisibility` confirms distinct cropped pages from two matching PDFKit viewport samples. The reader and
+both comparison panes sample their own visible clip after layout. Hidden windows and native tabs, the tab
+overview and detached temporary previews stay outside coverage. `FolderPositions` stores the resulting ranges
+by document and file revision in `pdf_page_coverage`, separate from `pdf_views` and its saved anchors.
+It flushes with the existing position queue. File View moves carry the state to the actual relocated revision.
+A replacement starts with no coverage. No document text or passwords enter either record. The toolbar's
+shown count moves to Reading Options when it cannot fit. See `PDFPageCoverageTests` and
+`--pdf-page-visibility-bench ORIGINAL REPLACEMENT`. See the
+[PDF coverage and subject-pan measurements](bench/2026-12-13-pdf-coverage-and-subject-pan.md).
 After a successful open, the reader reports the page and total to the window. `RecentStore`
 keys each PDF card by its document path and updates progress in place. A restored tab enters
 Recent on its first page turn. `CollectionSource` uses the PDF itself for the cover and

@@ -37,6 +37,22 @@ if let index = CommandLine.arguments.firstIndex(of: "--pdf-bench"), CommandLine.
         NSApplication.shared.run()
     }
 }
+if let index = CommandLine.arguments.firstIndex(of: "--pdf-page-visibility-bench"),
+   CommandLine.arguments.count > index + 2 {
+    let original = URL(fileURLWithPath: CommandLine.arguments[index + 1])
+    let replacement = URL(fileURLWithPath: CommandLine.arguments[index + 2])
+    MainActor.assumeIsolated {
+        Task { @MainActor in await PDFPageVisibilityBench.run(original, replacement: replacement) }
+        NSApplication.shared.run()
+    }
+}
+if let index = CommandLine.arguments.firstIndex(of: "--subject-pan-bench"), CommandLine.arguments.count > index + 1 {
+    let photo = URL(fileURLWithPath: CommandLine.arguments[index + 1]).standardizedFileURL
+    MainActor.assumeIsolated {
+        Task { @MainActor in await SubjectPanBench.run(photo) }
+        NSApplication.shared.run()
+    }
+}
 if let index = CommandLine.arguments.firstIndex(of: "--long-image-bench"), CommandLine.arguments.count > index + 3 {
     let urls = CommandLine.arguments[(index + 1)...(index + 3)].map { URL(fileURLWithPath: $0).standardizedFileURL }
     MainActor.assumeIsolated {

@@ -25,10 +25,69 @@ import Foundation
             try $0.query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name", []) { tables.append($0.text(0)) }
         }
         #expect(version == 2)   // the browser's tables and the visit columns are additive: an older Loupe opens it
-        #expect(tables == ["browser_pins", "browser_state", "file_views", "folder_positions", "folder_settings", "pdf_views", "recent", "sessions"])
+        #expect(tables == ["browser_pins", "browser_state", "file_views", "folder_positions", "folder_settings", "pdf_bookmarks", "pdf_page_coverage", "pdf_views", "recent", "sessions"])
         var columns: [String] = []
         try db.perform { try $0.query("SELECT name FROM pragma_table_info('folder_positions')", []) { columns.append($0.text(0)) } }
         #expect(columns == ["path", "file", "view", "touched", "idx", "count", "visited"])
+    }
+
+    @Test func userBookmarksSurvivePositionEvictionAndMoveWithAnOpenRoute() async throws {
+        let dir = tempDir()
+        defer { try? fm.removeItem(at: dir) }
+        let database = try StateDatabase(directory: dir)
+        let positions = FolderPositions(database: database, capacity: 1)
+        let first = dir.appendingPathComponent("first.pdf")
+        let moved = dir.appendingPathComponent("moved.pdf")
+        let other = dir.appendingPathComponent("other.pdf")
+        let bookmarks = positions.pdfBookmarks
+        let oldRoute = bookmarks.open(first)
+        let staleDestination = bookmarks.open(moved)
+        #expect(bookmarks.replace(Data("previous destination".utf8), on: staleDestination))
+        let named = Data("named".utf8)
+        let empty = Data("empty-set".utf8)
+        #expect(bookmarks.replace(named, on: oldRoute))
+        positions.recordPDF("pdf:4", for: first)
+        positions.recordPDF("pdf:2", for: other)
+        #expect(positions.pdfView(for: first) == nil)
+        positions.flush()
+        #expect(try await bookmarks.load(oldRoute) == named)
+
+        positions.movePaths(from: first, to: moved)
+        #expect(!bookmarks.isCurrent(oldRoute))
+        #expect(!bookmarks.isCurrent(staleDestination))
+        #expect(!bookmarks.replace(Data("obsolete".utf8), on: oldRoute))
+        bookmarks.whileCurrent(oldRoute) { Issue.record("Moved route attempted a new reading-position write") }
+        let newRoute = bookmarks.open(moved)
+        #expect(try await bookmarks.load(newRoute) == named)
+        #expect(bookmarks.replace(empty, on: newRoute))
+        bookmarks.close(newRoute)
+        positions.flush()
+
+        let reopened = FolderPositions(database: try StateDatabase(directory: dir), capacity: 1).pdfBookmarks
+        #expect(try await reopened.load(reopened.open(moved)) == empty)
+        #expect(try await reopened.load(reopened.open(first)) == nil)
+    }
+
+    @Test func unrelatedFileAtAnOldPDFPathDoesNotInheritBookmarks() async throws {
+        let dir = tempDir()
+        defer { try? fm.removeItem(at: dir) }
+        let positions = FolderPositions(database: try StateDatabase(directory: dir))
+        let store = positions.pdfBookmarks
+        let old = dir.appendingPathComponent("old.pdf")
+        let nameA = dir.appendingPathComponent("a.backup")
+        let nameB = dir.appendingPathComponent("b.backup")
+        let named = Data("migrated bookmarks".utf8)
+        #expect(store.replace(named, on: store.open(old)))
+        positions.recordPDF("pdf:4", for: old)
+        positions.movePaths(from: old, to: nameA)
+        positions.movePaths(from: nameA, to: nameB)
+        #expect(try await store.load(store.open(nameB)) == named)
+        #expect(try await store.load(store.open(nameA)) == nil)
+
+        let unmarked = dir.appendingPathComponent("unmarked.backup")
+        positions.movePaths(from: unmarked, to: nameB)
+        #expect(positions.pdfView(for: nameB) == nil)
+        #expect(try await store.load(store.open(nameB)) == nil)
     }
 
     /// Ruling R9: a version 2 file gains the visit columns and stays at version 2, so an older Loupe still opens it.

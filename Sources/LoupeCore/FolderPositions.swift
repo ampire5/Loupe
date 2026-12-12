@@ -42,6 +42,7 @@ public final class FolderPositions: @unchecked Sendable {
     }
 
     public let fileViews: FileViewHistory
+    package let pdfBookmarks: PDFBookmarkStore
     private let database: StateDatabase?
     private let capacity: Int
     private let debounce: Duration
@@ -67,6 +68,7 @@ public final class FolderPositions: @unchecked Sendable {
     public init(database: StateDatabase?, capacity: Int = defaultCapacity, debounce: Duration = .seconds(2)) {
         self.database = database
         self.fileViews = FileViewHistory(database: database)
+        self.pdfBookmarks = PDFBookmarkStore(database: database)
         self.capacity = max(1, capacity)
         self.debounce = debounce
         try? database?.perform { db in
@@ -255,6 +257,7 @@ public final class FolderPositions: @unchecked Sendable {
     public func flush() {
         queue.sync { write() }
         fileViews.flush()
+        pdfBookmarks.flush()
     }
 
     /// Called under the store lock. After enough evictions or failed writes, a snapshot of the
@@ -424,27 +427,33 @@ extension FolderPositions: PathMoving {
         fileViews.movePaths(from: from, to: to)
         let move = PathMove(from: from, to: to)
         let reverse = PathMove(from: to, to: from)
-        let schedule = lock.withLock { () -> Bool in
-            for (key, entry) in entries {
-                if let new = move.moved(key) {
-                    entries[key] = nil
-                    entries[new] = entry
-                    dirty.formUnion([key, new])
-                } else if let name = move.renamedFile(entry.file, in: key) {
-                    entries[key]?.file = name
-                    dirty.insert(key)
+        let schedule = pdfBookmarks.movePaths(move) {
+            lock.withLock { () -> Bool in
+                for (key, entry) in entries {
+                    if let new = move.moved(key) {
+                        entries[key] = nil
+                        entries[new] = entry
+                        dirty.formUnion([key, new])
+                    } else if let name = move.renamedFile(entry.file, in: key) {
+                        entries[key]?.file = name
+                        dirty.insert(key)
+                    }
                 }
-            }
-            for (key, entry) in pdfs {
-                if let new = move.moved(key) {
+                for key in pdfs.keys where reverse.moved(key) != nil && move.moved(key) == nil {
                     pdfs[key] = nil
-                    pdfs[new] = entry
-                    dirtyPDFs.formUnion([key, new])
+                    dirtyPDFs.insert(key)
                 }
+                for (key, entry) in pdfs {
+                    if let new = move.moved(key) {
+                        pdfs[key] = nil
+                        pdfs[new] = entry
+                        dirtyPDFs.formUnion([key, new])
+                    }
+                }
+                if let snapshot { movePDFCoverage(move, reverse: reverse, snapshot: snapshot, destinations: destinations) }
+                guard !dirty.isEmpty || !dirtyPDFs.isEmpty || !dirtyPDFCoverage.isEmpty || rewritePDFCoverage else { return false }
+                return requestWrite()
             }
-            if let snapshot { movePDFCoverage(move, reverse: reverse, snapshot: snapshot, destinations: destinations) }
-            guard !dirty.isEmpty || !dirtyPDFs.isEmpty || !dirtyPDFCoverage.isEmpty || rewritePDFCoverage else { return false }
-            return requestWrite()
         }
         scheduleWrite(if: schedule)
     }

@@ -186,6 +186,9 @@ private struct ReadingState: Codable, Equatable {
     private let matches = NSSegmentedControl()
     private var load: Task<Void, Never>?
     private var searchRevision: PDFSearchFileRevision?
+    private let pageVisibility = PDFPageVisibility()
+    private let pageCoverageLabel = NSTextField(labelWithString: "")
+    private var pageCoverageCovered = false
     private var hit: PDFHit?
     private var query = ""
     private var recentSearches: [String] = [] {
@@ -345,6 +348,11 @@ private struct ReadingState: Codable, Equatable {
         bar.addArrangedSubview(number)
         total.textColor = .secondaryLabelColor
         bar.addArrangedSubview(total)
+        pageCoverageLabel.identifier = NSUserInterfaceItemIdentifier("PDFPageCoverage")
+        pageCoverageLabel.font = .preferredFont(forTextStyle: .caption1)
+        pageCoverageLabel.textColor = .secondaryLabelColor
+        pageCoverageLabel.isHidden = true
+        bar.addArrangedSubview(pageCoverageLabel)
         group(layoutMode, "Page layout", [("rectangle.portrait", "Single page"), ("book", "Two pages")],
               #selector(layoutPicked), mode: .selectOne)
         continuousButton.identifier = NSUserInterfaceItemIdentifier("Continuous")
@@ -407,6 +415,11 @@ private struct ReadingState: Codable, Equatable {
         if hideTotal { space += total.intrinsicContentSize.width + gap }
         let position: NSControl.ImagePosition = paneWidth < 500 ? .imageOnly : .imageLeading
         if continuousButton.imagePosition != position { continuousButton.imagePosition = position }
+        let coverageWidth = pageCoverageLabel.intrinsicContentSize.width + gap
+        let readingWidth = pages.intrinsicContentSize.width + continuousButton.intrinsicContentSize.width + 2 * gap
+        let showCoverage = !pageCoverageLabel.stringValue.isEmpty && paneWidth >= 540 && coverageWidth + readingWidth <= space
+        if pageCoverageLabel.isHidden == showCoverage { pageCoverageLabel.isHidden = !showCoverage }
+        if showCoverage { space -= coverageWidth }
         for item in [pages, continuousButton, layoutMode, history, zoom, fits, matches] as [NSControl] {
             let width = item.intrinsicContentSize.width + gap
             let hide = width > space
@@ -476,6 +489,8 @@ private struct ReadingState: Codable, Equatable {
     @objc private func matchStep() { find(backwards: matches.selectedSegment == 0) }
 
     @objc private func openDocument() {
+        pageVisibility.detach()
+        updatePageCoverage(nil)
         cancelBookmarkEditing()
         bookmarkReturn = nil
         pointer.cancelLinkInteraction()
@@ -529,12 +544,24 @@ private struct ReadingState: Codable, Equatable {
                 NotificationCenter.default.addObserver(self, selector: #selector(clipChanged),
                     name: NSView.boundsDidChangeNotification, object: clip)
             }
+            if let positions, let revision = searchRevision {
+                let count = doc.pageCount
+                pageVisibility.attach(to: canvas, url: url, revision: revision, positions: positions,
+                                      viewport: { [weak self] in
+                                          guard let self, !restoring else { return nil }
+                                          return readingViewport
+                                      }, onCoverage: { [weak self] coverage in
+                                          self?.updatePageCoverage(coverage, documentCount: count)
+                                      })
+                refreshPageCoveragePresentation()
+            }
             changed()
             focus()
         }
     }
 
     func close() {
+        pageVisibility.detach()
         cancelMotion()
         remember()
         restoring = true
@@ -617,6 +644,7 @@ private struct ReadingState: Codable, Equatable {
 
     func resumePreviews() {
         suspended = false
+        refreshPageCoveragePresentation()
         updateSidebarBookmark()
         if parkedSidebarMode != nil { needsLayout = true }
         else if !navigation.isHidden { navigation.show(navigation.mode) }
@@ -626,6 +654,7 @@ private struct ReadingState: Codable, Equatable {
 
     func suspendPreviews() {
         suspended = true
+        pageVisibility.setPresented(false)
         cancelBookmarkEditing()
         pointer.cancelLinkInteraction()
         previews.clear()
@@ -637,6 +666,7 @@ private struct ReadingState: Codable, Equatable {
     }
 
     @objc private func scaleChanged() {
+        defer { pageVisibility.layoutChanged() }
         pointer.cancelLinkInteraction()
         if !fitting { fitMode = nil; updateElasticity() }
         updateZoom()
@@ -646,6 +676,7 @@ private struct ReadingState: Codable, Equatable {
     }
 
     @objc private func changed() {
+        defer { pageVisibility.layoutChanged() }
         pointer.cancelLinkInteraction()
         if number.currentEditor() == nil { number.stringValue = String(max(0, pageIndex) + 1) }
         updateFit()
@@ -694,8 +725,43 @@ private struct ReadingState: Codable, Equatable {
 
     override func viewDidHide() {
         super.viewDidHide()
+        pageVisibility.setPresented(false)
         cancelBookmarkEditing()
         pointer.cancelLinkInteraction()
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        refreshPageCoveragePresentation()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        refreshPageCoveragePresentation()
+    }
+
+    func setPageCoverageCovered(_ covered: Bool) {
+        pageCoverageCovered = covered
+        refreshPageCoveragePresentation()
+        comparison?.setPageCoverageCovered(covered)
+    }
+
+    func refreshPageCoverageWindowVisibility() {
+        refreshPageCoveragePresentation()
+        comparison?.refreshPageCoverageWindowVisibility()
+    }
+
+    private func refreshPageCoveragePresentation() {
+        pageVisibility.setPresented(window != nil && !suspended && !isHiddenOrHasHiddenAncestor && !pageCoverageCovered)
+        pageVisibility.layoutChanged()
+    }
+
+    private func updatePageCoverage(_ coverage: PDFPageCoverage?, documentCount: Int? = nil) {
+        let count = coverage?.count ?? documentCount ?? 0
+        let label = count > 0 ? "Shown \(coverage?.pages.count ?? 0) of \(count)" : ""
+        guard pageCoverageLabel.stringValue != label else { return }
+        pageCoverageLabel.stringValue = label
+        fitToolbar()
     }
     private func updatePanes() {
         guard canvasEnd != nil else { return }
@@ -729,6 +795,7 @@ private struct ReadingState: Codable, Equatable {
         if pin, let mode = parkedSidebarMode, !suspended { revealNavigation(mode) }
         if let comparison { comparison.frame = CGRect(x: bounds.midX, y: 0, width: bounds.width / 2, height: bounds.height) }
         updateFit()
+        pageVisibility.layoutChanged()
     }
 
     private var spreadIndices: [Int] {
@@ -769,6 +836,7 @@ private struct ReadingState: Codable, Equatable {
     @objc private func clipChanged() {
         pointer.cancelLinkInteraction()
         alignFit()
+        pageVisibility.layoutChanged()
     }
 
     private func alignFit() {
@@ -843,6 +911,10 @@ private struct ReadingState: Codable, Equatable {
         hideBar?.cancel()
         hideBar = nil
         let menu = NSMenu()
+        if pageCoverageLabel.isHidden, !pageCoverageLabel.stringValue.isEmpty {
+            menu.addItem(withTitle: pageCoverageLabel.stringValue, action: nil, keyEquivalent: "").isEnabled = false
+            menu.addItem(.separator())
+        }
         func add(_ title: String, _ action: Selector, checked: Bool = false) {
             let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
             item.target = self
@@ -1780,6 +1852,7 @@ extension PDFReaderView {
                                                 sharedBookmarks: sameFile ? documentBookmarks : nil)
         reader.primary = self
         reader.sharesPrimaryBookmarks = sameFile
+        reader.setPageCoverageCovered(pageCoverageCovered)
         comparison = reader
         addSubview(reader)
         updatePanes()

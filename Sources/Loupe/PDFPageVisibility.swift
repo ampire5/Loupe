@@ -32,6 +32,10 @@ import PDFKit
     private static let panes = NSHashTable<PDFPageVisibility>.weakObjects()
     // Allow the reader’s 160 ms page-turn animation to finish before accepting the next viewport.
     private static let settleTime: Duration = .milliseconds(180)
+    #if DEBUG
+    static var benchSampleCPU: ((UInt64) -> Void)?
+    static var benchCommitCPU: ((UInt64) -> Void)?
+    #endif
 
     func attach(to canvas: PDFView, url: URL, revision: PDFPageCoverage.Revision, positions: FolderPositions,
                 viewport: @escaping () -> CGRect?, onCoverage: @escaping (PDFPageCoverage?) -> Void) {
@@ -106,6 +110,11 @@ import PDFKit
     }
 
     private func sample() -> Snapshot? {
+        #if DEBUG
+        let measure = Self.benchSampleCPU
+        let started = measure == nil ? 0 : clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        defer { if let measure { measure(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - started) } }
+        #endif
         guard presented, let attachment, let canvas, let document = canvas.document,
               ObjectIdentifier(document) == attachment.document, document.pageCount == attachment.count,
               canvas.currentPage != nil, let clip = canvas.documentView?.enclosingScrollView?.contentView,
@@ -113,7 +122,8 @@ import PDFKit
               window.occlusionState.contains(.visible), !canvas.isHiddenOrHasHiddenAncestor,
               let viewport = attachment.viewport() else { return nil }
         if let tabs = window.tabGroup, tabs.windows.count > 1, tabs.selectedWindow !== window { return nil }
-        let bounds = canvas.visibleRect.intersection(viewport).intersection(canvas.convert(clip.bounds, from: clip))
+        let clipped = canvas.convert(clip.bounds, from: clip)
+        let bounds = canvas.visibleRect.intersection(viewport).intersection(clipped)
         guard !bounds.isEmpty else { return nil }
         let visibleOnScreens = NSScreen.screens.compactMap { screen -> CGRect? in
             let rect = canvas.convert(window.convertFromScreen(screen.frame), from: nil).intersection(bounds)
@@ -139,6 +149,11 @@ import PDFKit
     }
 
     private func finish(_ snapshot: Snapshot?) {
+        #if DEBUG
+        let measure = Self.benchCommitCPU
+        let started = measure == nil ? 0 : clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        defer { if let measure { measure(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - started) } }
+        #endif
         pending = nil
         guard let snapshot, let attachment, generation == snapshot.generation,
               snapshot.document == attachment.document, snapshot.owner == attachment.owner,

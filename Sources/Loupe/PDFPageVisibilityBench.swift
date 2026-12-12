@@ -19,9 +19,17 @@ import PDFKit
         do { fixture = try await Task.detached { try stage(original, replacement: replacement) }.value }
         catch { fail("staging test documents: \(error)") }
 
+        var sampleCount = 0, commitCount = 0
+        var longestSample: UInt64 = 0, longestCommit: UInt64 = 0
+        PDFPageVisibility.benchSampleCPU = { sampleCount += 1; longestSample = max(longestSample, $0) }
+        PDFPageVisibility.benchCommitCPU = { commitCount += 1; longestCommit = max(longestCommit, $0) }
         let app = NSApplication.shared
-        app.setActivationPolicy(.accessory)
+        app.setActivationPolicy(.regular)
         app.finishLaunching()
+        let defaults = UserDefaults.standard
+        var arguments = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        arguments["PDFDisableLinkPreviews"] = false
+        defaults.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
         let state = fixture.folder.appendingPathComponent("state", isDirectory: true)
         let positions: FolderPositions
         do {
@@ -31,10 +39,13 @@ import PDFKit
         let cache = ImageCache(loader: MetalPyramidLoader(), reader: reader)
         let thumbnails = ThumbnailStore(directory: nil, reader: reader, thumbSize: 320, limitBytes: 0)
         let registry = WindowRegistry()
+        registry.onTabOverviewVisibilityChange = { $0.setTabOverviewVisible($1) }
         let makeController = { (positions: FolderPositions) in
             let controller = ViewerWindowController(cache: cache, thumbnails: thumbnails, thumbnailsReady: nil,
                 positions: positions, folderSettings: FolderSettings(database: nil), recent: RecentStore(database: nil))
             registry.add(controller)
+            controller.window?.level = .floating
+            controller.window?.collectionBehavior.insert(.canJoinAllSpaces)
             return controller
         }
         let controller = makeController(positions)
@@ -57,7 +68,10 @@ import PDFKit
         }
 
         action("initial paged layout", window) { configure(primary, mode: .singlePage, page: 0) }
-        await check("initial page") { shown() == IndexSet([0]) }
+        await check("initial page", diagnostic: {
+            let canvas = primary.canvas
+            return "shown \(shown()), label \(shownLabel(primary) ?? "missing"), current \(primary.pageIndex), PDFKit visible \(canvas.visiblePages.map(document.index(for:)))"
+        }) { shown() == IndexSet([0]) }
         action("jump and return", window) { go(primary, to: 11) }
         await check("direct jump") { shown() == IndexSet([0, 11]) }
         action("rotated spread", window) {
@@ -88,6 +102,35 @@ import PDFKit
             shown() == beforeSweep.union(IndexSet([choices[1]]))
         }
 
+        guard let previewTarget = (1..<11).first(where: { !shown().contains($0) }),
+              let page = primary.canvas.currentPage, let destination = document.page(at: previewTarget) else {
+            fail("link preview fixture")
+        }
+        let previewOrigin = primary.pageIndex
+        let beforePreview = shown()
+        let box = page.bounds(for: .cropBox)
+        let link = PDFAnnotation(bounds: CGRect(x: box.midX - 10, y: box.midY - 10, width: 20, height: 20),
+                                 forType: .link, withProperties: nil)
+        link.destination = PDFDestination(page: destination, at: .zero)
+        page.addAnnotation(link)
+        var nextFocusAttempt = ContinuousClock.now
+        await check("link preview fixture can receive keyboard input") {
+            if primary.canPreviewLinks { return true }
+            if ContinuousClock.now >= nextFocusAttempt {
+                controller.bringToFront()
+                window.makeKeyAndOrderFront(nil)
+                primary.focus()
+                nextFocusAttempt = ContinuousClock.now + .seconds(1)
+            }
+            return false
+        }
+        action("local link preview", window) { primary.previewVisibleLink() }
+        await check("local link preview rendered") { primary.linkPreview.renderedImage != nil }
+        try? await Task.sleep(for: .milliseconds(260))
+        guard shown() == beforePreview && primary.pageIndex == previewOrigin else { fail("preview advanced coverage") }
+        _ = primary.dismissLinkPreviewForEscape()
+        page.removeAnnotation(link)
+
         guard let hiddenTarget = (1..<11).first(where: { !shown().contains($0) }) else { fail("hidden target fixture") }
         let beforeHide = shown()
         action("hide during layout", window) {
@@ -98,6 +141,18 @@ import PDFKit
         guard shown() == beforeHide else { fail("hidden viewport advanced coverage: \(shown())") }
         controller.bringToFront()
         await check("shown again") { shown().contains(hiddenTarget) }
+
+        let beforeOverview = shown()
+        guard let coveredTarget = (1..<11).first(where: { !beforeOverview.contains($0) }) else { fail("overview fixture") }
+        action("open tab overview", window) {
+            registry.showTabOverview(in: window)
+            go(primary, to: coveredTarget)
+        }
+        guard registry.tabOverview(in: window) != nil, controller.isTabOverviewVisible else { fail("native tab overview opening") }
+        try? await Task.sleep(for: .milliseconds(350))
+        guard shown() == beforeOverview else { fail("tab overview advanced coverage") }
+        go(primary, to: hiddenTarget)
+        registry.dismissTabOverview(in: window, restoreFocus: true)
 
         action("compare", window) { primary.compareWith(fixture.secondary) }
         await check("comparison document") { primary.comparison?.canvas.document != nil }
@@ -178,8 +233,10 @@ import PDFKit
         await check("both same-file panes show existing coverage") {
             shownLabel(next) == "Shown 1 of \(total)" && shownLabel(same) == "Shown 1 of \(total)"
         }
-        action("advance only the second same-file pane", reopenedWindow) { go(same, to: 4) }
-        await check("both labels update when only one pane advances") {
+        action("advance only the second same-file pane", reopenedWindow) { same.navigate(PDFRow(page: 4, label: "")) }
+        await check("both labels update when only one pane advances", diagnostic: {
+            "pages \(next.pageIndex), \(same.pageIndex), labels \(shownLabel(next) ?? "missing"), \(shownLabel(same) ?? "missing"), window visible \(reopenedWindow.occlusionState.contains(.visible))"
+        }) {
             next.pageIndex == 1 && same.pageIndex == 4
                 && shownLabel(next) == "Shown 2 of \(total)" && shownLabel(same) == "Shown 2 of \(total)"
         }
@@ -195,7 +252,8 @@ import PDFKit
             restoredPositions.flush()
             try? FileManager.default.removeItem(at: fixture.folder)
         }.value
-        print("PDF page visibility passed · PDFKit spread, continuous, settle, hide, comparison, restore, replacement, close")
+        print("PDF coverage: \(sampleCount) samples, \(commitCount) confirmations, max main CPU \(Double(longestSample) / 1e6) ms sample, \(Double(longestCommit) / 1e6) ms confirm")
+        print("PDF page visibility passed · PDFKit spread, continuous, settle, preview, overview, hide, comparison, restore, replacement, close")
         exit(0)
     }
 
@@ -224,10 +282,12 @@ import PDFKit
         print("\(label): \(String(format: "%.2f", duration)) ms main CPU")
     }
 
-    private static func check(_ label: String, _ reached: () -> Bool) async {
+    private static func check(_ label: String, diagnostic: (() -> String)? = nil, _ reached: () -> Bool) async {
         let start = ContinuousClock.now
         while !reached() {
-            guard ContinuousClock.now - start < .seconds(5) else { fail(label) }
+            guard ContinuousClock.now - start < .seconds(5) else {
+                fail(diagnostic.map { "\(label): \($0())" } ?? label)
+            }
             try? await Task.sleep(for: .milliseconds(10))
         }
         print("\(label): \(ContinuousClock.now - start)")

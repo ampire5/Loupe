@@ -68,7 +68,7 @@ extension SettingsPanel {
                 ], symbol: "sparkle.magnifyingglass",
                 description: "Ahead: the photo on screen and the next few are looked at in the background. When asked: "
                     + "only the photo on screen, only while it is needed. SmartZoom requests only: no pre-analysis. "
-                    + "SmartZoom Off pauses all subject analysis in every case. Default Ahead."),
+                    + "With SmartZoom off, Hold at subject centres can look at the current photo with Ahead or When asked. Default Ahead."),
             ]),
             .group("Gesture Zoom", symbol: "hand.pinch",
                    description: "Adjust the zoom anchor, animation and gesture limits.", expands: [
@@ -106,7 +106,10 @@ extension SettingsPanel {
                         description: "Drag down to zoom in (the inertia follows). Default off."),
             ]),
             .group("Pan & Inertia", symbol: "move.3d",
-                   description: "Adjust how a drag ends and how far it moves past the edge.", expands: [
+                   description: "Adjust how the photo moves while panning and after release.", expands: [
+                .toggle("subject-pan-detents", "Hold at subject centres", symbol: "viewfinder.circle",
+                        description: "When panning slowly, the view holds as a detected subject reaches the centre. "
+                            + "Continue panning to move past it. Default off."),
                 .toggle("drag-inertia", "Inertia after a drag", symbol: "hand.draw",
                         description: "A photo thrown with the left button keeps sliding. Default on.",
                         nested: [

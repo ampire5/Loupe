@@ -1138,6 +1138,17 @@ import UniformTypeIdentifiers
             item.action = #selector(ViewerWindowController.performPhotoNavigation(_:))
             navigation.addItem(item)
         }
+        navigation.addItem(.separator())
+        navigation.addItem(withTitle: "Center Next Subject", action: #selector(ViewerWindowController.centerPanSubject(_:)),
+                           keyEquivalent: "").tag = 1
+        navigation.addItem(withTitle: "Center Previous Subject", action: #selector(ViewerWindowController.centerPanSubject(_:)),
+                           keyEquivalent: "").tag = -1
+        let finePan = NSMenu(title: "Pan One Point")
+        for (index, direction) in ["Left", "Right", "Up", "Down"].enumerated() {
+            finePan.addItem(withTitle: direction, action: #selector(ViewerWindowController.panSubjectOnePoint(_:)),
+                           keyEquivalent: "").tag = index
+        }
+        navigation.addItem(submenu: finePan, title: finePan.title)
         view.addItem(submenu: navigation, title: navigation.title)
         main.addItem(submenu: view, title: "View")
 

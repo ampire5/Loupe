@@ -1,4 +1,5 @@
 import Foundation
+import LoupeCore
 import PDFKit
 
 struct PDFHit: Sendable, Equatable {
@@ -6,26 +7,9 @@ struct PDFHit: Sendable, Equatable {
     let range: NSRange
 }
 
-/// Read off the main actor. The search copy must come from the same file the canvas opened.
-struct PDFSearchFileRevision: Equatable, Sendable {
-    private let device: dev_t
-    private let inode: ino_t
-    private let size: off_t
-    private let seconds: Int
-    private let nanoseconds: Int
+typealias PDFSearchFileRevision = PDFPageCoverage.Revision
 
-    init?(_ url: URL) {
-        var info = stat()
-        guard url.withUnsafeFileSystemRepresentation({ path in
-            path.map { stat($0, &info) == 0 } ?? false
-        }) else { return nil }
-        device = info.st_dev
-        inode = info.st_ino
-        size = info.st_size
-        seconds = info.st_mtimespec.tv_sec
-        nanoseconds = info.st_mtimespec.tv_nsec
-    }
-
+extension PDFPageCoverage.Revision {
     /// The canvas can adopt a replacement after one retry. A search must open the canvas's exact revision.
     static func readStable<Value>(_ url: URL, matching expected: Self? = nil,
                                   read: () throws -> Value) throws -> (value: Value, revision: Self) {

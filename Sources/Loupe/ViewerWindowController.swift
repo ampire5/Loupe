@@ -462,6 +462,7 @@ import UniformTypeIdentifiers
             return isTabOverviewVisible || replacingViewerContentForHistory || embeddedPlayback?.hasRemotePicture == true
         }
         viewerView.setLongImageReading(enabled: effectiveConfig.longImageReading, overlap: effectiveConfig.longImageOverlap / 100)
+        viewerView.subjectPanEnabled = effectiveConfig.subjectPanDetents
         viewerView.canRecordFileViews = { [weak self] in
             guard let self else { return false }
             return (registry == nil || playbackVisible)
@@ -487,6 +488,11 @@ import UniformTypeIdentifiers
             // A pair's layout is both pages: one page's boxes would frame the wrong spot.
             guard session.currentPages?.second == nil else { return nil }
             return SubjectFinder.boxes(for: url, applied: session.appliesOrientation, setup: effectiveConfig.detectorSetup)
+        }
+        viewerView.subjectPanBoxes = { [weak self] url, image in
+            guard let self else { return nil }
+            return SubjectFinder.boxes(for: url, matching: image, applied: session.appliesOrientation,
+                                       setup: effectiveConfig.detectorSetup)
         }
         session.askSubjectsNow = { [weak self] url, image, orientation, done in
             guard let self, subjectAnalysis != .off, session.currentPages?.second == nil else { return false }
@@ -582,6 +588,8 @@ import UniformTypeIdentifiers
             $0.updateDiagnosticsTimer()
             $0.layoutFolderSlots()
             $0.loadingIndicator.refreshAnimation()
+            $0.pdfReader?.refreshPageCoverageWindowVisibility()
+            if $0.requestsSubjectPanAnalysis { $0.askSubjects() }
         }
         observe(NSWindow.didMiniaturizeNotification, updateVisibility)
         observe(NSWindow.didDeminiaturizeNotification, updateVisibility)
@@ -589,6 +597,7 @@ import UniformTypeIdentifiers
         observe(NSWindow.didBecomeKeyNotification) {
             guard $0.registry?.isReorderingOverviewTabs != true else { return }
             $0.session.isKeyWindow = true
+            if $0.requestsSubjectPanAnalysis { $0.askSubjects() }
             $0.restoreHomeSidebarAfterTabSelection()
             $0.syncFullScreen()   // a tab moved into or out of a full-screen window
             $0.applyFullScreenToolbar()
@@ -601,6 +610,7 @@ import UniformTypeIdentifiers
             $0.pdfReader?.cancelMotion()
             $0.embeddedPlayback?.cancelRightClick()
             $0.session.isKeyWindow = false
+            $0.stopExactSubjectAnalysis()
             $0.strip.windowDidResignKey()
         }
         // A reload that turns `strip-loading-indicator` on or off while a thumbnail is on screen, or changes
@@ -1048,7 +1058,17 @@ import UniformTypeIdentifiers
     }
 
     private func makePDFReader(_ url: URL, view: String?, restoring: Bool) -> PDFReaderView {
-        let reader = PDFReaderView(url: url, view: view ?? positions.pdfView(for: url))
+        let positions = self.positions
+        let store = positions.pdfBookmarks
+        let bookmarks = PDFBookmarkPersistence { url in
+            let route = store.open(url)
+            return .init(load: { try await store.load(route) }, replace: { store.replace($0, on: route) },
+                         isCurrent: { store.isCurrent(route) }, recordReading: { view in
+                             store.whileCurrent(route) { positions.recordPDF(view, for: url) }
+                         }, close: { store.close(route) })
+        }
+        let reader = PDFReaderView(url: url, view: view ?? positions.pdfView(for: url), positions: positions,
+                                   bookmarkPersistence: bookmarks)
         reader.onTabAction = { [weak self] in self?.tabAction($0) }
         reader.onTabOverviewPreviewChange = { [weak self] in self?.registry?.tabOverviewContentChanged() }
         // A restored tab enters Recent only when the reader moves to a different page.
@@ -1062,10 +1082,7 @@ import UniformTypeIdentifiers
             self?.session.recent?.readPDF(url, page: page, count: count, opening: opening)
             opening = false
         }
-        reader.onViewChange = { [weak self] state in
-            self?.positions.recordPDF(state, for: url)
-            self?.registry?.contentChanged()
-        }
+        reader.onViewChange = { [weak self] _ in self?.registry?.contentChanged() }
         return reader
     }
 
@@ -1143,6 +1160,9 @@ import UniformTypeIdentifiers
             viewerView.cancelLongImageInput()
         }
         isTabOverviewVisible = visible
+        pdfReader?.setPageCoverageCovered(visible)
+        if visible { stopExactSubjectAnalysis() }
+        else if requestsSubjectPanAnalysis { askSubjects() }
         strip.setControlsCovered(visible || fileHistoryCoveredByHome)
         viewerView.sessionDidChange()
         comparisonView?.setTabOverviewVisible(visible)
@@ -1620,7 +1640,10 @@ import UniformTypeIdentifiers
     private func setViewerCoveredByHome(_ covered: Bool) {
         if fileHistoryCoveredByHome != covered {
             fileHistoryCoveredByHome = covered
-            if covered { viewerView.cancelLongImageInput() }
+            if covered {
+                viewerView.cancelLongImageInput()
+                stopExactSubjectAnalysis()
+            } else if requestsSubjectPanAnalysis { askSubjects() }
             viewerView.sessionDidChange()
             updateLongImageStripClearance()
         }
@@ -2767,32 +2790,59 @@ import UniformTypeIdentifiers
     /// change (a pan too), so the photo asked for already returns before anything else is read.
     private var subjectAnalysis: SubjectAnalysis { session.smartZoom.analysis(Settings.shared.config.subjectAnalysis) }
 
+    private var requestsSubjectPanAnalysis: Bool {
+        effectiveConfig.subjectPanDetents && effectiveConfig.subjectAnalysis != .off
+    }
+
+    private struct SubjectRequest: Equatable {
+        let url: URL
+        let image: ObjectIdentifier
+        let stamp: FileStamp?
+        let analysisID: String
+        let applied: Bool
+        let exact: Bool
+    }
+
+    private func stopExactSubjectAnalysis() {
+        guard subjectsAsked?.exact == true else { return }
+        subjectsAsked = nil
+        subjects.keepOnly([])
+    }
+
     private func askSubjects() {
-        guard let current = session.playlist?.current else { return }
+        let exact = requestsSubjectPanAnalysis && window?.isKeyWindow == true
+            && window?.occlusionState.contains(.visible) == true && !fileHistoryCoveredByHome && !isTabOverviewVisible
+        let image = session.image
+        let current = session.playlist?.current
+        if let asked = subjectsAsked, asked.exact,
+           !exact || current != asked.url || image.map(ObjectIdentifier.init) != asked.image {
+            stopExactSubjectAnalysis()
+        }
+        guard let current else { return }
         if current != subjectsCurrent {
             subjectsCurrent = current
             subjects.keepOnly([current])
         }
-        guard subjectAnalysis != .off else { subjects.keepOnly([]); subjectsAsked = nil; return }
+        let analysis = subjectAnalysis
+        guard analysis != .off || exact else { subjects.keepOnly([]); subjectsAsked = nil; return }
         let busy = (session.shownQuality ?? .thumb) < .sharp
         subjects.setForegroundBusy(busy)
         let entry = session.entry
-        guard !busy, entry?.url == current, entry?.pyramidIsSeeded == false, let image = session.image else { return }
-        let rules = session.zoomRules(current)
-        // Asked once per photo: every kind is looked for, so another `subject-target` needs no second look.
-        let asked = current.path
-        guard asked != subjectsAsked else { return }
-        let analysis = subjectAnalysis
-        // Whatever needs the subjects now: the step's pan, subject mode, gesture zoom towards the subject.
-        let needed = session.smartZoom.mode != .off || rules.pan == .subject || session.subjectZoom || rules.anchor == .subject || rules.stepZoom == .subject
-            || viewerView.subjectOverlayView.isOn
-        guard needed, analysis != .off, session.currentPages?.second == nil else { subjects.keepOnly([]); return }
-        subjectsAsked = asked
+        guard !busy, entry?.url == current, entry?.pyramidIsSeeded == false, let image else { return }
         let applied = session.appliesOrientation
-        let analysisID = effectiveConfig.detectorSetup.analysisID
-        subjects.request(current, image: image, orientation: session.drawOrientation, applied: applied,
-                         setup: effectiveConfig.detectorSetup, ahead: false) { [weak self] boxes in
-            guard let self, effectiveConfig.detectorSetup.analysisID == analysisID else { return }
+        let setup = effectiveConfig.detectorSetup
+        // Track the decoded pixels even if a replacement kept the same path.
+        let asked = SubjectRequest(url: current, image: ObjectIdentifier(image), stamp: entry?.sourceStamp, analysisID: setup.analysisID,
+                                   applied: applied, exact: exact)
+        guard asked != subjectsAsked else { return }
+        let rules = session.zoomRules(current)
+        let needed = exact || session.smartZoom.mode != .off || rules.pan == .subject || session.subjectZoom
+            || rules.anchor == .subject || rules.stepZoom == .subject || viewerView.subjectOverlayView.isOn
+        guard needed, session.currentPages?.second == nil else { subjects.keepOnly([]); return }
+        subjectsAsked = asked
+        subjects.request(current, image: image, orientation: session.drawOrientation, applied: applied, setup: setup,
+                         ahead: false, exactImage: exact) { [weak self, weak image] boxes in
+            guard let self, let image, session.image === image, subjectsAsked == asked else { return }
             self.viewerView.subjectZoomArrived(for: current, boxes: boxes)
             self.viewerView.subjectsArrived(for: current, boxes: boxes)
             self.viewerView.subjectOverlayView.refresh()
@@ -2801,7 +2851,7 @@ import UniformTypeIdentifiers
         guard analysis == .ahead else { return }
         session.subjectNeighbours(limit: SubjectFinder.aheadLimit) { [weak self] neighbours in
             // A callback that comes after another step belongs to a photo no longer on screen.
-            guard let self, subjectAnalysis == .ahead, effectiveConfig.detectorSetup.analysisID == analysisID, session.playlist?.current == current else { return }
+            guard let self, subjectAnalysis == .ahead, subjectsAsked == asked, session.playlist?.current == current else { return }
             subjects.keepOnly(Set([current] + neighbours.map(\.0)))
             for (url, image, orientation) in neighbours {
                 subjects.request(url, image: image, orientation: orientation, applied: applied,
@@ -2998,7 +3048,7 @@ import UniformTypeIdentifiers
     private var subjectsCurrent: URL?
 
     /// The photo and chain whose subjects were asked for last.
-    private var subjectsAsked: String?
+    private var subjectsAsked: SubjectRequest?
 
     private func sessionDidChange() {
         updateWebImageViewer()
@@ -3073,11 +3123,13 @@ import UniformTypeIdentifiers
         }
         let modelChanged = effectiveConfig.detectorSetup.analysisID != config.detectorSetup.analysisID
         let keepZoomChanged = effectiveConfig.keepZoomPosition != config.keepZoomPosition
+        let requestedPanAnalysis = requestsSubjectPanAnalysis
         effectiveConfig = config
         if keepZoomChanged, !changingFolder { session.rebaseManualZoom(keeping: config.keepZoomPosition) }
         updatePlayback()
         viewerView.zoomStopMode = config.zoomStopMode
         viewerView.setLongImageReading(enabled: config.longImageReading, overlap: config.longImageOverlap / 100)
+        viewerView.subjectPanEnabled = config.subjectPanDetents
         updateLongImageStripClearance()
         if modelChanged {
             viewerView.holdSmartZoomView(); subjectsAsked = nil; subjects.keepOnly([])
@@ -3085,7 +3137,7 @@ import UniformTypeIdentifiers
         }
         let smartZoomEffect = session.smartZoom.select(config.smartZoomMode)
         if smartZoomEffect != .none { viewerView.holdSmartZoomView() }
-        if session.smartZoom.mode == .off { subjects.keepOnly([]); subjectsAsked = nil }
+        if session.smartZoom.mode == .off && !requestsSubjectPanAnalysis { subjects.keepOnly([]); subjectsAsked = nil }
         viewerToolbar.updateColour(config)
         applyResampling()
         session.setColor(ColorSettings(config: config), reach: config.cachePreviews)
@@ -3093,6 +3145,7 @@ import UniformTypeIdentifiers
         // The panel names the filter and the colour (and ` · folder`): at once, not on the next tick.
         if changed { updateInfoPanel() }
         if smartZoomEffect == .reframe || modelChanged && session.smartZoom.mode != .off { viewerView.frameSubjectNow() }
+        if requestsSubjectPanAnalysis && (requestedPanAnalysis != requestsSubjectPanAnalysis || modelChanged) { askSubjects() }
     }
 
     /// loupe.conf with `folder`'s values on top (folder settings spec §7), the values and the entries `Config.applying`
@@ -3427,6 +3480,24 @@ import UniformTypeIdentifiers
         return !WebImageLocation.owns(current)
     }
 
+    private var canUseSubjectPanMenu: Bool {
+        !isShowingHome && !isTabOverviewVisible && !hasCustomViewer && !(window?.firstResponder is NSTextView)
+    }
+
+    @objc func centerPanSubject(_ sender: NSMenuItem) {
+        guard canUseSubjectPanMenu else { return }
+        viewerView.centerSubjectPan(forward: sender.tag > 0)
+    }
+
+    private static let finePanDirections: [CGVector] = [.init(dx: -1, dy: 0), .init(dx: 1, dy: 0),
+                                                       .init(dx: 0, dy: -1), .init(dx: 0, dy: 1)]
+
+    @objc func panSubjectOnePoint(_ sender: NSMenuItem) {
+        guard canUseSubjectPanMenu, Self.finePanDirections.indices.contains(sender.tag) else { return }
+        let step = Self.finePanDirections[sender.tag]
+        viewerView.panSubjectFine(dx: step.dx, dy: step.dy)
+    }
+
     @objc func performPhotoNavigation(_ sender: NSMenuItem) {
         guard isPhotoNavigationAvailable(sender) else { return }
         viewerView.performKeyAction(sender)
@@ -3499,6 +3570,12 @@ import UniformTypeIdentifiers
             let choices = comparisonChoices
             item.title = choices.first.map { "Compare with “\($0)”" } ?? "Compare with Selected Photo"
             return choices.canCompare
+        case #selector(centerPanSubject(_:)):
+            return canUseSubjectPanMenu && viewerView.canCenterSubjectPan(forward: item.tag > 0)
+        case #selector(panSubjectOnePoint(_:)):
+            guard canUseSubjectPanMenu, Self.finePanDirections.indices.contains(item.tag) else { return false }
+            let step = Self.finePanDirections[item.tag]
+            return viewerView.canPanSubjectFine(dx: step.dx, dy: step.dy)
         case #selector(performPhotoNavigation(_:)): return isPhotoNavigationAvailable(item)
         case #selector(performKeyAction(_:)):
             if pdfReader != nil {
