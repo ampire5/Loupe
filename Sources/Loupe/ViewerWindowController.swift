@@ -1,4 +1,5 @@
 import AppKit
+import PDFKit
 import SlotModel
 import HomeChrome
 import HomeScreenKit
@@ -553,6 +554,7 @@ import UniformTypeIdentifiers
         observe(NSWindow.didResignKeyNotification) {
             // A press whose release goes to another window must not fire later; a tab step's press goes on (`tabAction`).
             if !MouseButtons.shared.keepsPresses { MouseButtons.shared.cancelAll() }
+            $0.pdfReader?.cancelMotion()
             $0.embeddedPlayback?.cancelRightClick()
             $0.session.isKeyWindow = false
             $0.strip.windowDidResignKey()
@@ -978,6 +980,7 @@ import UniformTypeIdentifiers
     private func showPDF(_ url: URL, page: Int = 0) {
         guard let window, let container = window.contentView else { return }
         let reader = PDFReaderView(url: url, page: page)
+        reader.onTabAction = { [weak self] in self?.tabAction($0) }
         reader.onPageChange = { [weak self] in self?.registry?.contentChanged() }
         pdfReader = reader
         mountViewer(reader, in: window, container: container)
@@ -3188,14 +3191,25 @@ import UniformTypeIdentifiers
     @objc func toggleStatsBar(_ sender: Any?) { toggleStats() }
 
     /// View › Two Pages: the same as `D`.
-    @objc func toggleTwoPages(_ sender: Any?) { spreadKey(.toggleSpread) }
+    @objc func toggleTwoPages(_ sender: Any?) {
+        if let pdfReader { pdfReader.perform(.toggleSpread) }
+        else { spreadKey(.toggleSpread) }
+    }
 
     /// View › Shift Pages: the same as `⌥D`.
-    @objc func toggleShiftPages(_ sender: Any?) { spreadKey(.shiftSpread) }
+    @objc func toggleShiftPages(_ sender: Any?) {
+        if let pdfReader { pdfReader.perform(.shiftSpread) }
+        else { spreadKey(.shiftSpread) }
+    }
 
     /// View › Right to Left: the folder's `spread-direction` the other way round (the folder's own value, as `D` writes
     /// `spread`). The session follows through `.folderSettingsChanged`, as for `D`.
     @objc func toggleRightToLeft(_ sender: Any?) {
+        if let pdfReader {
+            pdfReader.cancelMotion()
+            pdfReader.canvas.displaysRTL.toggle()
+            return
+        }
         guard let folder else { return }
         let value = SpreadKeys.toggledDirection(effectiveConfig)
         folderSettings.set(SpreadKeys.directionKey, value, for: folder)
@@ -3214,10 +3228,8 @@ import UniformTypeIdentifiers
     /// the info panel): the viewer does it all the same.
     @objc func performKeyAction(_ sender: NSMenuItem) {
         if let pdfReader {
-            guard let preset = PhotoComparison.ZoomPreset(menuItem: sender) else { return }
-            switch preset {
-            case .fit: pdfReader.fitPage()
-            case .actualSize: pdfReader.actualSize()
+            if let name = sender.representedObject as? String, let action = KeyAction(rawValue: name) {
+                pdfReader.perform(action)
             }
             return
         }
@@ -3286,7 +3298,11 @@ import UniformTypeIdentifiers
             item.title = choices.first.map { "Compare with “\($0)”" } ?? "Compare with Selected Photo"
             return choices.canCompare
         case #selector(performKeyAction(_:)):
-            guard PhotoComparison.ZoomPreset(menuItem: item) != nil else { return pdfReader == nil }
+            if pdfReader != nil {
+                guard let name = item.representedObject as? String, let action = KeyAction(rawValue: name) else { return false }
+                return PDFReaderView.actions.contains(action)
+            }
+            guard PhotoComparison.ZoomPreset(menuItem: item) != nil else { return true }
             return comparisonView?.canZoomActivePhoto ?? true
         case #selector(undoFramingFeedback(_:)): return framingLearning?.canUndoFeedback == true
         case #selector(saveDetailCrop(_:)), #selector(saveOverviewCrop(_:)),
@@ -3329,12 +3345,15 @@ import UniformTypeIdentifiers
             item.state = toolbarWanted ? .on : .off
             return !isShowingHome
         case #selector(toggleTwoPages(_:)):
+            if let pdfReader { item.state = pdfReader.twoPages ? .on : .off; return true }
             item.state = effectiveConfig.spread ? .on : .off
             return folder != nil
         case #selector(toggleShiftPages(_:)):
+            if let pdfReader { item.state = pdfReader.canvas.displaysAsBook ? .on : .off; return pdfReader.twoPages }
             item.state = effectiveConfig.spreadShift ? .on : .off
             return folder != nil
         case #selector(toggleRightToLeft(_:)):
+            if let pdfReader { item.state = pdfReader.canvas.displaysRTL ? .on : .off; return pdfReader.twoPages }
             item.state = effectiveConfig.spreadRightToLeft ? .on : .off
             return folder != nil
         case #selector(toggleLandscapeAlone(_:)):
@@ -3703,7 +3722,7 @@ import UniformTypeIdentifiers
         let becameVisible = visible && !playbackVisible
         playbackVisible = visible
         playbackActive = active
-        if !visible { pdfReader?.cancelSearch() }
+        if !visible { pdfReader?.cancelMotion(); pdfReader?.cancelSearch() }
         comparisonView?.setVisible(visible)
         if becameVisible, isShowingComparison { session.refreshComparisonEntries() }
         viewerView.setUpscaleVisibility(visible, active: active)

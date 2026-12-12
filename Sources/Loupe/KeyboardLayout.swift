@@ -1,9 +1,20 @@
 import AppKit
+import LoupeCore
 import Carbon.HIToolbox
 
 /// Makes key bindings independent of the input language: with a non-Latin layout (Russian, Greek…)
 /// a key is read through the ASCII-capable layout (ABC/US), as macOS does for menu shortcuts.
 enum KeyboardLayout {
+    @MainActor static func viewerBinding(_ event: NSEvent) -> LoupeCore.KeyMap.Lookup {
+        let flags = event.modifierFlags
+        guard flags.isDisjoint(with: [.command, .control]) else { return .unbound }
+        var modifiers: KeyModifiers = []
+        if flags.contains(.shift) { modifiers.insert(.shift) }
+        if flags.contains(.option) { modifiers.insert(.option) }
+        return Settings.shared.inputMap.keys.lookup(keyCode: event.keyCode, character: characters(for: event)?.lowercased(),
+                                                     modifiers: modifiers, isRepeat: event.isARepeat)
+    }
+
     /// The characters to bind `event` by, with Shift applied and other modifiers ignored.
     static func characters(for event: NSEvent) -> String? {
         let typed = event.charactersIgnoringModifiers

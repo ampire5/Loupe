@@ -527,7 +527,14 @@ session and stops both render loops. See `PhotoComparisonTests` and the real-win
 
 `ViewerWindowController` mounts `PDFReaderView` in the same window layout as photo comparison.
 It saves the zero-based page in the file snapshot's view string and restores it within the new page count.
-PDFKit owns the live document, selection, links, scrolling and zoom. A serial worker opens documents
+PDFKit owns the live document, links, text selection and precise device scrolling.
+The window forwards input to the reader before PDFKit starts text tracking. Photos and PDFs share
+`KeyboardLayout.viewerBinding` and the effective input map. PDF menu items and bound mouse actions
+use the reader's action dispatcher. The reader derives page and spread scales from `ViewTransform`.
+`PDFPointer` translates window-space drag deltas into the magnified clip view and uses the photo
+velocity tracker, coast, right-drag stops and thumb zoom. A display link runs only for a coast
+or to reopen the wheel gate on the next frame. Resigning key, losing visibility and closing stop motion.
+Option-drag, the text tool and annotations pass through to PDFKit. A serial worker opens documents
 and searches a separate document one page at a time, returning only a page index and text range.
 A new query, hiding the tab or leaving the reader cancels search. Closing also cancels loading and
 drops the PDFKit document. Passwords stay in the reader's secure field for its lifetime.

@@ -1909,13 +1909,7 @@ import UniformTypeIdentifiers
         guard flags.isDisjoint(with: [.command, .control]) else { return false }
         // The search field owns ordinary keys while the help is open.
         if isCheatSheetOpen() { return true }
-        var modifiers: KeyModifiers = []
-        if flags.contains(.shift) { modifiers.insert(.shift) }
-        if flags.contains(.option) { modifiers.insert(.option) }
-        // Layout-independent: Russian "а" on the F key is still "f".
-        let key = KeyboardLayout.characters(for: event)?.lowercased()
-        let keys = Settings.shared.inputMap.keys                        // the built-in keys with input.conf's on top
-        switch keys.lookup(keyCode: event.keyCode, character: key, modifiers: modifiers, isRepeat: event.isARepeat) {
+        switch KeyboardLayout.viewerBinding(event) {
         case .action(let input): perform(input, at: event.timestamp, fresh: !event.isARepeat)
         case .ignoredRepeat: break                                      // a held f, i, z, folder key…: not beeped at
         case .unbound: return false
@@ -2493,7 +2487,7 @@ import UniformTypeIdentifiers
 /// Target for a view's display links. `CADisplayLink` retains its target, so pointing it at the view
 /// itself would keep the view (and its session) alive for as long as the link runs; this holds the view
 /// weakly through the handler instead.
-private final class DisplayLinkTarget: NSObject {
+final class DisplayLinkTarget: NSObject {
     private let handler: (CADisplayLink) -> Void?
     init(_ handler: @escaping (CADisplayLink) -> Void?) { self.handler = handler }
     /// A nil result means the view is gone: the link has nothing left to drive.

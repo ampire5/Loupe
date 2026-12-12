@@ -49,6 +49,7 @@ import PDFKit
             measure(round, "return") { reader.canvas.goToFirstPage(nil); window.displayIfNeeded() }
             try? await Task.sleep(for: .milliseconds(150))
             if round == 4 {
+                await checkInput(reader, window: window)
                 window.setContentSize(NSSize(width: 320, height: 420))
                 window.displayIfNeeded()
                 guard let bar = reader.subviews.compactMap({ $0 as? NSStackView }).first,
@@ -81,6 +82,94 @@ import PDFKit
         }
         a.window?.close()
         exit(0)
+    }
+
+    private static func checkInput(_ reader: PDFReaderView, window: NSWindow) async {
+        let canvas = reader.canvas
+        guard let clip = canvas.documentView?.enclosingScrollView?.contentView else { fail("scroll view") }
+        func key(_ text: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) {
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code)!
+            window.sendEvent(event)
+            window.displayIfNeeded()
+        }
+        let paired = reader.twoPages
+        key("d", 2)
+        guard reader.twoPages != paired else { fail("D") }
+        key("d", 2)
+        guard reader.twoPages == paired else { fail("D again") }
+        if paired { key("d", 2) }
+        key("d", 2)
+        reader.perform(.first)
+        key(" ", 49)
+        guard reader.pageIndex == (canvas.displaysAsBook ? 1 : 2) else { fail("spread step \(reader.pageIndex)") }
+        reader.perform(.first)
+        key("d", 2)
+        key("w", 13)
+        let width = canvas.scaleFactor
+        key("h", 4)
+        let height = canvas.scaleFactor
+        key("x", 7)
+        guard abs(canvas.scaleFactor - max(width, height)) < 0.001 else { fail("fill") }
+        key("0", 29)
+        guard abs(canvas.scaleFactor - min(width, height)) < 0.001 else { fail("fit") }
+        key(" ", 49)
+        guard reader.pageIndex == 1 else { fail("space") }
+        let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: -1, wheel2: 0, wheel3: 0)!
+        // A synthetic scroll has no window, so supply the same coordinates as a window event.
+        let point = canvas.convert(CGPoint(x: canvas.bounds.midX, y: canvas.bounds.midY), to: nil)
+        wheel.location = CGPoint(x: point.x, y: NSScreen.screens[0].frame.maxY - point.y)
+        let notch = NSEvent(cgEvent: wheel)!
+        guard reader.handle(notch), reader.pageIndex == 2 else { fail("wheel step \(reader.pageIndex) at \(notch.locationInWindow)") }
+        key("2", 19)
+        guard abs(canvas.scaleFactor - 2) < 0.001 else { fail("actual 200") }
+        let center = canvas.convert(CGPoint(x: canvas.bounds.midX, y: canvas.bounds.midY), to: nil)
+        let start = ProcessInfo.processInfo.systemUptime
+        func mouse(_ type: NSEvent.EventType, _ y: Double, _ dt: Double, flags: NSEvent.ModifierFlags = []) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: CGPoint(x: center.x, y: center.y + y), modifierFlags: flags,
+                timestamp: start + dt, windowNumber: window.windowNumber, context: nil, eventNumber: 1,
+                clickCount: 1, pressure: 1)!
+        }
+        func position() -> CGFloat { clip.convert(CGPoint.zero, to: nil).y }
+        for (number, code) in [("1", UInt16(18)), ("4", 21), ("2", 19)] {
+            key(number, code)
+            let before = position()
+            window.sendEvent(mouse(.leftMouseDown, 0, 0))
+            window.sendEvent(mouse(.leftMouseDragged, 14, 0.015))
+            window.sendEvent(mouse(.leftMouseDragged, 38, 0.030))
+            window.sendEvent(mouse(.leftMouseUp, 38, 0.032))
+            let released = position()
+            guard abs(released - before - 38) <= 1, canvas.currentSelection == nil else {
+                fail("pan from \(before) to \(released)")
+            }
+            try? await Task.sleep(for: .milliseconds(100))
+            let moved = position()
+            if Settings.shared.config.dragInertia {
+                guard moved > released + 1 else { fail("inertia") }
+            }
+            window.sendEvent(mouse(.leftMouseDown, 38, 0.14))
+            window.sendEvent(mouse(.leftMouseUp, 38, 0.15))
+            try? await Task.sleep(for: .milliseconds(70))
+            guard moved == position() else { fail("catch coast") }
+            print("PDF scale", number, "drag", released - before, "glide", moved - released)
+        }
+        guard !reader.handle(mouse(.leftMouseDown, 0, 0.24, flags: .option)) else { fail("selection override") }
+        window.sendEvent(mouse(.rightMouseDown, 0, 0.3))
+        window.sendEvent(mouse(.rightMouseDragged, 55, 0.35))
+        window.sendEvent(mouse(.rightMouseUp, 55, 0.36))
+        guard abs(canvas.scaleFactor - 2) > 0.1 else { fail("right drag") }
+        key("0", 29)
+        reader.perform(.first)
+        let wasPaired = reader.twoPages
+        key("f", 3, .command)
+        guard !reader.handle(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: start, windowNumber: window.windowNumber, context: nil, characters: "d",
+            charactersIgnoringModifiers: "d", isARepeat: false, keyCode: 2)!), reader.twoPages == wasPaired else {
+            fail("typing in search")
+        }
+        reader.focus()
+        print("PDF input passed")
     }
 
     private static func measure(_ round: Int, _ action: String, _ body: () -> Void) {

@@ -279,7 +279,17 @@ import LoupeCore
             guard let input = source.map.mouse(fire.button, fire.kind) else { continue }
             DebugLog.log("mouse input \(fire.button.rawValue) \(fire.kind) steps \(fire.steps) -> \(input)")
             let fresh = [.tap, .long, .withRight].contains(fire.kind)   // a press, not a held button's wheel / move
-            target()?.performMouse(input, steps: fire.steps, fresh: fresh, at: t)
+            if let reader = (NSApp.keyWindow?.windowController as? ViewerWindowController)?.pdfReader {
+                switch input {
+                case .action(.previousTarget): reader.perform(.previous)
+                case .action(.nextTarget): reader.perform(.next)
+                case .action(let action): reader.perform(action)
+                case .zoomStep: reader.zoomStep(fire.steps)
+                default: break
+                }
+            } else {
+                target()?.performMouse(input, steps: fire.steps, fresh: fresh, at: t)
+            }
         }
     }
 

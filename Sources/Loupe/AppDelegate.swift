@@ -859,6 +859,10 @@ import UniformTypeIdentifiers
         if let controller = NSApp.keyWindow?.windowController as? ViewerWindowController, controller.isShowingHome {
             controller.homeThumbWheel(delta: delta, stepsPerRevolution: perTurn)
         }
+        if let pdf = (NSApp.keyWindow?.windowController as? ViewerWindowController)?.pdfReader {
+            pdf.pointer.thumbWheel(delta: delta, perTurn: perTurn, began: phase == .began, ended: phase == .ended, at: time)
+            return
+        }
         MouseButtons.shared.target()?.thumbWheelZoom(delta: delta, stepsPerRevolution: perTurn,
                                                      began: phase == .began, ended: phase == .ended, at: time)
     }

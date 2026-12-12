@@ -175,7 +175,21 @@ Choose **Settings → File Associations** to make Loupe the default for individu
 
 Open a PDF in Finder, File View or with **⌘O**. Each document has its own tab identity. If the current tab holds a photo playlist, opening a PDF preserves it in its tab. Reopening a closed document tab restores its page.
 
-Use the **…** menu to switch between continuous, single-page and two-page reading. **⌘L** selects the page number. **⌘0** fits the page, **⌘1** shows actual size and **⌘2** fits the width. Pinch or use **⌘+** and **⌘−** to zoom.
+Drag with the left button to pan. A flick coasts until a new press or a page edge. The mouse wheel turns pages or spreads, and a trackpad scrolls smoothly. Drag vertically with the right button to zoom. Double-click to return to the folder. For text selection, hold **⌥** while dragging or choose **… → Select Text**.
+
+The viewer uses the same key bindings as photos, including overrides in `input.conf`. The defaults are shown below.
+
+| Keys | PDF action |
+| --- | --- |
+| **D** / **⌥D** | Toggle two pages / shift the pairing by one page |
+| **←** / **→**, **PgUp** / **PgDn** | Previous / next page or spread |
+| **⇧** + arrows | Pan by a tenth of the view |
+| **0** / **W** / **H** / **X** | Fit page / fit width / fit height / fill |
+| **1** / **2** / **4** | 100% / 200% / 400% |
+| **Z** or middle click | Toggle fit and 100% |
+| **⌘L** | Select the page number |
+
+Use **… → Continuous Scrolling** to switch between continuous and paged reading. Pinch or use **+** and **−** to zoom. **⌘0**, **⌘1** and **⌘2** still fit the page, show actual size and fit the width.
 
 Press **⌘F**, type a phrase and press Return. **⌘G** and **⇧⌘G** move between matches. Search uses the document’s text layer. Image-only scans need OCR before text search is available.
 

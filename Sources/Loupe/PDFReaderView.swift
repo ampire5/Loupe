@@ -1,5 +1,6 @@
 import AppKit
 import PDFKit
+import LoupeCore
 
 /// One blocking operation at a time across windows. Keep cancellation in the caller's task.
 private actor PDFWorker {
@@ -71,7 +72,12 @@ private struct PDFHit: Sendable {
     private var hit: PDFHit?
     private var query = ""
     private var initialPage: Int
-    private var fitsWidth = false
+    private var fitMode: ZoomMode?
+    private(set) lazy var pointer = PDFPointer(reader: self)
+    private var selectsText = false
+    var onTabAction: ((KeyAction) -> Void)?
+    var twoPages: Bool { canvas.displayMode == .twoUp || canvas.displayMode == .twoUpContinuous }
+    private var scrolling: Bool { canvas.displayMode == .singlePageContinuous || canvas.displayMode == .twoUpContinuous }
     private var fitting = false
     var pageIndex: Int {
         guard let page = canvas.currentPage, let doc = canvas.document else { return initialPage }
@@ -85,7 +91,9 @@ private struct PDFHit: Sendable {
         super.init(frame: .zero)
         wantsLayer = true
         layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
-        canvas.displayMode = .singlePageContinuous
+        canvas.displayMode = Settings.shared.config.spread ? .twoUpContinuous : .singlePageContinuous
+        canvas.displaysAsBook = Settings.shared.config.spreadShift
+        canvas.displaysRTL = Settings.shared.config.spreadRightToLeft
         canvas.displayBox = .cropBox
         canvas.displaysPageBreaks = true
         canvas.isHidden = true
@@ -183,6 +191,7 @@ private struct PDFHit: Sendable {
     }
 
     func close() {
+        cancelMotion()
         initialPage = pageIndex
         load?.cancel()
         lookup?.cancel()
@@ -193,31 +202,68 @@ private struct PDFHit: Sendable {
 
     func focus() { window?.makeFirstResponder(password.isHidden ? canvas : password) }
 
+    func cancelMotion() { pointer.cancel() }
+
     @objc private func scaleChanged() {
-        if !fitting { fitsWidth = false }
+        if !fitting { fitMode = nil }
     }
 
     @objc private func changed() {
         if number.currentEditor() == nil { number.stringValue = String(max(0, pageIndex) + 1) }
-        if fitsWidth && !fitting { updateWidth() }
+        updateFit()
         onPageChange?()
     }
 
     override func layout() {
         super.layout()
-        if fitsWidth { updateWidth() }
+        updateFit()
     }
 
-    private func updateWidth() {
-        guard !fitting, let page = canvas.currentPage, canvas.bounds.width > 20 else { return }
-        let rect = canvas.convert(page.bounds(for: .cropBox), from: page)
-        guard rect.width > 0 else { return }
-        let columns: CGFloat = canvas.displayMode == .twoUpContinuous ? 2 : 1
-        let scale = canvas.scaleFactor * (canvas.bounds.width - 20) / (rect.width * columns)
-        guard abs(scale - canvas.scaleFactor) > 0.001 else { return }
+    /// The same zoom math as photos, expressed in PDF points and AppKit points.
+    var pageTransform: ViewTransform? {
+        guard let doc = canvas.document, let page = canvas.currentPage, canvas.scaleFactor > 0 else { return nil }
+        func size(_ page: PDFPage) -> CGSize {
+            let rect = canvas.convert(page.bounds(for: .cropBox), from: page)
+            return CGSize(width: rect.width / canvas.scaleFactor, height: rect.height / canvas.scaleFactor)
+        }
+        var extent = size(page)
+        if twoPages {
+            let i = pageIndex
+            let partner = (i % 2 == 0) != canvas.displaysAsBook ? i + 1 : i - 1
+            if (0..<doc.pageCount).contains(partner), let other = doc.page(at: partner) {
+                let second = size(other)
+                extent.width += second.width
+                extent.height = max(extent.height, second.height)
+            } else if scrolling { extent.width *= 2 }
+        }
+        let margins = canvas.pageBreakMargins
+        let box = canvas.bounds.size
+        let available = CGSize(width: box.width - (margins.left + margins.right) * (twoPages ? 2 : 1),
+                               height: box.height - margins.top - margins.bottom)
+        guard extent.width > 0, extent.height > 0, available.width > 0, available.height > 0 else { return nil }
+        return ViewTransform(imageSize: extent, viewSize: available, mode: .actual(canvas.scaleFactor))
+    }
+
+    private func updateFit() {
+        guard !fitting, let fitMode, let transform = pageTransform else { return }
+        let scale = transform.withMode(fitMode).scale
+        guard abs(scale - canvas.scaleFactor) > 0.0001 else { return }
         fitting = true
         canvas.scaleFactor = scale
         fitting = false
+    }
+
+    private func fit(_ mode: ZoomMode) {
+        cancelMotion()
+        canvas.autoScales = false
+        fitMode = mode
+        updateFit()
+    }
+
+    func setScale(_ value: CGFloat) {
+        fitMode = nil
+        canvas.autoScales = false
+        canvas.scaleFactor = value
     }
 
     @objc private func options(_ sender: NSButton) {
@@ -227,37 +273,97 @@ private struct PDFHit: Sendable {
             item.target = self
             item.state = checked ? .on : .off
         }
-        add("Continuous", #selector(continuous), checked: canvas.displayMode == .singlePageContinuous)
-        add("Single Page", #selector(single), checked: canvas.displayMode == .singlePage)
-        add("Two Pages", #selector(spread), checked: canvas.displayMode == .twoUpContinuous)
+        add("Pan with Mouse", #selector(hand), checked: !selectsText)
+        add("Select Text (⌥-drag)", #selector(textTool), checked: selectsText)
         menu.addItem(.separator())
-        add("Fit Page", #selector(fitPage), checked: canvas.autoScales)
-        add("Fit Width", #selector(fitWidth), checked: fitsWidth)
+        add("Continuous Scrolling", #selector(continuous), checked: scrolling)
+        add("Single Page", #selector(single), checked: !twoPages)
+        add("Two Pages", #selector(spread), checked: twoPages)
+        menu.addItem(.separator())
+        add("Fit Page", #selector(fitPage), checked: fitMode == .fit)
+        add("Fit Width", #selector(fitWidth), checked: fitMode == .fitWidth)
+        add("Fit Height", #selector(fitHeight), checked: fitMode == .fitHeight)
+        add("Fill", #selector(fill), checked: fitMode == .fill)
         add("Actual Size", #selector(actualSize))
         add("Zoom In", #selector(larger))
         add("Zoom Out", #selector(smaller))
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.maxY), in: sender)
     }
 
-    private func display(_ mode: PDFDisplayMode) {
-        let page = canvas.currentPage
-        canvas.displayMode = mode
-        fitPage()
+    @objc private func hand() { cancelMotion(); selectsText = false; focus() }
+    @objc private func textTool() { cancelMotion(); selectsText = true; focus() }
+
+    private func display(pair: Bool, continuous: Bool) {
+        cancelMotion()
+        let page = canvas.currentPage, mode = fitMode, scale = canvas.scaleFactor
+        canvas.displayMode = pair ? (continuous ? .twoUpContinuous : .twoUp)
+                                  : (continuous ? .singlePageContinuous : .singlePage)
         if let page { canvas.go(to: page) }
+        if let mode { fit(mode) } else { setScale(scale) }
     }
 
-    @objc private func continuous() { display(.singlePageContinuous) }
-    @objc private func single() { display(.singlePage) }
-    @objc private func spread() { display(.twoUpContinuous) }
+    @objc private func continuous() { display(pair: twoPages, continuous: !scrolling) }
+    @objc private func single() { display(pair: false, continuous: scrolling) }
+    @objc private func spread() { display(pair: true, continuous: scrolling) }
+    @objc func fitPage() { fit(.fit) }
+    @objc func fitWidth() { fit(.fitWidth) }
+    @objc private func fitHeight() { fit(.fitHeight) }
+    @objc private func fill() { fit(.fill) }
+    @objc func actualSize() { cancelMotion(); setScale(1) }
+    @objc private func larger() { zoomStep(1) }
+    @objc private func smaller() { zoomStep(-1) }
+    @objc private func next() { perform(.next) }
+    @objc private func previous() { perform(.previous) }
 
-    @objc func fitPage() { fitsWidth = false; canvas.autoScales = true }
-    @objc func fitWidth() { canvas.autoScales = false; fitsWidth = true; updateWidth() }
-    @objc func actualSize() { fitsWidth = false; canvas.autoScales = false; canvas.scaleFactor = 1 }
-    @objc private func larger() { fitsWidth = false; canvas.autoScales = false; canvas.zoomIn(nil) }
-    @objc private func smaller() { fitsWidth = false; canvas.autoScales = false; canvas.zoomOut(nil) }
-    @objc private func next() { canvas.goToNextPage(nil) }
-    @objc private func previous() { canvas.goToPreviousPage(nil) }
+    func zoomStep(_ steps: Int) {
+        cancelMotion()
+        if let transform = pageTransform { setScale(transform.zoomedStep(steps).scale) }
+    }
+
+    static let actions: Set<KeyAction> = [
+        .next, .previous, .first, .last, .toggleSpread, .shiftSpread, .fit, .fitWidth, .fitHeight, .fill,
+        .actual100, .actual200, .actual400, .toggleFitActual, .zoomIn, .zoomOut,
+        .panLeft, .panRight, .panUp, .panDown, .browse, .back, .home, .toggleFullScreen
+    ]
+
+    @discardableResult func perform(_ action: KeyAction) -> Bool {
+        guard Self.actions.contains(action), canvas.document != nil else { return false }
+        cancelMotion()
+        switch action {
+        case .toggleSpread: display(pair: !twoPages, continuous: scrolling)
+        case .shiftSpread:
+            let page = canvas.currentPage
+            canvas.displaysAsBook.toggle()
+            if let page { canvas.go(to: page) }
+            updateFit()
+        case .fit: fitPage()
+        case .fitWidth: fitWidth()
+        case .fitHeight: fitHeight()
+        case .fill: fill()
+        case .actual100: actualSize()
+        case .actual200: setScale(2)
+        case .actual400: setScale(4)
+        case .toggleFitActual:
+            if fitMode == nil && abs(canvas.scaleFactor - 1) < 0.0001 { fitPage() } else { actualSize() }
+        case .zoomIn: larger()
+        case .zoomOut: smaller()
+        case .previous: canvas.goToPreviousPage(nil)
+        case .next: canvas.goToNextPage(nil)
+        case .first: canvas.goToFirstPage(nil)
+        case .last: canvas.goToLastPage(nil)
+        case .panLeft: pointer.pan(x: canvas.bounds.width / 10, y: 0)
+        case .panRight: pointer.pan(x: -canvas.bounds.width / 10, y: 0)
+        case .panUp: pointer.pan(x: 0, y: -canvas.bounds.height / 10)
+        case .panDown: pointer.pan(x: 0, y: canvas.bounds.height / 10)
+        case .browse, .back, .home: onTabAction?(action)
+        case .toggleFullScreen: window?.toggleFullScreen(nil)
+        default: return false
+        }
+        return true
+    }
+
     @objc private func jump() {
+        cancelMotion()
         if let doc = canvas.document, let value = Int(number.stringValue), (1...doc.pageCount).contains(value),
            let page = doc.page(at: value - 1) { canvas.go(to: page) }
         else { NSSound.beep() }
@@ -311,7 +417,8 @@ private struct PDFHit: Sendable {
     }
 
     func handle(_ event: NSEvent) -> Bool {
-        guard event.type == .keyDown, canvas.document != nil else { return false }
+        guard canvas.document != nil else { return false }
+        if event.type != .keyDown { return pointer.handle(event, selectsText: selectsText) }
         let flags = event.modifierFlags.intersection([.command, .shift, .control, .option])
         let key = KeyboardLayout.characters(for: event)?.lowercased() ?? event.charactersIgnoringModifiers?.lowercased() ?? ""
         if flags == .command || (flags == [.command, .shift] && ["g", "+", "="].contains(key)) {
@@ -334,6 +441,12 @@ private struct PDFHit: Sendable {
             changed()
             return true
         }
-        return false
+        guard search.currentEditor() == nil, number.currentEditor() == nil,
+              !(window?.firstResponder is NSTextView) else { return false }
+        switch KeyboardLayout.viewerBinding(event) {
+        case .action(.action(let action)): return perform(action)
+        case .ignoredRepeat: return true
+        default: return false
+        }
     }
 }
