@@ -150,3 +150,55 @@ did not improve rapid detail on JXL, and its 4K JXL stop took longer to reach su
 existing cache plan. A control on the local JXL fixture also exercised reversal, distant jumps and tab return.
 The tab replay returned sharp in 8/8 activations with a 7.5 ms median and 14.9 ms maximum at a 1611 MiB peak.
 These are local cache-availability measurements. SMB and physical screen presentation remain unmeasured here.
+
+### Follow-up on the near-preview policy
+
+On the same M4 Max, each four-run group used control, candidate, candidate, control. The local fixture repeated
+one 7680 × 4320 lossless JPEG transcode under 64 distinct paths. Cache and navigation settings stayed at 2 GiB,
+`show-blurry=always` and 49 rapid steps at 60 ms before the long stop. The optimized benchmark was built from
+`7216d43` with the experimental planner switch and a stage trace on the burst stop. The installed app was outside
+the experiment.
+
+| Build and Fit size | Rapid steps reaching usable pixels, control / candidate | Rapid time with sufficient detail, control / candidate | Sufficient detail at the stop, control / candidate |
+| --- | ---: | ---: | ---: |
+| Debug, 3840 × 2160 | 20–46 / 47–48 of 49 | 0–2% / 0–2% | 772–829 / 523–648 ms |
+| Debug, 960 × 540 | 49 / 49 of 49 | 78–80% / 80–82% | 20–23 / 19–21 ms |
+| Release, 3840 × 2160 | 46 / 46 of 49 | 4% / 4% | 72–79 / 78–80 ms |
+
+The same file supports a 960 × 540 DC image at pyramid level 3. That meets the smaller Fit target. A 4K Fit
+requests level 1, so `JXLDecoder.preview` has to decode the entire source. The viewer path on memory-resident
+input took a median 42.3 ms for the current photo and 198.6 ms for a neighbour. The latter uses fewer workers
+and resamples to level 1. The DC path took 3.8 ms and the isolated file read took 0.6 ms. These are medians of
+12 repetitions of the same source. They exclude upload and presentation.
+
+After the three frames warmed during the opening dwell, steps 4–49 had at most 0.6 ms of total sufficient detail
+per release run. The opening frames account for almost all of the measured 4%.
+
+At all four release stops the target bytes arrived about 1 ms after selection. The preview decode started without
+a measurable wait after its request, took 42–44 ms, and returned level 0. Uploading the result took another
+21–25 ms, including construction of the lower levels. These two stages already take 63–69 ms in sequence.
+Sufficient detail took 72–80 ms total. The first coarse image was ready in 8–14 ms. Uploading that coarse image
+precedes the full preview decode on the current-photo path. Faster arrival of coarse pixels and meeting a 60 ms
+deadline at level 1 are separate outcomes.
+
+The original 199 ms stop regression did not reproduce. Sampling the debug replay found a hot Swift
+RGBA-to-BGRA loop. The standalone libjxl RGBA method uses its own worker pool and skips that conversion. It took
+33.5 ms in debug and 33.0 ms in release, so its numbers do not account for the longer debug viewer path.
+The earlier overlap counter assigns distance when the work overlaps a visit. A decode started while its photo
+was current can appear as distant on a later step. The counter also misses full-source decodes that return a
+downsampled level. The release stop traces directly measure the target photo's wait and decode stages.
+
+A separate release probe enabled the existing local lookahead path for just the next JXL, keeping the ordinary
+preview plan. In two candidate runs around a control, the stop improved from 81 ms to 69–72 ms. The stop's
+bytes were available 58–64 ms before selection, but both preview decodes were still queued when the photo
+became current. The queued job was cancelled and started again at current priority. During the rapid steps,
+sufficient detail was present for 4.5% of dwell in the control and 4.5–5.6% with lookahead. Usable pixels fell
+from 46 to 40–41 of 49 steps. This one-photo lead did not produce sustained sharp navigation on the 8K fixture.
+
+A second release series used 64 different JPEG originals transcoded losslessly to JXL, with dimensions
+from 1280 × 720 to 3840 × 2160. It replayed the same 4K Fit sequence in control, candidate, candidate, control
+order. The regular plan had sufficient detail for 74–77% of rapid dwell and 22 of 49 steps arrived already
+sharp in each run. Restricting the plan to near previews gave 65–66% of rapid dwell and 15–16 arrivals already
+sharp. All four stops reached sufficient detail in about 10 ms. The candidate reduced useful lookahead on this
+mix, where many previews could finish before their photos were selected. Both fixture series used local data and
+measured cache availability ahead of display presentation.
