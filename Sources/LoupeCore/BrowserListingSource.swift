@@ -3,7 +3,7 @@ import HomeScreenModel
 import UniformTypeIdentifiers
 
 /// What the file browser lists (file browser spec §4.2): folders (not packages), zips with `archive-folders`, and the
-/// photos Loupe opens; hidden names left out. A local folder is listed with dates, sizes and packages in one pass.
+/// photos, videos and PDFs Loupe opens; hidden names left out. A local folder is listed with dates, sizes and packages in one pass.
 /// A share has a names-only pass first because its full listing can take seconds. Inside a zip the one directory
 /// read has everything, and its photos are read-only. Blocking calls: run them off the main thread.
 public enum BrowserListingSource {
@@ -59,7 +59,7 @@ public enum BrowserListingSource {
             }
             var stamp: FileStamp?
             // A symlink is not followed: one into a share that hangs would hold the local listing.
-            if stat, !isDirectory, type != DT_LNK, Playlist.mediaExtensions.contains(ext) {
+            if stat, !isDirectory, type != DT_LNK, Playlist.mediaExtensions.contains(ext) || ext == "pdf" {
                 var st = Darwin.stat()
                 if fstatat(dirfd(dir), name, &st, AT_SYMLINK_NOFOLLOW) == 0, st.st_mode & S_IFMT == S_IFREG {
                     stamp = FileStamp(st)
@@ -225,7 +225,7 @@ public enum BrowserListingSource {
             return BrowserEntry(url: url, name: name, kind: .archive, date: stamp?.modified, size: stamp.map { Int64($0.size) },
                                 canRename: true, canTrash: true, badge: url.pathExtension.uppercased())
         }
-        guard Playlist.mediaExtensions.contains(url.pathExtension.lowercased()) else { return nil }
+        guard PDFFile.matches(url) || Playlist.mediaExtensions.contains(url.pathExtension.lowercased()) else { return nil }
         return fileEntry(url, stamp: stamp)
     }
 
@@ -235,7 +235,7 @@ public enum BrowserListingSource {
         let inner = ArchivePath.split(url)?.entry
         return BrowserEntry(url: url, name: inner ?? url.lastPathComponent, kind: .file, date: stamp?.modified,
                             size: stamp.map { Int64($0.size) }, canRename: inner == nil, canTrash: inner == nil,
-                            key: BrowseTarget.fileCardKey(for: url))
+                            key: BrowseTarget.fileCardKey(for: url), badge: PDFFile.matches(url) ? "PDF" : nil)
     }
 
     /// A zip's photos, by their inner paths; the archive's date for each, its own size.

@@ -423,6 +423,7 @@ extension Notification.Name {
         case .folder: return "folder"
         case .archive: return "doc.zipper"
         case .file:
+            if PDFFile.matches(entry.url) { return "doc.richtext" }
             if entry.badge == SavedUpscale.badge { return "arrow.up.left.and.arrow.down.right" }
             return PlaybackMedia.candidate(entry.url) == .video ? "film" : "photo"
         case .collection: return "rectangle.stack"
@@ -476,7 +477,7 @@ extension Notification.Name {
                 guard !Task.isCancelled else { return }
                 let scannedAt = Date()
                 let read = Task.detached(priority: .userInitiated) {
-                    let entries = try RecursiveFolderFiles.read(in: folder, extensions: Playlist.mediaExtensions,
+                    let entries = try RecursiveFolderFiles.read(in: folder, extensions: Playlist.mediaExtensions.union(["pdf"]),
                                                                 cancelled: { Task.isCancelled })
                     return BrowserListingSource.markSavedUpscales(entries.map { entry in
                         var entry = entry

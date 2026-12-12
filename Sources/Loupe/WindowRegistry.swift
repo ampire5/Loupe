@@ -111,8 +111,12 @@ import StashKitUI
         guard !isQuitting else { return }
         if let from, !hasViewer(from) { return }
         let front = from ?? current ?? lastKey
+        // A live photo session owns its playlist, watchers and playback. Keep it in its own tab.
+        var destination = openIn ?? Settings.shared.config.openIn
+        if case .file(let url) = target, PDFFile.matches(url), front?.session.playlist != nil,
+           destination == .replace { destination = .tab }
         let decision = OpenRouter.route(target, tabs: tabFacts(), front: front.map(Self.tabID),
-                                        openIn: openIn ?? Settings.shared.config.openIn, force: force)
+                                        openIn: destination, force: force)
         DebugLog.log("open \(Self.describe(target)): \(decision)")
         switch decision {
         case .focus(let tab, let url):

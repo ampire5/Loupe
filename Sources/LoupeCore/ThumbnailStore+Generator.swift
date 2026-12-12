@@ -265,6 +265,17 @@ extension ThumbnailStore {
     /// cannot give a sharp thumbnail, the whole file after all.
     static func generate(_ r: Recipe, _ t: inout Timing) async -> Outcome {
         do {
+            if PDFFile.matches(r.url) {
+                t.source = "PDF cover"
+                let start = ContinuousClock.now
+                let stamp = try await r.reader.stamp(r.url, priority: ReadPriority(r.rank, isBackground: true))
+                t.read += ContinuousClock.now - start
+                let (jpeg, info) = try await decode(r, &t) {
+                    try PDFFile.cover(r.url, maxSide: r.maxSide, fileSize: stamp.size)
+                }
+                await r.readEnded()
+                return .made(jpeg: jpeg, info: info, stamp: stamp)
+            }
             if PlaybackMedia.candidate(r.url) == .video {
                 t.source = "video poster"
                 let start = ContinuousClock.now

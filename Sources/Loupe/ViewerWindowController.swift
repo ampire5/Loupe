@@ -18,6 +18,8 @@ import UniformTypeIdentifiers
 @MainActor final class ViewerWindowController: NSWindowController, NSWindowDelegate, NSMenuItemValidation {
     let session: ViewerSession
     let viewerView: ViewerView
+    private(set) var pdfReader: PDFReaderView?
+    private var hasCustomViewer: Bool { isShowingComparison || pdfReader != nil }
     private var comparisonView: PhotoComparisonView?
     var isShowingComparison: Bool { comparisonView != nil }
     /// The app's viewer windows; set when added. The one whose `active` this is remembers full screen.
@@ -510,7 +512,10 @@ import UniformTypeIdentifiers
         }
         window.onKeyDown = { [weak self] in self?.windowKey($0) ?? false }
         window.onFileViewTrashKey = { [weak self] in self?.fileViewTrashKey($0) ?? false }
-        window.onPlaybackInput = { [weak self] event in self?.windowPlaybackInput(event) ?? false }
+        window.onViewerInput = { [weak self] event in
+            if let reader = self?.pdfReader { return reader.handle(event) }
+            return self?.windowPlaybackInput(event) ?? false
+        }
         strip.view.onScroll = { [weak viewerView] in viewerView?.scrollWheel(with: $0) }
         viewerView.isStripPressed = { [weak strip] in strip?.view.isPressed ?? false }
         strip.isScrollSpent = { [weak viewerView] in viewerView?.stripScrollIsSpent($0) ?? false }
@@ -644,6 +649,7 @@ import UniformTypeIdentifiers
 
     /// The window goes away: nothing it does from here on is the user's choice of full screen or not.
     func windowWillClose(_ notification: Notification) {
+        pdfReader?.close()
         comparisonView?.stopRendering()
         webImageViewer?.pause()
         framingLearning?.close()
@@ -785,7 +791,8 @@ import UniformTypeIdentifiers
 
     override func showWindow(_ sender: Any?) {
         super.showWindow(sender)
-        if let comparisonView { comparisonView.focus() }
+        if let pdfReader { pdfReader.focus() }
+        else if let comparisonView { comparisonView.focus() }
         else { window?.makeFirstResponder(viewerView) }
     }
 
@@ -962,6 +969,24 @@ import UniformTypeIdentifiers
             self?.session.retryComparisonPhoto(url) { [weak view] entry in view?.finishRetry(entry, for: url) }
         }
         comparisonView = view
+        mountViewer(view, in: window, container: container)
+        session.showComparison(files) { [weak view] entry, url in view?.receive(entry, for: url) }
+        updateTitle()
+        view.focus()
+    }
+
+    private func showPDF(_ url: URL, page: Int = 0) {
+        guard let window, let container = window.contentView else { return }
+        let reader = PDFReaderView(url: url, page: page)
+        reader.onPageChange = { [weak self] in self?.registry?.contentChanged() }
+        pdfReader = reader
+        mountViewer(reader, in: window, container: container)
+        updateTitle()
+        registry?.contentChanged()
+        reader.focus()
+    }
+
+    private func mountViewer(_ view: NSView, in window: NSWindow, container: NSView) {
         windowedToolbarReveal.setEnabled(false, for: window)
         window.toolbar?.isVisible = false
         setViewerCoveredByHome(true)
@@ -976,17 +1001,19 @@ import UniformTypeIdentifiers
             view.bottomAnchor.constraint(equalTo: guide.bottomAnchor),
         ])
         updateScreenSize()
-        session.showComparison(files) { [weak view] entry, url in view?.receive(entry, for: url) }
-        updateTitle()
-        view.focus()
     }
 
-    private func clearComparison() {
-        guard let comparisonView else { return }
-        comparisonView.stopRendering()
-        comparisonView.removeFromSuperview()
-        self.comparisonView = nil
-        session.clearComparison()
+    private func clearCustomViewer() {
+        guard hasCustomViewer else { return }
+        pdfReader?.close()
+        pdfReader?.removeFromSuperview()
+        pdfReader = nil
+        if let comparisonView {
+            comparisonView.stopRendering()
+            comparisonView.removeFromSuperview()
+            self.comparisonView = nil
+            session.clearComparison()
+        }
         viewerView.isHidden = false
         setViewerCoveredByHome(false)
         window?.makeFirstResponder(viewerView)
@@ -1001,13 +1028,13 @@ import UniformTypeIdentifiers
         showHome(tab: .folders)
     }
 
-    /// File › Open… accepts photos, movies and supported archives.
+    /// File › Open… accepts photos, movies, PDFs and supported archives.
     static func makeOpenPanel(allowFolders: Bool = false) -> NSOpenPanel {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = allowFolders
         let extensions = ArchivePath.supportedExtensions.union(PlaybackMedia.videoExtensions)
-        panel.allowedContentTypes = [.image, .movie] + extensions.sorted().compactMap {
+        panel.allowedContentTypes = [.image, .movie, .pdf] + extensions.sorted().compactMap {
             UTType(filenameExtension: $0)
         }
         return panel
@@ -1016,7 +1043,7 @@ import UniformTypeIdentifiers
     /// What `OpenRouter` knows of this tab: nothing open while Stash is on screen (no file, folder or gallery). The tab
     /// is its session's id, the window its tab group as it is now.
     func tabFacts(rank: Int) -> TabFacts {
-        let current = isShowingHome ? nil : session.playlist?.current.standardizedFileURL
+        let current = isShowingHome ? nil : (pdfReader?.url ?? session.playlist?.current)?.standardizedFileURL
         let folder = current.flatMap { $0.isFileURL ? OpenRouter.folder(of: $0) : nil }
         let gallery = stashGallery.flatMap { $0.folder.path == folder?.path ? $0.id : nil }
         let group = window.map { $0.tabGroup.map(ObjectIdentifier.init) ?? ObjectIdentifier($0) }
@@ -1047,7 +1074,7 @@ import UniformTypeIdentifiers
     }
 
     func open(_ url: URL, recursive: RecursivePhotoListing? = nil) {
-        clearComparison()
+        clearCustomViewer()
         if let album = PhotosLocation.album(in: url), let asset = PhotosLocation.asset(in: url) {
             openPhotos(album: album, asset: asset)
             return
@@ -1063,6 +1090,7 @@ import UniformTypeIdentifiers
         stashPicks.cancel()
         restoredTab = nil
         session.entersFromOutside = true
+        if PDFFile.matches(url) { showPDF(url); return }
         session.open(url, recursive: recursive)
     }
 
@@ -1070,7 +1098,7 @@ import UniformTypeIdentifiers
     /// without photos of its own (only subfolders) or that cannot be listed shows in Folders instead, where its
     /// subfolders or the reason are, rather than leaving an empty viewer.
     private func openFolder(_ url: URL) {
-        clearComparison()
+        clearCustomViewer()
         stopPhotos()
         if isShowingHome {
             returnsTo = shownTab
@@ -1097,6 +1125,7 @@ import UniformTypeIdentifiers
     /// This tab in a session snapshot: Home and its tab, a Stash gallery with its list and photo, a photo, or what it
     /// waits to open.
     func sessionTab() -> SessionSnapshot.Tab {
+        if let pdfReader { return .file(path: pdfReader.url.path, view: "pdf:\(pdfReader.pageIndex)") }
         if let pending { return pending }
         if let restoredTab { return restoredTab }
         if let homeView, isShowingHome {
@@ -1171,7 +1200,12 @@ import UniformTypeIdentifiers
         session.recordsRecent = false
         switch tab {
         case .file(let path, let view):
-            session.open(URL(fileURLWithPath: path), view: view.flatMap(SavedView.init(text:)))
+            let url = URL(fileURLWithPath: path)
+            if PDFFile.matches(url) {
+                showPDF(url, page: view.flatMap { $0.hasPrefix("pdf:") ? Int($0.dropFirst(4)) : nil } ?? 0)
+                return
+            }
+            session.open(url, view: view.flatMap(SavedView.init(text:)))
             window?.title = URL(fileURLWithPath: path).lastPathComponent
         case .gallery(let id, let list, let index, let count, _, _):
             let context = list.map { StashGalleryListContext(variables: $0, index: index ?? 0, count: count) }
@@ -1195,7 +1229,9 @@ import UniformTypeIdentifiers
     private func updateTitle() {
         let home = isShowingHome ? shownTab : nil
         let text: String
-        if let comparisonView {
+        if let pdfReader {
+            text = pdfReader.url.lastPathComponent
+        } else if let comparisonView {
             text = comparisonView.files.map(ArchivePath.displayName).joined(separator: " ↔ ")
         } else if home == nil, let list = session.playlist, list.isSourceOrdered {
             text = "\(list.index + 1) / \(list.files.count) · \(list.current.lastPathComponent)"
@@ -1303,7 +1339,8 @@ import UniformTypeIdentifiers
     /// sessions are read afresh each time they are shown; Folders keeps its location or reveals the current photo.
     func showHome(tab: HomeTab? = nil, revealCurrentPhoto: Bool = false) {
         recentOpen.cancel()
-        clearComparison()
+        let documentURL = pdfReader?.url
+        clearCustomViewer()
         folderSlots?.setActive(false)
         guard let window else { return }
         windowedToolbarReveal.setEnabled(false, for: window)
@@ -1343,8 +1380,8 @@ import UniformTypeIdentifiers
            tab == nil || tab == .recent {
             browser.show(.source(PhotosLocation.collection(album)), selecting: current.absoluteString)
         } else if shown == .folders {
-            let viewerLocation = (returningFromViewer || revealCurrentPhoto) ? session.playlist.map { playlist in
-                let target = BrowseTarget.location(for: playlist.current)
+            let viewerLocation = (returningFromViewer || revealCurrentPhoto) ? (documentURL ?? session.playlist?.current).map { current in
+                let target = BrowseTarget.location(for: current)
                 if case .folder(let currentFolder) = target.location, case .folder(let root) = browser.location {
                     let existingRoot = root.quicklyStandardized
                     if currentFolder.path == existingRoot.path || (browser.includesSubfolders
@@ -1579,7 +1616,11 @@ import UniformTypeIdentifiers
         source.onWebImageOpen = { [weak self] result, search in self?.openWebImage(result, in: search) }
         source.onWebImagesSettings = { (NSApp.delegate as? AppDelegate)?.openSettings(page: "web-images") }
         source.onFileListingComplete = { [weak self] in self?.scheduleBrowserRecovery() }
-        source.onEverythingOpen = { [weak self] url in self?.open(url) }
+        source.onEverythingOpen = { [weak self] url in
+            guard let self else { return }
+            if PDFFile.matches(url), let registry { registry.open(.file(url), openIn: .replace, from: self) }
+            else { open(url) }
+        }
         source.fileViewPluginActions = { [weak self] in
             self?.folderSlots?.pluginActions(for: .fileView).map { HomeMenuItem(id: $0.id, title: $0.label) } ?? []
         }
@@ -1960,7 +2001,7 @@ import UniformTypeIdentifiers
     }
 
     func openWebImage(_ result: WebImageResult, in search: WebImageSearch) {
-        clearComparison()
+        clearCustomViewer()
         DebugLog.measureTurn("open Web Images result")
         webImageViewer?.pause()
         webImageViewer = nil
@@ -2092,7 +2133,7 @@ import UniformTypeIdentifiers
     private var photosViewerSort: BrowserSort?
 
     private func openPhotos(album: String, asset: String, refreshing: Bool = false) {
-        clearComparison()
+        clearCustomViewer()
         let sort = refreshing && photosAlbum == album ? photosViewerSort ?? photosSorts.sort(for: PhotosLocation.collection(album))
             : photosSorts.sort(for: PhotosLocation.collection(album))
         photosViewerSort = sort
@@ -2369,7 +2410,7 @@ import UniformTypeIdentifiers
 
     /// Where Back goes (`HomeBack`): the Home tab the photo was opened from, else Recent.
     private var backTarget: HomeTab? {
-        HomeBack.target(returnsTo: returnsTo, showingHome: isShowingHome, hasPhoto: session.playlist?.current != nil,
+        HomeBack.target(returnsTo: returnsTo, showingHome: isShowingHome, hasPhoto: pdfReader != nil || session.playlist?.current != nil,
                         stashAvailable: StashLibrary.Source.current != nil)
     }
 
@@ -3001,7 +3042,7 @@ import UniformTypeIdentifiers
         } else {
             windowToolbarController.resetFullScreenAutohiding()
             if let window { windowToolbarController.setFullScreenTabBarAutohiding(false, in: window) }
-            if !isShowingHome { windowToolbarController.toolbar.isVisible = !isShowingComparison && toolbarWanted }
+            if !isShowingHome { windowToolbarController.toolbar.isVisible = !hasCustomViewer && toolbarWanted }
             toolbarWasWanted = toolbarWanted
         }
         applyStatsLayout()
@@ -3013,6 +3054,12 @@ import UniformTypeIdentifiers
     /// value) and Stash's page keep every key, so F types there; the viewer takes its own keys (`ViewerView`).
     private func windowKey(_ event: NSEvent) -> Bool {
         guard let window, window.isKeyWindow else { return false }
+        if let pdfReader, event.keyCode == 53, event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
+            if !event.isARepeat {
+                if returnsTo == nil { window.performClose(nil) } else { goBack(pdfReader) }
+            }
+            return true
+        }
         if isShowingComparison, event.keyCode == 53,
            event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
             if !event.isARepeat { window.performClose(nil) }
@@ -3166,6 +3213,14 @@ import UniformTypeIdentifiers
     /// A viewer-key menu item (`NSMenuItem.viewerKey`) while the viewer is not the first responder (a value selected in
     /// the info panel): the viewer does it all the same.
     @objc func performKeyAction(_ sender: NSMenuItem) {
+        if let pdfReader {
+            guard let preset = PhotoComparison.ZoomPreset(menuItem: sender) else { return }
+            switch preset {
+            case .fit: pdfReader.fitPage()
+            case .actualSize: pdfReader.actualSize()
+            }
+            return
+        }
         if let comparisonView, let preset = PhotoComparison.ZoomPreset(menuItem: sender) {
             comparisonView.applyZoomPreset(preset)
             return
@@ -3231,7 +3286,7 @@ import UniformTypeIdentifiers
             item.title = choices.first.map { "Compare with “\($0)”" } ?? "Compare with Selected Photo"
             return choices.canCompare
         case #selector(performKeyAction(_:)):
-            guard PhotoComparison.ZoomPreset(menuItem: item) != nil else { return true }
+            guard PhotoComparison.ZoomPreset(menuItem: item) != nil else { return pdfReader == nil }
             return comparisonView?.canZoomActivePhoto ?? true
         case #selector(undoFramingFeedback(_:)): return framingLearning?.canUndoFeedback == true
         case #selector(saveDetailCrop(_:)), #selector(saveOverviewCrop(_:)),
@@ -3374,7 +3429,7 @@ import UniformTypeIdentifiers
     /// bar in full screen, and setting it visible again pins it on screen. Only the viewer's own toolbar is touched, and
     /// only while it is the window's: Home's stays enabled, and `hideHome` puts the viewer's back as it was left.
     private func applyToolbarVisibility() {
-        guard !isClosed, !isShowingHome, !isShowingComparison, let window else { return }
+        guard !isClosed, !isShowingHome, !hasCustomViewer, let window else { return }
         let visibility = toolbarVisibility
         windowedToolbarReveal.setEnabled(visibility.revealsInWindow, for: window)
         if isFullScreen {
@@ -3411,7 +3466,7 @@ import UniformTypeIdentifiers
     private func applyFullScreenToolbar() {
         guard !isClosed, isFullScreen, let window, let toolbar = window.toolbar else { return }
         let selected = window.tabGroup?.selectedWindow.map { $0 === window } ?? true
-        let surface: ViewerToolbarVisibility.Surface = isShowingComparison ? .comparison : isShowingHome ? .fileView : .viewer
+        let surface: ViewerToolbarVisibility.Surface = hasCustomViewer ? .comparison : isShowingHome ? .fileView : .viewer
         guard case .apply(let enabled, let autoHide) = ViewerToolbarVisibility.fullScreenDecision(
             for: surface, selected: selected, visibility: toolbarVisibility
         ) else { return }
@@ -3648,6 +3703,7 @@ import UniformTypeIdentifiers
         let becameVisible = visible && !playbackVisible
         playbackVisible = visible
         playbackActive = active
+        if !visible { pdfReader?.cancelSearch() }
         comparisonView?.setVisible(visible)
         if becameVisible, isShowingComparison { session.refreshComparisonEntries() }
         viewerView.setUpscaleVisibility(visible, active: active)
@@ -4414,18 +4470,18 @@ import UniformTypeIdentifiers
 /// `performKeyEquivalent` is no place for that: AppKit offers it only keys with ⌘ or ⌃.
 private final class ViewerWindow: NSWindow {
     var onKeyDown: ((NSEvent) -> Bool)?
-    var onPlaybackInput: ((NSEvent) -> Bool)?
+    var onViewerInput: ((NSEvent) -> Bool)?
     var onFileViewTrashKey: ((NSEvent) -> Bool)?
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if onFileViewTrashKey?(event) == true { return true }
-        if onPlaybackInput?(event) == true { return true }
+        if onViewerInput?(event) == true { return true }
         return super.performKeyEquivalent(with: event)
     }
 
     override func sendEvent(_ event: NSEvent) {
         if onFileViewTrashKey?(event) == true { return }
-        if onPlaybackInput?(event) == true { return }
+        if onViewerInput?(event) == true { return }
         if event.type == .keyDown, onKeyDown?(event) == true { return }
         super.sendEvent(event)
     }

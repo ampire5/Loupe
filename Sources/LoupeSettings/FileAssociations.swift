@@ -32,7 +32,8 @@ struct AssociationFormat: Identifiable, Sendable {
         Self("public.mpeg", "MPEG", ".mpg, .mpeg"), Self("com.microsoft.windows-media-wmv", "Windows Media", ".wmv"),
         Self("com.adobe.flash.video", "Flash Video", ".flv"), Self("public.3gpp", "3GPP", ".3gp")
     ]
-    static let all = images + comics + videos
+    static let documents = [Self("com.adobe.pdf", "PDF", ".pdf")]
+    static let all = images + comics + videos + documents
 }
 
 enum AssociationHandler: Equatable, Sendable {

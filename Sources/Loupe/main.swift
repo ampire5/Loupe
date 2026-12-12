@@ -17,6 +17,13 @@ if let i = CommandLine.arguments.firstIndex(of: "--framing-learning-bench"), Com
 }
 
 #if DEBUG
+if let index = CommandLine.arguments.firstIndex(of: "--pdf-bench"), CommandLine.arguments.count > index + 1 {
+    let url = URL(fileURLWithPath: CommandLine.arguments[index + 1])
+    MainActor.assumeIsolated {
+        Task { @MainActor in await PDFReaderBench.run(url) }
+        NSApplication.shared.run()
+    }
+}
 if let index = CommandLine.arguments.firstIndex(of: "--photo-comparison-bench"),
    CommandLine.arguments.count > index + 2 {
     let first = URL(fileURLWithPath: CommandLine.arguments[index + 1])

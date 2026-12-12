@@ -171,6 +171,14 @@ Videos and animated GIF and WebP files in filesystem folders use [optional playb
 
 Choose **Settings → File Associations** to make Loupe the default for individual formats or all listed formats. macOS may ask you to confirm the changes.
 
+### Reading PDFs
+
+Open a PDF in Finder, File View or with **⌘O**. Each document has its own tab identity. If the current tab holds a photo playlist, opening a PDF preserves it in its tab. Reopening a closed document tab restores its page.
+
+Use the **…** menu to switch between continuous, single-page and two-page reading. **⌘L** selects the page number. **⌘0** fits the page, **⌘1** shows actual size and **⌘2** fits the width. Pinch or use **⌘+** and **⌘−** to zoom.
+
+Press **⌘F**, type a phrase and press Return. **⌘G** and **⇧⌘G** move between matches. Search uses the document’s text layer. Image-only scans need OCR before text search is available.
+
 ### Keys
 
 The most useful defaults. `?` shows every binding, gestures included; a capital letter means Shift.

@@ -515,3 +515,20 @@ accessibility value even when the transform stays fixed. Hiding the tab clears b
 foreground plan. Activating the tab revalidates both source revisions. Closing unregisters its cache
 session and stops both render loops. See `PhotoComparisonTests` and the real-window
 [`--photo-comparison-bench` workload](bench/2026-11-24-photo-comparison.md).
+
+
+## PDF reading
+
+`OpenRouter` keys filesystem PDFs by document path for Finder grouping and tab reuse.
+`BrowserListingSource` lists them in File View. `Playlist.mediaExtensions` excludes them and
+`FolderPlaylistPreparation` removes them from recursive photo sequences.
+`ThumbnailStore` schedules a Core Graphics first-page cover through its existing read and decode limits
+(`PDFFile.cover`). The database keeps the encoded cover with its revision.
+
+`ViewerWindowController` mounts `PDFReaderView` in the same window layout as photo comparison.
+It saves the zero-based page in the file snapshot's view string and restores it within the new page count.
+PDFKit owns the live document, selection, links, scrolling and zoom. A serial worker opens documents
+and searches a separate document one page at a time, returning only a page index and text range.
+A new query, hiding the tab or leaving the reader cancels search. Closing also cancels loading and
+drops the PDFKit document. Passwords stay in the reader's secure field for its lifetime.
+See `PDFFileTests` and the [real-window benchmark](bench/2026-12-12-pdf.md).
