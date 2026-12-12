@@ -200,6 +200,21 @@ import UniformTypeIdentifiers
     private var panFingerSign = 1.0
     private var scrollGuard = ScrollGestureGuard<ScrollStart>()
     private var longImageScroll = LongImageScrollOwnership()
+    private var subjectPan = SubjectPanController()
+    /// Cached boxes for the displayed source revision. Missing targets leave the gesture free.
+    var subjectPanBoxes: (URL, TiledImage) -> SubjectBoxes? = { _, _ in nil }
+    var subjectPanEnabled = false {
+        didSet {
+            guard subjectPanEnabled != oldValue else { return }
+            cancelSubjectPan()
+            subjectPan = SubjectPanController()
+            setAccessibilityElement(subjectPanEnabled)
+            if subjectPanEnabled {
+                setAccessibilityRole(.image)
+                setAccessibilityLabel("Photo")
+            }
+        }
+    }
     private struct ScrollStart { var center: CGPoint; var mode: ZoomMode }
     /// Left-drag release velocity (fed in `mouseDown`/`mouseDragged`) and the glide that follows it. The
     /// display link exists only while a coast runs, so an idle viewer costs nothing.
@@ -298,6 +313,7 @@ import UniformTypeIdentifiers
     /// levels (`revision`), the orientation or the transform changed; called on every session change.
     func sessionDidChange() {
         guard !didTearDown else { return }
+        validateSubjectPanOwner()
         stepGatesPhotoShown()
         if let url = session.entry?.url, url == session.playlist?.current, smartZoomArrival.observe(url) {
             session.manualZoomPhoto = nil
@@ -474,6 +490,65 @@ import UniformTypeIdentifiers
         return CGPoint(x: p.x, y: session.transform.viewSize.height - p.y)
     }
 
+    private var subjectPanOwner: SubjectPanController.Owner? {
+        guard subjectPanEnabled, let window, window.isKeyWindow, window.isVisible,
+              !window.isMiniaturized, !didTearDown, !isHiddenOrHasHiddenAncestor,
+              window.attachedSheet == nil, NSApp.modalWindow == nil, !(window.firstResponder is NSTextInputClient),
+              !isCovered(), !isCheatSheetOpen(), !isLongImageInputBlocked(), !session.isScrubbing,
+              let image = session.image, let entry = session.entry, entry.url == session.playlist?.current,
+              session.currentPages?.second == nil, session.shownLayout == nil,
+              entry.info?.typeIdentifier != UTType.movie.identifier,
+              PlaybackMedia.candidate(entry.url) != .video else { return nil }
+        let transform = session.transform
+        guard transform.canPan, transform.stretch == nil else { return nil }
+        return SubjectPanController.Owner(url: entry.url, stamp: entry.sourceStamp, image: ObjectIdentifier(image),
+                                          orientation: session.drawOrientation, transform: transform, backing: backing)
+    }
+
+    private func beginSubjectPan(_ input: SubjectPanController.Input, at time: TimeInterval?) {
+        guard let owner = subjectPanOwner, let image = session.image,
+              let boxes = subjectPanBoxes(owner.url, image) else { return }
+        subjectPan.begin(input, owner: owner, boxes: boxes, transform: session.transform, at: time)
+    }
+
+    private func cancelSubjectPan() {
+        guard subjectPan.owner != nil else { return }
+        if subjectPan.ownsMouse { dragVelocity.reset() }
+        subjectPan.cancel()
+    }
+
+    private func validateSubjectPanOwner() {
+        if subjectPanEnabled, let owner = subjectPan.owner, owner != subjectPanOwner { cancelSubjectPan() }
+    }
+
+    private func panPhoto(by delta: CGVector, input: SubjectPanController.Input, at time: TimeInterval, elastic: Bool) {
+        validateSubjectPanOwner()
+        let before = session.transform
+        guard subjectPanEnabled, let movement = subjectPan.move(input, delta: delta, transform: before, at: time) else {
+            session.transform = elastic ? rubber.pan(by: delta, on: before) : before.panned(by: delta)
+            return
+        }
+        let panned = elastic ? rubber.pan(by: movement.delta, on: before) : before.panned(by: movement.delta)
+        let after = movement.placingHeldAxes(on: panned)
+        if after != before { session.transform = after }
+        if movement.captured {
+            announceSubjectPan("Subject centered")
+            switch input {
+            case .mouse: MouseHaptics.shared.detent()
+            case .scroll: navigationFeedback(for: "subject centered", pattern: .alignment)
+            }
+        }
+    }
+
+    private func announceSubjectPan(_ message: String) {
+        onToast?(message)
+        if let window {
+            NSAccessibility.post(element: window, notification: .announcementRequested, userInfo: [
+                .announcement: message, .priority: NSAccessibilityPriorityLevel.medium.rawValue,
+            ])
+        }
+    }
+
     /// Trackpad (and Magic Mouse) scrolling pans, momentum included, so the system's inertia carries the
     /// picture. `scrollingDeltaY` already follows the "natural scrolling" setting: positive means the
     /// content moves down on screen, which is `panned(by:)` with +dy, so the picture follows the fingers.
@@ -515,33 +590,64 @@ import UniformTypeIdentifiers
     override func scrollWheel(with event: NSEvent) {
         let phase = ScrollPhase(rawValue: event.phase.rawValue)
         let momentum = ScrollPhase(rawValue: event.momentumPhase.rawValue)
-        let tracksReadingPan = session.isLongImageReadingEnabled && event.hasPreciseScrollingDeltas
-        if tracksReadingPan, !longImageScroll.receives(phase: phase, momentum: momentum) { return }
+        let precise = event.hasPreciseScrollingDeltas
+        let tracksReadingPan = session.isLongImageReadingEnabled && precise
+        let acceptsReadingPan = !tracksReadingPan || longImageScroll.receives(phase: phase, momentum: momentum)
+        let ignoresPreciseScroll = subjectPanEnabled && precise
+            && subjectPan.ignoresScroll(phase: phase, momentum: momentum,
+                                         otherGesture: dragPoint != nil || rmbZoom != nil || pinch != nil || isStripPressed())
+        validateSubjectPanOwner()
+        if subjectPanEnabled, precise,
+           phase.contains(.cancelled) || momentum.contains(.cancelled) {
+            let t = session.transform
+            _ = scrollGuard.scroll(phase: phase, momentum: momentum, touches: touchCount,
+                                   start: ScrollStart(center: t.center, mode: t.mode))
+            scrollGuard.fingersLifted()
+            subjectPan.cancelScroll(momentum: !momentum.isEmpty)
+            if !ignoresPreciseScroll { releaseRubber() }
+            return
+        }
+        if !acceptsReadingPan {
+            if !ignoresPreciseScroll { cancelSubjectPan() }
+            return
+        }
 
         let scroll = lockedScrollDelta(event)
         if MouseButtons.shared.wheel(event, delta: scroll) {
+            if subjectPanEnabled, dragPoint == nil { cancelSubjectPan() }
             if MouseButtons.shared.rightZoomSuppressed { endRMBZoom() }
-            if dragPoint == nil { releaseRubber() }   // a stretch of the fingers' gesture goes back, as for a folder step
+            if dragPoint == nil, !ignoresPreciseScroll { releaseRubber() }
             return
         }
-        invalidateSmartZoomRequest()
-        if !event.hasPreciseScrollingDeltas {
-            stopInertiaAtZoomTarget()     // a notch steps photos
-        } else if momentum.isEmpty {
-            stopInertia(catching: true)   // fingers on the pad catch a spring where it shows
-        } else {
-            // A zoom key pressed during the fingers' momentum took over: momentum events are ignored while the zoom
-            // animation runs rather than fight it, and pan again once it is over.
-            if zoomAnimation != nil { return }
-            coast = nil                   // the momentum ends a glide, but not a spring of the fingers' gesture
-            zoomCoast = nil
+        if !ignoresPreciseScroll {
+            invalidateSmartZoomRequest()
+            if !precise {
+                stopInertiaAtZoomTarget()     // a notch steps photos
+            } else if momentum.isEmpty {
+                stopInertia(catching: true)   // fingers on the pad catch a spring where it shows
+            } else {
+                // A zoom key pressed during the fingers' momentum took over: momentum events are ignored while the zoom
+                // animation runs rather than fight it, and pan again once it is over.
+                if zoomAnimation != nil { return }
+                coast = nil                   // the momentum ends a glide, but not a spring of the fingers' gesture
+                zoomCoast = nil
+            }
         }
-        if folderScrollConsumed(event, delta: scroll) {
+        let folderClaimed = folderScrollConsumed(event, delta: scroll) {
+            if ignoresPreciseScroll { invalidateSmartZoomRequest() }
+        }
+        if folderClaimed {
+            if subjectPanEnabled, dragPoint == nil { cancelSubjectPan() }
             releaseRubber()   // the held-button gesture never pans: a stretch it caught goes back
             return
         }
-        if event.hasPreciseScrollingDeltas {
+        if ignoresPreciseScroll {
+            subjectPan.cancelScroll(momentum: !momentum.isDisjoint(with: [.ended, .cancelled]))
+            return
+        }
+        if precise {
             if threeFingerSwipe.hasRecognizedSwipe || ignoreTouchesUntilLift {
+                cancelSubjectPan()
                 releaseRubber()
                 return
             }
@@ -552,6 +658,10 @@ import UniformTypeIdentifiers
             guard scrollGuard.scroll(phase: phase, momentum: momentum,
                                      touches: touchCount, start: ScrollStart(center: t.center, mode: t.mode)) else {
                 DebugLog.log("scroll ignored (touches \(touchCount))")
+                if subjectPanEnabled {
+                    if touchCount >= 3 { cancelSubjectPan() }
+                    if fingersOff, momentum.isEmpty { subjectPan.cancelScroll(momentum: false) }
+                }
                 if fingersOff { releaseRubber() }
                 return
             }
@@ -567,19 +677,23 @@ import UniformTypeIdentifiers
                 }
             }
             let k = backing * panFingerSign
-            let delta = CGVector(dx: event.scrollingDeltaX * k, dy: event.scrollingDeltaY * k)
+            var delta = CGVector(dx: event.scrollingDeltaX * k, dy: event.scrollingDeltaY * k)
+            if subjectPanEnabled, momentum.isEmpty {
+                if fingersOff {
+                    delta = subjectPan.endPhysicalScroll(delta)
+                } else if subjectPan.beginsScroll(phase: phase, at: event.timestamp) {
+                    beginSubjectPan(.scroll, at: delta == .zero ? event.timestamp : nil)
+                }
+            }
             if !momentum.isEmpty {
                 // Every momentum event, an empty one too, so the next one's speed is over the gap from this one.
-                let moved = rubber.momentum(delta, at: event.timestamp, on: session.transform)
+                let allowed = subjectPanEnabled ? subjectPan.momentum(delta, phase: momentum) : delta
+                let moved = rubber.momentum(allowed, at: event.timestamp, on: session.transform)
                 if moved != session.transform { session.transform = moved }
             } else if delta != .zero {
                 session.noteManualPan()
-                if phase.isEmpty {
-                    // A device without gesture phases never says its fingers lifted: it pans as before, never stretches.
-                    session.transform = session.transform.panned(by: delta)
-                } else {
-                    session.transform = rubber.pan(by: delta, on: session.transform)
-                }
+                // A device without gesture phases never says its fingers lifted, so it pans without stretching.
+                panPhoto(by: delta, input: .scroll, at: event.timestamp, elastic: !phase.isEmpty)
             }
             // Fingers lifted (a spring of their stretch keeps going when the system's momentum follows), or the
             // momentum over; a bounce the momentum started runs on the link.
@@ -648,16 +762,20 @@ import UniformTypeIdentifiers
     /// True when the event belongs to the held-button folder gesture (it then must not pan or step photos).
     /// A press that the strip owns (a scrub, a resize of its top edge) is not the gesture's held button: a step
     /// would replace the playlist under the scrub.
-    private func folderScrollConsumed(_ event: NSEvent, delta: GestureAxisLock.Delta?) -> Bool {
+    private func folderScrollConsumed(_ event: NSEvent, delta: GestureAxisLock.Delta?, onClaim: () -> Void = {}) -> Bool {
         let config = Settings.shared.config
         guard !isStripPressed() else { return false }
         let precise = event.hasPreciseScrollingDeltas
         if precise, heldTrackpadSwipe != nil {
+            onClaim()
             scrollHeldTrackpad(event)
             return true
         }
         guard config.folderScrollGesture else { return false }
-        if precise, trackpadButton != nil, !heldButtons.isEmpty { return true }
+        if precise, trackpadButton != nil, !heldButtons.isEmpty {
+            onClaim()
+            return true
+        }
         // Fingers and notches by `folder-scroll-direction` (`FolderScrollDirection.factor`).
         let k = config.folderScrollDirection.factor(precise: precise, invertedFromDevice: event.isDirectionInvertedFromDevice)
         let momentum = ScrollPhase(rawValue: event.momentumPhase.rawValue)
@@ -668,6 +786,7 @@ import UniformTypeIdentifiers
                                          repeatAfter: Double(config.folderScrollRepeatMilliseconds) / 1000,
                                          at: event.timestamp)
         guard outcome != .pass else { return false }
+        onClaim()
         if precise {
             // Keep the guard's view of the scroll gesture current (its verdict does not matter while held), so a
             // step can latch the rest of the gesture below.
@@ -883,6 +1002,7 @@ import UniformTypeIdentifiers
     /// window closes.
     func setUpscaleVisibility(_ visible: Bool, active: Bool) {
         guard visible != visibleForUpscale || active != activeForUpscale else { return }
+        if !visible || !active { cancelSubjectPan() }
         visibleForUpscale = visible
         activeForUpscale = active
         neuralUpscale.onChange?()
@@ -932,6 +1052,7 @@ import UniformTypeIdentifiers
     /// With `zoom-rubber-band` a pinch past a zoom limit stretches about the fingers (`ZoomStopGesture.stretch`), and
     /// lifting them springs back to the limit (M4b spec §3).
     override func magnify(with event: NSEvent) {
+        cancelSubjectPan()
         let ended = event.phase.contains(.ended)
         if event.phase.contains(.cancelled) || (ended && pinch?.last != session.transform) {
             let previous = pinch
@@ -1033,7 +1154,10 @@ import UniformTypeIdentifiers
     override func touchesMoved(with event: NSEvent) { trackTouches(event) }
     override func touchesEnded(with event: NSEvent) { trackTouches(event) }
     /// Cancelled touches never report their fingers lifting, so the recogniser would keep a stale latch or baseline.
-    override func touchesCancelled(with event: NSEvent) { resetTouches() }
+    override func touchesCancelled(with event: NSEvent) {
+        if subjectPanEnabled { subjectPan.cancelScroll(momentum: false) }
+        resetTouches()
+    }
 
     /// Touches stop arriving when the window loses key status or the view leaves its window, again without
     /// an "ended" for the fingers on the pad; drop whatever the recogniser remembered.
@@ -1153,6 +1277,7 @@ import UniformTypeIdentifiers
             if let start = rmbZoom?.start, rmbDragging { restoreTransform(start) }
             if button == 1 { MouseButtons.shared.release(.right, at: time) }
             endRMBZoom()
+            cancelSubjectPan()
             dragPoint = nil
             primaryClickGestures = PrimaryClickGestures()
             dragStart = nil
@@ -1240,6 +1365,10 @@ import UniformTypeIdentifiers
         dragStart = session.transform
         dragVelocity.reset()
         dragVelocity.add(p, at: event.timestamp)
+        if subjectPanEnabled {
+            subjectPan.cancel()
+            beginSubjectPan(.mouse, at: event.timestamp)
+        }
         refreshCursor()
     }
 
@@ -1262,13 +1391,15 @@ import UniformTypeIdentifiers
         guard p != last else { return }
         // viewPoint is already physical pixels, y down: a cursor moving down moves the content down (+dy).
         session.noteManualPan()
-        session.transform = rubber.pan(by: CGVector(dx: p.x - last.x, dy: p.y - last.y), on: session.transform)
+        panPhoto(by: CGVector(dx: p.x - last.x, dy: p.y - last.y), input: .mouse, at: event.timestamp, elastic: true)
     }
 
     override func mouseUp(with event: NSEvent) {
         if endHeldTrackpadPress(event) { return }
         let browse = primaryClickGestures.mouseUp(at: clickPoint(event), interval: NSEvent.doubleClickInterval)
         let wasDragging = dragPoint != nil
+        validateSubjectPanOwner()
+        let held = subjectPanEnabled ? subjectPan.endMouse() : []
         dragPoint = nil
         dragStart = nil
         cursorAutohide.activity()
@@ -1285,7 +1416,8 @@ import UniformTypeIdentifiers
             return
         }
         // `drag-inertia=no`: no glide; a stretch still springs back, from rest.
-        let v = Settings.shared.config.dragInertia ? dragVelocity.releaseVelocity(at: event.timestamp) : .zero
+        let velocity = Settings.shared.config.dragInertia ? dragVelocity.releaseVelocity(at: event.timestamp) : .zero
+        let v = held.removing(from: velocity)
         dragVelocity.reset()
         DebugLog.log("drag release velocity \(v.dx), \(v.dy)")
         // An axis held past an edge springs back with the release velocity on it; the other one glides.
@@ -1349,7 +1481,8 @@ import UniformTypeIdentifiers
 
     /// An overlay that takes the mouse (the cheat sheet, the info panel) opened or closed: the cursor is chosen afresh, since the
     /// remembered shape may no longer be the one on screen.
-    func overlayDidChange() {
+    func overlayDidChange(blocksSubjectPan: Bool = false) {
+        if blocksSubjectPan { cancelSubjectPan() } else { validateSubjectPanOwner() }
         shownCursor = nil
         refreshCursor()
     }
@@ -1474,6 +1607,7 @@ import UniformTypeIdentifiers
     }
 
     func animateZoom(to target: ViewTransform) {
+        cancelSubjectPan()
         let now = CACurrentMediaTime()
         let from = session.transform
         zoomAnimation = nil
@@ -1566,6 +1700,7 @@ import UniformTypeIdentifiers
     /// a running zoom animation jumps to its target first (M4b spec §2.3), and a zoom stretch a gesture held when its
     /// release never came goes too.
     private func stopInertiaAtZoomTarget() {
+        cancelSubjectPan()
         session.settleZoom()
         stopInertia()
         let t = session.transform
@@ -1745,6 +1880,7 @@ import UniformTypeIdentifiers
         if dragPoint != nil, !heldButtons.contains(.left) { dragPoint = nil }
         let mayAct = folderScroll.press(.right, held: heldButtons)
         guard dragPoint == nil, mayAct else { return }
+        cancelSubjectPan()
         // The travel is measured from the pointer; only the zoom's anchor follows `zoom-anchor` (the subject or the
         // centre may be far from the pointer, and measuring from there jumped the zoom on the first move).
         let pointer = viewPoint(event)
@@ -2090,6 +2226,7 @@ import UniformTypeIdentifiers
         let doublings = ThumbZoom.doublings(delta: config.thumbZoomInvert ? delta : -delta,
                                             stepsPerRevolution: stepsPerRevolution, speed: config.thumbZoomSpeed)
         guard doublings != 0 else { return }
+        cancelSubjectPan()
         session.noteManualZoom()
         invalidateSmartZoomRequest()
         stopInertia()
@@ -2215,6 +2352,77 @@ import UniformTypeIdentifiers
             onTabAction?(action)
         }
         return true
+    }
+
+    private func subjectPanDestination(forward: Bool) -> CGPoint? {
+        guard let owner = subjectPanOwner, let image = session.image,
+              let boxes = subjectPanBoxes(owner.url, image) else { return nil }
+        return SubjectPanController.discreteCenter(forward: forward, boxes: boxes, transform: zoomBase, backing: owner.backing)
+    }
+
+    func canCenterSubjectPan(forward: Bool) -> Bool { subjectPanDestination(forward: forward) != nil }
+
+    @discardableResult
+    func centerSubjectPan(forward: Bool) -> Bool {
+        guard let center = subjectPanDestination(forward: forward) else { return false }
+        var target = zoomBase.withOffset(.zero)
+        target.center = center
+        commitSubjectPan(target.clamped)
+        announceSubjectPan("Subject centered")
+        return true
+    }
+
+    private func subjectPanFineDestination(dx: Double, dy: Double) -> ViewTransform? {
+        guard let owner = subjectPanOwner, dx.isFinite, dy.isFinite else { return nil }
+        let before = zoomBase
+        let after = before.panned(by: CGVector(dx: -dx * owner.backing, dy: -dy * owner.backing))
+        return after.clamped.center == before.clamped.center ? nil : after
+    }
+
+    func canPanSubjectFine(dx: Double, dy: Double) -> Bool { subjectPanFineDestination(dx: dx, dy: dy) != nil }
+
+    /// A discrete viewport move in window points, independent of subject capture radius and velocity.
+    @discardableResult
+    func panSubjectFine(dx: Double, dy: Double) -> Bool {
+        guard let after = subjectPanFineDestination(dx: dx, dy: dy) else { return false }
+        commitSubjectPan(after)
+        NSAccessibility.post(element: self, notification: .valueChanged)
+        return true
+    }
+
+    private func commitSubjectPan(_ transform: ViewTransform) {
+        invalidateSmartZoomRequest()
+        stopInertiaAtZoomTarget()
+        session.noteManualPan()
+        session.transform = transform
+    }
+
+    override func accessibilityValue() -> Any? {
+        guard subjectPanEnabled, session.image != nil else { return super.accessibilityValue() }
+        let center = session.transform.clamped.center
+        let horizontal = Double(center.x).formatted(.percent.precision(.fractionLength(1)))
+        let vertical = Double(center.y).formatted(.percent.precision(.fractionLength(1)))
+        return "Horizontal \(horizontal), vertical \(vertical)"
+    }
+
+    override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
+        guard subjectPanOwner != nil else { return super.accessibilityCustomActions() }
+        var actions: [NSAccessibilityCustomAction] = []
+        if canCenterSubjectPan(forward: true) {
+            actions.append(NSAccessibilityCustomAction(name: "Center Next Subject") { [weak self] in
+                self?.centerSubjectPan(forward: true) == true
+            })
+            actions.append(NSAccessibilityCustomAction(name: "Center Previous Subject") { [weak self] in
+                self?.centerSubjectPan(forward: false) == true
+            })
+        }
+        let directions: [(String, Double, Double)] = [
+            ("Pan Left", -1, 0), ("Pan Right", 1, 0), ("Pan Up", 0, -1), ("Pan Down", 0, 1),
+        ]
+        for (name, dx, dy) in directions where canPanSubjectFine(dx: dx, dy: dy) {
+            actions.append(NSAccessibilityCustomAction(name: name) { [weak self] in self?.panSubjectFine(dx: dx, dy: dy) == true })
+        }
+        return actions
     }
 
     /// Fraction of the view a ⇧+arrow pans by.
@@ -2423,6 +2631,7 @@ import UniformTypeIdentifiers
     }
 
     func cancelLongImageInput() {
+        cancelSubjectPan()
         longImageRepeatAtEdge = nil
         longImageScroll.fingersLifted()
         session.cancelLongImageInput()
@@ -2466,6 +2675,7 @@ import UniformTypeIdentifiers
         if session.longImageRoute != nil {
             invalidateSmartZoomRequest()
             session.subjectZoom = false
+            cancelSubjectPan()
             stopInertia()
             if let page = session.longImageRoute?.page(overlap: session.longImageOverlap, forward: forward) {
                 longImageScroll.takeOver()
@@ -2585,11 +2795,13 @@ import UniformTypeIdentifiers
         let size = CGSize(width: (bounds.width * scale).rounded(), height: (bounds.height * scale).rounded())
         if metalLayer.contentsScale != scale { metalLayer.contentsScale = scale }
         if backingScaleSent != scale {   // checker cells are points, so their pixel size follows the screen
+            cancelSubjectPan()
             backingScaleSent = scale
             renderLoop.setBackingScale(Double(scale))
         }
         if size.width >= 1, size.height >= 1, metalLayer.drawableSize != size { metalLayer.drawableSize = size }
         if session.transform.viewSize != size {
+            cancelSubjectPan()
             session.settleZoom()   // a resize starts from the target of a zoom animation (M4b spec §2.3)
             rubber.reset()   // the new size zeroes the offset; a spring would only find it gone
             session.resizeViewport(to: size)   // notifies -> sessionDidChange
