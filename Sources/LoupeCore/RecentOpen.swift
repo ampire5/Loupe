@@ -5,7 +5,7 @@ public enum RecentOpen {
     public enum Plan: Equatable, Sendable {
         /// Through Stash: it maps the path and mounts the share, and folder steps follow `list`.
         case gallery(id: String, list: RecentGalleryList?)
-        /// The photo last viewed, in its folder.
+        /// The PDF itself or the photo last viewed in its folder.
         case file(URL)
         /// The folder, at the photo it remembers or its first: the remembered one is gone.
         case folder(URL)
@@ -18,6 +18,7 @@ public enum RecentOpen {
     public static func plan(_ e: RecentEntry, folderExists: Bool, fileExists: Bool) -> Plan {
         if let gallery = e.gallery { return .gallery(id: gallery.id, list: gallery.list) }
         guard folderExists else { return .notAvailable(name: e.displayTitle) }
+        if e.kind == .pdf { return .file(e.url) }
         if let file = e.file, fileExists { return .file(e.url.appendingPathComponent(file)) }
         return .folder(e.url)
     }

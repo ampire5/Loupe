@@ -75,6 +75,7 @@ private struct ReadingState: Codable, Equatable {
     private let search = NSSearchField()
     private let resultLabel = NSTextField(labelWithString: "")
     var onViewChange: ((String) -> Void)?
+    var onReadingPage: ((Int, Int) -> Void)?
     private var state: ReadingState
     private(set) var savedView: String
     private var restoring = true
@@ -436,6 +437,9 @@ private struct ReadingState: Codable, Equatable {
         updateControls()
         refreshPreviews()
         remember()
+        if !restoring, let doc = canvas.document, canvas.currentPage != nil {
+            onReadingPage?(pageIndex, doc.pageCount)
+        }
     }
 
     private var attachmentPending = false

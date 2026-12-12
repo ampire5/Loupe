@@ -530,6 +530,10 @@ The reader publishes a PDF view string with the page, scale, fit mode, spread la
 continuous scrolling and margin preference. A session snapshot takes precedence over the per-file record.
 Legacy page numbers still work. FolderPositions keeps an independent set of up to 1000 PDF paths in
 `pdf_views`, sharing the folder write queue, rename handling and quit flush. No passwords enter this state.
+After a successful open, the reader reports the page and total to the window. `RecentStore`
+keys each PDF card by its document path and updates progress in place. A restored tab enters
+Recent on its first page turn. `CollectionSource` uses the PDF itself for the cover and
+`RecentOpen` routes it back through file opening. See `RecentStoreTests` and `PDFReaderBench`.
 PDFKit owns the live document, links, text selection and precise device scrolling.
 The window forwards input to the reader before PDFKit starts text tracking. Photos and PDFs share
 `KeyboardLayout.viewerBinding` and the effective input map. PDF menu items and bound mouse actions

@@ -1,8 +1,8 @@
 import Foundation
 
-/// What a recent entry is: a folder, or a zip archive opened as one.
+/// Folders and archives remember a child file. PDFs have their own card per document.
 public enum RecentKind: String, Sendable {
-    case folder, archive
+    case folder, archive, pdf
 }
 
 /// Where in a Stash gallery list a gallery was picked (StashKit's `StashGalleryListContext`, which LoupeCore does not
@@ -30,9 +30,9 @@ public struct RecentGallery: Equatable, Sendable {
     }
 }
 
-/// One folder, archive or Stash gallery Home lists under Recent (Home spec §2.4).
+/// One folder, archive, PDF or Stash gallery Home lists under Recent (Home spec §2.4).
 public struct RecentEntry: Equatable, Sendable {
-    /// The standardized folder or archive path; the key.
+    /// The standardized path of the item itself.
     public var path: String
     public var kind: RecentKind
     public var gallery: RecentGallery?
@@ -45,11 +45,12 @@ public struct RecentEntry: Equatable, Sendable {
     public var opened: Date
     public var hidden: Bool
 
-    public var url: URL { URL(fileURLWithPath: path) }
+    public var url: URL { kind == .pdf ? URL(fileURLWithPath: path, isDirectory: false) : URL(fileURLWithPath: path) }
+    public var coverURL: URL? { kind == .pdf ? url : file.map { url.appendingPathComponent($0) } }
     public var displayTitle: String { title ?? url.lastPathComponent }
 }
 
-/// Home's recent folders, archives and Stash galleries, kept in `Loupe.db` (`recent`). Entering a folder raises it to
+/// Home's recent folders, archives, PDFs and Stash galleries, kept in `Loupe.db` (`recent`). Entering a folder raises it to
 /// the front (and shows a hidden one again); viewing a photo updates it in place. Changes are made in memory at once
 /// and written on a background queue at most once per `debounce`, and by `flush()` (on quit), as `FolderPositions`.
 public final class RecentStore: @unchecked Sendable {
@@ -117,6 +118,21 @@ public final class RecentStore: @unchecked Sendable {
                 entry.gallery = nil
                 entry.title = nil
             }
+            return entry
+        }
+    }
+
+    /// Opening a PDF raises its card. Page turns update progress without undoing Remove or Clear.
+    public func readPDF(_ url: URL, page: Int, count: Int, opening: Bool) {
+        let path = Self.key(url)
+        change(path) { previous in
+            if opening {
+                return RecentEntry(path: path, kind: .pdf, gallery: nil, title: nil, file: nil,
+                                   index: page, count: count, opened: now(), hidden: false)
+            }
+            guard var entry = previous, entry.kind == .pdf, entry.index != page || entry.count != count else { return nil }
+            entry.index = page
+            entry.count = count
             return entry
         }
     }

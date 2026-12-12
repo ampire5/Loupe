@@ -46,7 +46,7 @@ public enum HomeCollections {
             if let index = e.index, let count = e.count, count > 0 { progress = min(1, Double(index + 1) / Double(count)) }
             return BrowserEntry(url: e.url, name: e.displayTitle, kind: .collection, date: e.opened,
                                 isDimmed: dimmed.contains(e.path), key: "recent:\(e.path)", subtitle: recentLine(e, now: now),
-                                progress: progress, badge: e.gallery != nil ? "Stash" : nil)
+                                progress: progress, badge: e.kind == .pdf ? "PDF" : (e.gallery != nil ? "Stash" : nil))
         }
     }
 

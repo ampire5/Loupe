@@ -28,7 +28,7 @@ enum SessionCardAction {
     private let stashPage: () -> NSView?
     var openPhotoOrFolder: (() -> Void)?
     private lazy var emptyRecent = BrowserActionPrompt(
-        title: "No Recent Items", detail: "Drop a photo or folder here to get started.",
+        title: "No Recent Items", detail: "Drop a photo, PDF or folder here to get started.",
         button: "Open Photo or Folder…") { [weak self] in self?.openPhotoOrFolder?() }
     /// What the last listings showed, by card id: clicks, menus and pictures look them up.
     private var shownRecent: [String: RecentEntry] = [:]
@@ -165,8 +165,8 @@ enum SessionCardAction {
         let maxPixel = Int((pass.width * pass.scale).rounded())
         let cellPixels = pass.layout.cellPixels(width: pass.width, scale: pass.scale)
         if let e = shownRecent[id] {
-            guard !gone.contains(e.path), let file = e.file else { return }
-            let image = await thumbnails.cover(e.url.appendingPathComponent(file), maxPixel: maxPixel)
+            guard !gone.contains(e.path), let file = e.coverURL else { return }
+            let image = await thumbnails.cover(file, maxPixel: maxPixel)
             guard !Task.isCancelled else { return }
             if let image { view?.setImage(image, for: id) }
         } else if let s = shownSessions[id] {

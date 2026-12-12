@@ -980,10 +980,21 @@ import UniformTypeIdentifiers
         view.focus()
     }
 
-    private func showPDF(_ url: URL, view: String? = nil) {
+    private func showPDF(_ url: URL, view: String? = nil, restoring: Bool = false) {
         guard let window, let container = window.contentView else { return }
         let reader = PDFReaderView(url: url, view: view ?? positions.pdfView(for: url))
         reader.onTabAction = { [weak self] in self?.tabAction($0) }
+        // A restored tab enters Recent only when the reader moves to a different page.
+        var lastPage: Int?
+        var opening = true
+        reader.onReadingPage = { [weak self] page, count in
+            guard lastPage != page else { return }
+            let initial = lastPage == nil
+            lastPage = page
+            guard !restoring || !initial else { return }
+            self?.session.recent?.readPDF(url, page: page, count: count, opening: opening)
+            opening = false
+        }
         reader.onViewChange = { [weak self] state in
             self?.positions.recordPDF(state, for: url)
             self?.registry?.contentChanged()
@@ -1211,7 +1222,7 @@ import UniformTypeIdentifiers
         case .file(let path, let view):
             let url = URL(fileURLWithPath: path)
             if PDFFile.matches(url) {
-                showPDF(url, view: view)
+                showPDF(url, view: view, restoring: true)
                 return
             }
             session.open(url, view: view.flatMap(SavedView.init(text:)))

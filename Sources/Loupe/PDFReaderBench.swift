@@ -13,10 +13,11 @@ import PDFKit
         let cache = ImageCache(loader: MetalPyramidLoader(), reader: reader)
         let thumbs = ThumbnailStore(directory: nil, reader: reader, thumbSize: 320, limitBytes: 0)
         let settings = FolderSettings(database: nil)
+        let recent = RecentStore(database: nil)
         let registry = WindowRegistry()
         registry.makeController = { [unowned registry] in
             let controller = ViewerWindowController(cache: cache, thumbnails: thumbs, thumbnailsReady: nil,
-                positions: FolderPositions(database: nil), folderSettings: settings, recent: nil)
+                positions: FolderPositions(database: nil), folderSettings: settings, recent: recent)
             registry.add(controller)
             return controller
         }
@@ -48,6 +49,10 @@ import PDFKit
                 window.displayIfNeeded()
             }
             guard reader.pageIndex == doc.pageCount / 2 else { fail("page navigation") }
+            guard let card = recent.entry(for: url), card.kind == .pdf, card.index == reader.pageIndex,
+                  card.count == doc.pageCount, recent.shown(limit: 10).count == 1,
+                  RecentOpen.plan(card, folderExists: true, fileExists: false) == .file(url)
+            else { fail("Recent PDF card") }
             let saved = a.sessionTab()
             measure(round, "fit") { reader.fitPage(); window.displayIfNeeded() }
             measure(round, "return") { reader.canvas.goToFirstPage(nil); window.displayIfNeeded() }
@@ -99,7 +104,11 @@ import PDFKit
                 reader.toggleTrim()
                 reader.setScale(1.75)
                 let index = reader.pageIndex
-                a.open(url)
+                guard let entry = recent.entry(for: url), let cover = entry.coverURL,
+                      await thumbs.cover(cover, maxPixel: 160) != nil,
+                      case .file(let recentURL) = RecentOpen.plan(entry, folderExists: true, fileExists: false)
+                else { fail("Recent cover and opening plan") }
+                a.open(recentURL)
                 while a.pdfReader?.canvas.document == nil {
                     guard ContinuousClock.now < deadline else { fail("reopen") }
                     try? await Task.sleep(for: .milliseconds(10))
@@ -116,6 +125,7 @@ import PDFKit
                 print("file reopen and fit height passed")
                 a.showHome(tab: .folders)
                 guard a.pdfReader == nil else { fail("detach") }
+                recent.hideAll()
                 let restored = registry.makeController!()
                 restored.showWindow(nil)
                 restored.restore(.open(saved))
@@ -124,6 +134,10 @@ import PDFKit
                     try? await Task.sleep(for: .milliseconds(10))
                 }
                 guard restored.pdfReader?.pageIndex == doc.pageCount / 2, restored.pdfReader?.fitMode == .fitWidth else { fail("restored position") }
+                guard recent.shown(limit: 10).isEmpty else { fail("restore raised Recent") }
+                restored.pdfReader?.perform(.next)
+                guard recent.shown(limit: 10).first?.index == restored.pdfReader?.pageIndex else { fail("Recent after restore") }
+                print("Recent cover, progress and restore passed")
                 restored.window?.close()
                 print("compact toolbar and restore passed")
             }

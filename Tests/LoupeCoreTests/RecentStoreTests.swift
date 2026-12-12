@@ -23,6 +23,33 @@ import Foundation
         s.entered(folder(path), kind: .folder, gallery: gallery, title: nil, clearsGallery: clears)
     }
 
+    @Test func documentsHaveIndependentCardsAndPersistPageProgress() throws {
+        let dir = tempDir()
+        defer { try? fm.removeItem(at: dir) }
+        let db = try StateDatabase(directory: dir)
+        let s = store(db)
+        let a = dir.appendingPathComponent("a.pdf"), b = dir.appendingPathComponent("b.PDF")
+        s.readPDF(a, page: 0, count: 8, opening: true)
+        s.readPDF(b, page: 1, count: 3, opening: true)
+        s.readPDF(a, page: 3, count: 8, opening: false)
+        s.flush()
+        let reopened = store(db)
+        let entries = reopened.shown(limit: 10)
+        #expect(entries.map(\.url) == [b, a])
+        let item = try #require(reopened.entry(for: a))
+        #expect(item.kind == .pdf && item.file == nil && item.coverURL == a)
+        #expect(RecentOpen.plan(item, folderExists: true, fileExists: false) == .file(a))
+        #expect(RecentOpen.plan(item, folderExists: false, fileExists: false) == .notAvailable(name: "a.pdf"))
+        let card = try #require(HomeCollections.recentEntries([item], dimmed: [], now: item.opened).first)
+        #expect(card.badge == "PDF" && card.progress == 0.5)
+        #expect(card.subtitle == "4 / 8 · now")
+        reopened.hide(item.path)
+        reopened.readPDF(a, page: 4, count: 8, opening: false)
+        #expect(reopened.shown(limit: 10).map(\.url) == [b])
+        reopened.readPDF(a, page: 4, count: 8, opening: true)
+        #expect(reopened.shown(limit: 10).count == 2)
+    }
+
     /// A v1 Loupe.db (folder_positions only) opens as v2 with its row kept and the two new tables made.
     @Test func schemaTwoAddsTablesKeepsData() throws {
         let dir = tempDir()
