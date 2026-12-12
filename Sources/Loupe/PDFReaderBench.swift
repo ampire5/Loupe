@@ -29,6 +29,13 @@ import PDFKit
             exit(0)
         }
 
+        if let argument = CommandLine.arguments.firstIndex(of: "--search-return"),
+           CommandLine.arguments.count > argument + 1 {
+            let other = URL(fileURLWithPath: CommandLine.arguments[argument + 1])
+            await checkSearchReturn(url, other, registry: registry)
+            exit(0)
+        }
+
         if CommandLine.arguments.contains("--search-continuation") {
             await checkSearchContinuation(url, registry: registry)
             exit(0)
@@ -160,6 +167,307 @@ import PDFKit
         }
         a.window?.close()
         exit(0)
+    }
+
+    /// Replays two real PDF windows with the neutral search fixtures.
+    private static func checkSearchReturn(_ first: URL, _ second: URL, registry: WindowRegistry) async {
+        let owners = [registry.makeController!(), registry.makeController!()]
+        guard let screen = NSScreen.main else { fail("search return screen") }
+        let visible = screen.visibleFrame
+        let width = min(1000, floor(visible.width / 2))
+        let height = min(700, visible.height)
+        func window(_ index: Int) -> NSWindow { owners[index].window! }
+        func show(_ index: Int) {
+            owners[index].showWindow(nil)
+            owners[index].bringToFront()
+            window(index).orderFrontRegardless()
+        }
+        var readers: [PDFReaderView] = []
+        var fields: [NSSearchField] = []
+        var toggles: [NSButton] = []
+        func searchControls(_ reader: PDFReaderView) -> (NSSearchField, NSButton) {
+            guard let bar = reader.subviews.compactMap({ $0 as? NSStackView }).first,
+                  let field = bar.arrangedSubviews.compactMap({ $0 as? NSSearchField }).first,
+                  let toggle = bar.arrangedSubviews.first(where: { $0.identifier?.rawValue == "Continuous" }) as? NSButton
+            else { fail("search return controls") }
+            return (field, toggle)
+        }
+        for (index, url) in [first, second].enumerated() {
+            let host = window(index)
+            host.tabbingMode = .disallowed
+            host.setFrame(CGRect(x: visible.minX + CGFloat(index) * width, y: visible.maxY - height,
+                                 width: width, height: height), display: false)
+            show(index)
+            owners[index].open(url)
+            guard let reader = owners[index].pdfReader else { fail("search return routing") }
+            await waitFor("search return PDF open") { reader.canvas.document != nil }
+            host.displayIfNeeded()
+            let (field, toggle) = searchControls(reader)
+            readers.append(reader)
+            fields.append(field)
+            toggles.append(toggle)
+        }
+        print("search return display", screen.frame.size, "initial width", width, "height", height)
+
+        let samples: [(scale: CGFloat?, spread: Bool, paged: Bool, width: CGFloat, panel: Bool, rotate: Bool)] = [
+            (1.75, false, false, 840, false, false), (3, true, false, 800, true, false),
+            (3, true, true, 320, false, false), (3, false, false, 320, true, false),
+            (nil, false, false, 320, true, false), (nil, false, false, 320, false, true)
+        ]
+        let terms = [("page 3, line 1.", "page 3, line 2."), ("page 3, line 3.", "page 3, line 4.")]
+        let controlLine = "line 13."
+        let absent = "neutral-fixture-no-match-18431"
+        func submit(_ term: String, in index: Int) {
+            let field = fields[index]
+            field.stringValue = term
+            guard field.sendAction(field.action, to: field.target) else { fail("search field action") }
+        }
+        func center(_ canvas: PDFView) -> CGPoint { CGPoint(x: canvas.bounds.midX, y: canvas.bounds.midY) }
+        func visibleReadingArea(_ reader: PDFReaderView) -> CGRect {
+            let canvas = reader.canvas
+            guard !reader.navigation.isHidden, reader.navigation.layer?.animation(forKey: "hiding") == nil else { return canvas.bounds }
+            let panel = canvas.convert(reader.navigation.bounds, from: reader.navigation).intersection(canvas.bounds)
+            guard !panel.isEmpty else { return canvas.bounds }
+            return canvas.bounds.divided(atDistance: panel.maxX - canvas.bounds.minX, from: .minXEdge).remainder
+        }
+        func key(_ type: NSEvent.EventType, _ code: UInt16, _ characters: String, in window: NSWindow) -> NSEvent {
+            NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, characters: characters,
+                charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!
+        }
+        func menuHas(_ title: String, in index: Int) -> Bool {
+            fields[index].searchMenuTemplate?.item(withTitle: title) != nil
+        }
+        func menuAction(_ title: String, in index: Int) {
+            guard let item = fields[index].searchMenuTemplate?.item(withTitle: title), let action = item.action,
+                  NSApp.sendAction(action, to: item.target, from: item) else { fail("recent item action") }
+        }
+
+        for (offset, sample) in samples.enumerated() {
+            let round = offset + 1
+            var origins: [(page: PDFPage, point: CGPoint, line: CGRect, mode: PDFDisplayMode)] = []
+            for index in readers.indices {
+                show(index)
+                let host = window(index), reader = readers[index], canvas = reader.canvas
+                let doc = canvas.document!
+                guard let page = doc.page(at: 0), let text = page.string else { fail("search return fixture") }
+                let range = (text as NSString).range(of: controlLine)
+                guard range.location != NSNotFound, let selection = page.selection(for: range) else { fail("control line fixture") }
+                let line = selection.bounds(for: page)
+                host.setContentSize(NSSize(width: width, height: height - 32))
+                if reader.twoPages != sample.spread { reader.perform(.toggleSpread) }
+                if canvas.displaysRTL != sample.spread { reader.toggleRTL() }
+                if canvas.displaysAsBook { reader.perform(.shiftSpread) }
+                if (toggles[index].state == .off) != sample.paged { toggles[index].performClick(nil) }
+                if sample.panel { reader.showNavigation(.bookmarks) }
+                else if !reader.navigation.isHidden { reader.toggleSidebar() }
+                canvas.go(to: page)
+                if sample.rotate { reader.rotatePage() }
+                if let scale = sample.scale { reader.setScale(scale) } else { reader.fitWidth() }
+                host.displayIfNeeded()
+                if !sample.panel { await waitFor("initial sidebar hidden") { reader.navigation.isHidden } }
+                let projected = canvas.convert(CGPoint(x: line.midX, y: line.midY), from: page)
+                let mid = center(canvas)
+                reader.pointer.pan(x: mid.x - projected.x, y: mid.y - projected.y)
+                host.displayIfNeeded()
+                guard canvas.page(for: center(canvas), nearest: true) === page,
+                      canvas.bounds.intersects(canvas.convert(line, from: page)) else { fail("initial control line round \(round)") }
+                let point = canvas.convert(center(canvas), to: page)
+                origins.append((page, point, line, canvas.displayMode))
+                let firstTerm = terms[index].0
+                let otherTerm = terms[1 - index].0
+                let start = ContinuousClock.now
+                measure(round, "find PDF \(index + 1)") { submit(firstTerm, in: index) }
+                await waitFor("first match before return") { canvas.currentSelection?.string == firstTerm }
+                print(round, "first visible match PDF", index + 1, start.duration(to: .now))
+                guard reader.canReturnToReading, menuHas(firstTerm, in: index), !menuHas(otherTerm, in: index) else {
+                    fail("per-document recent entries")
+                }
+                if index == 0 {
+                    submit(absent, in: 0)
+                    try? await Task.sleep(for: .milliseconds(15))
+                    host.orderOut(nil)
+                    await waitFor("first PDF hidden with pending search") { !host.occlusionState.contains(.visible) }
+                }
+            }
+
+            for index in readers.indices.reversed() {
+                show(index)
+                let host = window(index), reader = readers[index], canvas = reader.canvas
+                let field = fields[index], origin = origins[index]
+                await waitFor("PDF revealed") { host.occlusionState.contains(.visible) }
+                let (firstTerm, term) = terms[index]
+                guard menuHas(absent, in: index) == (index == 0) else { fail("recent ownership after switching") }
+                submit(term, in: index)
+                await waitFor("second query match") { canvas.currentSelection?.string == term }
+                if index == 0 {
+                    menuAction(firstTerm, in: index)
+                    await waitFor("recent search match") { canvas.currentSelection?.string == firstTerm }
+                } else {
+                    let selection = canvas.currentSelection
+                    submit(term.uppercased(), in: index)
+                    await waitFor("repeated match") { canvas.currentSelection?.string == term && canvas.currentSelection !== selection }
+                }
+                await waitFor("results are published") { !reader.navigation.results.isEmpty }
+                let table = reader.navigation.table
+                table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+                guard let action = table.action, NSApp.sendAction(action, to: table.target, from: table) else {
+                    fail("select search result")
+                }
+                if index == 1 {
+                    guard menuHas(term.uppercased(), in: index), !menuHas(term, in: index) else { fail("case-insensitive recents") }
+                    menuAction("Clear Recent Searches", in: index)
+                    guard !menuHas(term.uppercased(), in: index), menuHas("No Recent Searches", in: index) else { fail("clear recents") }
+                }
+                field.selectText(nil)
+                let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                    windowNumber: host.windowNumber, context: nil, characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}",
+                    isARepeat: false, keyCode: 53)!
+                guard field.currentEditor() != nil, reader.handle(escape), field.currentEditor() == nil,
+                      reader.canReturnToReading else { fail("Escape leaves reading return available") }
+                // A manual move and changed presentation do not replace the first reading point.
+                reader.pointer.pan(x: 0, y: 120)
+                reader.setScale(1.35)
+                if round == 3 { reader.perform(.toggleSpread); reader.toggleRTL() }
+                guard let button = reader.navigation.subviews.compactMap({ $0 as? NSButton })
+                    .first(where: { $0.title == "Return to Reading" && !$0.isHidden }), let action = button.action
+                else { fail("Results return button") }
+                host.setContentSize(NSSize(width: min(sample.width, width), height: height - 32))
+                host.displayIfNeeded()
+                submit(term, in: index)
+                if round == 1 {
+                    guard host.makeFirstResponder(button), host.firstResponder === button else { fail("focus Results return button") }
+                    let savedDefault = host.defaultButtonCell
+                    defer { host.defaultButtonCell = savedDefault }
+                    let useReturn = index == 1
+                    if useReturn { host.defaultButtonCell = button.cell as? NSButtonCell }
+                    let activation: (UInt16, String) = useReturn ? (36, "\r") : (49, " ")
+                    host.postEvent(key(.keyUp, activation.0, activation.1, in: host), atStart: true)
+                    host.sendEvent(key(.keyDown, activation.0, activation.1, in: host))
+                    guard !reader.canReturnToReading, owners[index].pdfReader === reader else {
+                        fail("keyboard activates the focused Results return button")
+                    }
+                    print("Results return keyboard", useReturn ? "Return" : "Space")
+                    host.displayIfNeeded()
+                } else {
+                    measure(round, "return PDF \(index + 1)") {
+                        guard NSApp.sendAction(action, to: button.target, from: button) else { fail("Results return action") }
+                        host.displayIfNeeded()
+                    }
+                }
+                guard !reader.canReturnToReading, canvas.currentSelection == nil, reader.navigation.results.isEmpty else {
+                    fail("return did not stop search")
+                }
+                func readingPoint() -> CGPoint {
+                    let viewport = visibleReadingArea(reader)
+                    return canvas.convert(CGPoint(x: viewport.midX, y: viewport.midY), to: origin.page)
+                }
+                let immediate = readingPoint()
+                try? await Task.sleep(for: .milliseconds(180))
+                let restored = readingPoint()
+                let lineVisible = visibleReadingArea(reader).contains(canvas.convert(origin.line, from: origin.page))
+                let parksSidebar = sample.panel && sample.scale == nil && sample.width < 540
+                let dx = abs(restored.x - origin.point.x), dy = abs(restored.y - origin.point.y)
+                let pixelTolerance = 1.001 / host.backingScaleFactor
+                let drift = hypot(restored.x - immediate.x, restored.y - immediate.y) * canvas.scaleFactor
+                print(round, "anchor PDF", index + 1, "width", canvas.bounds.width, "error", dx, dy, "line visible", lineVisible)
+                guard canvas.visiblePages.contains(origin.page), lineVisible,
+                      canvas.displayMode == origin.mode, canvas.displaysRTL == sample.spread,
+                      canvas.currentSelection == nil, reader.navigation.results.isEmpty, drift <= pixelTolerance,
+                      reader.navigation.isHidden == (!sample.panel || parksSidebar) else { fail("search return state round \(round)") }
+                if sample.panel, reader.navigation.mode != .bookmarks { fail("return did not restore the sidebar mode") }
+                if let scale = sample.scale {
+                    guard abs(canvas.scaleFactor - scale) < 0.001, reader.fitMode == nil, dx < 2, dy < 2 else {
+                        fail("manual-scale anchor round \(round)")
+                    }
+                } else {
+                    guard reader.fitMode == .fitWidth,
+                          let clip = canvas.documentView?.enclosingScrollView?.contentView else { fail("returned Fit Width") }
+                    let point = clip.convert(canvas.convert(origin.point, from: origin.page), from: canvas)
+                    let middle = clip.convert(center(canvas), from: canvas)
+                    // A first page can fit completely after shrinking. Allow clip constraints and backing-pixel rounding.
+                    let proposed = clip.bounds.offsetBy(dx: 0, dy: point.y - middle.y)
+                    let residual = abs(clip.constrainBoundsRect(proposed).minY - clip.bounds.minY) * canvas.scaleFactor
+                    guard residual <= pixelTolerance else { fail("Fit Width missed a reachable reading point") }
+                    print(round, "Fit Width residual PDF", index + 1, residual * host.backingScaleFactor, "backing px")
+                }
+                if parksSidebar {
+                    host.setContentSize(NSSize(width: width, height: height - 32))
+                    host.displayIfNeeded()
+                    guard !reader.navigation.isHidden, reader.navigation.mode == .bookmarks,
+                          !reader.navigation.frame.intersects(reader.canvas.frame) else { fail("parked sidebar returns pinned") }
+                    host.setContentSize(NSSize(width: 320, height: height - 32))
+                    host.displayIfNeeded()
+                    await waitFor("docked sidebar parks again on resize") { reader.navigation.isHidden }
+                    let saved = owners[index].sessionTab()
+                    owners[index].showHome(tab: .folders)
+                    owners[index].restore(.open(saved))
+                    // Home can impose a wider minimum before the new PDF mounts.
+                    let compact = CGRect(origin: host.contentRect(forFrameRect: host.frame).origin,
+                                         size: NSSize(width: 320, height: height - 32))
+                    host.setFrame(host.frameRect(forContentRect: compact), display: true)
+                    await waitFor("compact session PDF opened") { owners[index].pdfReader?.canvas.document != nil }
+                    guard let reopened = owners[index].pdfReader, let page = reopened.canvas.document?.page(at: 0),
+                          abs(reopened.canvas.bounds.width - 320) < 1,
+                          reopened.navigation.isHidden, reopened.fitMode == .fitWidth,
+                          visibleReadingArea(reopened).contains(reopened.canvas.convert(origin.line, from: page))
+                    else { fail("compact session pin does not cover the restored line") }
+                    print("compact PDF session restore", reopened.canvas.bounds.width, "pt with visible line")
+                    host.setContentSize(NSSize(width: width, height: height - 32))
+                    host.displayIfNeeded()
+                    guard !reopened.navigation.isHidden, reopened.navigation.mode == .pages,
+                          !reopened.navigation.frame.intersects(reopened.canvas.frame)
+                    else { fail("session sidebar preference restores Pages when there is room") }
+                    host.setContentSize(NSSize(width: 320, height: height - 32))
+                    host.displayIfNeeded()
+                    await waitFor("restored docked sidebar parks again on resize") { reopened.navigation.isHidden }
+                    reopened.toggleSidebar()
+                    guard !reopened.navigation.isHidden, reopened.navigation.mode == .pages else { fail("explicit sidebar show") }
+                    reopened.toggleSidebar()
+                    await waitFor("explicit sidebar hide") { reopened.navigation.isHidden }
+                    host.setContentSize(NSSize(width: width, height: height - 32))
+                    host.displayIfNeeded()
+                    guard reopened.navigation.isHidden else { fail("explicit sidebar hide cancels pin preference") }
+                    readers[index] = reopened
+                    (fields[index], toggles[index]) = searchControls(reopened)
+                }
+                if round == 1 {
+                    guard reader.followHistory(forward: false), reader.followHistory(forward: true),
+                          canvas.visiblePages.contains(origin.page) else { fail("PDF Back and Forward after return") }
+                }
+                // Repeated finds must not persist either the terms or the return context.
+                guard !reader.savedView.contains(firstTerm), !reader.savedView.contains(term),
+                      !reader.savedView.contains(absent) else { fail("query entered view state") }
+                if !parksSidebar { menuAction("Clear Recent Searches", in: index) }
+            }
+        }
+        for index in readers.indices {
+            let old = readers[index], owner = owners[index]
+            show(index)
+            window(index).setContentSize(NSSize(width: width, height: height - 32))
+            guard let page = old.canvas.document?.page(at: 1) else { fail("session PDF fixture") }
+            old.setScale(2)
+            old.canvas.go(to: page)
+            window(index).displayIfNeeded()
+            guard old.pageIndex == 1 else { fail("session PDF starting page") }
+            let saved = owner.sessionTab()
+            old.fitPage()
+            old.canvas.goToLastPage(nil)
+            submit(absent, in: index)
+            owner.showHome(tab: .folders)
+            guard old.canvas.document == nil, !old.canReturnToReading, !menuHas(absent, in: index) else { fail("closed search owner") }
+            owner.restore(.open(saved))
+            await waitFor("session PDF opened") { owner.pdfReader?.canvas.document != nil }
+            guard let restored = owner.pdfReader, restored !== old, restored.pageIndex == 1,
+                  abs(restored.canvas.scaleFactor - 2) < 0.001, restored.fitMode == nil,
+                  !restored.canReturnToReading else { fail("session PDF view priority") }
+            owner.showHome(tab: .folders)
+            owner.restore(.open(.file(path: old.url.path, view: "pdf:1")))
+            await waitFor("legacy PDF opened") { owner.pdfReader?.canvas.document != nil }
+            guard owner.pdfReader?.pageIndex == 1 else { fail("legacy PDF page") }
+            window(index).close()
+        }
+        print("search return passed in two PDF windows, including Escape, recents and session restore")
     }
 
     private static func checkSearchContinuation(_ url: URL, registry: WindowRegistry) async {

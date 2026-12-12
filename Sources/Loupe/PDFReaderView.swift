@@ -45,6 +45,10 @@ private struct ReadingState: Codable, Equatable {
     var rtl: Bool
     var trim: Bool
     var extras: PDFExtras?
+
+    var displayMode: PDFDisplayMode {
+        paired ? (continuous ? .twoUpContinuous : .twoUp) : (continuous ? .singlePageContinuous : .singlePage)
+    }
 }
 
 @MainActor final class PDFReaderView: NSView, NSSearchFieldDelegate {
@@ -63,6 +67,7 @@ private struct ReadingState: Codable, Equatable {
     private var canvasEnd: NSLayoutConstraint!
     private var barEnd: NSLayoutConstraint!
     private var paneWidth: CGFloat { comparison == nil ? bounds.width : bounds.width / 2 }
+    private var canPinSidebar: Bool { paneWidth >= 540 }
     private var leading: NSLayoutConstraint!
     private var top: NSLayoutConstraint!
     private var region: PDFRegion?
@@ -110,6 +115,18 @@ private struct ReadingState: Codable, Equatable {
     private var searchRevision: PDFSearchFileRevision?
     private var hit: PDFHit?
     private var query = ""
+    private var recentSearches: [String] = [] {
+        didSet { if oldValue != recentSearches { updateSearchMenu() } }
+    }
+    private struct SearchOrigin {
+        let reading: ReadingState
+        let navigationMode: PDFNavigation.Mode?
+    }
+    private var parkedSidebarMode: PDFNavigation.Mode?
+    private var searchOrigin: SearchOrigin? {
+        didSet { if (oldValue == nil) != (searchOrigin == nil) { navigation.updateFooter() } }
+    }
+    var canReturnToReading: Bool { searchOrigin != nil }
     private(set) var fitMode: ZoomMode?
     private(set) lazy var pointer = PDFPointer(reader: self)
     private var selectsText = false
@@ -138,8 +155,7 @@ private struct ReadingState: Codable, Equatable {
         super.init(frame: .zero)
         wantsLayer = true
         layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
-        canvas.displayMode = state.paired ? (state.continuous ? .twoUpContinuous : .twoUp)
-                                          : (state.continuous ? .singlePageContinuous : .singlePage)
+        canvas.displayMode = state.displayMode
         canvas.displaysAsBook = state.book
         canvas.displaysRTL = state.rtl
         previews.onReady = { [weak self] in
@@ -268,6 +284,8 @@ private struct ReadingState: Codable, Equatable {
         search.target = self
         search.action = #selector(findNext)
         search.sendsWholeSearchString = true
+        search.maximumRecents = 0
+        updateSearchMenu()
         search.widthAnchor.constraint(greaterThanOrEqualToConstant: 105).isActive = true
         search.setContentHuggingPriority(.defaultLow, for: .horizontal)
         bar.addArrangedSubview(search)
@@ -373,9 +391,7 @@ private struct ReadingState: Codable, Equatable {
     @objc private func openDocument() {
         load?.cancel()
         documentSearch.replaceDocument()
-        if !query.isEmpty { navigation.updateResults([], reset: true, searching: false) }
-        query = ""
-        hit = nil
+        clearSearchOwner()
         searchRevision = nil
         let key = password.stringValue
         load = Task(priority: .userInitiated) { [weak self, url] in
@@ -403,7 +419,10 @@ private struct ReadingState: Codable, Equatable {
             canvas.document = doc
             scrub.maxValue = Double(doc.pageCount - 1)
             scrub.isEnabled = doc.pageCount > 1
-            if extras.pinned { showNavigation(.pages, pinned: true) }
+            if extras.pinned {
+                if canPinSidebar { showNavigation(.pages) }
+                else { parkedSidebarMode = .pages }
+            }
             updateFullscreen()
             applyNight()
             total.stringValue = "/ \(doc.pageCount)"
@@ -435,7 +454,7 @@ private struct ReadingState: Codable, Equatable {
         hideBar?.cancel()
         hidePanel?.cancel()
         documentSearch.close()
-        navigation.updateResults([], reset: true, searching: false)
+        clearSearchOwner()
         operation?.cancel()
         pendingAnchor?.cancel()
         scrub.dismiss()
@@ -467,14 +486,18 @@ private struct ReadingState: Codable, Equatable {
         if let page = canvas.currentPage, canvas.bounds.width > 0, canvas.bounds.height > 0 {
             extras.anchor = anchor(on: page)
         }
-        let current = ReadingState(page: pageIndex, scale: canvas.scaleFactor, fit: fitMode,
-                                   paired: twoPages, continuous: scrolling, book: canvas.displaysAsBook,
-                                   rtl: canvas.displaysRTL, trim: ignoresMargins, extras: extras)
+        let current = readingState(page: pageIndex, extras: extras)
         guard current != state || !savedView.hasPrefix("pdf:{"),
               let data = try? JSONEncoder().encode(current) else { return }
         state = current
         savedView = "pdf:" + String(decoding: data, as: UTF8.self)
         onViewChange?(savedView)
+    }
+
+    private func readingState(page: Int, extras: PDFExtras) -> ReadingState {
+        ReadingState(page: page, scale: canvas.scaleFactor, fit: fitMode,
+                     paired: twoPages, continuous: scrolling, book: canvas.displaysAsBook,
+                     rtl: canvas.displaysRTL, trim: ignoresMargins, extras: extras)
     }
 
     func toggleRTL() {
@@ -499,7 +522,8 @@ private struct ReadingState: Codable, Equatable {
 
     func resumePreviews() {
         suspended = false
-        if !navigation.isHidden { navigation.show(navigation.mode) }
+        if parkedSidebarMode != nil { needsLayout = true }
+        else if !navigation.isHidden { navigation.show(navigation.mode) }
         comparison?.resumePreviews()
         refreshPreviews()
     }
@@ -565,7 +589,10 @@ private struct ReadingState: Codable, Equatable {
         guard canvasEnd != nil else { return }
         let end = paneWidth - bounds.width
         if canvasEnd.constant != end { canvasEnd.constant = end; barEnd.constant = end - 10 }
-        let pin = extras.pinned && paneWidth >= 540
+        let pin = extras.pinned && canPinSidebar
+        if !pin, leading.constant > 0, extras.pinned, searchOrigin == nil, !navigation.isHidden {
+            parkNavigation()
+        }
         let width = min(220, max(184, bounds.width * 0.21))
         if leading.constant != (pin ? width : 0) { leading.constant = pin ? width : 0 }
     }
@@ -579,6 +606,7 @@ private struct ReadingState: Codable, Equatable {
                                   height: max(0, bounds.height - 56 - 2 * inset))
         navigation.layer?.cornerRadius = pin ? 0 : 12
         navigation.layer?.shadowOpacity = pin ? 0 : 0.24
+        if pin, let mode = parkedSidebarMode, !suspended { revealNavigation(mode) }
         if let comparison { comparison.frame = CGRect(x: bounds.midX, y: 0, width: bounds.width / 2, height: bounds.height) }
         updateFit()
     }
@@ -700,6 +728,7 @@ private struct ReadingState: Codable, Equatable {
         add("Bookmarks", #selector(showMarks))
         add(bookmarks.contains(pageIndex) ? "Remove Bookmark" : "Bookmark Page (⌘D)", #selector(toggleBookmark))
         add("Search Results", #selector(showResults))
+        if canReturnToReading { add("Return to Reading", #selector(returnToReading)) }
         menu.addItem(.separator())
         add("Dark Paper", #selector(toggleNight), checked: extras.night)
         add("Animate Page Turns", #selector(toggleAnimation), checked: animated)
@@ -834,6 +863,41 @@ private struct ReadingState: Codable, Equatable {
         changed()
     }
 
+    private func updateSearchMenu() {
+        // The reader owns the list so AppKit never autosaves terms across documents.
+        let menu = NSMenu()
+        if recentSearches.isEmpty {
+            menu.addItem(withTitle: "No Recent Searches", action: nil, keyEquivalent: "")
+        } else {
+            for term in recentSearches {
+                let item = menu.addItem(withTitle: term, action: #selector(repeatRecentSearch(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = term
+            }
+            menu.addItem(.separator())
+            let clear = menu.addItem(withTitle: "Clear Recent Searches", action: #selector(clearRecentSearches), keyEquivalent: "")
+            clear.target = self
+        }
+        search.searchMenuTemplate = menu
+    }
+
+    @objc private func repeatRecentSearch(_ item: NSMenuItem) {
+        guard let term = item.representedObject as? String, recentSearches.contains(term) else { return }
+        focus()
+        search.stringValue = term
+        find(backwards: false)
+    }
+
+    @objc private func clearRecentSearches() { recentSearches.removeAll() }
+
+    private func clearSearchOwner() {
+        parkedSidebarMode = nil
+        searchOrigin = nil
+        clearRecentSearches()
+        search.stringValue = ""
+        resetSearch()
+    }
+
     func controlTextDidChange(_ obj: Notification) {
         resetSearch()
     }
@@ -856,7 +920,9 @@ private struct ReadingState: Codable, Equatable {
     private func find(backwards: Bool) {
         let term = search.stringValue
         guard !term.isEmpty else { resetSearch(); return }
-        guard !suspended, let doc = canvas.document else { return }
+        guard !suspended, !restoring, let doc = canvas.document, let searchRevision else { return }
+        captureSearchOrigin()
+        recentSearches = PDFSearchReturn.record(term, recent: recentSearches, limit: 12)
         matches.isEnabled = true
         resultLabel.stringValue = "Searching…"
         resultLabel.isHidden = false
@@ -867,7 +933,7 @@ private struct ReadingState: Codable, Equatable {
             hit = nil
             query = term
             navigation.updateResults([], reset: true, searching: true)
-            if paneWidth >= 540 { showResults() }
+            if canPinSidebar { showResults() }
             documentSearch.start(source: source, revision: searchRevision, pageCount: doc.pageCount,
                                  term: term, from: pageIndex, backwards: backwards,
                                  onMatch: { [weak self] in self?.showMatch($0) },
@@ -883,9 +949,7 @@ private struct ReadingState: Codable, Equatable {
                 return
             }
             resultLabel.isHidden = true
-            self.hit = hit
-            canvas.setCurrentSelection(selection, animate: false)
-            canvas.go(to: selection)
+            navigateToSearchHit(hit, selection: selection)
         case let .finished(status):
             switch status {
             case .noMatches: resultLabel.stringValue = "No matches"
@@ -928,6 +992,87 @@ private struct ReadingState: Codable, Equatable {
         clearMatchStatus()
     }
 
+    private func captureSearchOrigin() {
+        guard searchOrigin == nil, !suspended, !restoring, let doc = canvas.document,
+              canvas.bounds.width > 0, canvas.bounds.height > 0 else { return }
+        let uncovered = readingViewport
+        let viewport = uncovered.isEmpty ? canvas.bounds : uncovered
+        let center = CGPoint(x: viewport.midX, y: viewport.midY)
+        // In a spread, the page under the centre can be different from PDFKit’s current page.
+        guard let page = canvas.page(for: center, nearest: true) ?? canvas.currentPage else { return }
+        let index = doc.index(for: page)
+        let point = anchor(on: page, at: center)
+        guard index != NSNotFound, point.x.isFinite, point.y.isFinite else { return }
+        let shown = !navigation.isHidden && navigation.layer?.animation(forKey: "hiding") == nil
+        let reading = readingState(page: index, extras: PDFExtras(anchor: point, pinned: extras.pinned))
+        searchOrigin = SearchOrigin(reading: reading, navigationMode: shown ? navigation.mode : parkedSidebarMode)
+    }
+
+    private func navigateToSearchHit(_ hit: PDFHit, selection: PDFSelection) {
+        captureSearchOrigin()
+        cancelMotion()
+        self.hit = hit
+        canvas.setCurrentSelection(selection, animate: false)
+        canvas.go(to: selection)
+    }
+
+    @objc func returnToReading() {
+        guard let origin = searchOrigin, !suspended, !restoring,
+              let page = canvas.document?.page(at: origin.reading.page),
+              let point = origin.reading.extras?.anchor else { return }
+        restoring = true
+        searchOrigin = nil
+        resetSearch()
+        cancelMotion()
+        pendingAnchor?.cancel()
+        pendingAnchor = nil
+        awaitingAnchor = false
+        let saved = origin.reading
+        fitMode = nil
+        ignoresMargins = saved.trim
+        canvas.displaysAsBook = saved.book
+        canvas.displaysRTL = saved.rtl
+        if canvas.displayMode != saved.displayMode { canvas.displayMode = saved.displayMode }
+        extras.pinned = saved.extras?.pinned == true
+        hidePanel?.cancel()
+        hidePanel = nil
+        if let navigationMode = origin.navigationMode {
+            showNavigation(navigationMode, pinned: extras.pinned)
+        } else {
+            hideNavigation()
+            updatePanes()
+            needsLayout = true
+            layoutSubtreeIfNeeded()
+        }
+        if !canvas.visiblePages.contains(page) { canvas.go(to: page) }
+        if let fitMode = saved.fit { fit(fitMode) } else { setScale(saved.scale) }
+        canvas.layoutDocumentView()
+        let viewport = readingViewport
+        if viewport == canvas.bounds {
+            place(point, on: page)
+        } else {
+            if !viewport.isEmpty { place(point, on: page, centeredAt: CGPoint(x: viewport.midX, y: viewport.midY)) }
+            let tolerance = 1.001 / (window?.backingScaleFactor ?? 1)
+            if viewport.isEmpty || abs(project(point, on: page).x - viewport.midX) > tolerance {
+                // A fitted axis or the page edge can prevent moving the line past the floating panel.
+                parkNavigation()
+                place(point, on: page)
+            }
+        }
+        restoring = false
+        changed()
+        focus()
+    }
+
+    private var readingViewport: CGRect {
+        let bounds = canvas.bounds
+        guard leading.constant == 0, !navigation.isHidden,
+              navigation.layer?.animation(forKey: "hiding") == nil else { return bounds }
+        let overlap = canvas.convert(navigation.bounds, from: navigation).intersection(bounds)
+        guard !overlap.isEmpty else { return bounds }
+        return bounds.divided(atDistance: overlap.maxX - bounds.minX, from: .minXEdge).remainder
+    }
+
     private func clearMatchStatus() {
         guard !resultLabel.isHidden else { return }
         resultLabel.isHidden = true
@@ -952,6 +1097,7 @@ private struct ReadingState: Codable, Equatable {
         if event.type != .keyDown { return pointer.handle(event, selectsText: selectsText) }
         if event.keyCode == 53, region == nil, !navigation.isHidden, leading.constant == 0,
            search.currentEditor() == nil, number.currentEditor() == nil {
+            parkedSidebarMode = nil
             extras.pinned = false
             hideNavigation()
             remember()
@@ -984,6 +1130,10 @@ private struct ReadingState: Codable, Equatable {
         }
         guard search.currentEditor() == nil, number.currentEditor() == nil,
               !(window?.firstResponder is NSTextView) else { return false }
+        if flags.isEmpty, [36, 49, 76].contains(event.keyCode), let button = window?.firstResponder as? NSButton,
+           button.isDescendant(of: self), !button.isHiddenOrHasHiddenAncestor {
+            return false
+        }
         switch KeyboardLayout.viewerBinding(event) {
         case .action(.action(let action)): return perform(action)
         case .ignoredRepeat: return true
@@ -994,8 +1144,8 @@ private struct ReadingState: Codable, Equatable {
 
 extension PDFReaderView {
     @objc func toggleSidebar() {
-        if navigation.isHidden || !extras.pinned && paneWidth >= 540 {
-            showNavigation(navigation.isHidden ? .pages : navigation.mode, pinned: true)
+        if navigation.isHidden || parkedSidebarMode != nil || !extras.pinned && canPinSidebar {
+            showNavigation(parkedSidebarMode ?? (navigation.isHidden ? .pages : navigation.mode))
         }
         else {
             extras.pinned = false
@@ -1007,23 +1157,35 @@ extension PDFReaderView {
     }
 
     func showNavigation(_ mode: PDFNavigation.Mode, pinned: Bool = true) {
+        parkedSidebarMode = nil
         hidePanel?.cancel()
         if pinned { extras.pinned = true }
         updatePanes()
         needsLayout = true
         layoutSubtreeIfNeeded()
+        revealNavigation(mode)
+        remember()
+    }
+
+    private func revealNavigation(_ mode: PDFNavigation.Mode) {
+        parkedSidebarMode = nil
         if navigation.isHidden || navigation.layer?.animation(forKey: "hiding") != nil {
             PDFMotion.reveal(navigation, key: "transform.translation.x", from: -navigation.frame.width)
         }
         navigation.show(mode)
         sidebar.contentTintColor = .controlAccentColor
-        remember()
+    }
+
+    private func parkNavigation() {
+        parkedSidebarMode = extras.pinned ? navigation.mode : nil
+        hideNavigation()
     }
 
     private func hideNavigation() {
         navigation.stop()
         sidebar.contentTintColor = nil
-        PDFMotion.hide(navigation, key: "transform.translation.x", to: -navigation.frame.width)
+        if suspended { navigation.isHidden = true }
+        else { PDFMotion.hide(navigation, key: "transform.translation.x", to: -navigation.frame.width) }
     }
 
     @objc private func contents() { showNavigation(.contents) }
@@ -1041,28 +1203,32 @@ extension PDFReaderView {
 
     func navigate(_ entry: PDFRow) {
         guard let page = canvas.document?.page(at: entry.page) else { return }
-        cancelMotion()
         if let range = entry.range, let selection = page.selection(for: range) {
-            hit = PDFHit(page: entry.page, range: range)
-            canvas.setCurrentSelection(selection, animate: false)
-            canvas.go(to: selection)
-        } else if let point = entry.point {
-            canvas.go(to: PDFDestination(page: page, at: point))
-        } else { canvas.go(to: page) }
+            navigateToSearchHit(PDFHit(page: entry.page, range: range), selection: selection)
+        } else {
+            cancelMotion()
+            if let point = entry.point { canvas.go(to: PDFDestination(page: page, at: point)) }
+            else { canvas.go(to: page) }
+        }
         focus()
     }
 
-    private func anchor(on page: PDFPage) -> CGPoint {
-        let p = canvas.convert(CGPoint(x: canvas.bounds.midX, y: canvas.bounds.midY), to: page)
+    private func anchor(on page: PDFPage, at point: CGPoint? = nil) -> CGPoint {
+        let p = canvas.convert(point ?? CGPoint(x: canvas.bounds.midX, y: canvas.bounds.midY), to: page)
         let box = page.bounds(for: .cropBox)
         return CGPoint(x: (p.x - box.minX) / max(1, box.width), y: (p.y - box.minY) / max(1, box.height))
     }
 
-    private func place(_ anchor: CGPoint, on page: PDFPage) {
+    private func project(_ anchor: CGPoint, on page: PDFPage) -> CGPoint {
         let box = page.bounds(for: .cropBox)
-        let p = canvas.convert(CGPoint(x: box.minX + anchor.x * box.width, y: box.minY + anchor.y * box.height), from: page)
-        guard p.x.isFinite, p.y.isFinite else { return }
-        pointer.pan(x: canvas.bounds.midX - p.x, y: canvas.bounds.midY - p.y)
+        return canvas.convert(CGPoint(x: box.minX + anchor.x * box.width, y: box.minY + anchor.y * box.height), from: page)
+    }
+
+    private func place(_ anchor: CGPoint, on page: PDFPage, centeredAt center: CGPoint? = nil) {
+        let point = project(anchor, on: page)
+        guard point.x.isFinite, point.y.isFinite else { return }
+        let center = center ?? CGPoint(x: canvas.bounds.midX, y: canvas.bounds.midY)
+        pointer.pan(x: center.x - point.x, y: center.y - point.y)
     }
 
     func followHistory(forward: Bool) -> Bool {

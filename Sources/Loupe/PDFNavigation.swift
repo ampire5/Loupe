@@ -97,6 +97,7 @@ private final class PageCell: NSTableCellView {
     private let empty = NSTextField(wrappingLabelWithString: "")
     private let mark = NSButton()
     private let more = NSButton(title: "Next results", target: nil, action: nil)
+    private let returnToReading = NSButton(title: "Return to Reading", target: nil, action: nil)
     var nextResults: (() -> Void)? {
         didSet { updateFooter() }
     }
@@ -147,7 +148,10 @@ private final class PageCell: NSTableCellView {
         more.target = self
         more.action = #selector(nextBatch)
         more.isHidden = true
-        for child in [tabs, mark, scroll, empty, more] as [NSView] { addSubview(child) }
+        returnToReading.target = reader
+        returnToReading.action = #selector(PDFReaderView.returnToReading)
+        returnToReading.isHidden = true
+        for child in [tabs, mark, scroll, empty, more, returnToReading] as [NSView] { addSubview(child) }
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -155,16 +159,20 @@ private final class PageCell: NSTableCellView {
         super.layout()
         tabs.frame = CGRect(x: 8, y: bounds.height - 35, width: bounds.width - 46, height: 28)
         mark.frame = CGRect(x: bounds.width - 36, y: bounds.height - 35, width: 30, height: 28)
-        let bottom: CGFloat = more.isHidden ? 0 : 36
-        more.frame = CGRect(x: 8, y: 4, width: bounds.width - 16, height: 28)
+        var bottom: CGFloat = 0
+        for button in [returnToReading, more] where !button.isHidden {
+            button.frame = CGRect(x: 8, y: bottom + 4, width: bounds.width - 16, height: 28)
+            bottom += 36
+        }
         scroll.frame = CGRect(x: 0, y: bottom, width: bounds.width, height: max(0, bounds.height - 40 - bottom))
         table.tableColumns.first?.width = max(1, scroll.contentSize.width - 18)
         empty.frame = CGRect(x: 13, y: bounds.midY - 55, width: bounds.width - 26, height: 92)
     }
 
     @objc private func nextBatch() { nextResults?() }
-    private func updateFooter() {
+    func updateFooter() {
         more.isHidden = mode != .results || nextResults == nil
+        returnToReading.isHidden = mode != .results || reader?.canReturnToReading != true
         needsLayout = true
     }
 
