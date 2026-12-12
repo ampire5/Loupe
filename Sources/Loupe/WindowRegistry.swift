@@ -1,5 +1,6 @@
 import AppKit
 import LoupeCore
+import PDFKit
 import StashKitUI
 
 /// The viewer windows (each tab is a window of its own) and which one is in front (spec §2.1, §3.1). The session of
@@ -24,16 +25,28 @@ import StashKitUI
     /// The last viewer window closed (not when the app quits with windows open).
     var onLastClosed: (() -> Void)?
     /// The app is quitting (`applicationWillTerminate`): the windows closing then hand the active session to none.
-    var isQuitting = false
+    var isQuitting = false { didSet { if isQuitting { dismissTabOverview(restoreFocus: false) } } }
     /// A new controller with the app's shared stores, already added (`AppDelegate.makeController`).
     var makeController: (() -> ViewerWindowController)?
     var framingLibrary: FramingLearningLibrary?
     var selectedComparisonPhoto: URL?
+    var tabOverviewSources: ((ViewerWindowController, Int) -> TabOverviewSources)?
+    var tabOverviewThumbnailInvalidations: ((ThumbnailStore, TabOverviewThumbnailEpoch) async -> AsyncStream<Void>)?
+    var onTabOverviewVisibilityChange: ((ViewerWindowController, Bool) -> Void)?
+    private weak var overviewOwner: ViewerWindowController?
+    private var overview: TabOverviewController?
+    private var overviewRefreshScheduled = false
+    private var overviewThumbnailObserver: NSObjectProtocol?
+    private var overviewInvalidationTask: Task<Void, Never>?
+    private var overviewThumbnailEpoch: TabOverviewThumbnailEpoch?
+    private var overviewThumbnailSubscriptionReady = false
     let openRequests: OpenRequests
 
     init(openRequests: OpenRequests = OpenRequests()) {
         self.openRequests = openRequests
     }
+
+    isolated deinit { stopObservingOverviewThumbnails() }
 
     var controllers: [ViewerWindowController] { entries.map(\.controller) }
 
@@ -68,6 +81,11 @@ import StashKitUI
         // window is looked at again on each of these.
         let observers = [
             observe(NSWindow.didBecomeKeyNotification) { $0.becameKey($1) },
+            observe(NSWindow.didResignKeyNotification) { registry, controller in
+                if let window = controller.window, registry.tabOverview(in: window) != nil {
+                    registry.dismissTabOverview()
+                }
+            },
             observe(NSWindow.didChangeOcclusionStateNotification) { registry, _ in registry.refreshVisibility() },
             observe(NSWindow.didMiniaturizeNotification) { registry, _ in registry.refreshVisibility() },
             observe(NSWindow.didDeminiaturizeNotification) { registry, _ in registry.refreshVisibility() },
@@ -77,6 +95,7 @@ import StashKitUI
         ]
         entries.append(Entry(controller: controller, observers: observers))
         if active == nil { activate(controller) }
+        scheduleTabOverviewRefresh()
         scheduleLastSave()
     }
 
@@ -87,6 +106,284 @@ import StashKitUI
 
     func tabFacts() -> [TabFacts] {
         entries.map { $0.controller.tabFacts(rank: $0.rank) }
+    }
+
+    // MARK: Tab Overview
+
+    var canShowTabOverview: Bool { keyOverviewWindow != nil }
+
+    private var keyOverviewWindow: NSWindow? {
+        guard !isQuitting, NSApp.modalWindow == nil, let window = NSApp.keyWindow,
+              window.attachedSheet == nil, entries.contains(where: { $0.controller.window === window }),
+              (window.firstResponder as? NSTextView)?.hasMarkedText() != true else { return nil }
+        return window
+    }
+
+    func showTabOverview() {
+        guard let window = keyOverviewWindow else { return }
+        showTabOverview(in: window)
+    }
+
+    /// The window-taking entry point also lets the debug bench run in an occluded WindowServer session.
+    func showTabOverview(in window: NSWindow) {
+        if tabOverview(in: window) != nil {
+            dismissTabOverview()
+            return
+        }
+        guard !isQuitting, let anchor = entries.first(where: { $0.controller.window === window })?.controller,
+              window.contentView != nil, (window.tabGroup?.selectedWindow ?? window) === window else { return }
+        dismissTabOverview()
+        let controller = overview ?? TabOverviewController()
+        overview = controller
+        let owner = Self.tabID(anchor)
+        overviewOwner = anchor
+        onTabOverviewVisibilityChange?(anchor, true)
+        observeOverviewThumbnails(for: controller, in: anchor.session.thumbnails)
+        controller.present(in: window, cards: tabOverviewCards(in: window), current: owner,
+                           requestPreview: { [weak self] card, side in
+            await self?.tabOverviewPictures(for: card, maxPixel: side, owner: owner) ?? TabOverviewPreviewResult()
+        }, isPreviewSourceCurrent: { [weak self] card in
+            guard let self, let tab = liveOverviewTab(card.id, owner: owner) else { return false }
+            return tabOverviewCard(for: tab, rank: activityRank(tab), number: card.number).preview == card.preview
+        }, onChoose: { [weak self] id in
+            self?.chooseOverviewTab(id, owner: owner)
+        }, onCancel: { [weak self] in
+            self?.dismissTabOverview()
+        })
+    }
+
+    func tabOverview(in window: NSWindow) -> TabOverviewController? {
+        overview?.window === window ? overview : nil
+    }
+
+    /// A content transition may remove the responder that was behind the overview.
+    func dismissTabOverview(in window: NSWindow, restoreFocus: Bool) {
+        guard tabOverview(in: window) != nil else { return }
+        dismissTabOverview(restoreFocus: restoreFocus)
+    }
+
+    private func dismissTabOverview(restoreFocus: Bool = true) {
+        let owner = overviewOwner
+        overviewOwner = nil
+        stopObservingOverviewThumbnails()
+        overview?.dismiss(restoreFocus: restoreFocus)
+        if let owner { onTabOverviewVisibilityChange?(owner, false) }
+    }
+
+    private func observeOverviewThumbnails(for overview: TabOverviewController, in store: ThumbnailStore) {
+        overviewThumbnailObserver = NotificationCenter.default.addObserver(forName: .thumbnailChanged, object: nil,
+                                                                            queue: .main) { [weak overview] note in
+            guard let url = note.object as? URL else { return }
+            MainActor.assumeIsolated { overview?.thumbnailChanged(url) }
+        }
+        let epoch = TabOverviewThumbnailEpoch()
+        overviewThumbnailEpoch = epoch
+        guard let tabOverviewThumbnailInvalidations else {
+            overviewThumbnailSubscriptionReady = true
+            return
+        }
+        overviewInvalidationTask = Task(priority: .utility) { [weak self, weak overview] in
+            let changes = await tabOverviewThumbnailInvalidations(store, epoch)
+            guard !Task.isCancelled, self?.overviewThumbnailEpoch === epoch else { return }
+            self?.overviewThumbnailSubscriptionReady = true
+            overview?.thumbnailSourcesInvalidated()
+            for await _ in changes {
+                guard !Task.isCancelled, self?.overviewThumbnailEpoch === epoch else { return }
+                overview?.thumbnailSourcesInvalidated()
+            }
+        }
+    }
+
+    private func stopObservingOverviewThumbnails() {
+        overviewThumbnailEpoch?.invalidate()
+        overviewThumbnailEpoch = nil
+        overviewThumbnailSubscriptionReady = false
+        if let overviewThumbnailObserver { NotificationCenter.default.removeObserver(overviewThumbnailObserver) }
+        overviewThumbnailObserver = nil
+        overviewInvalidationTask?.cancel()
+        overviewInvalidationTask = nil
+    }
+
+    /// A preview source changed without opening or navigating its tab.
+    func tabOverviewContentChanged() { scheduleTabOverviewRefresh() }
+
+    private func scheduleTabOverviewRefresh() {
+        guard overview?.window != nil, !overviewRefreshScheduled else { return }
+        overviewRefreshScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            overviewRefreshScheduled = false
+            guard let overview, let window = overview.window else { return }
+            guard overview.stillOwnsGroup(of: window), !window.isMiniaturized,
+                  let anchor = entries.first(where: { $0.controller.window === window })?.controller else {
+                dismissTabOverview()
+                return
+            }
+            overview.update(cards: tabOverviewCards(in: window), current: Self.tabID(anchor))
+        }
+    }
+
+    private func chooseOverviewTab(_ id: Int, owner: Int) {
+        guard let tab = liveOverviewTab(id, owner: owner), let window = tab.window else {
+            scheduleTabOverviewRefresh()
+            return
+        }
+        let alreadySelected = overview?.window === window
+        dismissTabOverview()
+        if !alreadySelected { tab.bringToFront() }
+    }
+
+    private func liveOverviewTab(_ id: Int, owner: Int) -> ViewerWindowController? {
+        guard let overview, let anchor = tabController(owner)?.window, overview.stillOwnsGroup(of: anchor),
+              let controller = tabController(id), let window = controller.window,
+              (anchor.tabGroup?.windows ?? [anchor]).contains(where: { $0 === window }) else { return nil }
+        return controller
+    }
+
+    private func tabOverviewCards(in anchor: NSWindow) -> [TabOverviewCard] {
+        let byWindow = Dictionary(uniqueKeysWithValues: entries.compactMap { entry in
+            entry.controller.window.map { (ObjectIdentifier($0), entry) }
+        })
+        return (anchor.tabGroup?.windows ?? [anchor]).enumerated().compactMap { index, window in
+            guard let entry = byWindow[ObjectIdentifier(window)] else { return nil }
+            return tabOverviewCard(for: entry.controller, rank: entry.rank, number: index + 1)
+        }
+    }
+
+    private func tabOverviewCard(for controller: ViewerWindowController, rank: Int, number: Int) -> TabOverviewCard {
+        let source = tabOverviewSources?(controller, rank) ?? TabOverviewSources()
+        let facts = source.facts ?? TabFacts(tab: Self.tabID(controller), window: 0,
+            current: controller.isShowingHome ? nil : controller.pdfReader?.url ?? controller.session.playlist?.current,
+            folder: nil, stashGallery: nil, lastActive: rank)
+        return Self.tabOverviewCard(for: controller, facts: facts, sources: source, number: number)
+    }
+
+    private static func tabOverviewCard(for controller: ViewerWindowController, facts: TabFacts,
+                                        sources: TabOverviewSources, number: Int) -> TabOverviewCard {
+        typealias Kind = TabOverviewCard.Kind
+        typealias Preview = TabOverviewCard.Preview
+        let session = controller.session
+        let title = controller.window?.tab.title ?? "Loupe"
+        func card(_ kind: Kind, name: String = title, folder: String = "", preview: Preview = .none) -> TabOverviewCard {
+            TabOverviewCard(id: facts.tab, number: number, name: name.isEmpty ? "Loupe" : name, folder: folder,
+                            kind: kind, rank: facts.lastActive, preview: preview)
+        }
+        func parent(_ url: URL) -> String {
+            guard url.isFileURL else { return "" }
+            return (ArchivePath.split(url)?.archive ?? url.deletingLastPathComponent()).path
+        }
+        func images(_ urls: [URL]) -> Preview {
+            guard !urls.isEmpty else { return .none }
+            let revisions = urls.map { url -> FileStamp? in
+                if session.entry?.url == url { return session.entry?.sourceStamp }
+                if session.shownCompanion?.url == url { return session.shownCompanion?.sourceStamp }
+                return nil
+            }
+            return .files(urls, applyingOrientation: session.appliesOrientation, revisions: revisions)
+        }
+        func mediaKind(_ url: URL) -> Kind {
+            if PDFFile.matches(url) { return .pdf }
+            return PlaybackMedia.candidate(url) == .video ? .video : .photo
+        }
+        if let tab = controller.pending {
+            switch tab {
+            case .file(let path, let view):
+                let url = URL(fileURLWithPath: path, isDirectory: false)
+                let kind = mediaKind(url)
+                let preview: Preview = kind == .pdf ? .pdfCover(url, savedView: view) : images([url])
+                return card(kind, name: ArchivePath.shortName(url), folder: parent(url), preview: preview)
+            case .homeOver(let home, let path?, _, _) where home == .folders:
+                let folder = URL(fileURLWithPath: path, isDirectory: true)
+                return card(.fileView, name: folder.lastPathComponent, folder: folder.path)
+            case .home(let home), .homeOver(let home, _, _, _): return card(.home, name: WindowTitle.title(of: home))
+            case .gallery: return card(.gallery, name: WindowTitle.text(of: tab))
+            }
+        }
+        if let pdf = controller.pdfReader {
+            let preview: Preview
+            if let document = pdf.canvas.document, let raster = sources.pdfPageImage {
+                preview = .pdfPage(page: pdf.pageIndex, document: ObjectIdentifier(document), raster: ObjectIdentifier(raster))
+            } else {
+                preview = .none
+            }
+            return card(.pdf, name: pdf.url.lastPathComponent, folder: parent(pdf.url), preview: preview)
+        }
+        if controller.isShowingComparison {
+            let folders = sources.comparisonFiles.map(parent)
+            let distinctFolders = folders.first == folders.last ? folders.prefix(1) : folders[...]
+            return card(.comparison, folder: distinctFolders.joined(separator: " ↔ "), preview: images(sources.comparisonFiles))
+        }
+        if controller.isShowingHome {
+            if let browser = controller.browserView, case .folder(let folder) = browser.location, folder.isFileURL {
+                let selected = browser.selectedEntry.flatMap { $0.isFile ? $0.url : nil }
+                var seen: Set<URL> = []
+                let cover = ([selected].compactMap { $0 } + sources.folderCoverFiles).filter { seen.insert($0).inserted }
+                return card(.fileView, name: folder.lastPathComponent, folder: folder.path,
+                            preview: cover.isEmpty ? .none : .folderCover(cover, revisions: sources.folderCoverStamps.filter {
+                                seen.contains($0.key)
+                            }))
+            }
+            return card(.home, name: WindowTitle.title(of: controller.shownTab))
+        }
+        guard let url = facts.current else { return card(.empty) }
+        if let list = session.playlist, let pages = session.currentPages, let second = pages.second {
+            return card(.spread, folder: parent(url), preview: images([list.files[pages.first], list.files[second]]))
+        }
+        let folder = facts.folder.flatMap { $0 == url ? nil : $0.path } ?? parent(url)
+        return card(mediaKind(url), name: ArchivePath.shortName(url), folder: folder, preview: images([url]))
+    }
+
+    private func overviewPDFRaster(for card: TabOverviewCard, owner: Int) -> CGImage? {
+        guard case .pdfPage(let page, let document, let raster) = card.preview,
+              let tab = liveOverviewTab(card.id, owner: owner), let pdf = tab.pdfReader,
+              pdf.pageIndex == page, let accepted = pdf.canvas.document, ObjectIdentifier(accepted) == document,
+              let image = tabOverviewSources?(tab, card.rank).pdfPageImage, ObjectIdentifier(image) == raster else { return nil }
+        return image
+    }
+
+    private func tabOverviewPictures(for card: TabOverviewCard, maxPixel: Int, owner: Int) async -> TabOverviewPreviewResult {
+        guard !Task.isCancelled else { return TabOverviewPreviewResult() }
+        if case .pdfPage = card.preview {
+            guard let image = overviewPDFRaster(for: card, owner: owner) else { return TabOverviewPreviewResult() }
+            return TabOverviewPreviewResult(images: [await TabOverviewModel.resizedPreview(image, maxPixel: maxPixel)])
+        }
+        guard overviewThumbnailSubscriptionReady, let epoch = overviewThumbnailEpoch,
+              let store = liveOverviewTab(card.id, owner: owner)?.session.thumbnails else { return TabOverviewPreviewResult() }
+        return await Self.tabOverviewThumbnails(for: card.preview, maxPixel: maxPixel, store: store, epoch: epoch)
+    }
+
+    private static func tabOverviewThumbnails(for preview: TabOverviewCard.Preview, maxPixel: Int, store: ThumbnailStore,
+                                              epoch: TabOverviewThumbnailEpoch) async -> TabOverviewPreviewResult {
+        switch preview {
+        case .none, .pdfPage: return TabOverviewPreviewResult()
+        case .pdfCover(let url, let view):
+            guard await TabOverviewModel.pendingPDFStartsAtFirstPage(view),
+                  let receipt = await store.tabOverviewThumbnail(url, maxPixel: maxPixel, applyingOrientation: true)
+            else { return TabOverviewPreviewResult() }
+            let confirmed = await store.currentTabOverviewThumbnails([url: receipt], epoch: epoch)
+            return TabOverviewPreviewResult(images: [confirmed.images[url]], publication: confirmed.publication)
+        case .folderCover(let candidates, let revisions):
+            for url in candidates {
+                guard !Task.isCancelled else { return TabOverviewPreviewResult() }
+                if let receipt = await store.tabOverviewThumbnail(url, maxPixel: maxPixel, applyingOrientation: true,
+                                                                 expectedStamp: revisions[url]) {
+                    let confirmed = await store.currentTabOverviewThumbnails([url: receipt], epoch: epoch)
+                    if let image = confirmed.images[url] {
+                        return TabOverviewPreviewResult(images: [image], publication: confirmed.publication)
+                    }
+                }
+            }
+            return TabOverviewPreviewResult()
+        case .files(let urls, let orientation, let revisions):
+            var receipts: [URL: TabOverviewThumbnail] = [:]
+            for (url, stamp) in zip(urls, revisions) {
+                guard !Task.isCancelled else { return TabOverviewPreviewResult() }
+                receipts[url] = await store.tabOverviewThumbnail(url, maxPixel: maxPixel, applyingOrientation: orientation,
+                                                                 expectedStamp: stamp)
+            }
+            let confirmed = await store.currentTabOverviewThumbnails(receipts, epoch: epoch)
+            return TabOverviewPreviewResult(images: urls.map { confirmed.images[$0] }, publication: confirmed.publication)
+        }
     }
 
     // MARK: Opening (spec §2.2)
@@ -354,7 +651,10 @@ import StashKitUI
     }
 
     /// A tab's photo changed: Last Session follows.
-    func contentChanged() { scheduleLastSave() }
+    func contentChanged() {
+        scheduleLastSave()
+        scheduleTabOverviewRefresh()
+    }
 
     /// Last Session in 2 s (one snapshot for a burst of changes).
     private func scheduleLastSave() {
@@ -571,6 +871,7 @@ import StashKitUI
             controller.browserVisibilityChanged(visible)
             controller.photosVisibilityChanged(visible)
         }
+        scheduleTabOverviewRefresh()
     }
 
     /// On screen, not miniaturized, and the selected tab of its group: the occlusion of a tab hidden behind another of
@@ -596,6 +897,11 @@ import StashKitUI
         let group = controller.window?.tabGroup
         entries[i].observers.forEach(NotificationCenter.default.removeObserver)
         entries.remove(at: i)
+        if let window = controller.window, tabOverview(in: window) != nil {
+            dismissTabOverview(restoreFocus: false)
+        } else {
+            scheduleTabOverviewRefresh()
+        }
         if entries.isEmpty {
             // The last window (all its tabs) keeps its place in Last Session.
             if !isQuitting, let sessions, let before = beforeCloses {
