@@ -160,6 +160,12 @@ private struct ReadingState: Codable, Equatable {
     private(set) var savedView: String
     private var restoring = true
     private let previews = PDFPreviews()
+    private struct MarginVisit {
+        let pages: [Int]
+        let rotations: [Int?]
+        let bounds: [Int: CGRect]
+    }
+    private var marginVisit: MarginVisit?
     let linkPreview = PDFLinkPreview()
     private var previewEscapeHeld = false
     private var linkPreviewsEnabled: Bool { !UserDefaults.standard.bool(forKey: "PDFDisableLinkPreviews") }
@@ -197,6 +203,7 @@ private struct ReadingState: Codable, Equatable {
     private struct SearchOrigin {
         let reading: ReadingState
         let navigationMode: PDFNavigation.Mode?
+        let marginVisit: MarginVisit?
     }
     private var parkedSidebarMode: PDFNavigation.Mode?
     private var searchOrigin: SearchOrigin? {
@@ -247,7 +254,6 @@ private struct ReadingState: Codable, Equatable {
         previews.onReady = { [weak self] in
             guard let self else { return }
             previews.attach(to: canvas)
-            if ignoresMargins { updateFit() }
             onTabOverviewPreviewChange?()
         }
         previews.onClear = { [weak self] in self?.onTabOverviewPreviewChange?() }
@@ -498,6 +504,8 @@ private struct ReadingState: Codable, Equatable {
         documentSearch.replaceDocument()
         clearSearchOwner()
         searchRevision = nil
+        marginVisit = nil
+        previews.resetDocument()
         let key = password.stringValue
         load = Task(priority: .userInitiated) { [weak self, url] in
             let result = try? await Self.opener.run { try LoadedPDF(url: url, password: key) }
@@ -577,7 +585,8 @@ private struct ReadingState: Codable, Equatable {
         operation?.cancel()
         pendingAnchor?.cancel()
         scrub.dismiss()
-        previews.clear()
+        marginVisit = nil
+        previews.resetDocument()
         load?.cancel()
         load = nil
         NotificationCenter.default.removeObserver(self)
@@ -630,16 +639,27 @@ private struct ReadingState: Codable, Equatable {
 
     func refreshPreviews() {
         guard primary == nil, !suspended, !restoring, let window, window.isVisible, window.isKeyWindow || NSApp.keyWindow == nil,
-              let doc = canvas.document else { return }
-        previews.prepare(spreadIndices, count: doc.pageCount, source: source,
+              let doc = canvas.document, let revision = searchRevision else { return }
+        let indices = spreadIndices
+        let source = source
+        previews.prepare(indices, count: doc.pageCount, source: source, revision: revision,
                          display: window.screen?.colorSpace?.cgColorSpace)
         previews.attach(to: canvas)
-        previews.refine(spreadIndices, source: source, scale: canvas.scaleFactor, screen: window.screen)
+        previews.refine(indices, source: source, revision: revision, scale: canvas.scaleFactor, screen: window.screen)
         scheduleBacking()
     }
 
     #if DEBUG
-    func hasPreview(_ index: Int) -> Bool { previews.bounds(index) != nil }
+    func hasPreview(_ index: Int) -> Bool { previews.tabOverviewImage(at: index) != nil }
+
+    func hasMarginSample(_ index: Int) -> Bool {
+        guard let revision = searchRevision else { return false }
+        return previews.bounds(index, revision: revision, rotations: extras.rotations) != nil
+    }
+
+    func fittedMarginBounds(_ index: Int) -> CGRect {
+        marginVisit?.bounds[index] ?? PDFMarginGuide.fullPage
+    }
     #endif
 
     func resumePreviews() {
@@ -670,7 +690,9 @@ private struct ReadingState: Codable, Equatable {
         pointer.cancelLinkInteraction()
         if !fitting { fitMode = nil; updateElasticity() }
         updateZoom()
-        if !restoring { previews.refine(spreadIndices, source: source, scale: canvas.scaleFactor, screen: window?.screen) }
+        if !restoring, let revision = searchRevision {
+            previews.refine(spreadIndices, source: source, revision: revision, scale: canvas.scaleFactor, screen: window?.screen)
+        }
         scheduleBacking()
         remember()
     }
@@ -679,6 +701,7 @@ private struct ReadingState: Codable, Equatable {
         defer { pageVisibility.layoutChanged() }
         pointer.cancelLinkInteraction()
         if number.currentEditor() == nil { number.stringValue = String(max(0, pageIndex) + 1) }
+        if canvas.currentPage != nil { lockMargins(for: spreadIndices) }
         updateFit()
         updateControls()
         refreshPreviews()
@@ -805,14 +828,29 @@ private struct ReadingState: Codable, Equatable {
         return (0..<doc.pageCount).contains(other) ? [min(i, other), max(i, other)] : [i]
     }
 
+    // A cold page starts with its full crop box. Raster arrivals can help a later visit or explicit
+    // Fit, but this visit uses the same bounds for layout, fitting, zoom gestures and centering.
+    private func lockMargins(for indices: [Int]) {
+        guard ignoresMargins, let revision = searchRevision else { return }
+        let rotations = indices.map { extras.rotations[$0] }
+        guard marginVisit?.pages != indices || marginVisit?.rotations != rotations else { return }
+        var bounds: [Int: CGRect] = [:]
+        for index in indices {
+            bounds[index] = previews.bounds(index, revision: revision, rotations: extras.rotations)
+        }
+        marginVisit = MarginVisit(pages: indices, rotations: rotations, bounds: bounds)
+    }
+
     /// The document and its margins are both magnified by the clip view.
     private var readingRect: CGRect? {
         guard let doc = canvas.document, let view = canvas.documentView, canvas.currentPage != nil else { return nil }
         var result = CGRect.null
-        for index in spreadIndices {
+        let indices = spreadIndices
+        lockMargins(for: indices)
+        for index in indices {
             guard let page = doc.page(at: index) else { return nil }
             var rect = view.convert(canvas.convert(page.bounds(for: .cropBox), from: page), from: canvas)
-            if ignoresMargins, let content = previews.bounds(index) {
+            if ignoresMargins, let content = marginVisit?.bounds[index] {
                 let y = view.isFlipped ? content.minY : 1 - content.maxY
                 rect = CGRect(x: rect.minX + content.minX * rect.width, y: rect.minY + y * rect.height,
                               width: content.width * rect.width, height: content.height * rect.height)
@@ -828,7 +866,11 @@ private struct ReadingState: Codable, Equatable {
         let box = clip.frame.size
         var width = rect.width + margins.left + margins.right
         if twoPages && scrolling && spreadIndices.count == 1 { width *= 2 }
-        let extent = CGSize(width: ceil(width), height: ceil(rect.height + margins.top + margins.bottom))
+        // AppKit round trips can put an integral fitted edge just above that integer at one zoom.
+        // Keep the guide's size stable without rounding off any part of a fractional edge.
+        let tolerance = ignoresMargins ? 0.000001 : 0
+        let extent = CGSize(width: ceil(width - tolerance),
+                            height: ceil(rect.height + margins.top + margins.bottom - tolerance))
         guard box.width > 0, box.height > 0 else { return nil }
         return ViewTransform(imageSize: extent, viewSize: box, mode: .actual(canvas.scaleFactor))
     }
@@ -888,8 +930,9 @@ private struct ReadingState: Codable, Equatable {
         remember()
     }
 
-    private func fit(_ mode: ZoomMode) {
+    private func fit(_ mode: ZoomMode, refreshMargins: Bool = false) {
         cancelMotion()
+        if refreshMargins { marginVisit = nil }
         canvas.autoScales = false
         fitMode = mode
         updateElasticity()
@@ -998,7 +1041,7 @@ private struct ReadingState: Codable, Equatable {
 
     @objc func toggleTrim() {
         ignoresMargins.toggle()
-        fit(fitMode ?? .fit)
+        fit(fitMode ?? .fit, refreshMargins: true)
     }
 
     @objc private func hand() { cancelMotion(); selectsText = false; focus() }
@@ -1018,10 +1061,10 @@ private struct ReadingState: Codable, Equatable {
     @objc private func continuous() { display(pair: twoPages, continuous: !scrolling) }
     @objc private func single() { display(pair: false, continuous: scrolling) }
     @objc private func spread() { display(pair: true, continuous: scrolling) }
-    @objc func fitPage() { fit(.fit) }
-    @objc func fitWidth() { fit(.fitWidth) }
-    @objc private func fitHeight() { fit(.fitHeight) }
-    @objc private func fill() { fit(.fill) }
+    @objc func fitPage() { fit(.fit, refreshMargins: true) }
+    @objc func fitWidth() { fit(.fitWidth, refreshMargins: true) }
+    @objc private func fitHeight() { fit(.fitHeight, refreshMargins: true) }
+    @objc private func fill() { fit(.fill, refreshMargins: true) }
     @objc func actualSize() { cancelMotion(); setScale(1) }
     @objc private func larger() { zoomStep(1) }
     @objc private func smaller() { zoomStep(-1) }
@@ -1236,7 +1279,8 @@ private struct ReadingState: Codable, Equatable {
         guard index != NSNotFound, point.x.isFinite, point.y.isFinite else { return }
         let shown = !navigation.isHidden && navigation.layer?.animation(forKey: "hiding") == nil
         let reading = readingState(page: index, extras: PDFExtras(anchor: point, pinned: extras.pinned))
-        searchOrigin = SearchOrigin(reading: reading, navigationMode: shown ? navigation.mode : parkedSidebarMode)
+        searchOrigin = SearchOrigin(reading: reading, navigationMode: shown ? navigation.mode : parkedSidebarMode,
+                                    marginVisit: marginVisit)
     }
 
     private func navigateToSearchHit(_ hit: PDFHit, selection: PDFSelection) {
@@ -1276,6 +1320,7 @@ private struct ReadingState: Codable, Equatable {
             layoutSubtreeIfNeeded()
         }
         if !canvas.visiblePages.contains(page) { canvas.go(to: page) }
+        marginVisit = origin.marginVisit
         if let fitMode = saved.fit { fit(fitMode) } else { setScale(saved.scale) }
         canvas.layoutDocumentView()
         let viewport = readingViewport
@@ -1638,9 +1683,11 @@ extension PDFReaderView {
         pointer.cancelLinkInteraction()
         guard let page = canvas.currentPage else { return }
         let index = pageIndex
-        page.rotation = (page.rotation + 90) % 360
-        extras.rotations[index] = page.rotation
+        let rotation = (page.rotation + 90) % 360
+        extras.rotations[index] = rotation
+        marginVisit = nil
         previews.clear()
+        page.rotation = rotation
         canvas.layoutDocumentView()
         canvas.go(to: page)
         if !navigation.isHidden { navigation.show(navigation.mode) }

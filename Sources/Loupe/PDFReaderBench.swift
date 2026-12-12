@@ -54,6 +54,11 @@ import PDFKit
             exit(0)
         }
 
+        if CommandLine.arguments.contains("--scan-margin-fit") {
+            await checkScanMarginFit(url, registry: registry)
+            exit(0)
+        }
+
         let a = registry.makeController!()
         a.window?.setContentSize(CGSize(width: 1000, height: 700))
         a.showWindow(nil)
@@ -182,6 +187,149 @@ import PDFKit
         exit(0)
     }
 
+    private static func checkScanMarginFit(_ url: URL, registry: WindowRegistry) async {
+        let owner = registry.makeController!()
+        guard let window = owner.window, let screen = NSScreen.main else { fail("scan margin window") }
+        window.tabbingMode = .disallowed
+        window.setContentSize(NSSize(width: 940, height: 690))
+        owner.showWindow(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        PDFPreviews.pressure(.warning)
+        owner.open(url)
+        guard let reader = owner.pdfReader else { fail("scan margin routing") }
+        await waitFor("open scan fixture") { reader.canvas.document != nil && window.isKeyWindow }
+        let canvas = reader.canvas
+        guard let document = canvas.document, document.pageCount == 10,
+              let controls = reader.subviews.compactMap({ $0 as? NSStackView }).first,
+              let continuous = controls.arrangedSubviews.first(where: { $0.identifier?.rawValue == "Continuous" }) as? NSButton
+        else { fail("mixed raster scan fixture") }
+        if reader.twoPages { reader.perform(.toggleSpread) }
+        if continuous.state == .on { continuous.performClick(nil) }
+        if reader.ignoresMargins { reader.toggleTrim() }
+        window.displayIfNeeded()
+        print("scan margins display", screen.frame.size, "window", window.contentLayoutRect.size,
+              "backing scale", window.backingScaleFactor)
+
+        func show(_ index: Int) {
+            guard let page = document.page(at: index) else { fail("scan fixture page \(index)") }
+            canvas.go(to: page)
+            window.displayIfNeeded()
+            guard reader.pageIndex == index else { fail("scan turn to page \(index)") }
+        }
+        func warm(_ index: Int) async {
+            let neighbors = max(0, index - 1)...min(document.pageCount - 1, index + 1)
+            reader.refreshPreviews()
+            await waitFor("margin samples around page \(index)") { neighbors.allSatisfy { reader.hasMarginSample($0) } }
+        }
+        func sameScale(_ lhs: CGFloat, _ rhs: CGFloat) -> Bool { abs(lhs - rhs) < 0.0001 }
+        // Untrimmed PDFKit geometry can round the full page up by one document point.
+        func sameFullPageFit(_ lhs: CGFloat, _ rhs: CGFloat) -> Bool { abs(lhs / rhs - 1) < 0.003 }
+
+        show(1)
+        reader.fitWidth()
+        window.displayIfNeeded()
+        let untrimmed = canvas.scaleFactor
+        let paper = PDFMarginGuide.fullPage
+        reader.toggleTrim()
+        window.displayIfNeeded()
+        let fullWidth = canvas.scaleFactor
+        print("cold scan fit", fullWidth, "original", untrimmed)
+        guard sameFullPageFit(untrimmed, fullWidth), reader.fittedMarginBounds(1) == paper else {
+            fail("cold fit must use full crop")
+        }
+        PDFPreviews.pressure(.normal)
+        let sampleStart = ContinuousClock.now
+        await warm(1)
+        print("cold scan sample availability", sampleStart.duration(to: .now))
+        window.displayIfNeeded()
+        guard sameScale(canvas.scaleFactor, fullWidth), reader.fittedMarginBounds(1) == paper else {
+            fail("late sample changed cold fit")
+        }
+        measure(1, "explicit scan fit once samples are ready") { reader.fitWidth(); window.displayIfNeeded() }
+        guard canvas.scaleFactor > fullWidth * 1.10,
+              reader.fittedMarginBounds(1).contains(CGPoint(x: 45.0 / 436, y: 556.0 / 610)) else {
+            fail("warm fit or lower footnote")
+        }
+
+        var forward: [Int: CGFloat] = [:]
+        for index in 0..<document.pageCount {
+            measure(1, "forward scan page \(index + 1)") { show(index) }
+            await warm(index)
+            measure(1, "scan fit page \(index + 1)") { reader.fitWidth(); window.displayIfNeeded() }
+            forward[index] = canvas.scaleFactor
+            let crop = reader.fittedMarginBounds(index)
+            print("scan page", index + 1, "scale", canvas.scaleFactor, "crop", crop)
+            if index == 0 || index == 6 {
+                guard crop == paper else { fail("uncertain cover or sparse scan") }
+            }
+            if index == 3 {
+                guard crop.contains(CGPoint(x: 432.0 / 436, y: 595.0 / 610)) else { fail("edge page number") }
+            }
+        }
+        for pair in [(1, 2), (4, 5), (8, 9)] {
+            let first = forward[pair.0]!, second = forward[pair.1]!
+            guard abs(first / second - 1) < 0.04, min(first, second) > fullWidth * 1.10 else {
+                fail("fit width changed between similar scans \(pair)")
+            }
+        }
+
+        func turn(_ action: KeyAction, to index: Int, round: Int) {
+            measure(round, "warm scan \(action == .next ? "next" : "previous") to page \(index + 1)") {
+                guard reader.perform(action) else { fail("bound scan turn") }
+                window.displayIfNeeded()
+            }
+            guard reader.pageIndex == index, reader.fitMode == .fitWidth, sameScale(canvas.scaleFactor, forward[index]!)
+            else { fail("warm scan turn fit at page \(index + 1)") }
+        }
+        for index in (0..<(document.pageCount - 1)).reversed() { turn(.previous, to: index, round: 2) }
+        for index in 1..<document.pageCount { turn(.next, to: index, round: 2) }
+
+        PDFPreviews.pressure(.warning)
+        guard !reader.hasPreview(reader.pageIndex), reader.hasMarginSample(reader.pageIndex) else {
+            fail("raster eviction also evicted the margin guide")
+        }
+        for index in (0..<(document.pageCount - 1)).reversed() { turn(.previous, to: index, round: 3) }
+        for index in 1..<document.pageCount { turn(.next, to: index, round: 3) }
+        show(2)
+        canvas.goBack(nil)
+        window.displayIfNeeded()
+        guard reader.pageIndex == 9, sameScale(canvas.scaleFactor, forward[9]!) else { fail("PDFKit Back after raster eviction") }
+
+        show(8)
+        reader.setScale(3)
+        reader.pointer.pan(x: -10, y: 30)
+        let center = CGPoint(x: canvas.bounds.midX, y: canvas.bounds.midY)
+        let page = document.page(at: 8)!
+        let anchor = canvas.convert(center, to: page)
+        PDFPreviews.pressure(.normal)
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        reader.resumePreviews()
+        window.displayIfNeeded()
+        guard reader.pageIndex == 8 else { fail("manual zoom changed the current scan") }
+        await waitFor("backing after manual zoom") { reader.hasPreview(8) }
+        let after = canvas.convert(center, to: page)
+        guard sameScale(canvas.scaleFactor, 3), hypot(after.x - anchor.x, after.y - anchor.y) < 0.5 else {
+            fail("late raster changed manual zoom or anchor")
+        }
+
+        reader.rotatePage()
+        reader.fitWidth()
+        let rotated = canvas.scaleFactor
+        guard reader.fittedMarginBounds(8) == paper else { fail("reused the previous rotation's guide") }
+        await warm(8)
+        guard sameScale(canvas.scaleFactor, rotated), reader.fittedMarginBounds(8) == paper else {
+            fail("late rotated guide changed fit")
+        }
+        reader.toggleTrim()
+        guard !reader.ignoresMargins, sameFullPageFit(canvas.scaleFactor, rotated) else {
+            fail("original fit when trim is off")
+        }
+        print("scan margin fit passed: cold and warm fits, ink, light and dark paper, rotation, raster eviction, Back, manual zoom")
+        window.close()
+    }
+
     /// Replays two real PDF windows with the neutral search fixtures.
     private static func checkSearchReturn(_ first: URL, _ second: URL, registry: WindowRegistry) async {
         let owners = [registry.makeController!(), registry.makeController!()]
@@ -276,7 +424,11 @@ import PDFKit
                 else if !reader.navigation.isHidden { reader.toggleSidebar() }
                 canvas.go(to: page)
                 if sample.rotate { reader.rotatePage() }
-                if let scale = sample.scale { reader.setScale(scale) } else { reader.fitWidth() }
+                if let scale = sample.scale { reader.setScale(scale) }
+                else {
+                    if !reader.ignoresMargins { reader.toggleTrim() }
+                    reader.fitWidth()
+                }
                 host.displayIfNeeded()
                 if !sample.panel { await waitFor("initial sidebar hidden") { reader.navigation.isHidden } }
                 let projected = canvas.convert(CGPoint(x: line.midX, y: line.midY), from: page)
@@ -1325,6 +1477,7 @@ import PDFKit
             verify(origin, reader: first, page: page, label: "bookmark return")
         }
 
+        if !first.ignoresMargins { first.toggleTrim() }
         first.fitWidth()
         let previousFitScale = first.canvas.scaleFactor
         let fittedPoint = moveTo(CGPoint(x: 0.45, y: 0.58), in: first, page: page)
@@ -1337,6 +1490,11 @@ import PDFKit
         let fittedY = first.canvas.convert(fittedPoint, from: page).y
         guard first.fitMode == .fitWidth, abs(first.canvas.scaleFactor - previousFitScale) > 0.01,
               abs(fittedY - first.canvas.bounds.midY) < 1.1 else { fail("Fit Width after resize") }
+        let bookmarkScale = first.canvas.scaleFactor
+        try? await Task.sleep(for: .milliseconds(180))
+        let settledY = first.canvas.convert(fittedPoint, from: page).y
+        guard abs(first.canvas.scaleFactor - bookmarkScale) < 0.0001, abs(settledY - fittedY) < 1.1
+        else { fail("late fit moved a named bookmark") }
         first.returnFromBookmark()
         first.deleteLocationBookmark(width.id)
         first.navigation.table.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)

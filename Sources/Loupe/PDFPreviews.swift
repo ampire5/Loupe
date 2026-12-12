@@ -2,19 +2,49 @@ import AppKit
 import PDFKit
 import LoupeCore
 
-private struct Preview: Sendable {
+private struct PageMargins: Sendable {
+    let sample: PDFMarginGuide.Sample
+    let aspect: CGFloat
+    let rotation: Int
+
+    func isSimilar(to other: Self) -> Bool {
+        rotation == other.rotation && max(aspect, other.aspect) <= min(aspect, other.aspect) * 1.05
+            && sample.isSimilar(to: other.sample)
+    }
+}
+
+private struct RasterizedPage: Sendable {
     let image: CGImage
-    let content: CGRect
+    let margins: PageMargins?
 }
 
 /// A single draw in flight, independent of PDFKit's live document and the search worker.
 private actor Rasterizer {
-    func draw(_ source: PDFSource, index: Int, side: Int, display: CGColorSpace?) -> Preview? {
-        guard !Task.isCancelled, let doc = CGPDFDocument(source.url as CFURL),
-              doc.isUnlocked || source.password.withCString({ doc.unlockWithPassword($0) }),
-              let page = doc.page(at: index + 1), !Task.isCancelled,
-              let image = try? PDFFile.raster(page, maxSide: side, display: display, rotation: source.rotations[index]), !Task.isCancelled else { return nil }
-        return Preview(image: image, content: PDFFile.contentBounds(image))
+    func draw(_ source: PDFSource, revision: PDFSearchFileRevision, index: Int, side: Int,
+              display: CGColorSpace?, measureMargins: Bool) -> RasterizedPage? {
+        let read = try? PDFSearchFileRevision.readStable(source.url, matching: revision) {
+            guard let doc = CGPDFDocument(source.url as CFURL),
+                  doc.isUnlocked || source.password.withCString({ doc.unlockWithPassword($0) }),
+                  let page = doc.page(at: index + 1) else { throw CocoaError(.fileReadCorruptFile) }
+            try Task.checkCancellation()
+            let angle = source.rotations[index] ?? Int(page.rotationAngle)
+            let image = try PDFFile.raster(page, maxSide: side, display: display, rotation: angle)
+            try Task.checkCancellation()
+            let margins: PageMargins?
+            if measureMargins {
+                let crop = page.getBoxRect(.cropBox)
+                let box = crop.intersection(page.getBoxRect(.mediaBox))
+                let rotation = (angle % 360 + 360) % 360
+                let turned = rotation % 180 != 0
+                let aspect = turned ? box.height / box.width : box.width / box.height
+                let sample = PDFFile.marginSample(on: page, preview: image, rotation: rotation)
+                margins = PageMargins(sample: sample, aspect: aspect, rotation: rotation)
+            } else {
+                margins = nil
+            }
+            return RasterizedPage(image: image, margins: margins)
+        }
+        return read?.value
     }
 }
 
@@ -22,7 +52,16 @@ private actor Rasterizer {
 @MainActor final class PDFPreviews {
     private static let rasterizer = Rasterizer()
     private static weak var active: PDFPreviews?
-    private var pages: [Int: Preview] = [:]
+    private struct MarginKey: Hashable {
+        let page: Int
+        /// A nil override uses the rotation embedded in this file revision.
+        let rotation: Int?
+    }
+
+    private var pages: [Int: CGImage] = [:]
+    private var marginRevision: PDFSearchFileRevision?
+    private var margins: [MarginKey: PageMargins] = [:]
+    private var marginOrder: [MarginKey] = []
     private var layers: [Int: CALayer] = [:]
     private var lastStep: (Int, ContinuousClock.Instant)?
     private var direction = 1
@@ -35,7 +74,7 @@ private actor Rasterizer {
     var onReady: (() -> Void)?
     var onClear: (() -> Void)?
 
-    func tabOverviewImage(at index: Int) -> CGImage? { pages[index]?.image }
+    func tabOverviewImage(at index: Int) -> CGImage? { pages[index] }
 
     static func pressure(_ level: MemoryPressure) {
         suspended = level != .normal
@@ -57,19 +96,37 @@ private actor Rasterizer {
         if hadPages { onClear?() }
     }
 
-    func bounds(_ index: Int) -> CGRect? {
-        guard var box = pages[index]?.content else { return nil }
-        // Keep the outermost ink across similar neighboring pages. Ignore covers and full bleeds.
-        for neighbor in [index - 1, index + 1] {
-            guard let other = pages[neighbor]?.content,
-                  abs(other.width - box.width) < 0.06, abs(other.height - box.height) < 0.06 else { continue }
-            box = box.union(other)
-        }
-        return box
+    func resetDocument() {
+        clear()
+        marginRevision = nil
+        margins.removeAll()
+        marginOrder.removeAll()
     }
 
-    func prepare(_ indices: [Int], count: Int, source: PDFSource, display: CGColorSpace?) {
+    func bounds(_ index: Int, revision: PDFSearchFileRevision, rotations: [Int: Int]) -> CGRect? {
+        guard marginRevision == revision else { return nil }
+        func sample(_ page: Int) -> PageMargins? {
+            margins[MarginKey(page: page, rotation: rotations[page])]
+        }
+        guard let current = sample(index) else { return nil }
+        let similar = [index - 1, index + 1].compactMap(sample).filter { current.isSimilar(to: $0) }
+        return PDFMarginGuide.enclosing(current: current.sample.bounds, similar: similar.map(\.sample.bounds))
+    }
+
+    private func storeMargins(_ sample: PageMargins, for key: MarginKey) {
+        margins[key] = sample
+        marginOrder.append(key)
+        // Keep only small geometry records, even when the preview images are evicted.
+        if marginOrder.count > 64 { margins.removeValue(forKey: marginOrder.removeFirst()) }
+    }
+
+    func prepare(_ indices: [Int], count: Int, source: PDFSource, revision: PDFSearchFileRevision,
+                 display: CGColorSpace?) {
         guard let first = indices.first, let last = indices.last, !Self.suspended else { return }
+        if marginRevision != revision {
+            resetDocument()
+            marginRevision = revision
+        }
         if Self.active !== self {
             Self.active?.clear()
             Self.active = self
@@ -92,7 +149,7 @@ private actor Rasterizer {
         refinement?.cancel()
         for index in refined.keys where !indices.contains(index) {
             refined[index] = nil
-            layers[index]?.contents = pages[index]?.image
+            layers[index]?.contents = pages[index]
         }
         for index in pages.keys where !wanted.contains(index) {
             layers.removeValue(forKey: index)?.removeFromSuperlayer()
@@ -104,10 +161,14 @@ private actor Rasterizer {
             for index in wanted {
                 guard !Task.isCancelled else { return }
                 if self?.pages[index] != nil { continue }
-                let preview = await Self.rasterizer.draw(source, index: index, side: side, display: display)
+                let key = MarginKey(page: index, rotation: source.rotations[index])
+                let measure = self?.margins[key] == nil
+                let preview = await Self.rasterizer.draw(source, revision: revision, index: index, side: side,
+                                                         display: display, measureMargins: measure)
                 guard !Task.isCancelled, let self else { return }
                 if let preview {
-                    pages[index] = preview
+                    pages[index] = preview.image
+                    if let sample = preview.margins { storeMargins(sample, for: key) }
                     onReady?()
                 }
             }
@@ -116,11 +177,11 @@ private actor Rasterizer {
 
     // Eight base pages plus two enlarged pages and one in flight, at 1.5² times the area.
     private var baseSide: Int {
-        min(2048, Int(sqrt(Double(max(0, Settings.shared.config.cacheMemory) / 8 / 15 / 4))))
+        min(PDFFile.maximumMarginSampleSide, Int(sqrt(Double(max(0, Settings.shared.config.cacheMemory) / 8 / 15 / 4))))
     }
 
     /// Keep the previous whole frame through zoom changes. Refine once when the gesture settles.
-    func refine(_ indices: [Int], source: PDFSource, scale: CGFloat, screen: NSScreen?) {
+    func refine(_ indices: [Int], source: PDFSource, revision: PDFSearchFileRevision, scale: CGFloat, screen: NSScreen?) {
         refinement?.cancel()
         guard Self.active === self, !Self.suspended, scale >= 1.5, baseSide > 0 else { return }
         let side = baseSide * 3 / 2
@@ -130,7 +191,8 @@ private actor Rasterizer {
             for index in indices {
                 guard !Task.isCancelled, let self else { return }
                 if refined[index] != nil || pages[index] == nil { continue }
-                if let preview = await Self.rasterizer.draw(source, index: index, side: side, display: color),
+                if let preview = await Self.rasterizer.draw(source, revision: revision, index: index, side: side,
+                                                            display: color, measureMargins: false),
                    !Task.isCancelled {
                     refined[index] = preview.image
                     CATransaction.begin()
@@ -161,7 +223,7 @@ private actor Rasterizer {
             let layer = layers[index] ?? CALayer()
             if layer.superlayer === backing { continue }
             layer.name = "Loupe page preview"
-            layer.contents = refined[index] ?? preview.image
+            layer.contents = refined[index] ?? preview
             layer.frame = host.bounds
             backing.addSublayer(layer)
             layers[index] = layer
