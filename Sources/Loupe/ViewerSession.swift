@@ -166,10 +166,12 @@ import LoupeRender
 
     private var comparisonFiles: [URL]?
     private var onComparisonEntry: ((CacheEntryView<TiledImage>, URL) -> Void)?
+    private var comparisonGeneration: UInt64 = 0
 
     /// The comparison tab has no viewer playlist. Both fixed photos occupy the
     /// current-photo slots in this tab's existing cache session.
     func showComparison(_ files: [URL], onEntry: @escaping (CacheEntryView<TiledImage>, URL) -> Void) {
+        comparisonGeneration &+= 1
         comparisonFiles = files
         onComparisonEntry = onEntry
         sendComparisonFocus(files: files)
@@ -182,8 +184,33 @@ import LoupeRender
         for url in comparisonFiles { cacheDidUpdate(url) }
     }
 
+    func retryComparisonPhoto(_ url: URL,
+                              completion: @escaping @MainActor @Sendable (CacheEntryView<TiledImage>?) -> Void) {
+        guard requestedCacheVisible, isComparing(url) else { return }
+        let cache = self.cache, id = cacheID
+        let generation = comparisonGeneration
+        enqueue { [weak self] in
+            guard await self?.canContinueComparisonRetry(generation) == true else { return }
+            await cache.retryFailed(url, in: id)
+            let entry = await cache.entry(url)
+            // Return the new state before delivering subsequent cache notifications on this chain.
+            await self?.finishComparisonRetry(entry, generation: generation, completion: completion)
+        }
+    }
+
+    private func canContinueComparisonRetry(_ generation: UInt64) -> Bool {
+        !closed && requestedCacheVisible && generation == comparisonGeneration
+    }
+
+    private func finishComparisonRetry(_ entry: CacheEntryView<TiledImage>?, generation: UInt64,
+                                       completion: @MainActor @Sendable (CacheEntryView<TiledImage>?) -> Void) {
+        guard canContinueComparisonRetry(generation) else { return }
+        completion(entry)
+    }
+
     func clearComparison() {
         guard comparisonFiles != nil else { return }
+        comparisonGeneration &+= 1
         comparisonFiles = nil
         onComparisonEntry = nil
         sendComparisonFocus(files: [])
@@ -582,6 +609,7 @@ import LoupeRender
     /// With `LOUPE_DEBUG` an activation logs what it found (`StatsLine.activationLog`, windows spec §3.8).
     func setActivity(active: Bool, visible: Bool, lastActive: Int) {
         guard !closed else { return }
+        if comparisonFiles != nil, requestedCacheVisible != visible { comparisonGeneration &+= 1 }
         requestedCacheActive = active
         requestedCacheVisible = visible
         let sourceVisible = comparisonFiles != nil ? visible : (playlist?.isSourceOrdered != true || photosViewerVisible)
@@ -1473,19 +1501,22 @@ import LoupeRender
         guard !closed else { return }
         if let comparisonFiles, comparisonFiles.contains(url) {
             let cache = self.cache
+            let generation = comparisonGeneration
             enqueue { [weak self] in
                 guard let entry = await cache.entry(url) else { return }
-                await self?.receiveComparisonEntry(entry, for: url)
+                await self?.receiveComparisonEntry(entry, for: url, generation: generation)
             }
             return
         }
         if url == playlist?.current { refresh() } else if url == companionURL { refreshCompanion() }
     }
 
-    private func receiveComparisonEntry(_ entry: CacheEntryView<TiledImage>, for url: URL) {
-        guard !closed, comparisonFiles?.contains(url) == true else { return }
+    private func receiveComparisonEntry(_ entry: CacheEntryView<TiledImage>, for url: URL, generation: UInt64) {
+        guard generation == comparisonGeneration, isComparing(url) else { return }
         onComparisonEntry?(entry, url)
     }
+
+    private func isComparing(_ url: URL) -> Bool { !closed && comparisonFiles?.contains(url) == true }
 
     /// Reads the current photo's entry (after every cache call made so far) and considers it for the screen. The
     /// app also calls it when `show-blurry` changed, so a photo waiting for sharpness is re-checked. A wheel or key

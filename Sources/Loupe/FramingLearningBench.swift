@@ -14,7 +14,9 @@ import UniformTypeIdentifiers
         setbuf(stdout, nil)
         let app = NSApplication.shared; app.setActivationPolicy(.accessory); app.finishLaunching()
         do {
-            let profile = FramingProfile(name: "vision", chain: [.face, .person, .object, .saliency])
+            var composition = CompositionOptions()
+            composition.maxZoom = 4
+            let profile = FramingProfile(name: "vision", chain: [.face, .person, .object, .saliency], composition: composition)
             let store = FramingReferenceStore(directory: directory.appendingPathComponent("dataset"))
             let rows = try await Task.detached(priority: .utility) { try fixtures(directory: directory, profile: profile) }.value
             for row in rows { _ = try await store.upsert(row) }
@@ -55,6 +57,20 @@ import UniformTypeIdentifiers
             print(String(format: "FIT references=%d wall-ms=%.1f evaluations=%d training=%.4f validation=%.4f",
                 coordinator.references.count, Date().timeIntervalSince(wall) * 1000, result.evaluations,
                 result.trainingLoss, result.validationLoss ?? -1))
+            if let validation = result.validation {
+                print(String(format: "VALIDATION baseline=%.4f fitted=%.4f series=%d regressions=%d",
+                    validation.baselineLoss, validation.candidateLoss, validation.seriesCount, validation.regressions.count))
+            }
+            guard let content = window.window?.contentView, let review = worstChangesButton(in: content),
+                  review.isEnabled, let action = review.action else {
+                print("BENCH ERROR No validation regression available for review"); exit(1)
+            }
+            for round in 0..<4 {
+                let start = cpu()
+                app.sendAction(action, to: review.target, from: review)
+                content.layoutSubtreeIfNeeded(); window.window?.displayIfNeeded()
+                print(String(format: "CONTROL worst-change-%d main-thread-ms=%.3f", round, (cpu() - start) * 1000))
+            }
             let sample = rows[0]
             let inference = await Task.detached(priority: .utility) {
                 var times: [Double] = []
@@ -111,6 +127,10 @@ import UniformTypeIdentifiers
         let deadline = Date().addingTimeInterval(seconds)
         while !predicate(), Date() < deadline { try? await Task.sleep(for: .milliseconds(20)) }
     }
+    private static func worstChangesButton(in view: NSView) -> NSButton? {
+        if view.identifier?.rawValue == "learning.worst-changes" { return view as? NSButton }
+        return view.subviews.lazy.compactMap { worstChangesButton(in: $0) }.first
+    }
     private nonisolated static func fixtures(directory: URL, profile: FramingProfile) throws -> [FramingReference] {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var rows: [FramingReference] = []
@@ -140,7 +160,8 @@ import UniformTypeIdentifiers
                 var desiredProfile = profile; desiredProfile.size = intent == .detail ? 0.9 : 0.45
                 var r = try FramingReference(source: url, profile: profile, behavior: .auto, input: t, target: t, boxes: boxes)
                 r.intent = intent
-                r.target = try FramingGeometry(FramingReplay.transform(reference: r, profile: desiredProfile))
+                // One reserved scene deliberately prefers the unlearned profile so review has a regression to open.
+                r.target = try FramingGeometry(FramingReplay.transform(reference: r, profile: i == 9 ? profile : desiredProfile))
                 r.sourceRevision = try FramingSourceRevision.read(url); r.group = "series-\(i / 3)"; r.validation = i >= 9
                 rows.append(r)
             }

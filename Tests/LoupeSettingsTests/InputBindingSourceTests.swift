@@ -116,6 +116,18 @@ struct InputBindingSourceTests {
         #expect(fixture.reloads == 3)
     }
 
+    @Test func removalUsesTheCurrentFileWhenTheShownBindingIsStale() throws {
+        let fixture = try Fixture("f fit-height\n")
+        let source = InputBindingSource(fileURL: fixture.file, reload: {}, translateKey: { _, _ in nil },
+                                        inputFileText: { InputConfTemplate.text })
+        #expect(source.rows().first { $0.id == "f" }?.source == "built-in")
+
+        try source.remove(rowID: "f")
+
+        #expect(fixture.lines.isEmpty)
+        #expect(fixture.text.contains("# f fit-height"))
+    }
+
     @Test func readOnlyFileIsNotOverwritten() throws {
         let fixture = try Fixture("g fit\n")
         try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: fixture.file.path)

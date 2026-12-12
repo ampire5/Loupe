@@ -120,11 +120,7 @@ import UniformTypeIdentifiers
         smartZoom: { [weak self] in self?.folderSlots?.showSmartZoom() },
         statusAction: { [weak self] action in self?.performStatusAction(action) },
         statusChoices: { [weak self] in self?.statusChoices() ?? .init() },
-        comparisonChoices: { [weak self] in
-            let first = self?.registry?.selectedComparisonPhoto
-            let photo = self?.comparisonPhoto
-            return (first.map(ArchivePath.displayName), photo != nil, first != nil && photo != nil && first != photo)
-        },
+        comparisonChoices: { [weak self] in self?.comparisonChoices ?? (nil, false, false) },
         selectForComparison: { [weak self] in self?.selectForComparison(nil) },
         compareWithSelected: { [weak self] in
             // The toolbar's native menu restores its window when tracking ends.
@@ -160,7 +156,10 @@ import UniformTypeIdentifiers
     private let windowedToolbarReveal = WindowToolbarRevealController(hideDelay: Chrome.Motion.duration(Chrome.Motion.hide))
     private var windowedToolbarPin: Bool?
     private var isExitingFullScreen = false
-    private var windowedToolbarWanted: Bool { windowedToolbarPin == true || windowToolbar }
+    private var windowedToolbarVisibility: ViewerToolbarVisibility {
+        ViewerToolbarVisibility(.windowed(enabled: windowToolbar), pinOverride: windowedToolbarPin)
+    }
+    private var windowedToolbarWanted: Bool { windowedToolbarVisibility.wanted }
     private var fullScreenToolbarPin: Bool?
     /// Full screen starts from the windowed pin, then can change it for that visit only.
     private var toolbarPinnedOverride: Bool? {
@@ -173,11 +172,21 @@ import UniformTypeIdentifiers
     private var lastLayoutToolbarPinned: Bool?
     private var toolbarLayoutReconcileScheduled = false
     private var appliedFullScreenTabs = Settings.shared.config.fullScreenTabs
-    private var fullScreenTabsPinned: Bool {
-        fullScreenToolbar && Settings.shared.config.fullScreenTabs == .shown && window?.tabGroup?.isTabBarVisible == true
+    private var fullScreenTabBarPinsToolbar: Bool {
+        Settings.shared.config.fullScreenTabs == .shown && window?.tabGroup?.isTabBarVisible == true
     }
-    private var viewerToolbarPinned: Bool { toolbarPinnedOverride ?? (isFullScreen ? fullScreenTabsPinned : windowToolbar) }
-    private var toolbarWanted: Bool { isFullScreen ? viewerToolbarPinned || fullScreenToolbar : windowedToolbarWanted }
+    private var toolbarVisibility: ViewerToolbarVisibility {
+        guard isFullScreen else { return windowedToolbarVisibility }
+        return fullScreenToolbarVisibility(pinOverride: fullScreenToolbarPin)
+    }
+    private func fullScreenToolbarVisibility(pinOverride: Bool?) -> ViewerToolbarVisibility {
+        let enabled = fullScreenToolbar
+        return ViewerToolbarVisibility(.fullScreen(enabled: enabled,
+                                                  tabsPinToolbar: pinOverride == nil && enabled && fullScreenTabBarPinsToolbar),
+                                       pinOverride: pinOverride)
+    }
+    private var viewerToolbarPinned: Bool { toolbarVisibility.pinned }
+    private var toolbarWanted: Bool { toolbarVisibility.wanted }
     /// What the window's toolbar was last told, so the system's slide-in in full screen is not pinned by telling it again.
     private var toolbarWasWanted = true
     /// Remembered like the windowed `statsMode`, for the next full screen.
@@ -758,7 +767,7 @@ import UniformTypeIdentifiers
         -> NSApplication.PresentationOptions {
         // Delegate can run before willEnter sets isFullScreen. Use the tab policy
         // or explicit B override, rather than legacy windowed toolbar visibility.
-        let pinned = toolbarPinnedOverride ?? fullScreenTabsPinned
+        let pinned = fullScreenToolbarVisibility(pinOverride: toolbarPinnedOverride).pinned
         let autohiding = (!isShowingHome && !pinned) || !windowToolbarController.supportsFullScreenAutohiding
         windowToolbarController.setFullScreenTabBarAutohiding(autohiding, in: window)
         windowToolbarController.prepareForFullScreen()
@@ -860,6 +869,13 @@ import UniformTypeIdentifiers
         return photo
     }
 
+    private var comparisonChoices: (first: String?, canSelect: Bool, canCompare: Bool) {
+        let selected = registry?.selectedComparisonPhoto
+        let photo = comparisonPhoto
+        return (selected.map { PhotoComparisonTitle($0, comparedWith: photo).text },
+                photo != nil, selected != nil && photo != nil && selected != photo)
+    }
+
     private var comparisonSelection: [URL]? {
         guard registry != nil, isShowingHome, let browser = homeView?.browser,
               LoupeHomeSource.isLocalFileView(browser.location) else { return nil }
@@ -942,6 +958,9 @@ import UniformTypeIdentifiers
         guard let window, let container = window.contentView else { return }
         let view = PhotoComparisonView(files: files, config: Settings.shared.config, visible: playbackVisible)
         view.onClose = { [weak self] in self?.window?.performClose(nil) }
+        view.onRetry = { [weak self, weak view] url in
+            self?.session.retryComparisonPhoto(url) { [weak view] entry in view?.finishRetry(entry, for: url) }
+        }
         comparisonView = view
         windowedToolbarReveal.setEnabled(false, for: window)
         window.toolbar?.isVisible = false
@@ -1251,7 +1270,7 @@ import UniformTypeIdentifiers
     @objc func toggleHomeSidebar(_ sender: Any?) {
         guard let homeView, isShowingHome else { return }
         homeView.isSidebarVisible.toggle()
-        _ = Settings.shared.saveAsDefault(["home-sidebar": homeView.isSidebarVisible ? "yes" : "no"])
+        Settings.shared.saveAsDefault(["home-sidebar": homeView.isSidebarVisible ? "yes" : "no"])
     }
 
     private func restoreHomeSidebarAfterTabSelection() {
@@ -1273,7 +1292,7 @@ import UniformTypeIdentifiers
     @objc func toggleHomePathBar(_ sender: Any?) {
         guard let homeView, isShowingHome else { return }
         homeView.browser.showsPathBar.toggle()
-        _ = Settings.shared.saveAsDefault(["home-path-bar": homeView.browser.showsPathBar ? "yes" : "no"])
+        Settings.shared.saveAsDefault(["home-path-bar": homeView.browser.showsPathBar ? "yes" : "no"])
     }
 
     @objc func toggleSidebar(_ sender: Any?) {
@@ -1456,6 +1475,49 @@ import UniformTypeIdentifiers
         }
     }
 
+    func controlSurfaceReply(_ request: String) -> [String: String] {
+        guard !isShowingHome, !isShowingComparison, session.playlist != nil else { return ["status": "No photo"] }
+        let allowed: Set<KeyAction> = [.previous, .next, .toggleAutoColor, .toggleVibrance, .zoomIn, .zoomOut,
+            .toggleFitActual, .toggleSmartZoom, .cycleDetectorMode, .nextTarget, .toggleSpread, .toggleInfoPanel,
+            .toggleStrip, .cycleStats, .toggleFullScreen, .previousDetectorMode, .fitWidth, .fill,
+            .toggleKeepZoom, .toggleSubjects, .toggleGrain, .toggleDeband]
+        switch request {
+        case "autoDown", "autoUp":
+            let delta = request == "autoUp" ? 0.05 : -0.05
+            setColourValue("auto-color-strength", min(1, max(0, effectiveConfig.autoColorStrength + delta)))
+        case "vibranceDown", "vibranceUp":
+            let delta = request == "vibranceUp" ? 0.05 : -0.05
+            setColourValue("vibrance-amount", min(1, max(0, effectiveConfig.vibranceAmount + delta)))
+        default: break
+        }
+        if let action = KeyAction(rawValue: request), allowed.contains(action) { performViewerAction(action) }
+        let status = session.imageStatus
+        let config = effectiveConfig
+        let zoomMode: String = switch session.transform.mode {
+        case .fit: "Вписано"
+        case .fitWidth: "По ширине"
+        case .fitHeight: "По высоте"
+        case .fill: "Заполнение"
+        case .actual(1): "1:1"
+        case .actual, .free: "Вручную"
+        }
+        return ["status": "ready", "auto": config.autoColor ? "\(Int(config.autoColorStrength * 100))%" : "OFF",
+                "vibrance": config.vibrance ? "\(Int(config.vibranceAmount * 100))%" : "OFF",
+                "autoLevel": String(Int((config.autoColorStrength * 100).rounded())),
+                "vibranceLevel": String(Int((config.vibranceAmount * 100).rounded())),
+                "grain": config.grain != .off ? "ON" : "OFF", "deband": config.deband != .off ? "ON" : "OFF",
+                "position": status.value(.position) ?? "—", "file": status.title,
+                "zoom": "\(Int((session.transform.scale * 100).rounded()))%", "zoomMode": zoomMode,
+                "profile": status.zoomDetails?.profile ?? "—", "subject": status.zoomDetails?.group ?? "—",
+                "smart": status.zoomDetails.map { String(describing: $0.mode) } ?? "—",
+                "spread": config.spread ? "ON" : "OFF", "info": status.value(.size) ?? "—",
+                "format": status.value(.format) ?? "", "fileSize": status.value(.fileSize) ?? "",
+                "exposure": status.value(.exposure) ?? "", "keep": config.keepZoomPosition ? "ON" : "OFF",
+                "overlay": viewerView.subjectOverlayView.isOn ? "ON" : "OFF", "strip": strip.isPinned ? "ON" : "OFF",
+                "width": session.transform.mode == .fitWidth ? "ON" : "OFF",
+                "fill": session.transform.mode == .fill ? "ON" : "OFF"]
+    }
+
     private func performViewerAction(_ action: KeyAction) {
         let item = NSMenuItem(title: "", action: nil, keyEquivalent: "")
         item.representedObject = action.rawValue
@@ -1583,12 +1645,12 @@ import UniformTypeIdentifiers
             switch self.tabGridStyle.choose(style, memory: Settings.shared.config.gridStyleMemory, folder: folder) {
             case .none: break
             case .folder(let url, let style): self.folderSettings.set(GridStyle.settingKey, style.rawValue, for: url)
-            case .global(let style): _ = Settings.shared.saveAsDefault(["grid-style": style.rawValue])
+            case .global(let style): Settings.shared.saveAsDefault(["grid-style": style.rawValue])
             }
             self.applyBrowserSettings()
         }
         browser.onNames = { [weak self] names in
-            _ = Settings.shared.saveAsDefault(["grid-names": names.rawValue])
+            Settings.shared.saveAsDefault(["grid-names": names.rawValue])
             self?.applyBrowserSettings()
         }
         browser.onOtherMouse = { event, down in
@@ -1611,7 +1673,7 @@ import UniformTypeIdentifiers
         }
         view.onHome = { [weak self] in self?.showStartPage() }
         view.onSidebarWidthChange = { width in
-            _ = Settings.shared.saveAsDefault(["home-sidebar-width": String(Int(width.rounded()))])
+            Settings.shared.saveAsDefault(["home-sidebar-width": String(Int(width.rounded()))])
         }
         view.onDrop = { [weak self] url in
             guard let self, let registry = self.registry else { return }
@@ -1707,11 +1769,11 @@ import UniformTypeIdentifiers
             cardSizeSave = Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(400))
                 guard !Task.isCancelled else { return }
-                _ = Settings.shared.saveAsDefault(["browser-card-size": String(size)])
+                Settings.shared.saveAsDefault(["browser-card-size": String(size)])
             }
             return
         }
-        _ = Settings.shared.saveAsDefault(["browser-card-size": String(size)])
+        Settings.shared.saveAsDefault(["browser-card-size": String(size)])
         let name = zip(HomeResize.sizes, ["Small", "Medium", "Large", "Huge"]).first { Int($0.0) == size }?.1
         toast.show(name.map { "Cards: \($0)" } ?? "Cards: \(size) pt")
     }
@@ -2589,8 +2651,15 @@ import UniformTypeIdentifiers
         } else if Config.folderKeys.contains(key), let folder {
             folderSettings.set(key, value, for: folder)
             toast.show("\(sender.title) · folder")
-        } else if Settings.shared.saveAsDefault([key: value]) {
-            toast.show(sender.title)
+        } else {
+            let title = sender.title
+            Settings.shared.saveAsDefault([key: value]) { [weak self] result in
+                switch result {
+                case .saved: self?.toast.show(title)
+                case .failed: self?.showConfigWriteFailure()
+                case .superseded: break
+                }
+            }
         }
     }
 
@@ -2674,22 +2743,17 @@ import UniformTypeIdentifiers
     private var zoomDefaultsSaveInFlight = false
     private func saveZoomDefaults(smart: Bool) {
         guard !zoomDefaultsSaveInFlight else { return }
-        let values = zoomSaveValues(smart: smart), url = Settings.shared.fileURL
+        let values = zoomSaveValues(smart: smart)
         zoomDefaultsSaveInFlight = true
         if smart && session.smartZoom.mode == .off { tabZoomValues["smart-zoom"] = "off" }
-        Task { [weak self] in
-            let saved = await Task.detached(priority: .utility) {
-                do {
-                    var config = Config.load(from: url).0
-                    for (key, value) in values { _ = config.set(key, value) }
-                    try config.write(keys: Array(values.keys), to: url)
-                    return true
-                } catch { return false }
-            }.value
+        Settings.shared.saveAsDefault(values) { [weak self] result in
             guard let self else { return }
             zoomDefaultsSaveInFlight = false
-            if saved { Settings.shared.reload() }
-            toast.show(saved ? (smart ? "SmartZoom defaults saved" : "Manual zoom defaults saved") : "Zoom defaults could not be saved")
+            switch result {
+            case .saved: toast.show(smart ? "SmartZoom defaults saved" : "Manual zoom defaults saved")
+            case .failed: toast.show("Zoom defaults could not be saved")
+            case .superseded: break
+            }
         }
     }
 
@@ -3101,7 +3165,17 @@ import UniformTypeIdentifiers
 
     /// A viewer-key menu item (`NSMenuItem.viewerKey`) while the viewer is not the first responder (a value selected in
     /// the info panel): the viewer does it all the same.
-    @objc func performKeyAction(_ sender: NSMenuItem) { viewerView.performKeyAction(sender) }
+    @objc func performKeyAction(_ sender: NSMenuItem) {
+        if let comparisonView, let preset = PhotoComparison.ZoomPreset(menuItem: sender) {
+            comparisonView.applyZoomPreset(preset)
+            return
+        }
+        viewerView.performKeyAction(sender)
+    }
+
+    func comparisonZoomMenuTitle(_ preset: PhotoComparison.ZoomPreset) -> String? {
+        comparisonView?.zoomMenuTitle(preset)
+    }
 
     /// Scaling › Reset Folder Scaling: drops this folder's own filter entries (the ancestors' stay, and the
     /// folder inherits them again). The toast is for `S` / `A`; a menu action needs none.
@@ -3153,10 +3227,12 @@ import UniformTypeIdentifiers
         case #selector(compareSelectedPhotos(_:)): return comparisonSelection != nil
         case #selector(selectForComparison(_:)): return comparisonPhoto != nil && registry != nil
         case #selector(compareWithSelectedPhoto(_:)):
-            let selected = registry?.selectedComparisonPhoto
-            item.title = selected.map { "Compare with “" + ArchivePath.displayName($0) + "”" } ?? "Compare with Selected Photo"
-            guard let photo = comparisonPhoto, let selected else { return false }
-            return photo != selected
+            let choices = comparisonChoices
+            item.title = choices.first.map { "Compare with “\($0)”" } ?? "Compare with Selected Photo"
+            return choices.canCompare
+        case #selector(performKeyAction(_:)):
+            guard PhotoComparison.ZoomPreset(menuItem: item) != nil else { return true }
+            return comparisonView?.canZoomActivePhoto ?? true
         case #selector(undoFramingFeedback(_:)): return framingLearning?.canUndoFeedback == true
         case #selector(saveDetailCrop(_:)), #selector(saveOverviewCrop(_:)),
              #selector(saveDetailCropAndNext(_:)), #selector(saveOverviewCropAndNext(_:)), #selector(saveFramingReference(_:)):
@@ -3299,14 +3375,14 @@ import UniformTypeIdentifiers
     /// only while it is the window's: Home's stays enabled, and `hideHome` puts the viewer's back as it was left.
     private func applyToolbarVisibility() {
         guard !isClosed, !isShowingHome, !isShowingComparison, let window else { return }
-        let windowedAuto = !isFullScreen && toolbarPinnedOverride == false && windowToolbar
-        windowedToolbarReveal.setEnabled(windowedAuto, for: window)
+        let visibility = toolbarVisibility
+        windowedToolbarReveal.setEnabled(visibility.revealsInWindow, for: window)
         if isFullScreen {
-            if toolbarWanted != toolbarWasWanted { toolbarWasWanted = toolbarWanted; applyFullScreenToolbar() }
-        } else if !windowedAuto {
-            toolbarWasWanted = toolbarWanted
-            if windowToolbarController.toolbar.isVisible != toolbarWanted {
-                windowToolbarController.toolbar.isVisible = toolbarWanted
+            if visibility.wanted != toolbarWasWanted { toolbarWasWanted = visibility.wanted; applyFullScreenToolbar() }
+        } else if !visibility.revealsInWindow {
+            toolbarWasWanted = visibility.wanted
+            if windowToolbarController.toolbar.isVisible != visibility.wanted {
+                windowToolbarController.toolbar.isVisible = visibility.wanted
             }
         }
     }
@@ -3334,13 +3410,16 @@ import UniformTypeIdentifiers
 
     private func applyFullScreenToolbar() {
         guard !isClosed, isFullScreen, let window, let toolbar = window.toolbar else { return }
-        if let selected = window.tabGroup?.selectedWindow, selected !== window { return }
-        let enabled = !isShowingComparison && (isShowingHome || viewerToolbarPinned || fullScreenToolbar)
-        windowToolbarController.setFullScreenTabBarAutohiding(!isShowingHome && !viewerToolbarPinned, in: window)
+        let selected = window.tabGroup?.selectedWindow.map { $0 === window } ?? true
+        let surface: ViewerToolbarVisibility.Surface = isShowingComparison ? .comparison : isShowingHome ? .fileView : .viewer
+        guard case .apply(let enabled, let autoHide) = ViewerToolbarVisibility.fullScreenDecision(
+            for: surface, selected: selected, visibility: toolbarVisibility
+        ) else { return }
+        windowToolbarController.setFullScreenTabBarAutohiding(autoHide, in: window)
         // willEnterFullScreen arrives before the native host is ready. didEnter
         // applies the policy again once AppKit has finished creating that host.
         if !isEnteringFullScreen, window.styleMask.contains(.fullScreen) {
-            windowToolbarController.setFullScreenAutohiding(!isShowingHome && !viewerToolbarPinned)
+            windowToolbarController.setFullScreenAutohiding(autoHide)
         }
         // Enabling native auto-hide may itself set isVisible=true. Apply the
         // explicit toolbar command last so a pinned-to-hidden transition wins.
@@ -3351,14 +3430,11 @@ import UniformTypeIdentifiers
     /// full screen at the window's top edge (the system's toolbar slides over it there). The picture always fills what is
     /// left of the toolbar.
     private func applyStatsLayout() {
-        let toolbarWanted = toolbarWanted
-        // `stats-bar-with-toolbar` off: the bar is the toolbar's stand-in and shows only without it. In full screen the toolbar
-        // is not on screen but slides in on demand, so it does not count there: the bar shows as `I` says.
-        let toolbarShown = viewerToolbarPinned || (!isFullScreen && (window?.toolbar?.isVisible ?? toolbarWanted))
-        let allowTogether = Settings.shared.config.statsBarWithToolbar
-        let toolbarArriving = isExitingFullScreen && windowedToolbarWanted
-        let visible = trackpadStatusOverride ?? (!viewerToolbarPinned && (isFullScreen ? fullScreenStatus : statsMode != .hidden)
-            && (allowTogether || (!toolbarShown && !toolbarArriving)))
+        let visible = trackpadStatusOverride ?? toolbarVisibility.showsStatus(
+            requested: isFullScreen ? fullScreenStatus : statsMode != .hidden,
+            toolbarVisible: isFullScreen ? nil : window?.toolbar?.isVisible,
+            toolbarArriving: isExitingFullScreen && windowedToolbarWanted,
+            allowsTogether: Settings.shared.config.statsBarWithToolbar)
         statsBar.isHidden = !visible
         guard !isClosed else { return }
         applyToolbarVisibility()
@@ -3991,7 +4067,8 @@ import UniformTypeIdentifiers
             if ready {
                 Settings.detectorPreferences.set(path, forKey: DetectorModelCatalog.selectionKey)
                 detectorModelNote = ""
-                Settings.shared.reload(applyingIcon: false)
+                Settings.shared.reloadInBackground()
+                await Settings.shared.waitForFileWork()
                 refreshDetectorModels()
                 toast.show("Detection model: " + URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent)
             } else {
@@ -4258,7 +4335,13 @@ import UniformTypeIdentifiers
             settings.cyclePanIndicators()
             toast.show(PanIndicators.toast(for: settings.panIndicators))
         case .savePanIndicators:
-            toast.show(settings.savePanIndicators() ? PanIndicators.savedToast : ScalingKeys.couldNotSave)
+            settings.savePanIndicators { [weak self] result in
+                switch result {
+                case .saved: self?.toast.show(PanIndicators.savedToast)
+                case .failed: self?.showConfigWriteFailure()
+                case .superseded: break
+                }
+            }
         default:
             break
         }
@@ -4293,19 +4376,28 @@ import UniformTypeIdentifiers
     private func saveAsDefault(_ keys: [String], from folder: URL, toast message: String? = nil) {
         let config = effectiveConfig
         let values = Dictionary(uniqueKeysWithValues: keys.compactMap { key in config.text(forKey: key).map { (key, $0) } })
-        guard Settings.shared.saveAsDefault(values) else {
-            toast.show(ScalingKeys.couldNotSave)
-            return
+        let originalFolderValues = folderSettings.ownValues(for: folder)
+        let originalTabValues = tabZoomValues
+        Settings.shared.saveAsDefault(values) { [weak self] result in
+            guard let self else { return }
+            if result == .failed { showConfigWriteFailure() }
+            guard result == .saved else { return }
+            let own = folderSettings.ownValues(for: folder).filter { originalFolderValues[$0.key] == $0.value }
+            let clear = ScalingKeys.keysToClear(saved: values, own: own,
+                                                inheritedWithoutOwn: folderSettings.inheritedValues(for: folder))
+            if !clear.isEmpty { folderSettings.clear(clear, for: folder) }
+            // A later tab edit or folder change owns its own overrides.
+            if self.folder == folder {
+                let clearTab = keys.filter { tabZoomValues[$0] != nil && tabZoomValues[$0] == originalTabValues[$0] }
+                for key in clearTab { tabZoomValues[key] = nil }
+                if !clearTab.isEmpty { updateEffectiveConfig() }
+            }
+            toast.show(message ?? ScalingKeys.toast(savedAsDefault: keys))
         }
-        let clear = ScalingKeys.keysToClear(saved: values, own: folderSettings.ownValues(for: folder),
-                                            inheritedWithoutOwn: folderSettings.inheritedValues(for: folder))
-        if !clear.isEmpty { folderSettings.clear(clear, for: folder) }
-        // The tab follows the default it just saved.
-        if keys.contains(where: { tabZoomValues[$0] != nil }) {
-            for key in keys { tabZoomValues[key] = nil }
-            updateEffectiveConfig()
-        }
-        toast.show(message ?? ScalingKeys.toast(savedAsDefault: keys))
+    }
+
+    func showConfigWriteFailure() {
+        toast.show(ScalingKeys.couldNotSave)
     }
 
     /// 70 % of the main screen's visible area, centred (`center()` places it afterwards).

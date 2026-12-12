@@ -197,6 +197,63 @@ import Testing
         }
     }
 
+    @Test func captureFactsDoNotMoveThePositionOrZoomButtons() throws {
+        let view = ViewerToolbarStatusView()
+        let output = ProcessInfo.processInfo.environment["LOUPE_STATUS_SNAPSHOT_DIR"].map { URL(fileURLWithPath: $0) }
+        let window: NSWindow?
+        if let output {
+            try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+            let host = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 1100, height: 100),
+                                styleMask: [.titled], backing: .buffered, defer: false)
+            host.isReleasedWhenClosed = false
+            host.autorecalculatesKeyViewLoop = true
+            view.translatesAutoresizingMaskIntoConstraints = true
+            host.contentView?.addSubview(view)
+            host.orderFront(nil)
+            window = host
+        } else {
+            window = nil
+        }
+        defer { window?.close() }
+        let (pending, detailed) = captureSamples()
+
+        for width: CGFloat in [549, 550, 551, 710, 800, 1024] {
+            view.frame = NSRect(x: 0, y: 0, width: width, height: 46)
+            view.update(ImageStatus())
+            view.update(pending, zoomMode: .fitWidth)
+            view.layout()
+            let before = [view.positionButton.frame, view.zoomButton.frame]
+            let preferredWidth = view.preferredWidth
+            if let output { try snapshot(view, to: output.appendingPathComponent("pending-\(Int(width)).png")) }
+
+            view.update(detailed, zoomMode: .fitWidth)
+            view.layout()
+            if let output { try snapshot(view, to: output.appendingPathComponent("capture-\(Int(width)).png")) }
+            #expect([view.positionButton.frame, view.zoomButton.frame] == before, "Capture data at \(width) pt")
+            #expect(view.preferredWidth == preferredWidth, "Native toolbar budget at \(width) pt")
+            #expect(view.zoomButton.accessibilityValue() as? String == "Auto · Fit Width · 275%")
+            if width == 710 { #expect(view.profileButton.frame.width >= view.profileButton.cell!.cellSize.width) }
+        }
+    }
+
+    private func captureSamples() -> (pending: ImageStatus, detailed: ImageStatus) {
+        var detailed = sample(mode: .frame)
+        detailed.facts.removeAll { $0.kind == .size || $0.kind == .format || $0.kind == .fileSize }
+        detailed.facts.append(.init(.size, "12384×10240"))
+        detailed.facts.append(.init(.format, "16-bit TIFF · Adobe RGB"))
+        detailed.facts.append(.init(.fileSize, "761.6 MB"))
+        var pending = detailed
+        pending.pending = [.exposure]
+        pending.facts = pending.facts.filter { $0.kind == .position || $0.kind == .zoom }
+        return (pending, detailed)
+    }
+
+    private func snapshot(_ view: NSView, to url: URL) throws {
+        guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        try bitmap.representation(using: .png, properties: [:])?.write(to: url)
+    }
+
     @Test func exposureReturnsAfterMissingMetadataInCollapsedLayout() {
         let view = ViewerToolbarStatusView()
         var value = sample(mode: .frame)
@@ -204,7 +261,7 @@ import Testing
         view.update(value)
         view.frame = NSRect(x: 0, y: 0, width: 140, height: 46); view.layout()
         view.update(sample(mode: .frame))
-        view.frame = NSRect(x: 0, y: 0, width: 700, height: 46); view.layout()
+        view.frame = NSRect(x: 0, y: 0, width: 1024, height: 46); view.layout()
         let labels = descendants(view).compactMap { $0 as? NSTextField }.filter { !$0.isHiddenOrHasHiddenAncestor && $0.frame.width > 0 }
         for part in sample().facts.first(where: { $0.kind == .exposure })!.parts {
             #expect(labels.contains { $0.stringValue == part.text })
@@ -389,6 +446,48 @@ import Testing
         }
     }
 
+    @Test func nativeToolbarKeepsCommandsInPlaceWhenCaptureArrives() async throws {
+        _ = NSApplication.shared
+        let controller = toolbar()
+        let window = NSWindow(contentRect: NSRect(x: 80, y: 80, width: 1100, height: 300),
+            styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.autorecalculatesKeyViewLoop = true
+        defer { window.close() }
+        window.toolbarStyle = .unified
+        window.titleVisibility = .hidden
+        controller.attach(to: window)
+        window.toolbar = controller.nsToolbar
+        window.orderFront(nil)
+        let status = try #require(controller.nsToolbar.items.first { $0.itemIdentifier.rawValue == "viewer.status" }?
+            .view as? ViewerToolbarStatusView)
+        let (pending, detailed) = captureSamples()
+        let mainCommands: Set<String> = ["viewer.back", "viewer.navigation", "viewer.zoom", "viewer.zoomSet", "viewer.status"]
+        func visibleCommands() -> [NSToolbarItem.Identifier]? {
+            controller.nsToolbar.visibleItems?.map(\.itemIdentifier).filter { mainCommands.contains($0.rawValue) }
+        }
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            window.appearance = NSAppearance(named: appearance)
+            for width: CGFloat in [640, 1024, 1800] {
+                window.setContentSize(NSSize(width: width, height: 300))
+                controller.updateStatus(pending, zoomMode: .fitWidth)
+                window.contentView?.superview?.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(20))
+                let before = [status.positionButton, status.zoomButton].map { $0.convert($0.bounds, to: nil) }
+                let visible = visibleCommands()
+                let focus = window.firstResponder
+
+                controller.updateStatus(detailed, zoomMode: .fitWidth)
+                window.contentView?.superview?.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(20))
+                #expect(visibleCommands() == visible)
+                #expect([status.positionButton, status.zoomButton].map { $0.convert($0.bounds, to: nil) } == before)
+                #expect(window.firstResponder === focus)
+                #expect(status.zoomButton.accessibilityValue() as? String == "Auto · Fit Width · 275%")
+            }
+        }
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["LOUPE_STATUS_BENCH"] == "1"))
     func nativeWindowBenchAndSnapshot() async throws {
         _ = NSApplication.shared
@@ -473,18 +572,19 @@ import Testing
         stats.apply(statsConfig)
         stats.update(preview)
 
-        func snapshot(_ view: NSView, to name: String) throws {
-            guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
-            view.cacheDisplay(in: view.bounds, to: bitmap)
-            try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "/tmp/\(name).png"))
+        let snapshots = ProcessInfo.processInfo.environment["LOUPE_STATUS_SNAPSHOT_DIR"].map { URL(fileURLWithPath: $0) }
+            ?? FileManager.default.temporaryDirectory
+        try FileManager.default.createDirectory(at: snapshots, withIntermediateDirectories: true)
+        func saveSnapshot(_ view: NSView, named name: String) throws {
+            try snapshot(view, to: snapshots.appendingPathComponent(name).appendingPathExtension("png"))
         }
 
         for width in [3000, 2400, 1800, 1280, 640, 320] {
             window.setContentSize(NSSize(width: width, height: 420))
             window.contentView?.superview?.layoutSubtreeIfNeeded()
             try await Task.sleep(for: .milliseconds(100))
-            try snapshot(view, to: "loupe-status-native-\(width)")
-            if width == 3000 { try snapshot(view, to: "loupe-status-detail") }
+            try saveSnapshot(view, named: "loupe-status-native-\(width)")
+            if width == 3000 { try saveSnapshot(view, named: "loupe-status-detail") }
             for rows in [1, 2] {
                 statsConfig.statsBarRows = rows
                 stats.apply(statsConfig)
@@ -492,7 +592,7 @@ import Testing
                 gradient.frame = backdrop.bounds
                 stats.frame = backdrop.bounds
                 backdrop.layoutSubtreeIfNeeded()
-                try snapshot(backdrop, to: "loupe-stats-\(width)-\(rows)")
+                try saveSnapshot(backdrop, named: "loupe-stats-\(width)-\(rows)")
             }
         }
     }

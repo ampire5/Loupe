@@ -81,9 +81,30 @@ if let i = CommandLine.arguments.firstIndex(of: "--local-media-bench"), CommandL
 }
 
 MainActor.assumeIsolated {
+    #if DEBUG
+    let settingsBench = CommandLine.arguments.contains("--settings-reload-bench")
+    if settingsBench {
+        do { try SettingsReloadBench.prepare() }
+        catch {
+            print("settings benchmark setup failed: \(error)")
+            exit(1)
+        }
+    }
+    #endif
     let app = NSApplication.shared
     let delegate = AppDelegate()
     app.delegate = delegate
     app.setActivationPolicy(.regular)
+    #if DEBUG
+    if settingsBench {
+        Task { @MainActor in
+            do { try await SettingsReloadBench.run(delegate); exit(0) }
+            catch {
+                print("settings benchmark failed: \(error)")
+                exit(1)
+            }
+        }
+    }
+    #endif
     app.run()
 }

@@ -105,3 +105,18 @@ initializes edge tracking. Once the host exists, File View pins the retained
 toolbar and the viewer can restore auto-hide on the same host.
 The legacy run with an inactive photo-view tab also revealed the toolbar. Its
 first hover took 430 ms.
+
+## Viewer toolbar visibility on December 12
+
+| Viewer state or event | Current effect |
+| --- | --- |
+| Windowed, toolbar enabled, no explicit unpin | Keep the viewer toolbar visible. |
+| Windowed, toolbar enabled, B unpins | Reveal at the window's top edge and allow the status bar while the toolbar is hidden. |
+| Windowed, toolbar disabled, no explicit pin | Hide the viewer toolbar and stop the reveal controller. |
+| Selected fullscreen viewer, Auto tabs, toolbar enabled | Let AppKit hide and reveal the toolbar and tab bar. |
+| Selected fullscreen viewer, shown tabs or explicit pin | Keep the header visible. An explicit unpin takes precedence over the shown-tabs preference. |
+| Selected fullscreen File View | Keep its toolbar visible and pinned. Return to the viewer restores its reveal policy. |
+| Selected fullscreen comparison | Hide the toolbar explicitly, after configuring native auto-hide. |
+| Fullscreen tab switched during transition | Leave the previous tab's toolbar alone. Apply the selected tab's policy again when the native host is ready. |
+| Fullscreen entry fails | Reset native auto-hide, restore windowed preference and reapply the windowed reveal controller. |
+| Close or exit before layout reconciliation | The deferred update leaves the closed window or windowed toolbar alone. |

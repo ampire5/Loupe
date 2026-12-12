@@ -33,11 +33,14 @@ public struct CacheEntryView<Pyramid>: Sendable where Pyramid: Sendable {
     /// `pyramid` is the one seeded from the thumbnail (resident level or not): laid out oriented, so it is drawn
     /// with `ImageInfo.drawOrientation(seeded: true)`. Decoded levels go into another pyramid, which replaces it.
     public let pyramidIsSeeded: Bool
+    /// Native dimensions of the oriented thumbnail before resampling into the seeded pyramid.
+    public let thumbnailPixelSize: PixelSize?
     /// Revision of the bytes backing decoded pixels; consumers must not stamp old pixels with a later stat.
     public let sourceStamp: FileStamp?
 
     public init(url: URL, info: ImageInfo?, pyramid: Pyramid?, failure: String?, decoderName: String?,
-                timings: LoadTimings, state: CacheGoal?, isSeededOnly: Bool = false, pyramidIsSeeded: Bool = false, sourceStamp: FileStamp? = nil) {
+                timings: LoadTimings, state: CacheGoal?, isSeededOnly: Bool = false, pyramidIsSeeded: Bool = false,
+                sourceStamp: FileStamp? = nil, thumbnailPixelSize: PixelSize? = nil) {
         self.url = url
         self.info = info
         self.pyramid = pyramid
@@ -47,6 +50,7 @@ public struct CacheEntryView<Pyramid>: Sendable where Pyramid: Sendable {
         self.state = state
         self.isSeededOnly = isSeededOnly
         self.pyramidIsSeeded = pyramidIsSeeded
+        self.thumbnailPixelSize = thumbnailPixelSize
         self.sourceStamp = sourceStamp
     }
 }
@@ -177,7 +181,8 @@ final class CacheEntry<Pyramid: AnyObject & Sendable> {
     /// The resident levels came from the thumbnail (`ImageCache.seed`) and nothing decoded from the file has been
     /// uploaded since. Such levels satisfy `.coarse` at most, so the file is still read, probed and decoded.
     /// Cleared when a decoded level replaces them and when the pyramid goes.
-    var seeded = false
+    var thumbnailPixelSize: PixelSize?
+    var seeded: Bool { thumbnailPixelSize != nil }
     /// While `seeded`: the pyramid decoded levels go into, made in their own colour space, which replaces the
     /// seeded one as soon as an upload into it lands. Decoded levels and the thumbnail never share a pyramid, so
     /// neither can overwrite the other, and the thumbnail's colour space never outlives it.

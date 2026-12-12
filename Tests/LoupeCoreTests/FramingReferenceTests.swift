@@ -93,6 +93,97 @@ struct FramingReferenceTests {
         #expect(state.references[0].group == "new-series" && state.references[0].validation)
         #expect(state.references[1].group == "/folder" && !state.references[1].validation)
     }
+    @Test func newPhotosInAReservedFolderInheritValidationAfterReopening() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = FramingReferenceStore(directory: dir)
+        let first = try Self.sample(path: "/folder/a.jpg")
+        let saved = try await store.upsert(first)
+        _ = try await store.updateGroup(id: first.id, group: first.group, validation: true, expectedRevision: saved.revision)
+        _ = try await store.upsert(Self.sample(path: "/folder/b.jpg"))
+        let reopened = try await FramingReferenceStore(directory: dir).snapshot()
+        #expect(reopened.references.count == 2)
+        #expect(reopened.references.allSatisfy { $0.group == first.group && $0.validation })
+    }
+    @Test func knownPhotoKeepsItsManualSeriesWhenCorrectedOrCapturedForAnotherIntent() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = FramingReferenceStore(directory: dir)
+        var detail = try Self.sample(path: "/folder/a.jpg")
+        let saved = try await store.upsert(detail)
+        _ = try await store.updateGroup(id: detail.id, group: "manual-series", validation: true, expectedRevision: saved.revision)
+        detail.target.center.x = 0.6
+        let correction = try await store.upsert(detail)
+        #expect(correction.references[0].id == detail.id)
+        #expect(correction.references[0].target.center.x == 0.6)
+        var overview = detail; overview.id = UUID(); overview.intent = .overview
+        _ = try await store.upsert(overview)
+        let reopened = try await FramingReferenceStore(directory: dir).snapshot()
+        #expect(reopened.references.count == 2)
+        #expect(reopened.references.allSatisfy { $0.group == "manual-series" && $0.validation })
+    }
+    @Test func joiningAReservedSeriesKeepsEveryMemberReservedUntilAnExplicitToggle() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = FramingReferenceStore(directory: dir)
+        let first = try Self.sample(path: "/reserved/a.jpg")
+        let moving = try Self.sample(path: "/training/b.jpg")
+        _ = try await store.upsert(first)
+        let saved = try await store.upsert(moving)
+        let reserved = try await store.updateGroup(id: first.id, group: first.group, validation: true,
+                                                   expectedRevision: saved.revision)
+        let vote = FramingComparisonVote(referenceID: first.id, runID: UUID(), candidateFirst: true, choice: .equal)
+        let voted = try await store.vote(vote, expectedRevision: reserved.revision)
+        let moved = try await store.updateGroup(id: moving.id, group: first.group, validation: false,
+                                                expectedRevision: voted.revision)
+        #expect(moved.references.allSatisfy { $0.group == first.group && $0.validation })
+        #expect(moved.votes.count == 1)
+        let unreserved = try await store.updateGroup(id: moving.id, group: first.group, validation: false,
+                                                      expectedRevision: moved.revision)
+        #expect(unreserved.references.allSatisfy { !$0.validation })
+        #expect(unreserved.votes == moved.votes)
+    }
+    @Test func conflictingStoredSeriesRequiresAnExplicitCorrectionBeforeAddingMembers() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = FramingReferenceStore(directory: dir)
+        var first = try Self.sample(path: "/folder/a.jpg"); first.validation = true
+        let second = try Self.sample(path: "/folder/b.jpg")
+        let vote = FramingComparisonVote(referenceID: first.id, runID: UUID(), candidateFirst: true, choice: .equal)
+        var oldData = FramingDataset()
+        oldData.references = [first, second]; oldData.votes = [vote]
+        let saved = try await store.restore(oldData, expectedRevision: 0)
+        let newPhoto = try Self.sample(path: "/folder/c.jpg")
+        await #expect(throws: FramingSeriesConflict.series(first.group)) { try await store.upsert(newPhoto) }
+        #expect(try await store.snapshot() == saved)
+        let corrected = try await store.updateGroup(id: second.id, group: second.group, validation: true,
+                                                     expectedRevision: saved.revision)
+        let added = try await store.upsert(newPhoto, expectedRevision: corrected.revision)
+        #expect(added.references.count == 3 && added.references.allSatisfy(\.validation))
+        #expect(added.votes == saved.votes)
+    }
+    @Test func movingAKnownPhotoCanRepairConflictingLegacyMembershipWithoutRewritingAnotherSeries() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = FramingReferenceStore(directory: dir)
+        let detail = try Self.sample(path: "/folder/a.jpg")
+        var overview = detail; overview.id = UUID(); overview.intent = .overview
+        overview.group = "other-series"; overview.validation = true
+        var companion = try Self.sample(path: "/folder/b.jpg")
+        companion.group = overview.group; companion.validation = true
+        var oldData = FramingDataset(); oldData.references = [detail, overview, companion]
+        let saved = try await store.restore(oldData, expectedRevision: 0)
+        var another = detail; another.behavior = .pan; another.id = UUID()
+        await #expect(throws: FramingSeriesConflict.photo(detail.source, detail.group, overview.group)) {
+            try await store.upsert(another, expectedRevision: saved.revision)
+        }
+        let moved = try await store.updateGroup(id: overview.id, group: detail.group, validation: true,
+                                                expectedRevision: saved.revision)
+        #expect(moved.references.filter { $0.source == detail.source }.allSatisfy {
+            $0.group == detail.group && !$0.validation
+        })
+        #expect(moved.references.first { $0.id == companion.id } == companion)
+    }
     @Test func cancellationBeforeCommitPreservesTheDataset() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }

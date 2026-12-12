@@ -233,9 +233,11 @@ struct StandardZoomStops: View {
         let value = model.value(key)
         guard model.draft(key).map({ $0 == value }) ?? true else { return }
         var config = config(for: value)
+        let enabled = !config.hasZoomStop(stop)
+        model.cancelEditing(key)
+        if let store = model.store as? ConfigSettingsStore, store.enqueueZoomStop(stop, enabled: enabled) { return }
         config.toggleZoomStop(stop)
         guard let updated = config.text(forKey: key) else { return }
-        model.cancelEditing(key)
         model.set(key, updated)
     }
 

@@ -14,6 +14,15 @@ import Metal
         let config = Settings.shared.config
         let reader = FileReader(threads: 4)
         let cache = ImageCache(loader: MetalPyramidLoader(filter: PyramidFilterSetting(config.pyramidFilter)), reader: reader, pool: DecodePool(), limits: CacheLimits(config: config))
+        if scenario == "first-pan", DebugLog.isEnabled {
+            await cache.setTrace { event in
+                switch event.kind {
+                case .uploadStart, .uploadDone:
+                    DebugLog.log("pan-trace \(event.kind.rawValue) current=\(event.url == root) level=\(event.level ?? -1)")
+                default: break
+                }
+            }
+        }
         let catalog = ProcessInfo.processInfo.environment["LOUPE_BENCH_CATALOG"].map {
             URL(fileURLWithPath: $0, isDirectory: true)
         }
@@ -44,18 +53,22 @@ import Metal
         let a = root.appendingPathComponent("a", isDirectory: true)
         let b = root.appendingPathComponent("b", isDirectory: true)
         let clip = b.appendingPathComponent("clip.mp4")
-        print("pass\tscenario\tok\twall_ms\tmain_cpu_ms\tread_bytes\twrite_bytes\tfootprint_bytes\tmetal_bytes")
+        print("pass\tscenario\tok\twall_ms\tmain_cpu_ms\tread_bytes\twrite_bytes\tfootprint_bytes\tmetal_bytes\tprocess_peak_bytes")
         func showing(_ url: URL?) -> Bool { session.entry?.url == url && session.image != nil }
         for pass in ["first", "repeat"] {
             switch scenario {
             case "pan-open", "first-pan":
                 await measure(pass, "open-photo", budget: .seconds(30), action: { controller.open(root) }) { showing(root) }
                 guard showing(root) else { exit(3) }
-                session.transform = session.transform.withMode(.actual(1))
+                let zoom = ProcessInfo.processInfo.environment["LOUPE_BENCH_PAN_SCALE"]
+                let mode: ZoomMode = zoom == "fit" ? .fit : .actual(zoom.flatMap(Double.init) ?? 1)
+                session.transform = session.transform.withMode(mode)
                 if scenario == "first-pan" {
-                    await firstPan(controller.viewerView, session: session)
+                    let opened = await firstPan(controller.viewerView, session: session, phase: "opening", travel: 6)
+                    try? await Task.sleep(for: .milliseconds(250))
+                    _ = await firstPan(controller.viewerView, session: session, phase: "reverse", travel: -6)
                     session.close()
-                    exit(0)
+                    exit(opened ? 0 : 3)
                 }
                 for round in 1...5 {
                     await drag(controller.viewerView, session: session, round: round)
@@ -141,9 +154,19 @@ import Metal
                         return browser.location == .folder(a) && !visible.isEmpty
                             && visible.allSatisfy { $0.hasPrefix(a.path + "/") }
                     }
-                    await measure(pass, "file-view-supersede-picture", action: { browser.show(.folder(a), selecting: nil) }) {
-                        atDestination() && pictures().ready > 0
-                    }
+                    browser.show(.folder(b), selecting: nil)
+                    await Task.yield()
+                    let selected = a.appendingPathComponent("001.jpg")
+                    var transitionalPictures: [ObjectIdentifier: AnyObject] = [:]
+                    var foreignCards: Set<String> = []
+                    let arrived = await gridTimeline(pass, prefix: "file-view-supersede", fillsViewport: false, action: {
+                        browser.show(.folder(a), selecting: selected.path)
+                    }, hasCard: atDestination, pictures: {
+                        guard browser.location == .folder(a) else { return (0, 0) }
+                        foreignCards.formUnion(browser.visibleIDs.filter { !$0.hasPrefix(a.path + "/") })
+                        return pictures { transitionalPictures[ObjectIdentifier($0)] = $0 }
+                    })
+                    let offset = gridScroll(in: browser)?.contentView.bounds.origin
                     try? await Task.sleep(for: .milliseconds(400))
                     let pixels = Int((browser.slotWidth * window.backingScaleFactor).rounded())
                     var expected: Set<ObjectIdentifier> = []
@@ -152,25 +175,23 @@ import Metal
                             expected.insert(ObjectIdentifier(image))
                         }
                     }
-                    var displayed: Set<ObjectIdentifier> = []
-                    let counts = pictures { displayed.insert(ObjectIdentifier($0)) }
-                    let stale = displayed.subtracting(expected).count
-                    print("DESTINATION\tvisible_pictures=\(counts.ready)\tunexpected_images=\(stale)")
-                    guard atDestination(), counts.ready > 0, stale == 0 else { exit(3) }
+                    let counts = pictures { transitionalPictures[ObjectIdentifier($0)] = $0 }
+                    let stale = Set(transitionalPictures.keys).subtracting(expected).count
+                    let scrollStayed = offset == gridScroll(in: browser)?.contentView.bounds.origin
+                    print("DESTINATION\tvisible_pictures=\(counts.ready)\tunexpected_images=\(stale)"
+                          + "\tforeign_card_ids=\(foreignCards.count)\tscroll_stayed=\(scrollStayed)")
+                    guard arrived, atDestination(), counts.ready > 0, stale == 0, foreignCards.isEmpty, scrollStayed,
+                          browser.selectedEntry?.url == selected else { exit(3) }
                     session.close()
                     exit(0)
                 }
-                await measure(pass, "file-view-first-picture", action: { browser.show(.folder(large), selecting: nil) }) {
-                    pictures().ready > 0
-                }
-                await measure(pass, "file-view-picture-fill", action: {}) {
-                    let counts = pictures()
-                    return counts.visible > 0 && counts.ready == counts.visible
-                }
+                let arrived = await gridTimeline(pass, prefix: "file-view", action: {
+                    browser.show(.folder(large), selecting: nil)
+                }, hasCard: { browser.visibleIDs.first?.hasPrefix(large.path + "/") == true }, pictures: { pictures() })
                 // One opening per fresh process. Let the normal delayed catalog commit finish for warm replays.
                 try? await Task.sleep(for: .milliseconds(1500))
                 session.close()
-                exit(0)
+                exit(arrived ? 0 : 3)
             case "interactive":
                 controller.showHome(tab: .folders)
                 guard let browser = controller.browserView else { exit(4) }
@@ -252,8 +273,8 @@ import Metal
         return nil
     }
 
-    private static func firstPan(_ view: ViewerView, session: ViewerSession) async {
-        guard let window = view.window else { exit(3) }
+    private static func firstPan(_ view: ViewerView, session: ViewerSession, phase: String, travel: Int) async -> Bool {
+        guard let window = view.window else { return false }
         func mouse(_ type: NSEvent.EventType, _ x: Int) -> NSEvent {
             NSEvent.mouseEvent(with: type, location: CGPoint(x: x, y: 400), modifierFlags: [],
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
@@ -261,15 +282,25 @@ import Metal
         }
         view.mouseDown(with: mouse(.leftMouseDown, 400))
         let initial = session.transform.center
-        let drag = mouse(.leftMouseDragged, 406)
+        let drag = mouse(.leftMouseDragged, 400 + travel)
         let (frames, sink) = AsyncStream<(ViewTransform, Double, Double)>.makeStream(bufferingPolicy: .bufferingOldest(8))
         view.setBenchPresentation { transform, update, presented in
             sink.yield((transform, update, presented))
         }
         let began = CACurrentMediaTime()
         view.mouseDragged(with: drag)
+        let handlerMs = (CACurrentMediaTime() - began) * 1000
         let target = session.transform
-        guard target.center != initial else { print("FIRST_PAN no movement"); exit(3) }
+        DebugLog.log("pan-trace input phase=\(phase) began=\(began) handler_ms=\(handlerMs)")
+        defer {
+            sink.finish()
+            view.setBenchPresentation(nil)
+            view.mouseUp(with: mouse(.leftMouseUp, 400 + travel))
+        }
+        guard target.center != initial else {
+            print("FIRST_PAN phase=\(phase) no movement scale=\(target.scale) handler_ms=\(handlerMs)")
+            return target.mode == .fit
+        }
         let timeout = Task {
             try? await Task.sleep(for: .seconds(3))
             sink.finish()
@@ -285,15 +316,14 @@ import Metal
             discarded += 1
         }
         timeout.cancel()
-        sink.finish()
-        view.setBenchPresentation(nil)
-        view.mouseUp(with: mouse(.leftMouseUp, 406))
         guard let first else {
-            print("FIRST_PAN no matching presentation; matching_drawables_with_zero_presented_time=\(discarded)")
-            print("Unlock the Mac and make the viewer visible before replaying.")
-            exit(3)
+            print("FIRST_PAN phase=\(phase) no matching presentation; matching_drawables_with_zero_presented_time=\(discarded)")
+            print("FIRST_PAN window_visible=\(window.occlusionState.contains(.visible))")
+            return false
         }
-        print("FIRST_PAN input_to_present_ms=\((first - began) * 1000) view=\(target.viewSize)")
+        print("FIRST_PAN input_to_present_ms=\((first - began) * 1000) view=\(target.viewSize) phase=\(phase)"
+              + " handler_ms=\(handlerMs) zero_presented_time=\(discarded) footprint_bytes=\(ProcessMemory.footprint())")
+        return true
     }
 
     private static func drag(_ view: ViewerView, session: ViewerSession, round: Int) async {
@@ -407,21 +437,66 @@ import Metal
 
     private static func measure(_ pass: String, _ name: String, budget: Duration = .seconds(3),
                                 action: () -> Void, ready: () -> Bool) async {
+        let probe = Measurement()
+        action()
+        while !ready(), ContinuousClock.now - probe.start < budget {
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+        probe.report(pass, name, ok: ready() && ContinuousClock.now - probe.start <= budget)
+    }
+
+    /// All milestones use the same zero point. The queued callback measures the first chance to service another
+    /// main-queue action, and the poll gap can reveal a later stall after that callback has already run.
+    private static func gridTimeline(_ pass: String, prefix: String, fillsViewport: Bool = true, action: () -> Void,
+                                     hasCard: () -> Bool, pictures: () -> (ready: Int, visible: Int)) async -> Bool {
+        let probe = Measurement()
+        DispatchQueue.main.async { probe.report(pass, prefix + "-next-main-turn", ok: true) }
+        action()
+        let deadline = probe.start + .seconds(3)
+        var cardShown = false, firstPicture = false
+        var previousTurn = probe.start, longestGap = Duration.zero
+        while ContinuousClock.now < deadline {
+            let now = ContinuousClock.now
+            longestGap = max(longestGap, now - previousTurn)
+            previousTurn = now
+            if !cardShown, hasCard() {
+                probe.report(pass, prefix + "-first-card", ok: true)
+                cardShown = true
+            }
+            let counts = pictures()
+            if cardShown, !firstPicture, counts.ready > 0 {
+                probe.report(pass, prefix + "-first-picture", ok: true)
+                firstPicture = true
+                if !fillsViewport { return true }
+            }
+            if firstPicture, counts.visible > 0, counts.ready == counts.visible {
+                probe.report(pass, prefix + "-picture-fill", ok: true)
+                print("GRID\t\(prefix)\tmax_main_poll_gap_ms=\(milliseconds(longestGap))")
+                return true
+            }
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+        probe.report(pass, prefix + "-picture-fill", ok: false)
+        return false
+    }
+
+    @MainActor private struct Measurement {
         let start = ContinuousClock.now
         let before = usage()
         let cpu = cpuMs()
-        action()
-        while !ready(), ContinuousClock.now - start < budget {
-            try? await Task.sleep(for: .milliseconds(1))
+
+        func report(_ pass: String, _ name: String, ok: Bool) {
+            let wall = milliseconds(ContinuousClock.now - start)
+            let main = cpuMs() - cpu
+            let after = usage()
+            print("\(pass)\t\(name)\t\(ok)\t\(wall)\t\(main)\t\(after.ri_diskio_bytesread - before.ri_diskio_bytesread)\t\(after.ri_diskio_byteswritten - before.ri_diskio_byteswritten)\t\(ProcessMemory.footprint())\t\(MetalContext.shared.device.currentAllocatedSize)\t\(after.ri_lifetime_max_phys_footprint)")
+            fflush(stdout)
         }
-        let completed = ready()
-        let elapsed = ContinuousClock.now - start
+    }
+
+    private static func milliseconds(_ elapsed: Duration) -> Double {
         let parts = elapsed.components
-        let wall = Double(parts.seconds) * 1000 + Double(parts.attoseconds) / 1e15
-        let main = cpuMs() - cpu
-        let after = usage()
-        print("\(pass)\t\(name)\t\(completed && elapsed <= budget)\t\(wall)\t\(main)\t\(after.ri_diskio_bytesread - before.ri_diskio_bytesread)\t\(after.ri_diskio_byteswritten - before.ri_diskio_byteswritten)\t\(ProcessMemory.footprint())\t\(MetalContext.shared.device.currentAllocatedSize)")
-        fflush(stdout)
+        return Double(parts.seconds) * 1000 + Double(parts.attoseconds) / 1e15
     }
 
     private static func usage() -> rusage_info_v4 {

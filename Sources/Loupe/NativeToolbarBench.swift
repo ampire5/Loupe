@@ -277,9 +277,9 @@ import LoupeRender
         controller.toggleToolbarPin() // Explicit B pin to carry into full screen.
         check("B pins windowed toolbar", window.toolbar?.isVisible == true)
         let originalFullScreenPolicy = Settings.shared.config.fullScreenToolbar.rawValue
-        _ = Settings.shared.saveAsDefault(["fullscreen-toolbar": "hidden"])
+        Settings.shared.saveAsDefault(["fullscreen-toolbar": "hidden"])
         let originalStatsTogether = Settings.shared.config.statsBarWithToolbar
-        _ = Settings.shared.saveAsDefault(["stats-bar-with-toolbar": "no"])
+        Settings.shared.saveAsDefault(["stats-bar-with-toolbar": "no"])
         var statsHiddenAtExit = false
         let willLeave = center.addObserver(forName: NSWindow.willExitFullScreenNotification, object: window, queue: .main) { _ in
             MainActor.assumeIsolated { statsHiddenAtExit = statusBar?.isHidden == true }
@@ -312,12 +312,12 @@ import LoupeRender
                   window.toolbar === viewerToolbar && viewerToolbar?.isVisible == true && nativeHost(viewerToolbar) != nil)
         }
         center.removeObserver(willLeave)
-        _ = Settings.shared.saveAsDefault(["fullscreen-toolbar": originalFullScreenPolicy,
+        Settings.shared.saveAsDefault(["fullscreen-toolbar": originalFullScreenPolicy,
                                            "stats-bar-with-toolbar": originalStatsTogether ? "yes" : "no"])
         let recentController = ViewerWindowController(cache: cache, thumbnails: thumbs, thumbnailsReady: nil,
             positions: FolderPositions(database: nil), folderSettings: FolderSettings(database: nil), recent: nil)
         let recentWindow = recentController.window!
-        _ = Settings.shared.saveAsDefault(["home-sidebar": "yes"])
+        Settings.shared.saveAsDefault(["home-sidebar": "yes"])
         recentController.showHome(tab: .recent)
         func sidebarIsOpen() -> Bool {
             guard let home = recentWindow.contentView?.subviews.compactMap({ $0 as? HomeView }).first else { return false }
@@ -356,8 +356,8 @@ import LoupeRender
             check("full-screen viewer beside Recent tab has no sidebar gutter", rect.minX < 100)
         } else { check("full-screen tabbed viewer Back button is attached", false) }
         let originalTabPolicy = Settings.shared.config.fullScreenTabs.rawValue
-        _ = Settings.shared.saveAsDefault(["fullscreen-tabs": "auto"])
-        _ = Settings.shared.saveAsDefault(["fullscreen-tabs": "shown"])
+        Settings.shared.saveAsDefault(["fullscreen-tabs": "auto"])
+        Settings.shared.saveAsDefault(["fullscreen-tabs": "shown"])
         try? await Task.sleep(for: .milliseconds(300))
         check("shown tabs keep the native header stable", (window.contentView?.safeAreaInsets.top ?? 0) > 0 && viewerToolbar?.isVisible == true)
         check("shown tab header suppresses duplicate stats", statusBar?.isHidden == true)
@@ -378,7 +378,7 @@ import LoupeRender
         controller.toggleToolbarPin()
         try? await Task.sleep(for: .milliseconds(300))
         check("B temporarily auto-hides a shown tab header", window.contentView?.safeAreaInsets.top == 0 && tabAccessories.allSatisfy { $0.fullScreenMinHeight == 0 })
-        _ = Settings.shared.saveAsDefault(["fullscreen-tabs": "auto"])
+        Settings.shared.saveAsDefault(["fullscreen-tabs": "auto"])
         try? await Task.sleep(for: .milliseconds(300))
         check("auto tabs share the toolbar reveal policy", window.contentView?.safeAreaInsets.top == 0 && tabAccessories.allSatisfy { $0.fullScreenMinHeight == 0 })
         window.tabGroup?.selectedWindow = recentWindow
@@ -401,10 +401,10 @@ import LoupeRender
         window.makeKeyAndOrderFront(nil)
         try? await Task.sleep(for: .milliseconds(300))
         check("return from Recent restores viewer auto-hide", window.contentView?.safeAreaInsets.top == 0)
-        _ = Settings.shared.saveAsDefault(["fullscreen-tabs": "shown"])
+        Settings.shared.saveAsDefault(["fullscreen-tabs": "shown"])
         try? await Task.sleep(for: .milliseconds(300))
         check("changing tab policy restores the stable header live", (window.contentView?.safeAreaInsets.top ?? 0) > 0 && tabAccessories.allSatisfy { $0.fullScreenMinHeight == $0.view.frame.height })
-        _ = Settings.shared.saveAsDefault(["fullscreen-tabs": originalTabPolicy])
+        Settings.shared.saveAsDefault(["fullscreen-tabs": originalTabPolicy])
         window.toggleFullScreen(nil)
         for _ in 0..<250 {
             if exited { break }
@@ -417,6 +417,7 @@ import LoupeRender
             try? text.write(to: scratch.appendingPathComponent("result.txt"), atomically: true, encoding: .utf8)
         }.value
         controller.session.close()
+        await Settings.shared.waitForFileWork()
         restorePreferences()
         UserDefaults(suiteName: detectorSuite)?.removePersistentDomain(forName: detectorSuite)
         exit(failed ? 1 : 0)

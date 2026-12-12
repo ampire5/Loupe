@@ -245,6 +245,126 @@ struct ImageCacheTests {
         await rig.clear()
     }
 
+    @Test(arguments: [0, 1]) func restoredReadWaitsForARetryOfTheFailedPage(_ failedIndex: Int) async {
+        let rig = Rig()
+        let session = CacheSessionID(1)
+        let photos = fileURLs(2)
+        let failed = photos[failedIndex], sibling = photos[1 - failedIndex]
+        let outage = AsyncGate()
+        outage.open(.failure(ReadError.notResponding))
+        rig.reader.hang(failed, on: outage)
+        await rig.open(session, active: true, visible: true)
+        await rig.focus(session, photos, 0, companion: 1)
+        #expect(await rig.settle())
+        #expect(await rig.cache.entry(failed)?.failure != nil)
+        let siblingPyramid = await rig.cache.entry(sibling)?.pyramid
+        #expect(siblingPyramid != nil)
+
+        let restored = AsyncGate()
+        defer { restored.open() }
+        rig.reader.hang(failed, on: restored)
+        await rig.cache.setPinned(session, photos[0], companion: photos[1])
+        #expect(await rig.settle())
+        #expect(rig.reader.readCount(failed) == 1)
+        #expect(await rig.cache.entry(failed)?.failure != nil)
+        #expect(await rig.cache.entry(sibling)?.pyramid === siblingPyramid)
+        #expect(await rig.cache.retryFailed(failed, in: session))
+        #expect(await rig.cache.entry(failed)?.failure == nil)
+        #expect(await eventually { rig.reader.readCount(failed) == 2 })
+        #expect(!(await rig.cache.retryFailed(failed, in: session)))
+        #expect(!(await rig.cache.retryFailed(sibling, in: session)))
+        restored.open()
+        #expect(await rig.settle())
+        #expect(atLeast(.preview, await rig.state(failed)))
+        #expect(rig.reader.readCount(failed) == 2 && rig.reader.readCount(sibling) == 1)
+        #expect(await rig.cache.entry(sibling)?.pyramid === siblingPyramid)
+        await rig.cache.unregister(session)
+    }
+
+    @Test func retryOfSharedPhotoCoalescesAcrossSessionsAndSurvivesClosingOne() async {
+        let rig = Rig()
+        let first = CacheSessionID(1), second = CacheSessionID(2)
+        let photo = fileURL(0)
+        let outage = AsyncGate()
+        outage.open(.failure(ReadError.notResponding))
+        rig.reader.hang(photo, on: outage)
+        await rig.open(first, active: true, visible: true)
+        await rig.open(second, active: false, visible: true)
+        await rig.focus(first, [photo], 0)
+        await rig.focus(second, [photo], 0)
+        #expect(await rig.settle())
+        #expect(await rig.cache.entry(photo)?.failure != nil)
+
+        let restored = AsyncGate()
+        defer { restored.open() }
+        rig.reader.hang(photo, on: restored)
+        #expect(await rig.cache.retryFailed(photo, in: second))
+        #expect(await eventually { rig.reader.readCount(photo) == 2 })
+        #expect(!(await rig.cache.retryFailed(photo, in: first)))
+        await rig.cache.unregister(second)
+        restored.open()
+        #expect(await rig.settle())
+        #expect(atLeast(.preview, await rig.state(photo)))
+        #expect(rig.reader.readCount(photo) == 2)
+        await rig.cache.unregister(first)
+    }
+
+    @Test func retryOfCorruptPhotoFailsOnceAndAStaleRequestIsIgnored() async {
+        let rig = Rig()
+        let session = CacheSessionID(1)
+        let photos = fileURLs(2)
+        let broken = photos[0]
+        rig.decoder.failOnce(broken)
+        await rig.open(session, active: true, visible: true)
+        await rig.focus(session, photos, 0)
+        #expect(await rig.settle())
+        let failure = await rig.cache.entry(broken)?.failure
+        #expect(failure != nil)
+
+        rig.decoder.failOnce(broken)
+        #expect(await rig.cache.retryFailed(broken, in: session))
+        #expect(await rig.settle())
+        #expect(await rig.cache.entry(broken)?.failure == failure)
+        #expect(rig.reader.readCount(broken) == 2)
+
+        await rig.focus(session, photos, 1)
+        #expect(!(await rig.cache.retryFailed(broken, in: session)))
+        #expect(await rig.settle())
+        #expect(await rig.cache.entry(broken)?.failure == failure)
+        #expect(rig.reader.readCount(broken) == 2)
+        await rig.cache.unregister(session)
+    }
+
+    @Test func hiddenOrClosedSessionCannotRestartAFailedRead() async {
+        let rig = Rig()
+        let session = CacheSessionID(1)
+        let photo = fileURL(0)
+        let outage = AsyncGate()
+        outage.open(.failure(ReadError.notResponding))
+        rig.reader.hang(photo, on: outage)
+        await rig.open(session, active: true, visible: true)
+        await rig.focus(session, [photo], 0)
+        #expect(await rig.settle())
+        #expect(await rig.cache.entry(photo)?.failure != nil)
+
+        let restored = AsyncGate()
+        defer { restored.open() }
+        rig.reader.hang(photo, on: restored)
+        await rig.cache.setVisibility(session, visible: false)
+        #expect(!(await rig.cache.retryFailed(photo, in: session)))
+        #expect(await rig.cache.entry(photo)?.failure != nil)
+        #expect(rig.reader.readCount(photo) == 1)
+        await rig.cache.setVisibility(session, visible: true)
+        #expect(await rig.cache.retryFailed(photo, in: session))
+        #expect(await eventually { rig.reader.readCount(photo) == 2 })
+        await rig.cache.unregister(session)
+        #expect(!(await rig.cache.retryFailed(photo, in: session)))
+        restored.open()
+        #expect(await rig.settle())
+        #expect(await rig.cache.entry(photo) == nil)
+        #expect(rig.reader.readCount(photo) == 2)
+    }
+
     @Test func tooLargeRefusedBeforeDecode() async {
         let rig = Rig()
         let files = fileURLs(5)

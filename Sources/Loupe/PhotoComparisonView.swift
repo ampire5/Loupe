@@ -3,10 +3,76 @@ import LoupeCore
 import LoupeRender
 import QuartzCore
 
+extension PhotoComparison.ZoomPreset {
+    init?(keyAction: KeyAction) {
+        switch keyAction {
+        case .fit: self = .fit
+        case .actual100: self = .actualSize
+        default: return nil
+        }
+    }
+
+    @MainActor init?(menuItem: NSMenuItem) {
+        guard let name = menuItem.representedObject as? String, let action = KeyAction(rawValue: name) else { return nil }
+        self.init(keyAction: action)
+    }
+
+    var keyAction: KeyAction { self == .fit ? .fit : .actual100 }
+    var viewerMenuTitle: String { self == .fit ? "Fit" : "Actual Size" }
+
+    func title(linked: Bool) -> String {
+        switch self {
+        case .fit: linked ? "Fit Both" : "Fit"
+        case .actualSize: linked ? "Both at 100%" : "100%"
+        }
+    }
+}
+
+struct PhotoComparisonTitle {
+    let name: String
+    let origin: String?
+    let narrowedOrigin: String?
+
+    var text: String { origin.map { "\($0) › \(name)" } ?? name }
+
+    init(_ url: URL, comparedWith other: URL?) {
+        name = ArchivePath.displayName(url)
+        guard let other, url != other, name == ArchivePath.displayName(other) else {
+            origin = nil
+            narrowedOrigin = nil
+            return
+        }
+        // An archive's own name and full entry path are already in the label.
+        let archive = ArchivePath.split(url)?.archive, otherArchive = ArchivePath.split(other)?.archive
+        let parents = (archive ?? url).deletingLastPathComponent().pathComponents
+        let otherParents = (otherArchive ?? other).deletingLastPathComponent().pathComponents
+        let common = zip(parents.reversed(), otherParents.reversed()).prefix { $0.0 == $0.1 }.count
+        var path = parents.suffix(common + 1).joined(separator: " › ")
+        var otherPath = otherParents.suffix(common + 1).joined(separator: " › ")
+        if path == otherPath {
+            // A literal filename may spell the same text as an archive and its entry.
+            if (archive == nil) != (otherArchive == nil) {
+                path = archive == nil ? "File" : "Archive"
+                otherPath = otherArchive == nil ? "File" : "Archive"
+            } else {
+                path = archive?.lastPathComponent ?? url.absoluteString
+                otherPath = otherArchive?.lastPathComponent ?? other.absoluteString
+            }
+        }
+        origin = path
+        let sharedPrefix = zip(path, otherPath).prefix { $0.0 == $0.1 }.count
+        // Keep the first different grapheme near the start when the tail has to be truncated.
+        narrowedOrigin = sharedPrefix > 2 ? "…" + path.dropFirst(sharedPrefix - 2) : path
+    }
+}
+
 /// A comparison tab has two render surfaces and one gesture model. Its cache session
 /// is owned by the enclosing viewer tab, just like the regular photo viewer's.
 @MainActor final class PhotoComparisonView: NSView {
     private typealias Side = PhotoComparison.Side
+    private typealias ZoomPreset = PhotoComparison.ZoomPreset
+    private static let dividerWidth: CGFloat = 1
+    private static let headerInset: CGFloat = 12
     let files: [URL]
     private let left: Pane
     private let right: Pane
@@ -15,17 +81,20 @@ import QuartzCore
     private let matchStatus = NSTextField(wrappingLabelWithString: "")
     private let close = NSButton(title: "Done", target: nil, action: nil)
     var onClose: (() -> Void)?
+    var onRetry: ((URL) -> Void)?
     private var comparison: PhotoComparison?
     private var active: Side = .left
     private var visible: Bool
+    private var stopped = false
     private var config: Config
 
-    init(files: [URL], config: Config, visible: Bool) {
+    init(files: [URL], config: Config, visible: Bool,
+         keys: @escaping @MainActor () -> KeyMap = { Settings.shared.inputMap.keys }) {
         self.files = files
         self.config = config
         self.visible = visible
-        left = Pane(url: files[0], config: config)
-        right = Pane(url: files[1], config: config)
+        left = Pane(url: files[0], title: PhotoComparisonTitle(files[0], comparedWith: files[1]), config: config, keys: keys)
+        right = Pane(url: files[1], title: PhotoComparisonTitle(files[1], comparedWith: files[0]), config: config, keys: keys)
         super.init(frame: .zero)
 
         wantsLayer = true
@@ -67,16 +136,23 @@ import QuartzCore
             right.topAnchor.constraint(equalTo: left.topAnchor),
             right.bottomAnchor.constraint(equalTo: bottomAnchor),
             right.widthAnchor.constraint(equalTo: left.widthAnchor),
-            divider.widthAnchor.constraint(equalToConstant: 1),
+            divider.widthAnchor.constraint(equalToConstant: Self.dividerWidth),
             divider.topAnchor.constraint(equalTo: left.topAnchor),
             divider.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
         for side in Side.allCases {
-            let canvas = pane(side).canvas
+            let pane = pane(side)
+            let canvas = pane.canvas
             canvas.onSelect = { [weak self] in self?.select(side) }
             canvas.onPan = { [weak self] delta in self?.pan(side, by: delta) }
             canvas.onZoom = { [weak self] multiplier, anchor in self?.zoom(side, by: multiplier, at: anchor) }
             canvas.onSwitchSide = { [weak self] in self?.focus(side.other) }
+            canvas.onZoomPreset = { [weak self] preset in self?.applyZoomPreset(preset, from: side) }
+            pane.onZoomPreset = { [weak self] preset in
+                self?.applyZoomPreset(preset, from: side)
+                self?.focus(side)
+            }
+            pane.onRetry = { [weak self] in self?.retry(side) }
         }
         updateControls()
     }
@@ -86,6 +162,11 @@ import QuartzCore
 
     override func layout() {
         super.layout()
+        // Both origins must shorten together: a shortened origin can otherwise match the other full label.
+        let available = (bounds.width - Self.dividerWidth) / 2 - 2 * Self.headerInset
+        let compact = available > 0 && available < max(left.fullOriginWidth, right.fullOriginWidth)
+        left.setCompactOrigin(compact)
+        right.setCompactOrigin(compact)
         updateGeometry()
     }
 
@@ -99,13 +180,38 @@ import QuartzCore
 
     func focus() { focus(active) }
 
+    func zoomMenuTitle(_ preset: PhotoComparison.ZoomPreset) -> String {
+        preset.title(linked: comparison?.isLinked == true)
+    }
+
+    static func showZoomKey(of action: KeyAction, on item: NSMenuItem, using keys: KeyMap) {
+        item.showKey(of: action, using: keys)
+        let code: UInt16? = switch item.keyEquivalent {
+        case "Esc", "\u{1B}": 53
+        case "\t", "\u{19}": 48
+        default: nil
+        }
+        guard let code, reservesKey(code, modifiers: item.keyEquivalentModifierMask) else { return }
+        item.keyEquivalent = ""
+        item.keyEquivalentModifierMask = []
+    }
+
+    private static func reservesKey(_ code: UInt16, modifiers: NSEvent.ModifierFlags) -> Bool {
+        let modifiers = modifiers.intersection([.command, .option, .control, .shift])
+        return (code == 48 && modifiers == .shift) || (code == 53 && modifiers.isEmpty)
+    }
+
+    var canZoomActivePhoto: Bool { visible && comparison?.isAvailable(active) == true }
+
+    func applyZoomPreset(_ preset: PhotoComparison.ZoomPreset) { applyZoomPreset(preset, from: active) }
+
     private func focus(_ side: Side) {
         select(side)
         window?.makeFirstResponder(pane(side).canvas)
     }
 
     func setVisible(_ visible: Bool) {
-        guard visible != self.visible else { return }
+        guard !stopped, visible != self.visible else { return }
         self.visible = visible
         if visible {
             left.needsRedraw()
@@ -113,23 +219,41 @@ import QuartzCore
             updateGeometry()
         }
         else {
-            left.canvas.clearGesture()
-            right.canvas.clearGesture()
-            left.releasePhoto()
-            right.releasePhoto()
+            releasePhotos()
         }
     }
 
     func stopRendering() {
+        guard !stopped else { return }
+        stopped = true
+        visible = false
+        onRetry = nil
+        onClose = nil
+        releasePhotos()
         left.canvas.stopRendering()
         right.canvas.stopRendering()
+    }
+
+    private func releasePhotos() {
+        left.canvas.clearGesture()
+        right.canvas.clearGesture()
+        left.releasePhoto()
+        right.releasePhoto()
     }
 
     func receive(_ entry: CacheEntryView<TiledImage>, for url: URL) {
         guard visible, let index = files.firstIndex(of: url) else { return }
         let pane = index == 0 ? left : right
+        guard !pane.retryPending else { return }
         pane.receive(entry, applyingOrientation: config.exifOrientation)
         updateGeometry()
+    }
+
+    func finishRetry(_ entry: CacheEntryView<TiledImage>?, for url: URL) {
+        guard visible, let index = files.firstIndex(of: url) else { return }
+        let pane = index == 0 ? left : right
+        guard pane.finishRetry() else { return }
+        if let entry { receive(entry, for: url) }
     }
 
     func applyConfig(_ config: Config) {
@@ -178,10 +302,12 @@ import QuartzCore
 
     private func updateControls() {
         let ready = comparison?.bothAvailable == true
-        let linked = ready && comparison?.isLinked == true
+        let linked = comparison?.isLinked == true
         if link.isEnabled != ready { link.isEnabled = ready }
         let linkState: NSControl.StateValue = linked ? .on : .off
         if link.state != linkState { link.state = linkState }
+        left.setLinkedZoomTitles(linked)
+        right.setLinkedZoomTitles(linked)
         let reason: String = switch comparison.map({ $0.matchScaleLimit(from: active) }) ?? .missingPhoto {
         case .missingPhoto: "Both photos must be available to match their size."
         case .differentProportions: "Matching size requires the same proportions."
@@ -200,6 +326,7 @@ import QuartzCore
 
     @objc private func toggleLink() {
         comparison?.isLinked = link.state == .on
+        updateControls()
         focus()
     }
 
@@ -210,6 +337,13 @@ import QuartzCore
     }
 
     @objc private func closeComparison() { onClose?() }
+
+    private func retry(_ side: Side) {
+        guard visible, let onRetry, pane(side).beginRetry() else { return }
+        comparison?.preserveFramingOnArrival()
+        focus(side)
+        onRetry(files[side == .left ? 0 : 1])
+    }
 
     private func pan(_ side: Side, by delta: CGVector) {
         if active != side { select(side) }
@@ -223,44 +357,105 @@ import QuartzCore
         draw()
     }
 
-    private final class Pane: NSView {
+    private func applyZoomPreset(_ preset: ZoomPreset, from side: Side) {
+        guard visible, comparison?.isAvailable(side) == true else { return }
+        select(side)
+        comparison?.setZoomPreset(preset, from: side)
+        draw()
+    }
+
+    private final class Pane: NSView, NSMenuDelegate {
         let canvas: Canvas
-        private let title: String
+        private let title: PhotoComparisonTitle
         private var active: Bool?
         private let name: NSTextField
-        private let scale = NSTextField(labelWithString: "")
+        private let origin: NSTextField?
+        let fullOriginWidth: CGFloat
+        private var usesCompactOrigin = false
+        private let scale = NSPopUpButton(frame: .zero, pullsDown: true)
+        private var scaleValue: String?
+        private let fit = NSMenuItem(title: "Fit", action: nil, keyEquivalent: "")
+        private let actualSize = NSMenuItem(title: "100%", action: nil, keyEquivalent: "")
+        var onZoomPreset: ((ZoomPreset) -> Void)?
+        var onRetry: (() -> Void)?
         private let status = NSTextField(wrappingLabelWithString: "Loading…")
+        private let retry = NSButton(title: "Retry", target: nil, action: nil)
+        private var failure: String?
+        private(set) var retryPending = false
         private var image: TiledImage?
         private var orientation: ImageOrientation = .up
+        private var thumbnailPixelSize: PixelSize?
         private var lastTransform: ViewTransform?
         private(set) var imageSize: CGSize?
 
-        init(url: URL, config: Config) {
-            title = ArchivePath.displayName(url)
-            name = NSTextField(labelWithString: title)
-            canvas = Canvas(config: config)
+        init(url: URL, title: PhotoComparisonTitle, config: Config, keys: @escaping @MainActor () -> KeyMap) {
+            self.title = title
+            let font = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium)
+            name = NSTextField(labelWithString: title.name)
+            let originField = title.origin.map { path in
+                let field = NSTextField(labelWithString: "✓  \(path) ›")
+                field.font = font
+                field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+                return field
+            }
+            origin = originField
+            fullOriginWidth = originField?.intrinsicContentSize.width ?? 0
+            canvas = Canvas(config: config, keys: keys)
             super.init(frame: .zero)
+            let path = url.isFileURL ? ArchivePath.copyText(url) : title.text
             name.lineBreakMode = .byTruncatingMiddle
-            name.toolTip = url.isFileURL ? url.path : title
+            name.toolTip = path
             name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            name.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium)
+            name.font = font
+            scale.controlSize = .small
+            scale.isBordered = false
             scale.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
-            scale.textColor = .secondaryLabelColor
+            scale.addItem(withTitle: "")
+            scale.menu?.delegate = self
+            scale.menu?.autoenablesItems = false
+            for item in [fit, actualSize] {
+                item.target = self
+                item.action = #selector(chooseZoomPreset(_:))
+                scale.menu?.addItem(item)
+            }
+            scale.setAccessibilityElement(true)
+            scale.setAccessibilityRole(.popUpButton)
+            scale.setAccessibilityLabel("Zoom for \(title.text)")
+            scale.isHidden = true
             scale.setContentCompressionResistancePriority(.required, for: .horizontal)
             status.alignment = .center
             status.textColor = .white
             status.wantsLayer = true
             status.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.9).cgColor
-            canvas.setAccessibilityLabel(title)
-            for view in [canvas, name, scale, status] {
+            retry.controlSize = .small
+            retry.target = self
+            retry.action = #selector(retryPhoto)
+            retry.setAccessibilityLabel("Retry \(title.text)")
+            retry.isHidden = true
+            for view in [canvas, name, scale, status, retry] {
                 view.translatesAutoresizingMaskIntoConstraints = false
                 addSubview(view)
             }
+            if let origin {
+                // Give the distinguishing path the full pane width before the filename and zoom share a row.
+                origin.toolTip = path
+                origin.lineBreakMode = .byTruncatingTail
+                origin.setAccessibilityElement(false)
+                origin.translatesAutoresizingMaskIntoConstraints = false
+                addSubview(origin)
+                NSLayoutConstraint.activate([
+                    origin.leadingAnchor.constraint(equalTo: name.leadingAnchor),
+                    origin.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -PhotoComparisonView.headerInset),
+                    origin.topAnchor.constraint(equalTo: topAnchor, constant: 3),
+                    name.topAnchor.constraint(equalTo: origin.bottomAnchor),
+                ])
+            } else {
+                name.topAnchor.constraint(equalTo: topAnchor, constant: 3).isActive = true
+            }
             NSLayoutConstraint.activate([
-                name.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-                name.topAnchor.constraint(equalTo: topAnchor, constant: 3),
+                name.leadingAnchor.constraint(equalTo: leadingAnchor, constant: PhotoComparisonView.headerInset),
                 scale.leadingAnchor.constraint(greaterThanOrEqualTo: name.trailingAnchor, constant: 8),
-                scale.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+                scale.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -PhotoComparisonView.headerInset),
                 scale.centerYAnchor.constraint(equalTo: name.centerYAnchor),
                 canvas.topAnchor.constraint(equalTo: name.bottomAnchor, constant: 6),
                 canvas.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -269,26 +464,84 @@ import QuartzCore
                 status.centerXAnchor.constraint(equalTo: canvas.centerXAnchor),
                 status.centerYAnchor.constraint(equalTo: canvas.centerYAnchor),
                 status.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -24),
+                retry.centerXAnchor.constraint(equalTo: status.centerXAnchor),
+                retry.topAnchor.constraint(equalTo: status.bottomAnchor, constant: 8),
             ])
         }
 
         @available(*, unavailable)
         required init?(coder: NSCoder) { fatalError("not used") }
 
+        func setCompactOrigin(_ compact: Bool) {
+            guard usesCompactOrigin != compact else { return }
+            usesCompactOrigin = compact
+            updateOriginLabel()
+        }
+
+        func setLinkedZoomTitles(_ linked: Bool) {
+            let fitTitle = ZoomPreset.fit.title(linked: linked)
+            let actualTitle = ZoomPreset.actualSize.title(linked: linked)
+            if fit.title != fitTitle { fit.title = fitTitle }
+            if actualSize.title != actualTitle { actualSize.title = actualTitle }
+        }
+
+        func menuNeedsUpdate(_ menu: NSMenu) {
+            let keys = canvas.keys()
+            PhotoComparisonView.showZoomKey(of: .fit, on: fit, using: keys)
+            PhotoComparisonView.showZoomKey(of: .actual100, on: actualSize, using: keys)
+        }
+
+        @objc private func chooseZoomPreset(_ sender: NSMenuItem) {
+            onZoomPreset?(sender === fit ? .fit : .actualSize)
+        }
+
+        @objc private func retryPhoto() { onRetry?() }
+
+        func beginRetry() -> Bool {
+            guard failure != nil, !retryPending else { return false }
+            retryPending = true
+            retry.isHidden = true
+            status.stringValue = "Retrying…"
+            return true
+        }
+
+        func finishRetry() -> Bool {
+            guard retryPending else { return false }
+            retryPending = false
+            status.stringValue = failure ?? "Loading…"
+            retry.isHidden = failure == nil
+            return true
+        }
+
+        private func updateOriginLabel() {
+            guard let origin, let full = title.origin else { return }
+            let path = usesCompactOrigin ? title.narrowedOrigin ?? full : full
+            let marker = active == true ? "✓  " : ""
+            let text = "\(marker)\(path) ›"
+            if origin.stringValue != text { origin.stringValue = text }
+        }
+
         func setActive(_ active: Bool) {
             guard self.active != active else { return }
             self.active = active
-            name.stringValue = active ? "✓  " + title : title
-            name.setAccessibilityLabel(title)
-            canvas.setAccessibilityLabel(active ? title + ", active photo" : title)
+            if origin != nil {
+                updateOriginLabel()
+            } else {
+                name.stringValue = active ? "✓  " + title.name : title.name
+            }
+            name.setAccessibilityLabel(title.text)
+            canvas.setAccessibilityLabel(active ? title.text + ", active photo" : title.text)
             let color: NSColor = active ? .controlAccentColor : .labelColor
-            if name.textColor != color { name.textColor = color }
+            (origin ?? name).textColor = color
         }
 
         func receive(_ entry: CacheEntryView<TiledImage>, applyingOrientation: Bool) {
             image = nil
+            thumbnailPixelSize = nil
             needsRedraw()
-            status.stringValue = entry.failure ?? "Loading…"
+            failure = entry.failure
+            status.stringValue = failure ?? "Loading…"
+            retry.isHidden = failure == nil
             guard entry.failure == nil, let pyramid = entry.pyramid, pyramid.finestResidentLevel != nil,
                   let info = entry.info else {
                 status.isHidden = false
@@ -298,6 +551,7 @@ import QuartzCore
             image = pyramid
             status.isHidden = true
             orientation = info.drawOrientation(applying: applyingOrientation, seeded: entry.pyramidIsSeeded)
+            thumbnailPixelSize = entry.thumbnailPixelSize.map { orientation.orientedSize($0) }
             let size = info.displaySize(applying: applyingOrientation)
             imageSize = CGSize(width: size.width, height: size.height)
         }
@@ -307,31 +561,53 @@ import QuartzCore
         func releasePhoto() {
             image = nil
             imageSize = nil
+            thumbnailPixelSize = nil
+            setScaleLabel(nil)
             if let lastTransform { canvas.drawPhoto(nil, orientation: .up, transform: lastTransform) }
             status.stringValue = "Loading…"
             status.isHidden = false
+            failure = nil
+            retryPending = false
+            retry.isHidden = true
             needsRedraw()
         }
 
         func draw(_ transform: ViewTransform) {
             guard lastTransform != transform else { return }
-            if imageSize == nil {
-                scale.stringValue = ""
-                canvas.setAccessibilityValue(nil)
-            } else if lastTransform?.scale != transform.scale {
-                let value = transform.scale.formatted(.percent.precision(.fractionLength(0...2)))
-                if scale.stringValue != value {
-                    scale.stringValue = value
-                    canvas.setAccessibilityValue(value)
-                }
+            if lastTransform?.drawnScale != transform.drawnScale {
+                setScaleLabel(scaleLabel(for: transform))
             }
             lastTransform = transform
             canvas.drawPhoto(image, orientation: orientation, transform: transform)
+        }
+
+        private func scaleLabel(for transform: ViewTransform) -> String? {
+            guard let image, let finest = image.finestResidentLevel else { return nil }
+            let drawnScale = transform.drawnScale // Drawable pixels per image pixel, as in TileRenderer.
+            let needed = TileGrid.level(forScale: drawnScale, levelCount: image.grid.levelCount)
+            // A thumbnail can have been enlarged to fill the coarsest level before upload.
+            let sourceScale = min(drawnScale, 1)
+            let thumbnailIsTooSmall = thumbnailPixelSize.map {
+                transform.imageSize.width * sourceScale > Double($0.width)
+                    || transform.imageSize.height * sourceScale > Double($0.height)
+            } ?? false
+            let percent = transform.scale.formatted(.percent.precision(.fractionLength(0...2)))
+            return finest > needed || thumbnailIsTooSmall ? "Preview · \(percent)" : percent
+        }
+
+        private func setScaleLabel(_ value: String?) {
+            guard scaleValue != value else { return }
+            scaleValue = value
+            scale.item(at: 0)?.title = value ?? ""
+            scale.setAccessibilityValue(value)
+            scale.isHidden = value == nil
+            canvas.setAccessibilityValue(value)
         }
     }
 
     private final class Canvas: NSView {
         private var config: Config
+        let keys: @MainActor () -> KeyMap
         private var renderLoop: RenderLoop?
         private var zoomDragAnchor: CGPoint?
         private var sentBackingScale: CGFloat = 0
@@ -340,15 +616,17 @@ import QuartzCore
         var onPan: ((CGVector) -> Void)?
         var onZoom: ((Double, CGPoint) -> Void)?
         var onSwitchSide: (() -> Void)?
+        var onZoomPreset: ((ZoomPreset) -> Void)?
 
-        init(config: Config) {
+        init(config: Config, keys: @escaping @MainActor () -> KeyMap) {
             self.config = config
+            self.keys = keys
             super.init(frame: .zero)
             wantsLayer = true
             layerContentsPlacement = .center
             setAccessibilityElement(true)
             setAccessibilityRole(.image)
-            setAccessibilityHelp("Use arrow keys to pan, plus and minus to zoom, and Shift-Tab to switch photos.")
+            setAccessibilityHelp("Use arrow keys to pan, plus and minus to zoom, and Shift-Tab to switch photos. Open the zoom menu for Fit and 100%.")
         }
 
         @available(*, unavailable)
@@ -477,7 +755,18 @@ import QuartzCore
             }
         }
 
+        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            if event.type == .keyDown, window?.isKeyWindow == true, window?.firstResponder === self,
+               handleZoomPreset(event) { return true }
+            return super.performKeyEquivalent(with: event)
+        }
+
         override func keyDown(with event: NSEvent) {
+            if event.keyCode == 48 && PhotoComparisonView.reservesKey(event.keyCode, modifiers: event.modifierFlags) {
+                onSwitchSide?()
+                return
+            }
+            if handleZoomPreset(event) { return }
             let view = drawableSize
             let center = CGPoint(x: view.width / 2, y: view.height / 2)
             if event.modifierFlags.intersection([.command, .option, .control]).isEmpty {
@@ -486,7 +775,6 @@ import QuartzCore
                 case 124: onPan?(CGVector(dx: -view.width * 0.1, dy: 0)); return
                 case 125: onPan?(CGVector(dx: 0, dy: -view.height * 0.1)); return
                 case 126: onPan?(CGVector(dx: 0, dy: view.height * 0.1)); return
-                case 48 where event.modifierFlags.contains(.shift): onSwitchSide?(); return
                 default: break
                 }
                 switch event.charactersIgnoringModifiers {
@@ -496,6 +784,24 @@ import QuartzCore
                 }
             }
             super.keyDown(with: event)
+        }
+
+        private func handleZoomPreset(_ event: NSEvent) -> Bool {
+            let flags = event.modifierFlags
+            guard flags.isDisjoint(with: [.command, .control]),
+                  !PhotoComparisonView.reservesKey(event.keyCode, modifiers: flags) else { return false }
+            var modifiers: KeyModifiers = []
+            if flags.contains(.shift) { modifiers.insert(.shift) }
+            if flags.contains(.option) { modifiers.insert(.option) }
+            let key = KeyboardLayout.characters(for: event)?.lowercased()
+            let keys = self.keys()
+            guard case .action(.action(let action)) = keys.lookup(keyCode: event.keyCode, character: key,
+                modifiers: modifiers, isRepeat: false), let preset = ZoomPreset(keyAction: action) else { return false }
+            if !event.isARepeat || keys.lookup(keyCode: event.keyCode, character: key, modifiers: modifiers,
+                isRepeat: true) != .ignoredRepeat {
+                onZoomPreset?(preset)
+            }
+            return true
         }
     }
 }

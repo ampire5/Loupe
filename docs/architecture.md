@@ -51,6 +51,8 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
   `ViewerWindowController` reconciles `fullscreen-tabs`, the temporary B override and stats layout
   on native tab layout, selection and settings changes. In the viewer, the default auto mode hides tabs and toolbar
   together. The shown mode keeps the whole header stable, and File View keeps its toolbar pinned.
+  `ViewerToolbarVisibility` derives the windowed reveal, fullscreen and status decisions from the current intent.
+  The controller applies native auto-hide before the final visibility command and leaves unselected tabs alone.
   Fullscreen entry installs AppKit's edge tracking before the active surface applies pinning to the native host.
   Returning from File View reapplies the viewer's windowed reveal policy as soon as the viewer toolbar is restored.
   Layout requests coalesce into one deferred main-queue update, skipped after close or
@@ -176,6 +178,11 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
 8. `FramingLearningWindow` → `FramingLearningCoordinator` → serial utility `FramingFitter`: tune proposal geometry,
    generate bounded instance/neighborhood candidates, learn their score from reference differences. Reports include
    overall X/Y/scale and per-instance placement/visibility/cut errors. Validation series never train the model.
+   New crops stay in an existing photo’s series and inherit that series’ reservation. Changing a series’ reservation
+   is explicit. Before fitting, standardized paths and series are checked across both sets and conflicts name the photo or series.
+   The report weights reserved series equally and compares baseline and fitted loss on the same samples. It
+   measures the best crop from the proposals used for selection and marks any baseline fallback. The learning
+   window can reveal the largest validation regressions before the explicit Apply or Save action.
 9. Explicit Apply installs a tab policy; Save persists it atomically with references. Each Detail/Overview policy
    has a stable external baseline and its own internal proposal parameters; applying one cannot change the other's
    fingerprint. `ViewerSession.smartFraming` uses an asynchronous predicted crop when ready, otherwise the existing
@@ -337,8 +344,9 @@ For playback, WindowRegistry reports native tab visibility and activity. Navigat
 hiding, and disconnect invalidate the remote scene and XPC connection. Cancelling an open also invalidates
 its selection check. The blocking descriptor open and viewer poster have separate single-slot pools shared by
 windows. They keep their slots until the blocking calls return. A poster alone does not start a playback or
-indexing process. `make-app.sh` packages `Contents/Extensions/Loupe.appexpt` to register the external extension
-point with the system.
+indexing process. `make-app.sh` includes `Contents/Extensions/Loupe.appexpt` in the installed app and in
+distribution builds so macOS can discover the Playback extension point. The default local build omits the
+declaration, so opening copies of it does not add Playback entries to System Settings.
 Home reachability and free-space checks share a utility `DecodePool`, capped at four calls and half the physical
 cores. Their async deadlines cancel pending admission without waiting for a blocked kernel call; that call retains
 its slot and path reservation until it actually returns. Reachability submits only a bounded batch of task waiters
@@ -352,6 +360,15 @@ unanswered folders stay in order and dimmed. Mount changes restart the check and
 `StateDatabase` backs positions, folder settings, recent folders, sessions and file viewing history. Thumbnail
 catalog data is owned by `ThumbnailStore`. `Settings` and config stores handle user configuration; panel/window
 preferences also use UserDefaults. Check each store's flush/lifetime contract before changing persistence.
+On return to Loupe, `AppDelegate` refreshes visible folders and requests a file snapshot from `Settings`.
+A serial utility worker reads `loupe.conf`, `detector.conf`, `input.conf` and any changed Dock icon source.
+`Settings` validates the revision and the remembered detector preferences on the main actor before publishing
+settings, bindings and show-blurry changes. The key bindings table uses the accepted input snapshot, and explicit
+edits update the active input map before the table announces them.
+The same worker merges and atomically writes `loupe.conf` changes from menus, the Settings window and
+viewer default saves. Pending edits coalesce by key. Menu changes appear immediately and remain in memory
+on write failure, while explicit saves acknowledge their result after writing. Quit commits the current
+Settings field and drains pending writes before replying to AppKit. A failed drain offers a retry.
 
 `AppDelegate` owns a shared `FramingLearningLibrary`, its private atomic reference/policy store and event-driven
 foreground gate. Cache `.current` activity pauses the single app-wide fit; no timer polls at rest. Each viewer owns
@@ -471,7 +488,9 @@ See the [Soft Detents / Semantic Stops](../AGENTS.md#soft-detents--semantic-stop
 
 File View's ordered selection and the viewer's two-step toolbar and File menu actions route to `WindowRegistry`.
 The registry holds the selected photo URL, which supplies the filename in both menus, and opens a transient
-viewer tab for a fixed pair. Session
+viewer tab for a fixed pair. When names collide, both menus and the panes show distinguishing origins.
+Compact origins switch together and the canvas accessibility label keeps the full distinguishing text.
+Session
 snapshots and Reopen Closed Tab skip comparison tabs. Source viewers keep their own playlists and transforms.
 
 `PhotoComparisonView` gives each photo a clipped Metal surface with its own `ViewTransform`.
@@ -484,7 +503,15 @@ changes the other pane once and preserves the Link Pan & Zoom choice. The active
 filename has a checkmark and the canvas accessibility label identifies the active photo. Both URLs
 are current in the tab's existing `ImageCache` session, using its current and companion slots. The normal
 bounded decode and render paths supply previews and full pyramids. Comparison uses the configured
-orientation and rendering defaults. Hiding the tab clears both render snapshots and withdraws its
+orientation and rendering defaults. The pane zoom menus and shared Fit and Actual Size commands apply
+individual scales for the linked pair, or change just the active pane when unlinked. Each pane retains its
+desired centre. A failed pane can retry its URL through the current cache session. Only the focused pages of
+a visible session can reset, and sessions displaying the same URL share the retry. Cache notifications refresh
+the failed pane while the healthy one keeps its transform.
+A pane marks its zoom percentage as Preview while its resident levels
+are too coarse for the renderer’s drawable-pixel scale. Seeded entries carry the thumbnail’s native dimensions
+so that stretching it into a pyramid level cannot count as detail. Cache updates refresh the label and its
+accessibility value even when the transform stays fixed. Hiding the tab clears both render snapshots and withdraws its
 foreground plan. Activating the tab revalidates both source revisions. Closing unregisters its cache
 session and stops both render loops. See `PhotoComparisonTests` and the real-window
 [`--photo-comparison-bench` workload](bench/2026-11-24-photo-comparison.md).

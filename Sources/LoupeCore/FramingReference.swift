@@ -9,9 +9,22 @@ public enum FramingLearningError: String, Error, LocalizedError {
     case capture = "Use Auto framing or Pan on a decoded local photo before remembering its crop."
     case source = "The source file changed. Reload it and remember the crop again."
     case detection = "Subject detection failed. The reference was not saved."
-    case split = "A photo appears in both training and validation. Keep its references in one series."
     case capacity = "Reference storage reached its safety limit. Remove older references before saving more."
     public var errorDescription: String? { rawValue }
+}
+
+enum FramingSeriesConflict: LocalizedError, Equatable {
+    case series(String)
+    case photo(URL, String, String)
+
+    var errorDescription: String? {
+        switch self {
+        case .series(let group):
+            "Series “\(group)” is split between training and validation. Use its Reserve checkbox to keep the series together."
+        case .photo(let source, let first, let second):
+            "“\(source.lastPathComponent)” appears in series “\(first)” and “\(second)”. Use the Series field to group its references together."
+        }
+    }
 }
 
 /// A settled displayed transform, including letterboxing and the actual pixel scale.

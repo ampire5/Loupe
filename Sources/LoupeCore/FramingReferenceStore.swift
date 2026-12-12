@@ -48,6 +48,12 @@ public final class FramingReferenceStore: @unchecked Sendable {
             return dataset
         }
     }
+    private static func validation(of group: String, in references: [FramingReference]) throws -> Bool? {
+        let members = references.lazy.filter { $0.group == group }
+        guard let first = members.first else { return nil }
+        guard members.allSatisfy({ $0.validation == first.validation }) else { throw FramingSeriesConflict.series(group) }
+        return first.validation
+    }
     public func upsert(_ reference: FramingReference, expectedRevision: UInt64? = nil, cancellation: FramingMutationToken? = nil) async throws -> FramingDataset {
         try await change(expectedRevision: expectedRevision, cancellation: cancellation) { dataset in
             var reference = reference
@@ -56,6 +62,15 @@ public final class FramingReferenceStore: @unchecked Sendable {
                 reference.group = dataset.references[i].group; reference.validation = dataset.references[i].validation
                 dataset.references[i] = reference
             } else {
+                let source = reference.source.standardizedFileURL
+                let existing = dataset.references.lazy.filter { $0.source.standardizedFileURL == source }
+                if let previous = existing.first {
+                    if let conflict = existing.first(where: { $0.group != previous.group }) {
+                        throw FramingSeriesConflict.photo(source, previous.group, conflict.group)
+                    }
+                    reference.group = previous.group
+                }
+                reference.validation = try Self.validation(of: reference.group, in: dataset.references) ?? reference.validation
                 if dataset.references.contains(where: { $0.id == reference.id }) { reference.id = UUID() }
                 dataset.references.append(reference)
             }
@@ -85,16 +100,22 @@ public final class FramingReferenceStore: @unchecked Sendable {
             dataset.references.removeAll { $0.id == id }; dataset.votes.removeAll { $0.referenceID == id }
         }
     }
+    /// Reserve an unchanged series, or move all references for a photo into a destination series.
+    /// An existing destination owns its reservation; a new series takes the supplied value.
     public func updateGroup(id: UUID, group: String, validation: Bool, expectedRevision: UInt64, cancellation: FramingMutationToken? = nil) async throws -> FramingDataset {
         try await change(expectedRevision: expectedRevision, cancellation: cancellation) { dataset in
-            guard let i = dataset.references.firstIndex(where: { $0.id == id }) else { throw FramingLearningError.stale }
-            let source = dataset.references[i].source.standardizedFileURL
-            for j in dataset.references.indices where dataset.references[j].source.standardizedFileURL == source {
-                dataset.references[j].group = group
-            }
-            // Moving one item splits a series; reserving a series applies to every member of the destination.
-            for j in dataset.references.indices where dataset.references[j].group == group {
-                dataset.references[j].validation = validation
+            guard let current = dataset.references.first(where: { $0.id == id }) else { throw FramingLearningError.stale }
+            if group == current.group {
+                for i in dataset.references.indices where dataset.references[i].group == group {
+                    dataset.references[i].validation = validation
+                }
+            } else {
+                let destinationValidation = try Self.validation(of: group, in: dataset.references) ?? validation
+                let source = current.source.standardizedFileURL
+                for i in dataset.references.indices where dataset.references[i].source.standardizedFileURL == source {
+                    dataset.references[i].group = group
+                    dataset.references[i].validation = destinationValidation
+                }
             }
         }
     }

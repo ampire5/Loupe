@@ -7,6 +7,39 @@ import Testing
 }
 
 @MainActor @Suite(.serialized) struct WindowToolbarRevealTests {
+    @Test func windowedIntentRestoresThePreferenceAfterFullScreen() {
+        let hidden = ViewerToolbarVisibility(.windowed(enabled: false), pinOverride: nil)
+        #expect(!hidden.wanted && !hidden.pinned && !hidden.revealsInWindow)
+        let shown = ViewerToolbarVisibility(.windowed(enabled: true), pinOverride: nil)
+        #expect(shown.wanted && shown.pinned && !shown.revealsInWindow)
+        let unpinned = ViewerToolbarVisibility(.windowed(enabled: true), pinOverride: false)
+        #expect(unpinned.wanted && !unpinned.pinned && unpinned.revealsInWindow)
+        #expect(unpinned.showsStatus(requested: true, toolbarVisible: false, toolbarArriving: false, allowsTogether: false))
+        #expect(!unpinned.showsStatus(requested: true, toolbarVisible: true, toolbarArriving: false, allowsTogether: false))
+    }
+
+    @Test func fullScreenPolicyChangesWithTheSelectedSurfaceAndThePin() {
+        func visibility(_ pin: Bool? = nil, tabsShown: Bool = false, enabled: Bool = true) -> ViewerToolbarVisibility {
+            ViewerToolbarVisibility(.fullScreen(enabled: enabled, tabsPinToolbar: tabsShown), pinOverride: pin)
+        }
+        func decision(_ surface: ViewerToolbarVisibility.Surface, selected: Bool = true,
+                      _ policy: @autoclosure () -> ViewerToolbarVisibility) -> ViewerToolbarVisibility.FullScreenDecision {
+            ViewerToolbarVisibility.fullScreenDecision(for: surface, selected: selected, visibility: policy())
+        }
+        #expect(decision(.viewer, visibility()) == .apply(visible: true, autoHide: true))
+        #expect(decision(.viewer, visibility(tabsShown: true)) == .apply(visible: true, autoHide: false))
+        #expect(decision(.viewer, visibility(false, tabsShown: true)) == .apply(visible: true, autoHide: true))
+        #expect(decision(.viewer, visibility(enabled: false)) == .apply(visible: false, autoHide: true))
+        #expect(decision(.viewer, visibility(tabsShown: true, enabled: false)) == .apply(visible: false, autoHide: true))
+        #expect(decision(.fileView, visibility()) == .apply(visible: true, autoHide: false))
+        #expect(decision(.comparison, visibility()) == .apply(visible: false, autoHide: true))
+        #expect(decision(.viewer, selected: false, visibility(true)) == .leaveUnchanged)
+        #expect(decision(.fileView, selected: false, visibility()) == .leaveUnchanged)
+        let autoHidden = visibility()
+        #expect(autoHidden.showsStatus(requested: true, toolbarVisible: true, toolbarArriving: false, allowsTogether: false))
+        #expect(!autoHidden.showsStatus(requested: true, toolbarVisible: true, toolbarArriving: true, allowsTogether: false))
+    }
+
     @Test func windowedToolbarRevealsHidesAndStopsWhenDisabled() async {
         _ = NSApplication.shared
         let window = RevealTestWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),

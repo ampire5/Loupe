@@ -10,10 +10,12 @@ import SettingsKit
 public final class InputBindingSource: KeyBindingSource {
     public let fileURL: URL
     private let reload: @MainActor () -> Void
+    private let applyInputText: (@MainActor (String) -> Void)?
     private let translateKey: (UInt16, Bool) -> String?
     private let menuRows: @MainActor () -> [(input: String, title: String)]
     /// The file's text as last read (nil: no file), to tell an outside edit from none.
     private var lastText: String?
+    private let usesAppSnapshot: Bool
     private nonisolated(unsafe) var activeObserver: NSObjectProtocol?
 
     /// - Parameters:
@@ -23,11 +25,19 @@ public final class InputBindingSource: KeyBindingSource {
     ///   - menuRows: the menus' shortcuts (`⇧⌘T`, `Reopen Closed Tab`), shown after the keys and not edited here.
     public init(fileURL: URL, reload: @escaping @MainActor () -> Void,
                 translateKey: @escaping (UInt16, Bool) -> String?,
-                menuRows: @escaping @MainActor () -> [(input: String, title: String)] = { [] }) {
+                menuRows: @escaping @MainActor () -> [(input: String, title: String)] = { [] },
+                inputFileText: (@MainActor () -> String?)? = nil,
+                applyInputText: (@MainActor (String) -> Void)? = nil) {
         self.fileURL = fileURL
         self.reload = reload
+        self.applyInputText = applyInputText
         self.translateKey = translateKey
         self.menuRows = menuRows
+        usesAppSnapshot = inputFileText != nil
+        if let inputFileText {
+            lastText = inputFileText()
+            return
+        }
         lastText = Self.read(fileURL)
         activeObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
@@ -42,7 +52,11 @@ public final class InputBindingSource: KeyBindingSource {
 
     /// Re-reads the file and announces it when it changed since the last read (an edit in a text editor).
     func checkForExternalChange() {
-        let text = Self.read(fileURL)
+        applyFileText(Self.read(fileURL))
+    }
+
+    /// Adopt the text the app accepted for its active keyboard layout.
+    func applyFileText(_ text: String?) {
         guard text != lastText else { return }
         lastText = text
         announce()
@@ -52,7 +66,8 @@ public final class InputBindingSource: KeyBindingSource {
 
     /// The table's rows: `InputMap.rows` over the file's lines.
     func bindingRows() -> [BindingRow] {
-        InputMap.rows(lines: InputConf.parse(Self.read(fileURL) ?? "").lines)
+        let text = usesAppSnapshot ? lastText : Self.read(fileURL)
+        return InputMap.rows(lines: InputConf.parse(text ?? "").lines)
     }
 
     public func rows() -> [KeyBindingRowModel] {
@@ -176,12 +191,14 @@ public final class InputBindingSource: KeyBindingSource {
     /// A built-in binding gets an `ignore` line; a line of the file is commented out (the built-in one, if any, is
     /// back). An input that is off already is left alone.
     public func remove(rowID: String) throws {
-        guard let trigger = InputConf.trigger(rowID),
-              let row = bindingRows().first(where: { $0.trigger == trigger }) else { return }
-        switch row.source {
-        case .builtIn: try write { InputConfText.binding(trigger, to: .ignore, in: $0) }
-        case .file: try write { InputConfText.restoringBuiltIn(trigger, in: $0) }
-        case .off: return
+        guard let trigger = InputConf.trigger(rowID) else { return }
+        try write { text in
+            let rows = InputMap.rows(lines: InputConf.parse(text).lines)
+            switch rows.first(where: { $0.trigger == trigger })?.source {
+            case .builtIn: return InputConfText.binding(trigger, to: .ignore, in: text)
+            case .file: return InputConfText.restoringBuiltIn(trigger, in: text)
+            case .off, nil: return nil
+            }
         }
     }
 
@@ -192,16 +209,16 @@ public final class InputBindingSource: KeyBindingSource {
 
     /// Reads the file (the template when there is none yet), writes what `change` makes of it, then reloads and
     /// announces. A file that exists but cannot be read, or is read-only, is not overwritten.
-    private func write(_ change: (String) -> String) throws {
+    private func write(_ change: (String) -> String?) throws {
         let exists = FileManager.default.fileExists(atPath: fileURL.path)
         let text = exists ? try String(contentsOf: fileURL, encoding: .utf8) : InputConfTemplate.text
-        let updated = change(text)
-        guard updated != text || !exists else { return }
+        guard let updated = change(text), updated != text || !exists else { return }
         try requireWritable(fileURL)
         try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try updated.write(to: fileURL, atomically: true, encoding: .utf8)
         lastText = updated
-        reload()
+        if let applyInputText { applyInputText(updated) }
+        else { reload() }
         announce()
     }
 

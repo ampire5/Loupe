@@ -18,6 +18,57 @@ struct PhotoComparisonTests {
         #expect(comparison[.right].scale == 0.30)
     }
 
+    @Test func linkedActualSizeAndFitUseEachPhotosOwnPixelsAndKeepFraming() {
+        var comparison = pair()
+        comparison.setZoomPreset(.actualSize, from: .left)
+        #expect(comparison[.left].scale == 1)
+        #expect(comparison[.right].scale == 1)
+        #expect(comparison.isLinked)
+        comparison.pan(from: .left, by: CGVector(dx: 120, dy: -75))
+        let leftCenter = comparison[.left].center, rightCenter = comparison[.right].center
+
+        comparison.setZoomPreset(.fit, from: .right)
+        #expect(comparison[.left].scale == 0.15)
+        #expect(comparison[.right].scale == 0.30)
+        comparison.resize(left: .init(width: 720, height: 480), right: .init(width: 721, height: 480))
+        #expect(comparison[.left].scale == 0.12)
+        #expect(comparison[.right].scale == 0.24)
+
+        comparison.setZoomPreset(.actualSize, from: .right)
+        #expect(comparison[.left].center == leftCenter)
+        #expect(comparison[.right].center == rightCenter)
+        #expect(comparison.isLinked)
+    }
+
+    @Test func anExactZoomOnTheLonePreviewSurvivesItsCompanionsArrival() {
+        let empty = ViewTransform(imageSize: .zero, viewSize: CGSize(width: 900, height: 600))
+        var comparison = PhotoComparison(empty, empty)
+        let first = CGSize(width: 6000, height: 4000)
+        comparison.updateImages(left: first, right: nil)
+        comparison.setZoomPreset(.actualSize, from: .left)
+        comparison.updateImages(left: first, right: CGSize(width: 3000, height: 1000))
+        #expect(comparison[.left].scale == 1)
+        #expect(comparison[.right].scale == 0.30)
+        #expect(!comparison.isLinked)
+        comparison.setZoomPreset(.actualSize, from: .right)
+        comparison.setZoomPreset(.fit, from: .left)
+        #expect(comparison[.left].scale == 0.15)
+        #expect(comparison[.right].scale == 1)
+        #expect(!comparison.isLinked)
+    }
+
+    @Test func resizingClampsTheManualPaneWithoutMovingItsLinkedActualSizePreset() {
+        var comparison = pair()
+        comparison.isLinked = false
+        comparison.zoom(from: .left, by: 0.0001, anchor: CGPoint(x: 450, y: 300))
+        comparison.setZoomPreset(.actualSize, from: .right)
+        comparison.isLinked = true
+        comparison.resize(left: .init(width: 1800, height: 1200), right: .init(width: 1800, height: 1200))
+        #expect(comparison[.left].scale == 0.075)
+        #expect(comparison[.right].scale == 1)
+        #expect(comparison.isLinked)
+    }
+
     @Test(arguments: [false, true], PhotoComparison.Side.allCases)
     func roundedResizeSupportsAutomaticLinkingAndScaleMatching(portrait: Bool, active: PhotoComparison.Side) {
         let viewport = CGSize(width: 900, height: 900)

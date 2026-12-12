@@ -323,6 +323,11 @@ brew install cmake ninja pkgconf
 scripts/make-app.sh --install      # → ~/Applications/Loupe.app
 ```
 
+Run `scripts/make-app.sh` for a local test build. Its `build/Loupe.app` omits the Playback extension point, so it
+does not add an entry to System Settings → General → Login Items & Extensions. `--install` adds the declaration
+to the installed copy. Use `--distribution` to package Playback in `build/Loupe.app` for distribution, as CI does
+for release and Homebrew Edge builds.
+
 Loupe links its archive and image decoders statically. `scripts/build-deps.sh` pins libarchive, unarr, libjpeg-turbo, brotli, highway and libjxl with [Loupe's DC preview patch](third_party/libjxl/dc-preview.patch). The same recipe provides libde265 and libheif for LoupeBench. `scripts/deps.sh` downloads the prebuilt libraries into `.deps/<arch>` or builds them from source when the recipe has no prebuilt archive yet. `make-app.sh` checks the resulting binary's library paths, so the app runs without Homebrew. Use the build scripts to give SwiftPM the pinned headers and libraries.
 
 ### Uninstall

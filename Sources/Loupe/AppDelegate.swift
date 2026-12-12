@@ -31,7 +31,7 @@ import UniformTypeIdentifiers
     private var externalOpensReady = false
     private var externalOpenGeneration = 0
     private let framingLibrary = FramingLearningLibrary(store: FramingReferenceStore(
-        directory: (StateDatabase.defaultDirectory ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".loupe"))
+        directory: (AppDelegate.stateDirectory ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".loupe"))
             .appendingPathComponent("Learning", isDirectory: true)))
     /// The photo last viewed in each folder, kept across launches; flushed on quit. In memory only until the
     /// primary instance has opened the database.
@@ -50,6 +50,7 @@ import UniformTypeIdentifiers
     private var settingsObserver: NSObjectProtocol?
     /// The layout the menus' key equivalents show; a reload that changes it shows them again (`refreshShownKeys`).
     private var menuInputMap: InputMap?
+    private var observedShowBlurry: ShowBlurry?
     private let pluginMenu = NSMenu(title: "Plugins")
     /// `LOUPE_AUTOPAN` (debug): the synthetic pan driver for latency runs.
     private var autoPan: AutoPan?
@@ -75,10 +76,18 @@ import UniformTypeIdentifiers
         let browserPlaces: BrowserPlaces
     }
 
+    private var controlSurface: ControlSurfacePort?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let primary = Self.primaryInstance() {
             becomeSecondary(primary)
             return
+        }
+        controlSurface = ControlSurfacePort(name: "local.loupe.controlSurface") { [weak self] request in
+            guard NSApp.modalWindow == nil, let viewer = self?.registry.current, viewer.window?.attachedSheet == nil else {
+                return ["status": "No viewer"]
+            }
+            return viewer.controlSurfaceReply(request)
         }
         // The Dock icon (~10 ms for an alternate's .icns) waits until the window is up.
         Settings.shared.reload(applyingIcon: false)
@@ -158,6 +167,7 @@ import UniformTypeIdentifiers
         menu.canChooseCardStyle = { [weak self] in self?.registry.keyWindowCanChooseCardStyle ?? false }
         NSApp.mainMenu = menu
         menuInputMap = Settings.shared.inputMap
+        Settings.shared.configWriteFailed = { [weak self] keys, error in self?.showConfigWriteFailure(keys, error: error) }
         observeSettings()
         observeLastViewerClose()
         let activating = WindowRegistry.canActivate(after: launchFrontmost)
@@ -395,13 +405,11 @@ import UniformTypeIdentifiers
     /// The delegate form of `NSApplication.didBecomeActiveNotification`: loupe.conf may have been edited
     /// in another app while this one was in the background.
     func applicationDidBecomeActive(_ notification: Notification) {
-        guard !isSecondary, sessions != nil else { return }
-        let showBlurry = Settings.shared.config.showBlurry
-        Settings.shared.reload()
-        // A photo waiting to be sharp enough may qualify under the new rule.
-        let showBlurryChanged = Settings.shared.config.showBlurry != showBlurry
+        guard !isSecondary, !isTerminating, sessions != nil else { return }
+        let timing = SettingsIOTiming()
+        defer { timing.finish("activation-handler") }
+        Settings.shared.reloadInBackground()
         for controller in registry.controllers {
-            if showBlurryChanged { controller.session.refresh() }
             // Files may have come or gone while Loupe was in the background (spec §4.5): each tab that can be seen
             // re-reads its folder, the others once they are shown (`FolderWatcher`).
             controller.forgetFolderListings()
@@ -412,10 +420,19 @@ import UniformTypeIdentifiers
         guard !isSecondary else { return .terminateNow }
         guard !isTerminating else { return .terminateLater }
         isTerminating = true
-        registry.isQuitting = true   // closing a window will no longer start the next one's reads
-        registry.openRequests.cancel()
-        registry.stageLastForQuit()
+        SettingsPanel.endEditing()
+        let initialDrain = Settings.shared.stopFileWorkForQuit()
         Task {
+            var settingsWrites = initialDrain
+            while true {
+                await settingsWrites?.value
+                guard let failure = Settings.shared.quitWriteFailure() else { break }
+                guard await retrySettingsWritesAtQuit(failure.keys, error: failure.error) else { break }
+                settingsWrites = Settings.shared.stopFileWorkForQuit()
+            }
+            registry.isQuitting = true   // closing a window will no longer start the next one's reads
+            registry.openRequests.cancel()
+            registry.stageLastForQuit()
             await sessions?.flush()
             await WebImageFiles.clearTemporaryFiles()
             sender.reply(toApplicationShouldTerminate: true)
@@ -438,8 +455,15 @@ import UniformTypeIdentifiers
 
     /// `Loupe.db` in Application Support, or nil (positions and folder settings then live in memory for this
     /// run) when it cannot be opened.
+    nonisolated private static var stateDirectory: URL? {
+        #if DEBUG
+        if let directory = SettingsReloadBench.stateDirectory { return directory }
+        #endif
+        return StateDatabase.defaultDirectory
+    }
+
     nonisolated private static func openStateDatabase() -> StateDatabase? {
-        guard let directory = StateDatabase.defaultDirectory else { return nil }
+        guard let directory = stateDirectory else { return nil }
         do {
             return try StateDatabase(directory: directory)
         } catch {
@@ -636,7 +660,7 @@ import UniformTypeIdentifiers
                         let previous = folders.values(for: url)[key] ?? Settings.shared.config.text(forKey: key)
                         folders.setEffectMode(key, value, remembering: previous, for: url)
                     } else { folders.set(key, value, for: url) }
-                })
+                }, editFile: { settings.editConfigFile($0) })
             observeFolderNotes()
         }
         guard let store = settingsStore else { return }
@@ -645,7 +669,8 @@ import UniformTypeIdentifiers
                                            iconChoices: { Settings.appIconChoices() },
                                            iconChoice: { Settings.appIconChoice($0) }, iconFolder: Settings.userIcons,
                                            translateKey: { KeyboardLayout.translate(keyCode: $0, shift: $1) },
-                                           reloadInput: { Settings.shared.reload() },
+                                           inputFileText: { Settings.shared.inputText },
+                                           applyInputText: { Settings.shared.adoptInputText($0) },
                                            menuRows: { MenuShortcuts.rows() },
                                            catalogDirectory: Self.thumbnailDirectory,
                                            clearThumbnails: { [weak self] in
@@ -653,6 +678,35 @@ import UniformTypeIdentifiers
                                            }, showPlaybackExtensions: { PlaybackExtensionSettings.show() })
         store.folderContextDidChange()
         SettingsPanel.show(store: store, context: context, page: page)
+    }
+
+    private func showConfigWriteFailure(_ keys: [String], error: Error) {
+        guard !isTerminating else { return }
+        if let window = NSApp.keyWindow, !(window.windowController is ViewerWindowController), window.attachedSheet == nil {
+            let alert = NSAlert(error: error)
+            alert.messageText = "Could not save loupe.conf"
+            alert.informativeText = keys.joined(separator: ", ") + "\n" + error.localizedDescription
+            alert.beginSheetModal(for: window)
+        } else {
+            registry.current?.showConfigWriteFailure()
+        }
+    }
+
+    private func retrySettingsWritesAtQuit(_ keys: [String], error: Error) async -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Could not save loupe.conf"
+        alert.informativeText = keys.joined(separator: ", ") + "\n" + error.localizedDescription
+        alert.addButton(withTitle: "Retry")
+        alert.addButton(withTitle: "Quit Without Saving")
+        if let window = NSApp.keyWindow, window.attachedSheet == nil {
+            return await withCheckedContinuation { result in
+                alert.beginSheetModal(for: window) { response in
+                    result.resume(returning: response != .alertSecondButtonReturn)
+                }
+            }
+        }
+        return alert.runModal() != .alertSecondButtonReturn
     }
 
     /// The settings window's folder (spec §4.3): the viewer's folder and what it records for itself (an ancestor's
@@ -721,9 +775,16 @@ import UniformTypeIdentifiers
     /// or none when the file left it without one.
     private func observeSettings() {
         let center = NotificationCenter.default
+        observedShowBlurry = Settings.shared.config.showBlurry
         settingsObserver = center.addObserver(forName: .settingsChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
+                let updatedShowBlurry = Settings.shared.config.showBlurry
+                if updatedShowBlurry != self.observedShowBlurry {
+                    self.observedShowBlurry = updatedShowBlurry
+                    // A photo waiting to be sharp enough may qualify under the new rule.
+                    self.registry.controllers.forEach { $0.session.refresh() }
+                }
                 self.divertMouseInputs()
                 self.refreshStashItem()
                 self.registry.controllers.forEach { $0.stashSettingsChanged() }

@@ -128,19 +128,24 @@ public struct FramingPolicy: Codable, Equatable, Sendable {
     public var candidateLimit: Int
     public func predict(input: ViewTransform, boxes: SubjectBoxes, evidence: FramingEvidence,
                         profile: FramingProfile, behavior: FramingReference.Behavior) -> ViewTransform? {
+        selection(input: input, boxes: boxes, evidence: evidence, profile: profile, behavior: behavior).crop
+    }
+
+    func selection(input: ViewTransform, boxes: SubjectBoxes, evidence: FramingEvidence,
+                   profile: FramingProfile, behavior: FramingReference.Behavior) -> (crop: ViewTransform?, proposals: [ViewTransform]) {
         guard version == FramingFeatures.version, self.baseline.fingerprint == profile.fingerprint,
               evidence == self.evidence, evidence.analysisID == analysisID,
               (1...256).contains(candidateLimit), kinds.count <= 64,
-              coefficients.count <= 20000, coefficients.allSatisfy(\.isFinite) else { return nil }
+              coefficients.count <= 20000, coefficients.allSatisfy(\.isFinite) else { return (nil, []) }
         let candidates = FramingCandidates.generate(input: input, boxes: boxes, evidence: evidence,
                                                     profile: self.profile, behavior: behavior, limit: candidateLimit)
         var best: ViewTransform?, score = Double.infinity
         for crop in candidates {
             let features = FramingFeatures.values(input: input, boxes: boxes, evidence: evidence, crop: crop, kinds: kinds)
-            guard features.count == coefficients.count else { return nil }
+            guard features.count == coefficients.count else { return (nil, candidates) }
             let next = zip(features, coefficients).map(*).reduce(0, +)
             if next < score - 1e-10 { score = next; best = crop }
         }
-        return best
+        return (best, candidates)
     }
 }

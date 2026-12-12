@@ -43,9 +43,68 @@ struct FramingFitterTests {
         heldOut.source = URL(fileURLWithPath: "/held-out.jpg")
         heldOut.target.center.x = 0.7
         let second = try await FramingFitter.fit(profile: sample.profile, references: [sample, heldOut], budget: .testing)
+        heldOut.target = try FramingGeometry(heldOut.input.transform.withMode(.fit))
+        let third = try await FramingFitter.fit(profile: sample.profile, references: [sample, heldOut], budget: .testing)
         #expect(first.policy == second.policy)
+        #expect(second.policy == third.policy)
         #expect(first.trainingLoss.isFinite && first.evaluations <= FramingFitBudget.testing.maximumEvaluations)
+        #expect(first.validation == nil && first.exploratory)
         #expect(second.validationLoss != nil)
+    }
+    @Test func validationPairsBaselineAndFitAndGivesEachSeriesEqualWeight() async throws {
+        var training = try FramingReferenceTests.sample(path: "/training/sample.jpg")
+        let budget = FramingFitBudget(maximumEvaluations: 16, candidateLimit: 48, epochs: 16)
+        let proposals = FramingCandidates.generate(reference: training, profile: training.profile, limit: budget.candidateLimit)
+        training.target = try FramingGeometry(#require(proposals.max(by: { $0.scale < $1.scale })))
+        func heldOut(group: String, frame: Int, target: FramingGeometry) -> FramingReference {
+            var row = training
+            row.id = UUID()
+            row.group = group
+            row.source = URL(fileURLWithPath: "/\(group)/\(frame).jpg")
+            row.validation = true
+            row.target = target
+            return row
+        }
+        let long = (0..<8).map { heldOut(group: "long", frame: $0, target: training.target) }
+        let baseline = try FramingGeometry(FramingReplay.transform(reference: training, profile: training.profile))
+        let regression = heldOut(group: "short-a", frame: 0, target: baseline)
+        let otherShort = heldOut(group: "short-b", frame: 0,
+                                 target: try FramingGeometry(training.input.transform.withMode(.fit)))
+        let run = try await FramingFitter.fit(profile: training.profile, references: [training, regression, otherShort] + long, budget: budget)
+        let validation = try #require(run.validation)
+        let byID = Dictionary(uniqueKeysWithValues: run.samples.map { ($0.id, $0) })
+        let expectedLongBaseline = long.map { byID[$0.id]!.baseline.loss }.reduce(0, +) / 8
+        let expectedLongFit = long.map { byID[$0.id]!.candidate.loss }.reduce(0, +) / 8
+        let a = try #require(byID[regression.id])
+        let b = try #require(byID[otherShort.id])
+        #expect(validation.seriesCount == 3)
+        #expect(abs(validation.baselineLoss - (expectedLongBaseline + a.baseline.loss + b.baseline.loss) / 3) < 1e-10)
+        #expect(abs(validation.candidateLoss - (expectedLongFit + a.candidate.loss + b.candidate.loss) / 3) < 1e-10)
+        #expect(abs(validation.baselineLoss - (8 * expectedLongBaseline + a.baseline.loss + b.baseline.loss) / 10) > 0.01)
+        #expect(a.baseline.loss == 0 && a.candidate.loss > a.baseline.loss)
+        #expect(validation.regressions.contains(regression.id))
+        #expect(!validation.regressions.contains(training.id))
+        let deltas = validation.regressions.map { byID[$0]!.candidate.loss - byID[$0]!.baseline.loss }
+        #expect(deltas == deltas.sorted(by: >))
+
+        let chosen = try #require(run.policy.predict(input: regression.input.transform, boxes: regression.boxes,
+            evidence: regression.evidence, profile: regression.profile, behavior: regression.behavior))
+        let candidateSet = FramingCandidates.generate(reference: regression, profile: run.policy.profile, limit: run.policy.candidateLimit)
+        let best = candidateSet.map { FramingEvaluation.measure(reference: regression, predicted: $0).loss }.min()
+        #expect(a.candidateView == (try FramingGeometry(chosen)))
+        #expect(a.bestProposalLoss == best)
+        #expect(!a.usedBaselineFallback)
+    }
+    @Test func noScorableProposalsReportsAFallbackAndDoesNotInventAZeroLoss() async throws {
+        let training = try FramingReferenceTests.sample(path: "/training/sample.jpg")
+        var reserved = try FramingReferenceTests.sample(path: "/reserved/sample.jpg"); reserved.validation = true
+        let budget = FramingFitBudget(maximumEvaluations: 1, candidateLimit: 257, epochs: 1)
+        let run = try await FramingFitter.fit(profile: training.profile, references: [training, reserved], budget: budget)
+        let sample = try #require(run.samples.first { $0.id == reserved.id })
+        #expect(sample.usedBaselineFallback && sample.candidateView == sample.baselineView)
+        #expect(sample.candidate == sample.baseline)
+        #expect(sample.bestProposalLoss == nil)
+        #expect(run.validation?.regressions.isEmpty == true)
     }
     @Test func differentIntentsDoNotTrainOneCompromise() async throws {
         let sample = try FramingReferenceTests.sample()
@@ -124,9 +183,24 @@ struct FramingFitterTests {
     @Test func samePhotoCannotLeakAcrossTrainingAndValidation() async throws {
         let sample = try FramingReferenceTests.sample()
         var other = sample; other.id = UUID(); other.group = "other-series"; other.validation = true
-        await #expect(throws: Error.self) {
+        other.source = URL(fileURLWithPath: "/placeholder/../sample.jpg")
+        await #expect(throws: FramingSeriesConflict.photo(sample.source, sample.group, other.group)) {
             try await FramingFitter.fit(profile: sample.profile, references: [sample, other], budget: .testing)
         }
+    }
+    @Test func differentPhotosInTheSameSeriesCannotLeakAcrossTrainingAndValidation() async throws {
+        let sample = try FramingReferenceTests.sample(path: "/burst/a.jpg")
+        var other = try FramingReferenceTests.sample(path: "/burst/b.jpg"); other.validation = true
+        do {
+            _ = try await FramingFitter.fit(profile: sample.profile, references: [sample, other], budget: .testing)
+            Issue.record("A series shared across training and validation was accepted.")
+        } catch {
+            #expect(error.localizedDescription.contains(sample.group))
+        }
+        // References captured for a different intent do not participate in this split.
+        other.intent = .overview
+        let run = try await FramingFitter.fit(profile: sample.profile, references: [sample, other], budget: .testing)
+        #expect(run.samples.map(\.id) == [sample.id])
     }
     @Test func duplicateReferenceIdentityIsRejectedWithoutATrap() async throws {
         let sample = try FramingReferenceTests.sample()

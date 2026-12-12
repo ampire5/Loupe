@@ -178,7 +178,8 @@ public actor ImageCache<Loader: PyramidLoader> {
         let seededOnly = e.seeded && e.pyramid.flatMap { loader.finestResidentLevel(of: $0) } != nil
         return CacheEntryView(url: url, info: e.info, pyramid: e.pyramid, failure: e.failure,
                               decoderName: e.decoder?.name, timings: e.timings, state: state(of: url, e),
-                              isSeededOnly: seededOnly, pyramidIsSeeded: e.seeded && e.pyramid != nil, sourceStamp: e.stamp)
+                              isSeededOnly: seededOnly, pyramidIsSeeded: e.seeded && e.pyramid != nil, sourceStamp: e.stamp,
+                              thumbnailPixelSize: e.thumbnailPixelSize)
     }
 
     package func upscaleStamp(_ url: URL) async throws -> FileStamp {
@@ -816,7 +817,7 @@ public actor ImageCache<Loader: PyramidLoader> {
         }
         if e.info == nil { e.info = info }
         e.pyramid = pyramid
-        e.seeded = true
+        e.thumbnailPixelSize = level.thumbnailPixelSize ?? level.image.pixelSize
         emit(url, .seeded, level: level.level)
         notify(url)
         reconcile()   // the real size is known now: costs, Lfit, and whatever no longer fits
@@ -835,7 +836,7 @@ public actor ImageCache<Loader: PyramidLoader> {
     func dropPyramid(_ e: CacheEntry<Pyramid>) {
         e.pyramid = nil
         e.pending = nil
-        e.seeded = false
+        e.thumbnailPixelSize = nil
     }
 
     /// Whether a probed header and a stored one describe the same file, as far as the pyramid is concerned (the

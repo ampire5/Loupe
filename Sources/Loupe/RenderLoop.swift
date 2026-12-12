@@ -435,6 +435,8 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         case .draw:
             guard let snapshot else { break }
             let drawable = update.drawable
+            let timing = DebugLog.isEnabled && snapshot.benchPresentation != nil
+                ? (callback: callbackTime, drawable: CACurrentMediaTime()) : nil
             let choice = LatchedFrame.choose(
                 drawable: CGSize(width: drawable.texture.width, height: drawable.texture.height),
                 latched: snapshot.transform.viewSize,
@@ -444,7 +446,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
                 // Drawn now, the latched one next callback (`drawnGeneration` stays behind it).
                 DebugLog.log("resized during latch: drawing pre-latch gen \(early.generation), not gen \(snapshot.generation)")
             }
-            draw(choice == .early ? early : snapshot, drawable: drawable)
+            draw(choice == .early ? early : snapshot, drawable: drawable, timing: timing)
         case .skip:
             break   // stay awake: a change within the grace period is drawn by the next callback
         case .pause:
@@ -472,7 +474,8 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         return 1e9 * Double(info.denom) / Double(info.numer)
     }()
 
-    private func draw(_ snapshot: Snapshot, drawable: CAMetalDrawable) {
+    private func draw(_ snapshot: Snapshot, drawable: CAMetalDrawable,
+                      timing: (callback: CFTimeInterval, drawable: CFTimeInterval)?) {
         let viewSize = snapshot.transform.viewSize
         guard viewSize.width >= 1, viewSize.height >= 1 else {
             drawnGeneration = snapshot.generation   // no view yet (before the first layout): nothing to draw
@@ -502,6 +505,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         // Held: tagged for the image above all the same, so no retag on reveal; only the background is drawn.
         let shown = snapshot.held ? nil : snapshot.pages.leadImage
         drawPages(snapshot, pair: pair, at: drawTime, into: commands, target: target)
+        let encodedAt = timing.map { _ in CACurrentMediaTime() }
         if shown != nil, let observe = snapshot.benchPresentation {
             let transform = snapshot.transform, input = snapshot.inputTime
             drawable.addPresentedHandler { presented in
@@ -549,6 +553,9 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
             let generation = snapshot.generation
             commands.addCompletedHandler { cb in
                 DebugLog.log(String(format: "gpu done gen \(generation) %.2f ms", (cb.gpuEndTime - cb.gpuStartTime) * 1000))
+                if timing != nil {
+                    DebugLog.log("pan-trace gpu gen=\(generation) encode_start=\(drawTime) start=\(cb.gpuStartTime) end=\(cb.gpuEndTime)")
+                }
             }
         }
         if DebugLog.isEnabled {
@@ -558,6 +565,9 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
                 let at = presented.presentedTime
                 DebugLog.log(at > 0 ? String(format: "latency gen \(generation): input→present %.2f ms present %.4f", (at - input) * 1000, at)
                                     : "latency gen \(generation): not presented")
+                if timing != nil {
+                    DebugLog.log("pan-trace presented gen=\(generation) encode_start=\(drawTime) at=\(at)")
+                }
             }
         }
         if measured.withLock({ $0.enabled }) {
@@ -589,6 +599,11 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         // Always committed after encode: the renderer's instance ring is released by completion handlers.
         commands.present(drawable)
         commands.commit()
+        if let timing, let encodedAt {
+            DebugLog.log("pan-trace submitted gen=\(snapshot.generation) update=\(snapshot.inputTime) callback=\(timing.callback)"
+                         + " drawable=\(timing.drawable) encode_start=\(drawTime) encode_end=\(encodedAt) commit_end=\(CACurrentMediaTime())"
+                         + " sharp=\(Self.isSharp(snapshot.pages, snapshot.transform))")
+        }
         drawnGeneration = snapshot.generation
         drawnColorRunning = snapshot.pages.colorRunning(at: drawTime)
         let t = snapshot.transform

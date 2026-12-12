@@ -120,3 +120,33 @@ above. Before and after, 4/8 activations were sharp on arrival (2/6 actual tab c
 sampled footprint was 2174 MiB, and unregistering all tabs released every cache byte.
 One run per build gave 123.2 / 113.3 ms median to sharp and 270.9 / 248.2 ms maximum.
 This pair establishes matching hits and footprint. It does not establish a latency speedup.
+
+## December 12 rapid navigation
+
+The replay now reports usable pixels and time with sufficient decoded detail at the selected scale. It samples
+cache updates, independently of display presentation. A rapid step is shorter than the existing dwell threshold.
+The longer stop has its own time-to-detail measurement. Departure tails cover completed decode or upload stages
+that began while their photo was selected, up to its next visit. The no-revisit subset could only be useful beyond
+the measured replay. These are elapsed stage times and can overlap. A JXL decoder may decode level zero then
+return a smaller preview. The level-zero overlap counter only covers the reported output level.
+
+On the M4 Max, the same debug replay and 2 GiB cache were used for each pair. The JXL fixture was a local
+7680 × 4320 lossless transcode linked under separate names. The local JPEG fixture contained 720p through 4K
+files. After two consecutive fast moves in one direction, the candidate deferred previews beyond the next and
+previous photos. The dwell or a zoom needing full detail restored the ordinary plan. Full requests and compressed
+file retention followed the same rules in both runs. Rapid steps in this script are 60 ms apart.
+
+| Workload | Rapid dwell with sufficient detail, control → candidate | First usable at stop, ms | Sufficient detail at stop, ms |
+| --- | ---: | ---: | ---: |
+| JXL 6144 × 3132, pair 1 | 2% → 0% | 43 → 46 | 597 → 560 |
+| JXL 6144 × 3132, pair 2 | 0% → 0% | 41 → 21 | 563 → 491 |
+| JXL 3840 × 2160 | 0% → 0% | 99 → 34 | 887 → 1086 |
+| JPEG 3840 × 2160 | 37% → 88% | 110 → 15 | 110 → 15 |
+
+The JXL controls recorded no distant full-goal decode overlap during rapid steps. Distant preview or coarse
+requests that returned level zero overlapped them by 2350–5053 ms across these runs. This describes concurrent
+work, rather than a measured delay to a particular preview. The candidate improved the single JPEG run but
+did not improve rapid detail on JXL, and its 4K JXL stop took longer to reach sufficient detail. The app retains the
+existing cache plan. A control on the local JXL fixture also exercised reversal, distant jumps and tab return.
+The tab replay returned sharp in 8/8 activations with a 7.5 ms median and 14.9 ms maximum at a 1611 MiB peak.
+These are local cache-availability measurements. SMB and physical screen presentation remain unmeasured here.

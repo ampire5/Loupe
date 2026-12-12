@@ -409,7 +409,7 @@ extension ImageCache {
             // The first decoded level lands: it replaces the thumbnail's pyramid, colour space and all.
             e.pyramid = pyramid
             e.pending = nil
-            e.seeded = false
+            e.thumbnailPixelSize = nil
         }
         guard e.pyramid === pyramid else { return }
         e.timings.uploadMs = start.millisecondsElapsed

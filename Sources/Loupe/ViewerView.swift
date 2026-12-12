@@ -2475,9 +2475,9 @@ import UniformTypeIdentifiers
     /// it: the viewer takes the key before the menu could (`ViewerView.performKeyEquivalent`) and the menu bar never
     /// matches a plain key (`MainMenu`), so the key does its action once, by the viewer's rules. The action goes into
     /// `representedObject`, where `refreshShownKeys` finds it when input.conf changes.
-    func showKey(of action: KeyAction) {
+    func showKey(of action: KeyAction, using keys: KeyMap? = nil) {
         representedObject = action.rawValue
-        guard let key = Settings.shared.inputMap.keys.menuKey(action) else {
+        guard let key = (keys ?? Settings.shared.inputMap.keys).menuKey(action) else {
             keyEquivalent = ""
             keyEquivalentModifierMask = []
             return

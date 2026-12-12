@@ -2,15 +2,18 @@
 # Builds build/Loupe.app (release, for $DEPS_ARCH: the Mac's own architecture unless set, scripts/libjxl-env.sh). Only
 # the Loupe product is built. Its decoders (libjpeg-turbo, Loupe's own libjxl and their dependencies) are linked in
 # statically (scripts/build-deps.sh), so the app bundles no dylibs; libheif is not linked by the app.
-# Usage: scripts/make-app.sh [--install] [--label NAME]   (--install copies the app to ~/Applications; --label, or
-# env LOUPE_BUILD_LABEL, names the build in Loupe › About Loupe, e.g. L7)
+# Usage: scripts/make-app.sh [--install] [--distribution] [--label NAME]
+# Playback is declared in the installed app (--install) and in distribution bundles (--distribution).
+# --label, or env LOUPE_BUILD_LABEL, names the build in Loupe › About Loupe, e.g. L7.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 install=0
+distribution=0
 label=${LOUPE_BUILD_LABEL:-}
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --install) install=1 ;;
+        --distribution) distribution=1 ;;
         --label) label=${2:?--label needs a name}; shift ;;
         --label=*) label=${1#--label=} ;;
         *) echo "error: unknown argument $1" >&2; exit 1 ;;
@@ -82,9 +85,14 @@ if ! check_links; then
 fi
 cp Resources/Info.plist "$app/Contents/Info.plist"
 # SwiftPM does not emit Xcode's extension-point registration file. Ship the declaration
-# that matches AppExtensionPoint.playback in EmbeddedPlayback.swift.
-mkdir -p "$app/Contents/Extensions"
-cp Resources/Loupe.appexpt "$app/Contents/Extensions/Loupe.appexpt"
+# that matches AppExtensionPoint.playback in EmbeddedPlayback.swift only where playback is needed.
+add_playback_extension_point() {
+    mkdir -p "$1/Contents/Extensions"
+    cp Resources/Loupe.appexpt "$1/Contents/Extensions/Loupe.appexpt"
+}
+if [[ $distribution == 1 ]]; then
+    add_playback_extension_point "$app"
+fi
 # The build's identity for About Loupe (LoupeCore BuildInfo): commit (+dirty with uncommitted changes, the local
 # Package.resolved and release.yaml aside), branch, build time with its time zone and the label. A tag checkout
 # (detached HEAD) names CI's ref (GITHUB_REF_NAME), else "detached". Git is asked only when this tree is a repository's
@@ -138,16 +146,39 @@ fi
 # the bundle ID and the certificate, the same for every build, so TCC grants (network volumes, Accessibility) survive
 # rebuilds; ad hoc it is the build's own hash, and every new build must be allowed again.
 if security find-identity -p codesigning | grep -q '"Local Code Signing"'; then
-    codesign --force --sign "Local Code Signing" --entitlements Resources/Loupe.entitlements "$app"
+    signing_identity="Local Code Signing"
 else
     echo "warning: no \"Local Code Signing\" identity: signed ad hoc, TCC grants must be given again" >&2
-    codesign --force --sign - --entitlements Resources/Loupe.entitlements "$app"
+    signing_identity=-
 fi
-codesign --verify --deep --strict "$app"
+sign_app() {
+    codesign --force --sign "$signing_identity" --entitlements Resources/Loupe.entitlements "$1"
+    codesign --verify --deep --strict "$1"
+}
+sign_app "$app"
 echo "Built $app"
 if [[ $install == 1 ]]; then
     mkdir -p "$HOME/Applications"
-    rm -rf "$HOME/Applications/Loupe.app"
-    cp -R "$app" "$HOME/Applications/"
+    install_tmp=$(mktemp -d "$HOME/Applications/.loupe-install.XXXXXX")
+    staged_app="$install_tmp/Loupe.app"
+    previous_app="$install_tmp/previous"
+    installed_app="$HOME/Applications/Loupe.app"
+    # Keep a staged previous version if restoring it fails or installation is interrupted.
+    trap 'if [[ ! -e "$previous_app" && ! -L "$previous_app" ]]; then rm -rf "$install_tmp"; fi' EXIT
+    cp -R "$app" "$staged_app"
+    if [[ $distribution == 0 ]]; then
+        add_playback_extension_point "$staged_app"
+        sign_app "$staged_app"
+    fi
+    if [[ -e "$installed_app" || -L "$installed_app" ]]; then
+        mv "$installed_app" "$previous_app"
+    fi
+    if ! mv "$staged_app" "$installed_app"; then
+        if [[ -e "$previous_app" || -L "$previous_app" ]]; then
+            mv "$previous_app" "$installed_app" || echo "Previous installation saved at $previous_app" >&2
+        fi
+        exit 1
+    fi
+    rm -rf "$install_tmp"
     echo "Installed to ~/Applications/Loupe.app"
 fi

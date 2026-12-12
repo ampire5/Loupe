@@ -218,11 +218,9 @@ struct ViewerStatusChoices {
     }
 
     private var preferredSections: (file: CGFloat, capture: CGFloat, zoom: CGFloat) {
-        let exposureCells = exposure?.parts.isEmpty == false ? exposureLabels.filter { !$0.stringValue.isEmpty } : []
-        let exposureWidth = exposureCells.reduce(CGFloat(0)) { $0 + ceil($1.cell!.cellSize.width) + 1 }
-            + CGFloat(max(0, exposureCells.count - 1)) * 8
-        let metadataWidth = ceil(metadataButton.cell!.cellSize.width)
-        let capture = max(210, min(320, max(metadataWidth, exposureWidth) + 16))
+        // The long-exposure fixture clips compensation at 280 pt. Keep the existing 320 pt ceiling as the
+        // preference while EXIF loads, and give secondary values less space when the toolbar compresses.
+        let capture: CGFloat = 320
         let zoom = min(500, max(280, ceil(groupButton.cell!.cellSize.width) + 70,
             ceil(profileButton.cell!.cellSize.width) + 176))
         let file = min(600, max(280, titleLabel.cell!.cellSize.width + 18,
@@ -253,8 +251,9 @@ struct ViewerStatusChoices {
         if width < 550 || zoomDetails?.mode ?? .off == .off { layoutCompact(width: width); return }
         profileButton.isHidden = false
         groupButton.isHidden = false
-        let fileWidth = min(preferred.file, max(180, width - preferred.capture - preferred.zoom))
-        let captureWidth = min(preferred.capture, max(210, width - fileWidth - 230))
+        let captureMinimum: CGFloat = 210
+        let fileWidth = min(preferred.file, max(180, width - captureMinimum - preferred.zoom))
+        let captureWidth = min(preferred.capture, max(captureMinimum, width - fileWidth - preferred.zoom))
         let zoomWidth = width - fileWidth - captureWidth
         let captureRect = NSRect(x: fileWidth, y: 0, width: captureWidth, height: Self.height)
         let zoomRect = NSRect(x: fileWidth + captureWidth, y: 0, width: zoomWidth, height: Self.height)
