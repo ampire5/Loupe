@@ -52,6 +52,47 @@ private struct ReadingState: Codable, Equatable {
 }
 
 @MainActor final class PDFReaderView: NSView, NSSearchFieldDelegate {
+    // AppKit can install a field editor before it asks the text-editing delegate about a change.
+    private final class PageNumberField: NSTextField {
+        weak var reader: PDFReaderView?
+
+        override func becomeFirstResponder() -> Bool {
+            guard super.becomeFirstResponder() else { return false }
+            reader?.cancelLinkPreviewsForEditing()
+            return true
+        }
+
+        override func selectText(_ sender: Any?) {
+            reader?.cancelLinkPreviewsForEditing()
+            super.selectText(sender)
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            reader?.cancelLinkPreviewsForEditing()
+            super.mouseDown(with: event)
+        }
+    }
+
+    private final class FindField: NSSearchField {
+        weak var reader: PDFReaderView?
+
+        override func becomeFirstResponder() -> Bool {
+            guard super.becomeFirstResponder() else { return false }
+            reader?.cancelLinkPreviewsForEditing()
+            return true
+        }
+
+        override func selectText(_ sender: Any?) {
+            reader?.cancelLinkPreviewsForEditing()
+            super.selectText(sender)
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            reader?.cancelLinkPreviewsForEditing()
+            super.mouseDown(with: event)
+        }
+    }
+
     private static let opener = PDFOpenWorker()
     let url: URL
     let canvas = PDFView()
@@ -87,9 +128,9 @@ private struct ReadingState: Codable, Equatable {
     private var animated: Bool { !UserDefaults.standard.bool(forKey: "PDFDisableAnimation") }
     var bookmarks: Set<Int> { extras.bookmarks }
     var source: PDFSource { PDFSource(url: url, password: password.stringValue, rotations: extras.rotations) }
-    private let number = NSTextField(string: "")
+    private let number = PageNumberField(string: "")
     private let total = NSTextField(labelWithString: "")
-    private let search = NSSearchField()
+    private let search = FindField()
     private let resultLabel = NSTextField(labelWithString: "")
     var makeCompanion: ((URL) -> PDFReaderView?)?
     var onViewChange: ((String) -> Void)?
@@ -98,6 +139,16 @@ private struct ReadingState: Codable, Equatable {
     private(set) var savedView: String
     private var restoring = true
     private let previews = PDFPreviews()
+    let linkPreview = PDFLinkPreview()
+    private var previewEscapeHeld = false
+    private var linkPreviewsEnabled: Bool { !UserDefaults.standard.bool(forKey: "PDFDisableLinkPreviews") }
+    private var isEditingText: Bool { window?.firstResponder is NSTextView }
+    var canPreviewLinks: Bool {
+        !restoring && !suspended && window?.isKeyWindow == true && window?.isVisible == true
+            && !canvas.isHiddenOrHasHiddenAncestor && !isEditingText && linkPreviewsEnabled
+    }
+    var linkPreviewRevision: PDFSearchFileRevision? { searchRevision }
+    var linkPreviewPassword: String { password.stringValue }
     private(set) var ignoresMargins: Bool
     private var centering = false
     private let password = NSSecureTextField()
@@ -239,6 +290,7 @@ private struct ReadingState: Codable, Equatable {
         more.action = #selector(options(_:))
         more.bezelStyle = .accessoryBarAction
         more.toolTip = "Reading options"
+        more.setAccessibilityLabel("Reading options")
         sidebar.image = icon("sidebar.left", "Page sidebar")
         sidebar.bezelStyle = .accessoryBarAction
         sidebar.toolTip = "Pages, contents, bookmarks and results (⌃⌘←)"
@@ -255,6 +307,7 @@ private struct ReadingState: Codable, Equatable {
         number.setAccessibilityLabel("Page number")
         number.toolTip = "Go to page (⌘L)"
         number.target = self
+        number.reader = self
         number.action = #selector(jump)
         number.widthAnchor.constraint(equalToConstant: 50).isActive = true
         bar.addArrangedSubview(number)
@@ -281,6 +334,7 @@ private struct ReadingState: Codable, Equatable {
                             ("arrow.up.and.down.square", "Fit height")], #selector(fitPicked), mode: .selectOne)
         search.placeholderString = "Find in PDF"
         search.delegate = self
+        search.reader = self
         search.target = self
         search.action = #selector(findNext)
         search.sendsWholeSearchString = true
@@ -301,6 +355,7 @@ private struct ReadingState: Codable, Equatable {
     }
 
     override func setFrameSize(_ newSize: NSSize) {
+        if frame.size != newSize { pointer.cancelLinkInteraction() }
         let resized = frame.width != newSize.width
         super.setFrameSize(newSize)
         if resized { updatePanes(); fitToolbar() }
@@ -389,6 +444,7 @@ private struct ReadingState: Codable, Equatable {
     @objc private func matchStep() { find(backwards: matches.selectedSegment == 0) }
 
     @objc private func openDocument() {
+        pointer.cancelLinkInteraction()
         load?.cancel()
         documentSearch.replaceDocument()
         clearSearchOwner()
@@ -437,7 +493,7 @@ private struct ReadingState: Codable, Equatable {
             primary?.syncPosition()
             if let clip = canvas.documentView?.enclosingScrollView?.contentView {
                 clip.postsBoundsChangedNotifications = true
-                NotificationCenter.default.addObserver(self, selector: #selector(alignFit),
+                NotificationCenter.default.addObserver(self, selector: #selector(clipChanged),
                     name: NSView.boundsDidChangeNotification, object: clip)
             }
             changed()
@@ -472,12 +528,10 @@ private struct ReadingState: Codable, Equatable {
 
     func follow(_ link: PDFAnnotation) {
         cancelMotion()
-        if let destination = (link.action as? PDFActionGoTo)?.destination ?? link.destination {
-            canvas.go(to: destination)
-        } else if let action = link.action {
-            canvas.perform(action)
-        } else if let url = link.url {
-            canvas.perform(PDFActionURL(url: url))
+        guard let target = PDFLinkTarget(link) else { return }
+        switch target {
+        case .destination(let destination): canvas.go(to: destination)
+        case .action(let action), .address(_, let action): canvas.perform(action)
         }
     }
 
@@ -501,6 +555,7 @@ private struct ReadingState: Codable, Equatable {
     }
 
     func toggleRTL() {
+        pointer.cancelLinkInteraction()
         canvas.displaysRTL.toggle()
         updateFit()
         remember()
@@ -530,6 +585,7 @@ private struct ReadingState: Codable, Equatable {
 
     func suspendPreviews() {
         suspended = true
+        pointer.cancelLinkInteraction()
         previews.clear()
         navigation.stop()
         scrub.dismiss()
@@ -539,6 +595,7 @@ private struct ReadingState: Codable, Equatable {
     }
 
     @objc private func scaleChanged() {
+        pointer.cancelLinkInteraction()
         if !fitting { fitMode = nil; updateElasticity() }
         updateZoom()
         if !restoring { previews.refine(spreadIndices, source: source, scale: canvas.scaleFactor, screen: window?.screen) }
@@ -547,6 +604,7 @@ private struct ReadingState: Codable, Equatable {
     }
 
     @objc private func changed() {
+        pointer.cancelLinkInteraction()
         if number.currentEditor() == nil { number.stringValue = String(max(0, pageIndex) + 1) }
         updateFit()
         updateControls()
@@ -583,22 +641,42 @@ private struct ReadingState: Codable, Equatable {
         tracking = area
     }
 
-    override func mouseMoved(with event: NSEvent) { track(convert(event.locationInWindow, from: nil)) }
-    override func mouseExited(with event: NSEvent) { track(convert(event.locationInWindow, from: nil)) }
+    override func mouseMoved(with event: NSEvent) {
+        track(convert(event.locationInWindow, from: nil))
+        pointer.hover(at: event.locationInWindow, pressedButtons: NSEvent.pressedMouseButtons)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        pointer.cancelLinkInteraction()
+        track(convert(event.locationInWindow, from: nil))
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        pointer.cancelLinkInteraction()
+    }
     private func updatePanes() {
         guard canvasEnd != nil else { return }
         let end = paneWidth - bounds.width
-        if canvasEnd.constant != end { canvasEnd.constant = end; barEnd.constant = end - 10 }
+        if canvasEnd.constant != end {
+            pointer.cancelLinkInteraction()
+            canvasEnd.constant = end
+            barEnd.constant = end - 10
+        }
         let pin = extras.pinned && canPinSidebar
         if !pin, leading.constant > 0, extras.pinned, searchOrigin == nil, !navigation.isHidden {
             parkNavigation()
         }
         let width = min(220, max(184, bounds.width * 0.21))
-        if leading.constant != (pin ? width : 0) { leading.constant = pin ? width : 0 }
+        if leading.constant != (pin ? width : 0) {
+            pointer.cancelLinkInteraction()
+            leading.constant = pin ? width : 0
+        }
     }
 
     override func layout() {
         super.layout()
+        linkPreview.dismissIfLayoutChanged(in: self)
         let pin = leading.constant > 0
         let width = pin ? leading.constant : min(220, max(184, paneWidth * 0.21))
         let inset = pin ? 0.0 : 6.0
@@ -646,7 +724,12 @@ private struct ReadingState: Codable, Equatable {
         return ViewTransform(imageSize: extent, viewSize: box, mode: .actual(canvas.scaleFactor))
     }
 
-    @objc private func alignFit() {
+    @objc private func clipChanged() {
+        pointer.cancelLinkInteraction()
+        alignFit()
+    }
+
+    private func alignFit() {
         scheduleBacking()
         centerFit(explicit: false)
         guard !restoring, !fitting, !centering, !syncing else { return }
@@ -729,6 +812,8 @@ private struct ReadingState: Codable, Equatable {
         add(bookmarks.contains(pageIndex) ? "Remove Bookmark" : "Bookmark Page (⌘D)", #selector(toggleBookmark))
         add("Search Results", #selector(showResults))
         if canReturnToReading { add("Return to Reading", #selector(returnToReading)) }
+        if linkPreviewsEnabled { add("Preview Visible Link", #selector(previewVisibleLink)) }
+        add("Link Previews", #selector(toggleLinkPreviews), checked: linkPreviewsEnabled)
         menu.addItem(.separator())
         add("Dark Paper", #selector(toggleNight), checked: extras.night)
         add("Animate Page Turns", #selector(toggleAnimation), checked: animated)
@@ -769,6 +854,27 @@ private struct ReadingState: Codable, Equatable {
         add("Zoom In", #selector(larger))
         add("Zoom Out", #selector(smaller))
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.maxY), in: sender)
+    }
+
+    @objc func previewVisibleLink() {
+        guard canPreviewLinks else { return }
+        let viewport = readingViewport
+        for page in canvas.visiblePages {
+            if let link = page.annotations.first(where: { annotation in
+                viewport.intersects(canvas.convert(annotation.bounds, from: page))
+                    && PDFLinkTarget(annotation)?.canPreview == true
+            }) {
+                linkPreview.show(link, mode: .keyboard, in: self)
+                return
+            }
+        }
+        NSSound.beep()
+    }
+
+    @objc private func toggleLinkPreviews() {
+        let wasEnabled = linkPreviewsEnabled
+        (primary ?? self).cancelMotion()
+        UserDefaults.standard.set(wasEnabled, forKey: "PDFDisableLinkPreviews")
     }
 
     @objc func toggleTrim() {
@@ -896,6 +1002,12 @@ private struct ReadingState: Codable, Equatable {
         clearRecentSearches()
         search.stringValue = ""
         resetSearch()
+    }
+
+    private func cancelLinkPreviewsForEditing() {
+        let owner = primary ?? self
+        owner.pointer.cancelLinkInteraction()
+        owner.comparison?.pointer.cancelLinkInteraction()
     }
 
     func controlTextDidChange(_ obj: Notification) {
@@ -1079,8 +1191,26 @@ private struct ReadingState: Codable, Equatable {
         fitToolbar()
     }
 
+    func dismissLinkPreviewForEscape() -> Bool {
+        guard !isEditingText else { return false }
+        if linkPreview.isActive || pointer.isLinkHoldPending {
+            pointer.cancelLinkInteraction()
+            return true
+        }
+        return comparison?.dismissLinkPreviewForEscape() ?? false
+    }
+
     func handle(_ event: NSEvent) -> Bool {
         guard canvas.document != nil else { return false }
+        if event.type == .keyDown, event.keyCode == 53,
+           event.modifierFlags.isDisjoint(with: [.command, .shift, .control, .option]) {
+            if !event.isARepeat { previewEscapeHeld = false }
+            if !isEditingText {
+                if previewEscapeHeld { return true }
+                previewEscapeHeld = dismissLinkPreviewForEscape()
+                if previewEscapeHeld { return true }
+            }
+        }
         if let comparison, let window {
             let inRight = event.type == .keyDown
                 ? (window.firstResponder as? NSView)?.isDescendant(of: comparison) == true
@@ -1129,7 +1259,7 @@ private struct ReadingState: Codable, Equatable {
             return true
         }
         guard search.currentEditor() == nil, number.currentEditor() == nil,
-              !(window?.firstResponder is NSTextView) else { return false }
+              !isEditingText else { return false }
         if flags.isEmpty, [36, 49, 76].contains(event.keyCode), let button = window?.firstResponder as? NSButton,
            button.isDescendant(of: self), !button.isHiddenOrHasHiddenAncestor {
             return false
@@ -1168,6 +1298,7 @@ extension PDFReaderView {
     }
 
     private func revealNavigation(_ mode: PDFNavigation.Mode) {
+        pointer.cancelLinkInteraction()
         parkedSidebarMode = nil
         if navigation.isHidden || navigation.layer?.animation(forKey: "hiding") != nil {
             PDFMotion.reveal(navigation, key: "transform.translation.x", from: -navigation.frame.width)
@@ -1182,6 +1313,7 @@ extension PDFReaderView {
     }
 
     private func hideNavigation() {
+        pointer.cancelLinkInteraction()
         navigation.stop()
         sidebar.contentTintColor = nil
         if suspended { navigation.isHidden = true }
@@ -1253,6 +1385,7 @@ extension PDFReaderView {
     }
 
     @objc func rotatePage() {
+        pointer.cancelLinkInteraction()
         guard let page = canvas.currentPage else { return }
         let index = pageIndex
         page.rotation = (page.rotation + 90) % 360
@@ -1342,7 +1475,11 @@ extension PDFReaderView {
     func updateFullscreen() {
         guard canvas.document != nil else { return }
         let full = window?.styleMask.contains(.fullScreen) == true
-        top.constant = full ? 0 : 40
+        let offset: CGFloat = full ? 0 : 40
+        if top.constant != offset {
+            pointer.cancelLinkInteraction()
+            top.constant = offset
+        }
         bar.appearance = full ? NSAppearance(named: .darkAqua) : nil
         bar.layer?.backgroundColor = full ? NSColor(white: 0.1, alpha: 0.96).cgColor : nil
         bar.layer?.cornerRadius = full ? 9 : 0

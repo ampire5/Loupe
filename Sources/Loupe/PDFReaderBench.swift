@@ -42,6 +42,11 @@ import PDFKit
             exit(0)
         }
 
+        if CommandLine.arguments.contains("--link-preview") {
+            await checkLinkPreviews(url, registry: registry, recent: recent)
+            exit(0)
+        }
+
         let a = registry.makeController!()
         a.window?.setContentSize(CGSize(width: 1000, height: 700))
         a.showWindow(nil)
@@ -830,6 +835,336 @@ import PDFKit
                 return
             }
         }
+    }
+
+    private static func checkLinkPreviews(_ url: URL, registry: WindowRegistry, recent: RecentStore) async {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("loupe-link-preview-\(UUID())")
+        let fixture = folder.appendingPathComponent("Reader Sample.pdf")
+        let moved = folder.appendingPathComponent("Moved Sample.pdf")
+        func onDisk(_ body: @escaping @Sendable () throws -> Void) async {
+            let result: Result<Void, Error> = await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .utility).async { continuation.resume(returning: Result(catching: body)) }
+            }
+            if case .failure(let error) = result { fail("preview fixture: \(error)") }
+        }
+        await onDisk {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            try FileManager.default.copyItem(at: url, to: fixture)
+        }
+        let defaults = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+        func disablePreviews(_ value: Bool) {
+            var prefs = defaults
+            prefs["PDFDisableLinkPreviews"] = value
+            UserDefaults.standard.setVolatileDomain(prefs, forName: UserDefaults.argumentDomain)
+        }
+        disablePreviews(false)
+        defer { UserDefaults.standard.setVolatileDomain(defaults, forName: UserDefaults.argumentDomain) }
+        registry.onTabOverviewVisibilityChange = { $0.setTabOverviewVisible($1) }
+        let controller = registry.makeController!()
+        guard let window = controller.window else { fail("link preview window") }
+        window.tabbingMode = .disallowed
+        window.setContentSize(NSSize(width: 1000, height: 700))
+        window.center()
+        controller.showWindow(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        controller.bringToFront()
+        controller.open(fixture)
+        await waitFor("key preview reader") { controller.pdfReader?.canvas.document != nil && window.isKeyWindow }
+        guard let reader = controller.pdfReader, let document = reader.canvas.document,
+              document.pageCount >= 3, let first = document.page(at: 0), let target = document.page(at: 1),
+              let clip = reader.canvas.documentView?.enclosingScrollView?.contentView else { fail("preview document") }
+        window.displayIfNeeded()
+        await checkLink(reader, window: window)
+
+        let canvas = reader.canvas
+        if reader.twoPages { reader.perform(.toggleSpread) }
+        reader.perform(.first)
+        reader.setScale(3)
+        window.displayIfNeeded()
+        let originalRotation = target.rotation
+        target.rotation = (originalRotation + 90) % 360
+        let viewport = canvas.convert(clip.bounds, from: clip).intersection(canvas.convert(first.bounds(for: .cropBox), from: first))
+        guard !viewport.isEmpty else { fail("300% preview viewport") }
+        let line = canvas.convert(CGPoint(x: viewport.midX, y: viewport.midY), to: first)
+        let bounds = CGRect(x: line.x - 25, y: line.y - 7, width: 50, height: 14)
+        let link = PDFAnnotation(bounds: bounds, forType: .link, withProperties: nil)
+        let destinationBounds = target.bounds(for: .cropBox)
+        let footnote = CGPoint(x: destinationBounds.midX, y: destinationBounds.midY)
+        let destination = PDFActionGoTo(destination: PDFDestination(page: target, at: footnote))
+        link.action = destination
+        first.addAnnotation(link)
+        let preview = reader.linkPreview
+        let clock = ContinuousClock()
+        let deviceScale = min(2, window.backingScaleFactor)
+        func mouse(_ type: NSEvent.EventType, offset: CGFloat = 0, flags: NSEvent.ModifierFlags = []) -> NSEvent {
+            let center = canvas.convert(canvas.convert(line, from: first), to: nil)
+            return NSEvent.mouseEvent(with: type, location: CGPoint(x: center.x + offset, y: center.y), modifierFlags: flags,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                eventNumber: 1, clickCount: 1, pressure: 1)!
+        }
+        func hover(offset: CGFloat = 0) {
+            reader.pointer.hover(at: mouse(.mouseMoved, offset: offset).locationInWindow, pressedButtons: 0)
+        }
+        func key(_ text: String, _ code: UInt16, flags: NSEvent.ModifierFlags = [], repeated: Bool = false) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                characters: text, charactersIgnoringModifiers: text, isARepeat: repeated, keyCode: code)!
+        }
+        func escape(repeated: Bool = false) {
+            window.sendEvent(key("\u{1b}", 53, repeated: repeated))
+        }
+        @MainActor final class FocusChanges { var losses = 0 }
+        let focus = FocusChanges()
+        let focusObserver = NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification,
+            object: window, queue: .main) { _ in MainActor.assumeIsolated { focus.losses += 1 } }
+        defer { NotificationCenter.default.removeObserver(focusObserver) }
+        var stableFocus = focus.losses
+        func ensureKey() async {
+            let deadline = clock.now + .seconds(15)
+            while clock.now < deadline {
+                if !window.isKeyWindow {
+                    NSApp.activate(ignoringOtherApps: true)
+                    window.makeKeyAndOrderFront(nil)
+                }
+                await waitFor("key preview reader restored") {
+                    controller.pdfReader?.canPreviewLinks == true && NSEvent.pressedMouseButtons == 0
+                }
+                guard stableFocus != focus.losses else { return }
+                let recovering = focus.losses
+                try? await Task.sleep(for: .milliseconds(180))
+                if recovering == focus.losses && controller.pdfReader?.canPreviewLinks == true
+                    && NSEvent.pressedMouseButtons == 0 {
+                    stableFocus = recovering
+                    return
+                }
+            }
+            fail("preview reader did not regain stable key focus")
+        }
+        @discardableResult
+        func showPreview(_ description: String, input: () -> Void, until ready: () -> Bool) async -> Duration {
+            for attempt in 1...3 {
+                await ensureKey()
+                let keyGeneration = focus.losses
+                let start = clock.now
+                input()
+                let deadline = start + .seconds(5)
+                while focus.losses == keyGeneration && !ready() {
+                    guard clock.now < deadline else {
+                        fail("\(description), key \(window.isKeyWindow), visible \(window.occlusionState.contains(.visible)), "
+                            + "pressed buttons \(NSEvent.pressedMouseButtons), preview active \(preview.isActive), "
+                            + "preview card \(preview.shownText != nil)")
+                    }
+                    try? await Task.sleep(for: .milliseconds(5))
+                }
+                if focus.losses == keyGeneration { return clock.now - start }
+                // A desktop focus change correctly cancels the real gesture. Replay only an interrupted sample.
+                print("\(description) sample \(attempt) interrupted by key-window loss")
+            }
+            fail("\(description) repeatedly lost the key window")
+        }
+        struct ReadingSnapshot: Equatable {
+            let page: Int
+            let zoom: CGFloat
+            let bounds: CGRect
+            let savedView: String
+            let back: Bool
+            let forward: Bool
+            let recent: RecentEntry?
+        }
+        func reading() -> ReadingSnapshot {
+            ReadingSnapshot(page: reader.pageIndex, zoom: canvas.scaleFactor, bounds: clip.bounds, savedView: reader.savedView,
+                back: canvas.canGoBack, forward: canvas.canGoForward, recent: recent.entry(for: fixture))
+        }
+        try? await Task.sleep(for: .milliseconds(160)) // Settle the ordinary reading-anchor write from setup.
+        let before = reading()
+        guard before.page == 0, before.zoom == 3, before.recent != nil else { fail("preview baseline") }
+        for round in 1...4 {
+            let hoverTime = await showPreview("rotated footnote preview", input: {
+                measure(round, "link hover dispatch") { hover() }
+            }, until: { preview.renderedImage != nil })
+            let image = preview.renderedImage!
+            guard image.width == Int(320 * deviceScale), image.height == Int(144 * deviceScale), reading() == before
+            else { fail("rotated hover geometry or reading state") }
+            print(round, "rotated hover ready", hoverTime)
+            hover(offset: 1)
+            guard preview.renderedImage === image else { fail("rerendered on same-link mouse move") }
+            hover(offset: 100)
+            guard !preview.isActive else { fail("hover left the source annotation") }
+
+            let holdTime = await showPreview("held footnote preview", input: {
+                measure(round, "link press dispatch") { window.sendEvent(mouse(.leftMouseDown)) }
+            }, until: { preview.renderedImage != nil })
+            guard preview.renderedImage?.width == Int(600 * deviceScale), reading() == before else { fail("held footnote state") }
+            print(round, "rotated hold ready", holdTime)
+            measure(round, "link release dispatch") { window.sendEvent(mouse(.leftMouseUp)) }
+            guard !preview.isActive, reading() == before else { fail("held mouseUp changed page, history, clip or Recent") }
+        }
+        guard !reader.handle(mouse(.leftMouseDown, flags: .option)) else { fail("Option-drag on link intercepted") }
+        link.action = PDFActionGoTo(destination: PDFDestination(page: first, at: line))
+        await showPreview("same-page preview", input: {
+            hover()
+        }, until: { preview.renderedImage != nil })
+        guard reading() == before else { fail("same-page preview moved the line") }
+        escape()
+        escape(repeated: true)
+        guard controller.pdfReader === reader, !preview.isActive else { fail("Escape closed reader or left preview") }
+        window.sendEvent(mouse(.leftMouseDown))
+        escape()
+        window.sendEvent(mouse(.leftMouseUp))
+        guard controller.pdfReader === reader, !preview.isActive, reading() == before else { fail("Escape during pending hold") }
+
+        guard let toolbar = reader.subviews.compactMap({ $0 as? NSStackView }).first,
+              let findField = toolbar.arrangedSubviews.compactMap({ $0 as? NSSearchField }).first,
+              let pageField = toolbar.arrangedSubviews.compactMap({ $0 as? NSTextField })
+                .first(where: { $0.isEditable && !($0 is NSSearchField) }) else { fail("PDF reading fields") }
+        await showPreview("hover before opening Find", input: { hover() }) { preview.renderedImage != nil }
+        window.sendEvent(key("f", 3, flags: .command))
+        guard findField.currentEditor() != nil, !preview.isActive else { fail("opening Find retained the hover preview") }
+        hover()
+        reader.previewVisibleLink()
+        guard findField.currentEditor() != nil, !preview.isActive else { fail("preview while Find owns the editor") }
+        escape()
+        guard findField.currentEditor() == nil, controller.pdfReader === reader, reading() == before else {
+            fail("Escape did not leave Find focused on the same PDF location")
+        }
+
+        let external = URL(string: "https://example.invalid/footnote")!
+        link.action = PDFActionURL(url: external)
+        await showPreview("address-only hover", input: {
+            hover()
+        }, until: { preview.shownText == external.absoluteString })
+        guard preview.renderedImage == nil else { fail("external hover loaded an image") }
+        await showPreview("address-only hold", input: {
+            window.sendEvent(mouse(.leftMouseDown))
+        }, until: { preview.shownText == external.absoluteString })
+        window.sendEvent(mouse(.leftMouseUp))
+        guard !preview.isActive, reading() == before else { fail("external hold navigated") }
+        link.action = destination
+
+        await showPreview("held preview before key-window loss", input: {
+            window.sendEvent(mouse(.leftMouseDown))
+        }, until: { preview.shownText != nil })
+        let otherWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 220, height: 120),
+                                   styleMask: [.titled], backing: .buffered, defer: false)
+        otherWindow.isReleasedWhenClosed = false
+        otherWindow.center()
+        otherWindow.makeKeyAndOrderFront(nil)
+        await waitFor("key window moved away from PDF") { otherWindow.isKeyWindow && !window.isKeyWindow }
+        guard !preview.isActive else { fail("resigning key kept the preview") }
+        otherWindow.close()
+        await ensureKey()
+        window.sendEvent(mouse(.leftMouseUp))
+        guard reading() == before else { fail("resigning key released a held Link as click") }
+
+        await showPreview("keyboard link preview", input: reader.previewVisibleLink) { preview.renderedImage != nil }
+        guard reading() == before else { fail("keyboard preview changed the reading location") }
+        registry.showTabOverview(in: window)
+        guard let overview = registry.tabOverview(in: window), !preview.isActive,
+              overview.allowsFirstResponder(window.firstResponder) else { fail("Tab Overview preview cancellation or focus") }
+        escape()
+        guard registry.tabOverview(in: window) == nil else { fail("Tab Overview Escape") }
+        reader.previewVisibleLink()
+        guard preview.isActive else { fail("keyboard preview start") }
+        reader.suspendPreviews()
+        guard !preview.isActive else { fail("tab hide cancellation") }
+        reader.resumePreviews()
+        await showPreview("held preview before a scale change", input: {
+            window.sendEvent(mouse(.leftMouseDown))
+        }, until: { preview.shownText != nil })
+        reader.setScale(2.5)
+        window.sendEvent(mouse(.leftMouseUp))
+        guard !preview.isActive, reader.pageIndex == 0 else { fail("scale change released as click") }
+        reader.setScale(3)
+        reader.previewVisibleLink()
+        guard preview.isActive else { fail("preview before resizing") }
+        window.setContentSize(NSSize(width: 320, height: 640))
+        window.displayIfNeeded()
+        guard !preview.isActive else { fail("resize kept the old preview") }
+        guard let bar = reader.subviews.compactMap({ $0 as? NSStackView }).first,
+              let more = bar.arrangedSubviews.compactMap({ $0 as? NSButton }).first(where: { $0.toolTip == "Reading options" }),
+              !more.isHidden, more.frame.maxX < bar.bounds.width else { fail("compact Reading Options control") }
+        let space = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+            characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49)!
+        guard window.makeFirstResponder(more), window.firstResponder === more, !reader.handle(space) else {
+            fail("compact Reading Options keyboard focus")
+        }
+        reader.focus()
+        window.setContentSize(NSSize(width: 1000, height: 700))
+        window.displayIfNeeded()
+        reader.perform(.first)
+        reader.fitPage()
+        window.displayIfNeeded()
+
+        await ensureKey()
+        let pressOrigin = reader.pageIndex
+        window.sendEvent(mouse(.leftMouseDown))
+        guard reader.pointer.isLinkHoldPending else { fail("page editing setup did not arm a visible link hold") }
+        window.sendEvent(key("l", 37, flags: .command))
+        guard pageField.currentEditor() != nil else { fail("Command-L did not enter the page editor") }
+        hover()
+        guard !preview.isActive, !reader.pointer.isLinkHoldPending else { fail("page editor kept the link preview pending") }
+        window.sendEvent(mouse(.leftMouseUp))
+        guard pageField.currentEditor() != nil else { fail("the cancelled link release left the page editor") }
+        guard reader.pageIndex == pressOrigin else { fail("the cancelled link release followed the link") }
+        escape()
+        guard pageField.currentEditor() == nil, controller.pdfReader === reader else { fail("Escape did not leave the page editor") }
+
+        await showPreview("hover before editing the page number", input: { hover() }) { preview.renderedImage != nil }
+        pageField.selectText(nil)
+        guard pageField.currentEditor() != nil else { fail("page field did not acquire its editor") }
+        guard !preview.isActive else { fail("page editor retained the hover preview") }
+        hover()
+        guard !preview.isActive, !reader.handle(key("\r", 36)) else { fail("preview took the page field's Return") }
+        escape()
+        guard pageField.currentEditor() == nil, controller.pdfReader === reader else { fail("Escape did not leave the page editor") }
+        print("PDF preview yielded to Find and page editing, including Escape and Return")
+
+        await onDisk { try FileManager.default.moveItem(at: fixture, to: moved) }
+        await showPreview("missing preview source", input: reader.previewVisibleLink) {
+            preview.shownText == "Preview unavailable"
+        }
+        guard preview.renderedImage == nil, reader.pageIndex == 0 else { fail("missing source changed the reader") }
+        escape()
+        await onDisk { try FileManager.default.copyItem(at: moved, to: fixture) }
+        await showPreview("same-path replacement rejected by the original owner", input: reader.previewVisibleLink) {
+            preview.shownText == "Preview unavailable"
+        }
+        controller.open(fixture)
+        guard controller.pdfReader !== reader, !preview.isActive else { fail("same-path reopen left the old owner active") }
+        await waitFor("replaced PDF opened") { controller.pdfReader?.canvas.document != nil }
+        await ensureKey()
+        guard let nextReader = controller.pdfReader, let nextPage = nextReader.canvas.document?.page(at: 0) else { fail("replacement reader") }
+        nextReader.perform(.first)
+        nextReader.fitPage()
+        window.displayIfNeeded()
+        let recycled = PDFAnnotation(bounds: bounds, forType: .link, withProperties: nil)
+        guard let last = nextReader.canvas.document?.page(at: 2) else { fail("disabled link destination") }
+        recycled.action = PDFActionGoTo(destination: PDFDestination(page: last, at: .zero))
+        nextPage.addAnnotation(recycled)
+        disablePreviews(true)
+        nextReader.previewVisibleLink()
+        guard !nextReader.linkPreview.isActive else { fail("disabled preview") }
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let canvas = nextReader.canvas
+            let point = canvas.convert(canvas.convert(line, from: nextPage), to: nil)
+            window.sendEvent(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                eventNumber: 1, clickCount: 1, pressure: 1)!)
+        }
+        guard nextReader.pageIndex == 2 else { fail("disabled preview changed ordinary click") }
+        nextReader.perform(.first)
+        window.displayIfNeeded()
+        disablePreviews(false)
+        nextReader.previewVisibleLink()
+        guard nextReader.linkPreview.isActive else { fail("replacement preview start") }
+        window.close()
+        try? await Task.sleep(for: .milliseconds(100))
+        guard !nextReader.linkPreview.isActive, nextReader.linkPreview.renderedImage == nil else { fail("late answer after close") }
+        first.removeAnnotation(link)
+        target.rotation = originalRotation
+        await onDisk { try FileManager.default.removeItem(at: folder) }
+        print("PDF preview passed: 300%, rotation, same page, hold, address, revision, key loss, tab overview, compact toolbar and close")
     }
 
     private static func checkNavigation(_ reader: PDFReaderView, window: NSWindow) async {
