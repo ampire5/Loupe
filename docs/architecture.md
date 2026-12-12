@@ -548,8 +548,9 @@ or to reopen the wheel gate on the next frame. Resigning key, losing visibility 
 An unmodified press over a link stays pending until release over the same annotation. Crossing the drag
 threshold transfers the gesture to pan. Option-drag and non-link annotations pass through to PDFKit.
 The reader follows local destinations through PDFKit and observes its navigation history, page and scale
-to keep the controls current. The toolbar fits whole control groups to the available width, with a compact
-continuous scrolling toggle and a menu for hidden commands. A serial worker opens documents
+to keep the controls current. The toolbar occupies a fixed row above each reader, including in fullscreen.
+AppKit owns the screen-edge menu reveal. The toolbar fits whole control groups to the available width,
+with a compact continuous scrolling toggle and a menu for hidden commands. A serial worker opens documents
 and searches a separate document one page at a time, returning only a page index and text range.
 A new query, hiding the tab or leaving the reader cancels search. Closing also cancels loading and
 drops the PDFKit document. Passwords are used only in memory.
@@ -562,9 +563,13 @@ changing readers and memory pressure release its images. Moving cancels obsolete
 The reader matches visible page geometry after layout to attach the backing below native tiles. On an
 unrecognized layer layout PDFKit draws normally.
 `PDFNavigation` reuses vertical table cells for pages, contents, bookmarks and search results.
-Pinned navigation takes space and a left-edge hover shows an overlay. A serial worker renders
-visible thumbnails and scrubber previews and reads outline destinations. Reuse cancels thumbnail
-jobs. `PDFResultIndex` streams page-local match snippets independently of Next and Previous.
+Pinned navigation takes space and a left-edge hover shows an overlay. The bottom scrubber floats over the
+document after an explicit page turn or jump and dismisses after a short idle period. Hover and drag keep an
+already visible scrubber open. Losing the key window, hiding the tab or closing dismisses it.
+One serial worker draws visible thumbnails and reads outline destinations. The sidebar and scrubber share
+its bounded, in-memory cache keyed by reader, page and local rotation. Reuse cancels pending thumbnail jobs.
+Closing discards the reader's entries and memory pressure clears the cache.
+`PDFResultIndex` streams page-local match snippets independently of Next and Previous.
 The next result batch continues from the first omitted character range. `PDFTools` uses independent
 documents for local Vision OCR, region capture, PDF extraction and PNG export. A comparison mounts
 a second reader with independent controls and shares page and relative center under a reentry guard.

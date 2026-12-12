@@ -32,14 +32,73 @@ struct PDFRow: Sendable {
 actor PDFNavigationWorker {
     static let shared = PDFNavigationWorker()
 
-    func preview(_ source: PDFSource, index: Int) -> CGImage? {
-        guard !Task.isCancelled, let doc = try? source.open(), let page = try? source.page(index, in: doc),
-              !Task.isCancelled else { return nil }
-        defer { withExtendedLifetime(doc) {} }
-        let size = page.bounds(for: .cropBox).size
-        let ratio = 360 / max(1, size.width, size.height)
-        let thumb = page.thumbnail(of: CGSize(width: size.width * ratio, height: size.height * ratio), for: .cropBox)
-        return thumb.cgImage(forProposedRect: nil, context: nil, hints: nil)
+    private struct Key: Equatable {
+        let reader: UUID
+        let page: Int
+        let rotation: Int?
+    }
+
+    private struct Thumbnail {
+        let key: Key
+        let image: CGImage
+        var bytes: Int { image.bytesPerRow * image.height }
+    }
+
+    // The window bench used 360 KiB per preview across three visible rows on a 2× M4 Max.
+    // Keep several viewports while bounding all readers together, including square pages.
+    private static let thumbnailBudget = 16 * 1024 * 1024
+    private var thumbnails: [Thumbnail] = []
+    private var cachedBytes = 0
+    private var caching = true
+    #if DEBUG
+    private(set) var thumbnailDraws = 0
+    private(set) var thumbnailBytes = 0
+    #endif
+
+    func preview(_ source: PDFSource, reader: UUID, index: Int) -> CGImage? {
+        guard !Task.isCancelled else { return nil }
+        let key = Key(reader: reader, page: index, rotation: source.rotations[index])
+        if let position = thumbnails.firstIndex(where: { $0.key == key }) {
+            let thumbnail = thumbnails.remove(at: position)
+            thumbnails.append(thumbnail)
+            return thumbnail.image
+        }
+        let drawn: CGImage? = autoreleasepool {
+            guard let doc = try? source.open(), let page = try? source.page(index, in: doc),
+                  !Task.isCancelled else { return nil }
+            defer { withExtendedLifetime(doc) {} }
+            let size = page.bounds(for: .cropBox).size
+            let ratio = 360 / max(1, size.width, size.height)
+            let thumb = page.thumbnail(of: CGSize(width: size.width * ratio, height: size.height * ratio), for: .cropBox)
+            return thumb.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        }
+        guard let image = drawn else { return nil }
+        let thumbnail = Thumbnail(key: key, image: image)
+        #if DEBUG
+        thumbnailDraws += 1
+        thumbnailBytes += thumbnail.bytes
+        #endif
+        if caching && thumbnail.bytes <= Self.thumbnailBudget {
+            while thumbnails.count >= 32 || cachedBytes + thumbnail.bytes > Self.thumbnailBudget {
+                cachedBytes -= thumbnails.removeFirst().bytes
+            }
+            thumbnails.append(thumbnail)
+            cachedBytes += thumbnail.bytes
+        }
+        return image
+    }
+
+    func discardThumbnails(for reader: UUID) {
+        thumbnails.removeAll { $0.key.reader == reader }
+        cachedBytes = thumbnails.reduce(0) { $0 + $1.bytes }
+    }
+
+    func setMemoryPressure(_ level: MemoryPressure) {
+        caching = level == .normal
+        if !caching {
+            thumbnails.removeAll()
+            cachedBytes = 0
+        }
     }
 
     func outline(_ source: PDFSource) -> [PDFRow] {
@@ -262,8 +321,8 @@ private final class PageCell: NSTableCellView {
             cell.identifier = id
             cell.caption.stringValue = (reader.bookmarks.contains(row) ? "★  " : "") + String(row + 1)
             cell.job?.cancel()
-            cell.job = Task(priority: .utility) { [weak cell, source = reader.source] in
-                guard !Task.isCancelled, let image = await PDFNavigationWorker.shared.preview(source, index: row),
+            cell.job = Task(priority: .utility) { [weak cell, source = reader.source, scope = reader.thumbnailScope] in
+                guard !Task.isCancelled, let image = await PDFNavigationWorker.shared.preview(source, reader: scope, index: row),
                       !Task.isCancelled else { return }
                 cell?.picture.image = NSImage(cgImage: image, size: .zero)
             }
@@ -286,6 +345,9 @@ final class PDFScrubber: NSSlider {
     weak var owner: PDFReaderView?
     private var tracking: NSTrackingArea?
     private var job: Task<Void, Never>?
+    private var hideTask: Task<Void, Never>?
+    private var hovering = false
+    private var dragging = false
     private let bubble = NSView()
     private let picture = NSImageView()
     private let number = NSTextField(labelWithString: "")
@@ -296,6 +358,11 @@ final class PDFScrubber: NSSlider {
         minValue = 0
         isContinuous = false
         controlSize = .mini
+        isHidden = true
+        appearance = NSAppearance(named: .darkAqua)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor(white: 0.1, alpha: 0.93).cgColor
+        layer?.cornerRadius = 8
         setAccessibilityLabel("Go to page")
         bubble.wantsLayer = true
         bubble.layer?.backgroundColor = NSColor(white: 0.1, alpha: 0.97).cgColor
@@ -316,25 +383,72 @@ final class PDFScrubber: NSSlider {
         addTrackingArea(area)
         tracking = area
     }
+    override func mouseEntered(with event: NSEvent) {
+        guard !isHidden else { return }
+        hovering = true
+        scheduleHide()
+    }
     override func mouseMoved(with event: NSEvent) { preview(convert(event.locationInWindow, from: nil).x) }
-    override func mouseExited(with event: NSEvent) { dismiss() }
-    override func mouseDown(with event: NSEvent) { mouseDragged(with: event) }
+    override func mouseExited(with event: NSEvent) {
+        hovering = false
+        if !dragging { dismissPreview() }
+        scheduleHide()
+    }
+    override func mouseDown(with event: NSEvent) {
+        guard !isHidden, isEnabled else { return }
+        dragging = true
+        scheduleHide()
+        mouseDragged(with: event)
+    }
     override func mouseDragged(with event: NSEvent) {
+        guard dragging else { return }
         preview(convert(event.locationInWindow, from: nil).x)
         if let index { integerValue = index }
     }
     override func mouseUp(with event: NSEvent) {
+        guard dragging else { return }
         mouseDragged(with: event)
+        dragging = false
         if let index { owner?.navigate(PDFRow(page: index, label: "")) }
-        dismiss()
+        dismissPreview()
+        scheduleHide()
     }
-    func dismiss() {
+
+    func showAfterNavigation() {
+        guard isEnabled else { return }
+        isHidden = false
+        scheduleHide()
+    }
+
+    func hide() {
+        hideTask?.cancel()
+        hideTask = nil
+        hovering = false
+        dragging = false
+        isHidden = true
+        dismissPreview()
+    }
+
+    private func scheduleHide() {
+        hideTask?.cancel()
+        hideTask = nil
+        guard !isHidden, !hovering, !dragging else { return }
+        hideTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled else { return }
+            self?.hide()
+        }
+    }
+
+    func dismissPreview() {
         job?.cancel()
+        job = nil
         index = nil
+        picture.image = nil
         bubble.removeFromSuperview()
     }
     private func preview(_ x: CGFloat) {
-        guard let owner else { return }
+        guard !isHidden, isEnabled, let owner else { return }
         let page = Int((min(1, max(0, (x - 6) / max(1, bounds.width - 12))) * maxValue).rounded())
         guard page != index else { return }
         index = page
@@ -344,8 +458,9 @@ final class PDFScrubber: NSSlider {
         number.stringValue = "Page \(page + 1)"
         picture.image = nil
         job?.cancel()
-        job = Task(priority: .userInitiated) { [weak self, source = owner.source] in
-            guard let image = await PDFNavigationWorker.shared.preview(source, index: page), !Task.isCancelled else { return }
+        job = Task(priority: .userInitiated) { [weak self, source = owner.source, scope = owner.thumbnailScope] in
+            guard let image = await PDFNavigationWorker.shared.preview(source, reader: scope, index: page),
+                  !Task.isCancelled else { return }
             self?.picture.image = NSImage(cgImage: image, size: .zero)
         }
     }

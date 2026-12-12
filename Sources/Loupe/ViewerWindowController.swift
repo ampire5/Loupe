@@ -557,6 +557,7 @@ import UniformTypeIdentifiers
             // A press whose release goes to another window must not fire later; a tab step's press goes on (`tabAction`).
             if !MouseButtons.shared.keepsPresses { MouseButtons.shared.cancelAll() }
             $0.pdfReader?.cancelMotion()
+            $0.pdfReader?.dismissNavigationProgress()
             $0.embeddedPlayback?.cancelRightClick()
             $0.session.isKeyWindow = false
             $0.strip.windowDidResignKey()
@@ -691,7 +692,6 @@ import UniformTypeIdentifiers
     }
 
     func windowDidEnterFullScreen(_ notification: Notification) {
-        pdfReader?.updateFullscreen()
         updatePlayback()
         isEnteringFullScreen = false
         applyFullScreenToolbar()
@@ -701,7 +701,6 @@ import UniformTypeIdentifiers
         finishFullScreenEntry()
     }
     func windowDidExitFullScreen(_ notification: Notification) {
-        pdfReader?.updateFullscreen()
         updatePlayback()
         rememberFullScreen(false)
     }
