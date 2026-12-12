@@ -47,6 +47,13 @@ import PDFKit
             exit(0)
         }
 
+        if let argument = CommandLine.arguments.firstIndex(of: "--location-bookmarks"),
+           CommandLine.arguments.count > argument + 1 {
+            let shorter = URL(fileURLWithPath: CommandLine.arguments[argument + 1])
+            await checkLocationBookmarks(url, replacingWith: shorter)
+            exit(0)
+        }
+
         let a = registry.makeController!()
         a.window?.setContentSize(CGSize(width: 1000, height: 700))
         a.showWindow(nil)
@@ -1177,6 +1184,282 @@ import PDFKit
         target.rotation = originalRotation
         await onDisk { try FileManager.default.removeItem(at: folder) }
         print("PDF preview passed: 300%, rotation, same page, hold, address, revision, key loss, tab overview, compact toolbar and close")
+    }
+
+    private static func checkLocationBookmarks(_ fixture: URL, replacingWith shorter: URL) async {
+        let defaults = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+        var preferences = defaults
+        preferences["PDFDisableAnimation"] = true
+        preferences["PDFDisableLinkPreviews"] = false
+        UserDefaults.standard.setVolatileDomain(preferences, forName: UserDefaults.argumentDomain)
+        defer { UserDefaults.standard.setVolatileDomain(defaults, forName: UserDefaults.argumentDomain) }
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appendingPathComponent("loupe-bookmarks-\(UUID())", isDirectory: true)
+        let file = folder.appendingPathComponent("reading.pdf")
+        let moved = folder.appendingPathComponent("renamed.pdf")
+        let positions: FolderPositions
+        do {
+            try files.createDirectory(at: folder, withIntermediateDirectories: false)
+            try files.copyItem(at: fixture, to: file)
+            positions = FolderPositions(database: try StateDatabase(directory: folder))
+        } catch { fail("initialize bookmark fixture: \(error)") }
+        defer { try? files.removeItem(at: folder) }
+
+        func open(_ url: URL, view: String?, positions: FolderPositions) async -> (NSWindow, PDFReaderView) {
+            let window = NSWindow(contentRect: NSRect(x: 80, y: 80, width: 1000, height: 720),
+                                  styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            let reader = PDFReaderView(url: url, view: view, positions: positions)
+            window.contentView = reader
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            window.displayIfNeeded()
+            let deadline = ContinuousClock.now + .seconds(8)
+            while reader.canvas.document == nil || !window.isKeyWindow {
+                guard ContinuousClock.now < deadline else { fail("open key bookmark reader") }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            window.displayIfNeeded()
+            return (window, reader)
+        }
+
+        func name(_ text: String, on window: NSWindow, accepting: Bool = true) async {
+            guard let sheet = window.attachedSheet else { fail("bookmark name sheet") }
+            func field(in view: NSView) -> NSTextField? {
+                if let field = view as? NSTextField, field.isEditable { return field }
+                return view.subviews.lazy.compactMap(field(in:)).first
+            }
+            guard let content = sheet.contentView, let input = field(in: content) else { fail("bookmark name field") }
+            input.abortEditing()
+            input.stringValue = text
+            window.endSheet(sheet, returnCode: accepting ? .alertFirstButtonReturn : .alertSecondButtonReturn)
+            let deadline = ContinuousClock.now + .seconds(4)
+            while window.attachedSheet != nil || (window.contentView as? PDFReaderView)?.isEditingBookmark == true {
+                guard ContinuousClock.now < deadline else { fail("dismiss bookmark name sheet") }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+        }
+
+        func readingPoint(_ reader: PDFReaderView, on page: PDFPage) -> CGPoint {
+            let canvas = reader.canvas
+            return canvas.convert(CGPoint(x: canvas.bounds.midX, y: canvas.bounds.midY), to: page)
+        }
+
+        func moveTo(_ anchor: CGPoint, in reader: PDFReaderView, page: PDFPage) -> CGPoint {
+            let canvas = reader.canvas
+            let box = page.bounds(for: .cropBox)
+            let point = canvas.convert(CGPoint(x: box.minX + box.width * anchor.x, y: box.minY + box.height * anchor.y), from: page)
+            reader.pointer.pan(x: canvas.bounds.midX - point.x, y: canvas.bounds.midY - point.y)
+            return readingPoint(reader, on: page)
+        }
+
+        let (firstWindow, first) = await open(file, view: "pdf:1", positions: positions)
+        guard first.pageIndex == 1, let document = first.canvas.document, document.pageCount >= 6,
+              let page = document.page(at: 4) else { fail("numeric view or mixed fixture") }
+        if first.twoPages { first.perform(.toggleSpread) }
+        first.navigate(PDFRow(page: 4, label: ""))
+        first.rotatePage()
+        let rotation = page.rotation
+        first.toggleNight()
+        if !first.canvas.displaysRTL { first.toggleRTL() }
+        first.showNavigation(.bookmarks)
+        firstWindow.displayIfNeeded()
+        let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+            windowNumber: firstWindow.windowNumber, context: nil, characters: "d", charactersIgnoringModifiers: "d",
+            isARepeat: false, keyCode: 2)!
+        guard first.handle(key), first.bookmarks == [4] else { fail("quick page bookmark") }
+        first.setScale(3)
+        let earlierSession = first.savedView
+        let pointA = moveTo(CGPoint(x: 0.43, y: 0.45), in: first, page: page)
+        let previewLink = PDFAnnotation(bounds: CGRect(x: pointA.x - 6, y: pointA.y - 6, width: 12, height: 12),
+                                        forType: .link, withProperties: nil)
+        previewLink.action = PDFActionURL(url: URL(string: "https://example.test/")!)
+        page.addAnnotation(previewLink)
+        first.previewVisibleLink()
+        guard first.linkPreview.isActive else { fail("preview before bookmark name sheet") }
+        measure(1, "add location sheet") { first.addLocationBookmark() }
+        first.previewVisibleLink()
+        guard !first.linkPreview.isActive else { fail("link preview entered bookmark name sheet") }
+        await name("Section", on: firstWindow)
+        let pointB = moveTo(CGPoint(x: 0.59, y: 0.57), in: first, page: page)
+        measure(2, "add location sheet") { first.addLocationBookmark() }
+        await name("Section", on: firstWindow)
+        guard first.locationBookmarks.count == 2, first.navigation.table.numberOfRows == 3,
+              hypot(pointA.x - pointB.x, pointA.y - pointB.y) > 40 else { fail("two locations on a page") }
+        let locations = first.locationBookmarks
+        let sessionWithBoth = first.savedView
+        guard locations[0].id != locations[1].id, locations.allSatisfy({ $0.name == "Section" && $0.position.page == 4 }) else {
+            fail("same-name bookmark identity")
+        }
+        first.addLocationBookmark()
+        await name("Canceled", on: firstWindow, accepting: false)
+        guard first.locationBookmarks == locations else { fail("cancel bookmark naming") }
+        first.addLocationBookmark()
+        guard firstWindow.attachedSheet != nil else { fail("open sheet before suspending reader") }
+        first.suspendPreviews()
+        first.resumePreviews()
+        guard firstWindow.attachedSheet == nil, first.locationBookmarks == locations else { fail("suspend bookmark editor") }
+
+        func verify(_ point: CGPoint, reader: PDFReaderView, page: PDFPage, label: String) {
+            let actual = readingPoint(reader, on: page)
+            let error = hypot(actual.x - point.x, actual.y - point.y)
+            print(label, "scale", reader.canvas.scaleFactor, "page-space error", error)
+            guard abs(reader.canvas.scaleFactor - 3) < 0.001, error < 1 else { fail(label) }
+        }
+
+        firstWindow.setContentSize(NSSize(width: 825, height: 645))
+        firstWindow.displayIfNeeded()
+        let origin = moveTo(CGPoint(x: 0.53, y: 0.38), in: first, page: page)
+        for round in 1...3 {
+            measure(round, "jump to location") { first.navigateToLocationBookmark(locations[0].id) }
+            verify(pointA, reader: first, page: page, label: "first resized location")
+            let table = first.navigation.table
+            table.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
+            guard firstWindow.makeFirstResponder(table) else { fail("focus bookmark list") }
+            let enter = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: firstWindow.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+                isARepeat: false, keyCode: 36)!
+            guard first.handle(enter) else { fail("open selected bookmark using Return") }
+            verify(pointB, reader: first, page: page, label: "second resized location")
+            measure(round, "return from location") { first.returnFromBookmark() }
+            verify(origin, reader: first, page: page, label: "bookmark return")
+        }
+
+        first.fitWidth()
+        let previousFitScale = first.canvas.scaleFactor
+        let fittedPoint = moveTo(CGPoint(x: 0.45, y: 0.58), in: first, page: page)
+        first.addLocationBookmark()
+        await name("Width", on: firstWindow)
+        guard let width = first.locationBookmarks.last, width.position.fit == .fitWidth else { fail("capture Fit Width") }
+        firstWindow.setContentSize(NSSize(width: 940, height: 645))
+        firstWindow.displayIfNeeded()
+        first.navigateToLocationBookmark(width.id)
+        let fittedY = first.canvas.convert(fittedPoint, from: page).y
+        guard first.fitMode == .fitWidth, abs(first.canvas.scaleFactor - previousFitScale) > 0.01,
+              abs(fittedY - first.canvas.bounds.midY) < 1.1 else { fail("Fit Width after resize") }
+        first.returnFromBookmark()
+        first.deleteLocationBookmark(width.id)
+        first.navigation.table.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
+
+        first.setScale(3)
+        first.compareWith(file)
+        let companionDeadline = ContinuousClock.now + .seconds(8)
+        while first.comparison?.canvas.document == nil {
+            guard ContinuousClock.now < companionDeadline else { fail("load same-document comparison") }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        guard let companion = first.comparison else { fail("mount same-document comparison") }
+        firstWindow.displayIfNeeded()
+        first.toggleSync()
+        first.navigate(PDFRow(page: 4, label: ""))
+        first.setScale(3)
+
+        func verifyPrimaryReading(_ context: String) {
+            guard let raw = positions.pdfView(for: file),
+                  let fields = (try? JSONSerialization.jsonObject(with: Data(raw.dropFirst(4).utf8))) as? [String: Any],
+                  fields["page"] as? Int == 4, fields["scale"] as? Double == 3 else { fail(context) }
+        }
+
+        verifyPrimaryReading("comparison mount overwrote primary reading")
+        companion.navigate(PDFRow(page: 1, label: ""))
+        companion.setScale(2)
+        guard companion.pageIndex == 1 else { fail("isolated companion reading page") }
+        try? await Task.sleep(for: .milliseconds(160))
+        verifyPrimaryReading("companion page or zoom overwrote primary reading")
+        companion.toggleBookmark()
+        guard first.bookmarks == [1, 4], let quick = positions.pdfView(for: file),
+              let quickFields = (try? JSONSerialization.jsonObject(with: Data(quick.dropFirst(4).utf8))) as? [String: Any],
+              let quickExtras = quickFields["extras"] as? [String: Any],
+              Set(quickExtras["bookmarks"] as? [Int] ?? []) == [1, 4] else { fail("companion quick bookmark") }
+        companion.addLocationBookmark()
+        await name("Comparison location", on: firstWindow)
+        guard let comparisonMark = first.locationBookmarks.last, comparisonMark.name == "Comparison location",
+              let named = positions.pdfView(for: file), named.contains(comparisonMark.id.uuidString) else {
+            fail("persist companion location")
+        }
+        verifyPrimaryReading("companion bookmark edit overwrote primary reading")
+        companion.deleteLocationBookmark(comparisonMark.id)
+        companion.toggleBookmark()
+        first.stopComparison()
+        firstWindow.displayIfNeeded()
+        verifyPrimaryReading("companion close overwrote primary reading")
+        guard first.locationBookmarks == locations, first.bookmarks == [4] else { fail("shared comparison bookmarks") }
+        first.navigation.table.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
+
+        let (secondWindow, second) = await open(file, view: earlierSession, positions: positions)
+        second.showNavigation(.bookmarks)
+        guard second.locationBookmarks == locations, second.bookmarks == [4],
+              second.pageIndex == 4, second.canvas.displaysRTL else { fail("stale session or two-window authority") }
+        second.toggleBookmark()
+        guard first.navigation.table.selectedRow == 1 else { fail("bookmark selection followed a row index") }
+        second.toggleBookmark()
+        second.renameLocationBookmark(locations[0].id)
+        await name("Renamed section", on: secondWindow)
+        guard first.locationBookmarks.first?.name == "Renamed section" else { fail("cross-window rename") }
+        second.deleteLocationBookmark(locations[1].id)
+        second.close()
+        secondWindow.close()
+        guard first.locationBookmarks.map(\.id) == [locations[0].id] else { fail("cross-window delete") }
+
+        first.close()
+        firstWindow.close()
+        do {
+            try files.moveItem(at: file, to: moved)
+            positions.movePaths(from: file, to: moved)
+            positions.flush()
+        } catch { fail("move bookmark fixture: \(error)") }
+
+        let reloaded: FolderPositions
+        do { reloaded = FolderPositions(database: try StateDatabase(directory: folder)) }
+        catch { fail("reload bookmark database: \(error)") }
+        guard reloaded.pdfView(for: file) == nil else { fail("old path survived move") }
+        let (reopenedWindow, reopened) = await open(moved, view: sessionWithBoth, positions: reloaded)
+        guard reopened.locationBookmarks.map(\.id) == [locations[0].id], reopened.bookmarks == [4],
+              reopened.locationBookmarks.first?.name == "Renamed section", reopened.canvas.displaysRTL,
+              let reopenedPage = reopened.canvas.document?.page(at: 4), reopenedPage.rotation == rotation,
+              let raw = reloaded.pdfView(for: moved),
+              let saved = (try? JSONSerialization.jsonObject(with: Data(raw.dropFirst(4).utf8))) as? [String: Any],
+              let extras = saved["extras"] as? [String: Any], extras["night"] as? Bool == true,
+              extras["pinned"] as? Bool == true else { fail("persisted bookmark authority and old view fields") }
+        reopened.navigateToLocationBookmark(locations[0].id)
+        verify(pointA, reader: reopened, page: reopenedPage, label: "restarted location")
+        reopened.rotatePage()
+        reopened.navigateToLocationBookmark(locations[0].id)
+        verify(pointA, reader: reopened, page: reopenedPage, label: "location after another rotation")
+        reopened.close()
+        reopenedWindow.close()
+
+        do {
+            try files.removeItem(at: moved)
+            try files.copyItem(at: shorter, to: moved)
+        } catch { fail("replace bookmark fixture: \(error)") }
+        let (shortWindow, shortened) = await open(moved, view: sessionWithBoth, positions: reloaded)
+        shortened.showNavigation(.bookmarks)
+        guard let count = shortened.canvas.document?.pageCount, count <= 4,
+              shortened.locationBookmarks.isEmpty, shortened.navigation.table.numberOfRows == 0 else {
+            fail("out-of-range bookmarks on a shorter replacement")
+        }
+        let oldPage = shortened.pageIndex
+        shortened.navigateToLocationBookmark(locations[0].id)
+        guard shortened.pageIndex == oldPage, !shortened.canReturnFromBookmark else { fail("invalid bookmark jump") }
+        shortened.close()
+        shortWindow.close()
+        do {
+            try files.removeItem(at: moved)
+            try files.copyItem(at: fixture, to: moved)
+        } catch { fail("restore bookmark fixture: \(error)") }
+        let (lastWindow, last) = await open(moved, view: sessionWithBoth, positions: reloaded)
+        guard last.locationBookmarks.map(\.id) == [locations[0].id] else { fail("shorter document erased saved locations") }
+        last.deleteLocationBookmark(locations[0].id)
+        last.close()
+        lastWindow.close()
+        reloaded.flush()
+        let (emptyWindow, empty) = await open(moved, view: sessionWithBoth, positions: reloaded)
+        guard empty.locationBookmarks.isEmpty, empty.bookmarks == [4] else { fail("stale session resurrected deleted locations") }
+        empty.close()
+        emptyWindow.close()
+        reloaded.flush()
+        print("PDF location bookmarks passed: same-page points, fit, resize, rotation, RTL, old session, comparison, second window, move and reopen")
     }
 
     private static func checkNavigation(_ reader: PDFReaderView, window: NSWindow) async {

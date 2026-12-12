@@ -46,6 +46,11 @@ private struct ReadingState: Codable, Equatable {
     var trim: Bool
     var extras: PDFExtras?
 
+    static func decode(_ view: String?) -> ReadingState? {
+        guard let view, view.hasPrefix("pdf:") else { return nil }
+        return try? JSONDecoder().decode(Self.self, from: Data(view.dropFirst(4).utf8))
+    }
+
     var displayMode: PDFDisplayMode {
         paired ? (continuous ? .twoUpContinuous : .twoUp) : (continuous ? .singlePageContinuous : .singlePage)
     }
@@ -100,6 +105,15 @@ private struct ReadingState: Codable, Equatable {
     private let sidebar = NSButton()
     private let scrub = PDFScrubber()
     private var extras = PDFExtras()
+    private let positions: FolderPositions?
+    private let bookmarkPersistence: PDFBookmarkPersistence?
+    private let documentBookmarks: PDFDocumentBookmarks
+    private var bookmarkNameSheet: NSWindow?
+    var isEditingBookmark: Bool { bookmarkNameSheet != nil }
+    private var bookmarkReturn: PDFBookmarkPosition? {
+        didSet { if (oldValue == nil) != (bookmarkReturn == nil) { navigation.updateFooter() } }
+    }
+    var canReturnFromBookmark: Bool { bookmarkReturn != nil }
     private let documentSearch = PDFSearchCoordinator()
     private var operation: Task<Void, Never>?
     private var tracking: NSTrackingArea?
@@ -114,6 +128,7 @@ private struct ReadingState: Codable, Equatable {
     private var region: PDFRegion?
     private(set) var comparison: PDFReaderView?
     private weak var primary: PDFReaderView?
+    private var sharesPrimaryBookmarks = false
     private var syncing = false
     private var dragInComparison = false
     private var suspended = false
@@ -126,7 +141,13 @@ private struct ReadingState: Codable, Equatable {
     private var awaitingAnchor = false
     private var pendingAnchor: Task<Void, Never>?
     private var animated: Bool { !UserDefaults.standard.bool(forKey: "PDFDisableAnimation") }
-    var bookmarks: Set<Int> { extras.bookmarks }
+    var bookmarks: Set<Int> { documentBookmarks.pages }
+    var canEditBookmarks: Bool { documentBookmarks.canEdit && canvas.document != nil }
+    var bookmarksAreLoading: Bool { documentBookmarks.isLoading }
+    var locationBookmarks: [PDFLocationBookmark] {
+        let count = canvas.document?.pageCount ?? 0
+        return documentBookmarks.locations?.filter { $0.position.isValid(pageCount: count) } ?? []
+    }
     var source: PDFSource { PDFSource(url: url, password: password.stringValue, rotations: extras.rotations) }
     private let number = PageNumberField(string: "")
     private let total = NSTextField(labelWithString: "")
@@ -145,7 +166,8 @@ private struct ReadingState: Codable, Equatable {
     private var isEditingText: Bool { window?.firstResponder is NSTextView }
     var canPreviewLinks: Bool {
         !restoring && !suspended && window?.isKeyWindow == true && window?.isVisible == true
-            && !canvas.isHiddenOrHasHiddenAncestor && !isEditingText && linkPreviewsEnabled
+            && !isEditingBookmark && window?.attachedSheet == nil && !canvas.isHiddenOrHasHiddenAncestor
+            && !isEditingText && linkPreviewsEnabled
     }
     var linkPreviewRevision: PDFSearchFileRevision? { searchRevision }
     var linkPreviewPassword: String { password.stringValue }
@@ -193,17 +215,27 @@ private struct ReadingState: Codable, Equatable {
         return index == NSNotFound ? state.page : index
     }
 
-    init(url: URL, view: String?) {
+    init(url: URL, view: String?, positions: FolderPositions? = nil,
+         bookmarkPersistence: PDFBookmarkPersistence? = nil, sharedBookmarks: PDFDocumentBookmarks? = nil) {
         self.url = url
+        self.positions = positions
+        self.bookmarkPersistence = bookmarkPersistence
+        let documentView = positions?.pdfView(for: url)
+        let view = view ?? documentView
         let config = Settings.shared.config
-        let data = view.flatMap { $0.hasPrefix("pdf:") ? String($0.dropFirst(4)) : nil } ?? ""
-        let decoded = try? JSONDecoder().decode(ReadingState.self, from: Data(data.utf8))
+        let data = view.flatMap { $0.hasPrefix("pdf:") ? $0.dropFirst(4) : nil } ?? ""
+        let decoded = ReadingState.decode(view)
+        // A session owns its position. The latest per-file extras supply only the legacy bookmark fallback.
+        documentBookmarks = sharedBookmarks ?? PDFDocumentBookmarks.shared(
+            for: url, in: positions, persistence: bookmarkPersistence, initial:
+                view == documentView || documentView == nil ? decoded?.extras : ReadingState.decode(documentView)?.extras)
         state = decoded ?? ReadingState(page: Int(data) ?? 0, scale: 1, fit: .fit, paired: config.spread,
                                         continuous: true, book: config.spreadShift, rtl: config.spreadRightToLeft, trim: false)
         savedView = view ?? "pdf:0"
         ignoresMargins = state.trim
         extras = state.extras ?? PDFExtras()
         super.init(frame: .zero)
+        documentBookmarks.attach(self)
         wantsLayer = true
         layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
         canvas.displayMode = state.displayMode
@@ -444,6 +476,8 @@ private struct ReadingState: Codable, Equatable {
     @objc private func matchStep() { find(backwards: matches.selectedSegment == 0) }
 
     @objc private func openDocument() {
+        cancelBookmarkEditing()
+        bookmarkReturn = nil
         pointer.cancelLinkInteraction()
         load?.cancel()
         documentSearch.replaceDocument()
@@ -468,7 +502,6 @@ private struct ReadingState: Codable, Equatable {
             canvas.isHidden = false
             layoutSubtreeIfNeeded()
             let target = min(max(0, state.page), doc.pageCount - 1)
-            extras.bookmarks = extras.bookmarks.filter { (0..<doc.pageCount).contains($0) }
             for (index, rotation) in extras.rotations where (0..<doc.pageCount).contains(index) {
                 doc.page(at: index)?.rotation = rotation
             }
@@ -505,6 +538,9 @@ private struct ReadingState: Codable, Equatable {
         cancelMotion()
         remember()
         restoring = true
+        cancelBookmarkEditing()
+        bookmarkReturn = nil
+        documentBookmarks.detach(self, in: positions)
         stopComparison()
         navigation.stop()
         hideBar?.cancel()
@@ -536,16 +572,20 @@ private struct ReadingState: Codable, Equatable {
     }
 
     private func remember() {
-        guard !restoring, !fitting, canvas.document != nil else { return }
+        guard !restoring, !fitting, canvas.document != nil, documentBookmarks.isCurrent else { return }
         if let page = canvas.currentPage, canvas.bounds.width > 0, canvas.bounds.height > 0 {
             extras.anchor = anchor(on: page)
         }
+        documentBookmarks.copy(into: &extras)
         let current = readingState(page: pageIndex, extras: extras)
         guard current != state || !savedView.hasPrefix("pdf:{"),
               let data = try? JSONEncoder().encode(current) else { return }
         state = current
         savedView = "pdf:" + String(decoding: data, as: UTF8.self)
-        onViewChange?(savedView)
+        if !sharesPrimaryBookmarks {
+            documentBookmarks.recordReading(savedView) { positions?.recordPDF(savedView, for: url) }
+            onViewChange?(savedView)
+        }
     }
 
     private func readingState(page: Int, extras: PDFExtras) -> ReadingState {
@@ -577,6 +617,7 @@ private struct ReadingState: Codable, Equatable {
 
     func resumePreviews() {
         suspended = false
+        updateSidebarBookmark()
         if parkedSidebarMode != nil { needsLayout = true }
         else if !navigation.isHidden { navigation.show(navigation.mode) }
         comparison?.resumePreviews()
@@ -585,6 +626,7 @@ private struct ReadingState: Codable, Equatable {
 
     func suspendPreviews() {
         suspended = true
+        cancelBookmarkEditing()
         pointer.cancelLinkInteraction()
         previews.clear()
         navigation.stop()
@@ -613,8 +655,7 @@ private struct ReadingState: Codable, Equatable {
         if !restoring, let doc = canvas.document, canvas.currentPage != nil {
             syncPosition()
             scrub.integerValue = pageIndex
-            sidebar.image = NSImage(systemSymbolName: bookmarks.contains(pageIndex) ? "bookmark.fill" : "sidebar.left",
-                                    accessibilityDescription: "Page sidebar")
+            updateSidebarBookmark()
             if !navigation.isHidden { navigation.select(pageIndex) }
             onReadingPage?(pageIndex, doc.pageCount)
         }
@@ -653,6 +694,7 @@ private struct ReadingState: Codable, Equatable {
 
     override func viewDidHide() {
         super.viewDidHide()
+        cancelBookmarkEditing()
         pointer.cancelLinkInteraction()
     }
     private func updatePanes() {
@@ -809,7 +851,12 @@ private struct ReadingState: Codable, Equatable {
         add("Show Page Sidebar", #selector(toggleSidebar), checked: !navigation.isHidden)
         add("Table of Contents", #selector(contents))
         add("Bookmarks", #selector(showMarks))
-        add(bookmarks.contains(pageIndex) ? "Remove Bookmark" : "Bookmark Page (⌘D)", #selector(toggleBookmark))
+        if canEditBookmarks {
+            add(bookmarks.contains(pageIndex) ? "Remove Bookmark" : "Bookmark Page (⌘D)", #selector(toggleBookmark))
+            add("Add Location Bookmark…", #selector(addLocationBookmark))
+        }
+        if canReturnFromBookmark { add("Return from Bookmark", #selector(returnFromBookmark)) }
+        navigation.addSelectedBookmarkActions(to: menu)
         add("Search Results", #selector(showResults))
         if canReturnToReading { add("Return to Reading", #selector(returnToReading)) }
         if linkPreviewsEnabled { add("Preview Visible Link", #selector(previewVisibleLink)) }
@@ -1260,6 +1307,7 @@ private struct ReadingState: Codable, Equatable {
         }
         guard search.currentEditor() == nil, number.currentEditor() == nil,
               !isEditingText else { return false }
+        if flags.isEmpty, let handled = navigation.handleBookmarkKey(event) { return handled }
         if flags.isEmpty, [36, 49, 76].contains(event.keyCode), let button = window?.firstResponder as? NSButton,
            button.isDescendant(of: self), !button.isHiddenOrHasHiddenAncestor {
             return false
@@ -1324,11 +1372,141 @@ extension PDFReaderView {
     @objc private func showMarks() { showNavigation(.bookmarks) }
     @objc private func showResults() { showNavigation(.results) }
     @objc func toggleBookmark() {
-        if extras.bookmarks.remove(pageIndex) == nil { extras.bookmarks.insert(pageIndex) }
-        if !navigation.isHidden { navigation.show(navigation.mode) }
+        guard !restoring, !suspended, let doc = canvas.document, (0..<doc.pageCount).contains(pageIndex) else { return }
+        finishBookmarkEdit(documentBookmarks.togglePage(pageIndex))
+    }
+
+    private func finishBookmarkEdit(_ accepted: Bool) {
+        guard accepted else {
+            documentBookmarksDidChange()
+            NSSound.beep()
+            return
+        }
+        let readingOwner = sharesPrimaryBookmarks ? primary : self
+        readingOwner?.remember()
+    }
+
+    func documentBookmarksDidChange() {
+        guard !restoring, !suspended, canvas.document != nil else { return }
+        if !navigation.isHidden { navigation.reloadBookmarks() }
+        updateSidebarBookmark()
+    }
+
+    private func updateSidebarBookmark() {
         sidebar.image = NSImage(systemSymbolName: bookmarks.contains(pageIndex) ? "bookmark.fill" : "sidebar.left",
                                 accessibilityDescription: "Page sidebar")
-        remember()
+    }
+
+    @objc func addLocationBookmark() {
+        guard let position = bookmarkPosition() else { return }
+        editBookmarkName(title: "Bookmark Location", button: "Add", name: "Page \(position.page + 1)") { reader, name in
+            reader.documentBookmarks.add(name: name, position: position)
+        }
+    }
+
+    private func locationBookmark(_ id: UUID) -> PDFLocationBookmark? {
+        guard let entry = documentBookmarks.locations?.first(where: { $0.id == id }),
+              entry.position.isValid(pageCount: canvas.document?.pageCount ?? 0) else { return nil }
+        return entry
+    }
+
+    func renameLocationBookmark(_ id: UUID) {
+        guard let entry = locationBookmark(id) else { return }
+        editBookmarkName(title: "Rename Bookmark", button: "Rename", name: entry.name) { reader, name in
+            reader.documentBookmarks.rename(id, to: name)
+        }
+    }
+
+    func deleteLocationBookmark(_ id: UUID) {
+        guard !restoring, !suspended, locationBookmark(id) != nil else { return }
+        finishBookmarkEdit(documentBookmarks.delete(id))
+    }
+
+    private func editBookmarkName(title: String, button: String, name: String,
+                                  apply: @escaping (PDFReaderView, String) -> Bool) {
+        guard !restoring, !suspended, !isEditingBookmark, let document = canvas.document,
+              let window, window.attachedSheet == nil else { return }
+        guard canEditBookmarks else { finishBookmarkEdit(false); return }
+        cancelLinkPreviewsForEditing()
+        hidePanel?.cancel()
+        hidePanel = nil
+        let field = NSTextField(string: name)
+        field.frame.size = CGSize(width: 240, height: 24)
+        field.setAccessibilityLabel("Bookmark name")
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.addButton(withTitle: button)
+        alert.addButton(withTitle: "Cancel")
+        alert.accessoryView = field
+        let sheet = alert.window
+        sheet.initialFirstResponder = field
+        bookmarkNameSheet = sheet
+        alert.beginSheetModal(for: window) { [weak self, weak document, weak sheet] answer in
+            guard let self, let sheet, bookmarkNameSheet === sheet else { return }
+            bookmarkNameSheet = nil
+            guard answer == .alertFirstButtonReturn, let document, canvas.document === document,
+                  !restoring, !suspended else { return }
+            finishBookmarkEdit(apply(self, field.stringValue))
+        }
+        field.selectText(nil)
+    }
+
+    private func cancelBookmarkEditing() {
+        guard let sheet = bookmarkNameSheet else { return }
+        bookmarkNameSheet = nil
+        sheet.sheetParent?.endSheet(sheet, returnCode: .cancel)
+    }
+
+    private func bookmarkPosition() -> PDFBookmarkPosition? {
+        guard let document = canvas.document, !restoring else { return nil }
+        let viewport = readingViewport
+        guard !viewport.isEmpty else { return nil }
+        let center = CGPoint(x: viewport.midX, y: viewport.midY)
+        guard let page = canvas.page(for: center, nearest: true) else { return nil }
+        let index = document.index(for: page)
+        let point = anchor(on: page, at: center)
+        // The middle of a spread can fall in the gutter. Save the nearest point on its crop box.
+        guard point.x.isFinite, point.y.isFinite else { return nil }
+        let normalized = CGPoint(x: min(1, max(0, point.x)), y: min(1, max(0, point.y)))
+        let position = PDFBookmarkPosition(page: index, anchor: normalized, fit: fitMode, scale: canvas.scaleFactor)
+        return position.isValid(pageCount: document.pageCount) ? position : nil
+    }
+
+    func navigateToLocationBookmark(_ id: UUID) {
+        guard !restoring, !suspended, let entry = locationBookmark(id) else { return }
+        if bookmarkReturn == nil { bookmarkReturn = bookmarkPosition() }
+        restoreBookmarkPosition(entry.position)
+    }
+
+    @objc func returnFromBookmark() {
+        guard !restoring, !suspended, let origin = bookmarkReturn else { return }
+        bookmarkReturn = nil
+        restoreBookmarkPosition(origin)
+    }
+
+    private func restoreBookmarkPosition(_ position: PDFBookmarkPosition) {
+        guard !restoring, !suspended, let document = canvas.document,
+              position.isValid(pageCount: document.pageCount), let page = document.page(at: position.page) else { return }
+        cancelMotion()
+        pendingAnchor?.cancel()
+        pendingAnchor = nil
+        awaitingAnchor = false
+        restoring = true
+        if !canvas.visiblePages.contains(page) { canvas.go(to: page) }
+        if let mode = position.fit { fit(mode) } else { setScale(position.scale) }
+        canvas.layoutDocumentView()
+        let viewport = readingViewport
+        if !viewport.isEmpty {
+            place(position.anchor, on: page, centeredAt: CGPoint(x: viewport.midX, y: viewport.midY))
+        }
+        if viewport != canvas.bounds, viewport.isEmpty || project(position.anchor, on: page).x < viewport.minX {
+            // The fitted horizontal axis can leave the bookmark underneath the floating sidebar.
+            parkNavigation()
+            place(position.anchor, on: page)
+        }
+        restoring = false
+        changed()
+        focus()
     }
 
     @objc private func scrubPage() { navigate(PDFRow(page: Int(scrub.doubleValue.rounded()), label: "")) }
@@ -1429,7 +1607,7 @@ extension PDFReaderView {
 
     private func track(_ point: CGPoint) {
         guard canvas.document != nil, NSEvent.pressedMouseButtons == 0 else { return }
-        if !extras.pinned && leading.constant == 0 {
+        if !extras.pinned && leading.constant == 0 && !isEditingBookmark && !navigation.isTrackingBookmarkMenu {
             if point.x >= 0 && point.x <= 3 && point.y < bounds.height - 40 {
                 if navigation.isHidden || navigation.layer?.animation(forKey: "hiding") != nil {
                     showNavigation(.pages, pinned: false)
@@ -1443,7 +1621,9 @@ extension PDFReaderView {
                     try? await Task.sleep(for: .milliseconds(150))
                     guard let self, !Task.isCancelled else { return }
                     hidePanel = nil
-                    if NSEvent.pressedMouseButtons == 0 && leading.constant == 0 { hideNavigation() }
+                    if NSEvent.pressedMouseButtons == 0 && leading.constant == 0 && !navigation.isTrackingBookmarkMenu {
+                        hideNavigation()
+                    }
                 }
             }
         }
@@ -1593,9 +1773,13 @@ extension PDFReaderView {
     }
 
     func compareWith(_ other: URL) {
-        let companion = other.standardizedFileURL == url.standardizedFileURL ? nil : makeCompanion?(other)
-        let reader = companion ?? PDFReaderView(url: other, view: "pdf:\(pageIndex)")
+        let sameFile = other.standardizedFileURL == url.standardizedFileURL
+        let companion = sameFile ? nil : makeCompanion?(other)
+        let reader = companion ?? PDFReaderView(url: other, view: "pdf:\(pageIndex)", positions: positions,
+                                                bookmarkPersistence: bookmarkPersistence,
+                                                sharedBookmarks: sameFile ? documentBookmarks : nil)
         reader.primary = self
+        reader.sharesPrimaryBookmarks = sameFile
         comparison = reader
         addSubview(reader)
         updatePanes()
@@ -1613,7 +1797,7 @@ extension PDFReaderView {
         fitToolbar()
     }
 
-    @objc private func toggleSync() { synchronized.toggle(); syncPosition() }
+    @objc func toggleSync() { synchronized.toggle(); syncPosition() }
 
     private func syncPosition() {
         guard !syncing, !restoring, (primary ?? self).synchronized, let other = primary ?? comparison,

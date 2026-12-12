@@ -26,6 +26,7 @@ struct PDFRow: Sendable {
     let label: String
     var range: NSRange?
     var point: CGPoint?
+    var bookmarkID: UUID?
 }
 
 /// The strip and scrubber share one drawing lane. No PDFKit page escapes its worker.
@@ -89,15 +90,26 @@ private final class PageCell: NSTableCellView {
     }
 }
 
-@MainActor final class PDFNavigation: NSView, NSTableViewDelegate, NSTableViewDataSource {
+@MainActor final class PDFNavigation: NSView, NSTableViewDelegate, NSTableViewDataSource, NSMenuDelegate {
     enum Mode: Int { case pages, contents, bookmarks, results }
-    let table = NSTableView()
+    private final class BookmarkTable: NSTableView {
+        var menuForRow: ((Int) -> NSMenu?)?
+
+        override func menu(for event: NSEvent) -> NSMenu? {
+            menuForRow?(row(at: convert(event.locationInWindow, from: nil)))
+        }
+    }
+
+    private let bookmarkTable = BookmarkTable()
+    var table: NSTableView { bookmarkTable }
     private let scroll = NSScrollView()
     private let tabs = NSSegmentedControl()
     private let empty = NSTextField(wrappingLabelWithString: "")
     private let mark = NSButton()
     private let more = NSButton(title: "Next results", target: nil, action: nil)
     private let returnToReading = NSButton(title: "Return to Reading", target: nil, action: nil)
+    private let addLocation = NSButton(title: "Add Location…", target: nil, action: nil)
+    private let returnFromBookmark = NSButton(title: "Return from Bookmark", target: nil, action: nil)
     var nextResults: (() -> Void)? {
         didSet { updateFooter() }
     }
@@ -106,6 +118,7 @@ private final class PageCell: NSTableCellView {
     private var rows: [PDFRow] = []
     private(set) var results: [PDFRow] = []
     private(set) var mode = Mode.pages
+    private(set) var isTrackingBookmarkMenu = false
     private weak var reader: PDFReaderView?
     private var searching = false
 
@@ -139,6 +152,7 @@ private final class PageCell: NSTableCellView {
         table.target = self
         table.action = #selector(chosen)
         table.setAccessibilityLabel("Document navigation")
+        bookmarkTable.menuForRow = { [weak self] row in self?.bookmarkMenu(at: row) }
         scroll.documentView = table
         scroll.hasVerticalScroller = true
         scroll.drawsBackground = false
@@ -151,7 +165,15 @@ private final class PageCell: NSTableCellView {
         returnToReading.target = reader
         returnToReading.action = #selector(PDFReaderView.returnToReading)
         returnToReading.isHidden = true
-        for child in [tabs, mark, scroll, empty, more, returnToReading] as [NSView] { addSubview(child) }
+        addLocation.target = reader
+        addLocation.action = #selector(PDFReaderView.addLocationBookmark)
+        addLocation.isHidden = true
+        returnFromBookmark.target = reader
+        returnFromBookmark.action = #selector(PDFReaderView.returnFromBookmark)
+        returnFromBookmark.isHidden = true
+        for child in [tabs, mark, scroll, empty, more, returnToReading, addLocation, returnFromBookmark] as [NSView] {
+            addSubview(child)
+        }
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -160,7 +182,7 @@ private final class PageCell: NSTableCellView {
         tabs.frame = CGRect(x: 8, y: bounds.height - 35, width: bounds.width - 46, height: 28)
         mark.frame = CGRect(x: bounds.width - 36, y: bounds.height - 35, width: 30, height: 28)
         var bottom: CGFloat = 0
-        for button in [returnToReading, more] where !button.isHidden {
+        for button in [returnToReading, more, returnFromBookmark, addLocation] where !button.isHidden {
             button.frame = CGRect(x: 8, y: bottom + 4, width: bounds.width - 16, height: 28)
             bottom += 36
         }
@@ -173,29 +195,101 @@ private final class PageCell: NSTableCellView {
     func updateFooter() {
         more.isHidden = mode != .results || nextResults == nil
         returnToReading.isHidden = mode != .results || reader?.canReturnToReading != true
+        addLocation.isHidden = mode != .bookmarks
+        addLocation.isEnabled = reader?.canEditBookmarks == true
+        returnFromBookmark.isHidden = mode != .bookmarks || reader?.canReturnFromBookmark != true
         needsLayout = true
     }
 
     @objc private func picked() { show(Mode(rawValue: tabs.selectedSegment) ?? .pages) }
     @objc private func bookmark() { reader?.toggleBookmark() }
     @objc private func chosen() {
-        let i = table.clickedRow >= 0 ? table.clickedRow : table.selectedRow
+        let i = mode != .bookmarks && table.clickedRow >= 0 ? table.clickedRow : table.selectedRow
         guard i >= 0, table.numberOfSelectedRows <= 1 else { return }
         if mode == .pages { reader?.navigate(PDFRow(page: i, label: "")) }
-        else if rows.indices.contains(i) { reader?.navigate(rows[i]) }
+        else if rows.indices.contains(i) {
+            let entry = rows[i]
+            if let id = entry.bookmarkID { reader?.navigateToLocationBookmark(id) }
+            else { reader?.navigate(entry) }
+        }
+    }
+
+    func handleBookmarkKey(_ event: NSEvent) -> Bool? {
+        guard mode == .bookmarks, !isHidden, window?.firstResponder === table else { return nil }
+        switch event.keyCode {
+        case 36, 76: chosen(); return true
+        case 125, 126: return false // AppKit selects the previous or next row.
+        default: return nil
+        }
+    }
+
+    private func bookmarkID(at row: Int) -> UUID? {
+        guard mode == .bookmarks, rows.indices.contains(row) else { return nil }
+        return rows[row].bookmarkID
+    }
+
+    private func bookmarkMenu(at row: Int) -> NSMenu? {
+        guard let id = bookmarkID(at: row) else { return nil }
+        let menu = NSMenu()
+        menu.delegate = self
+        addBookmarkActions(to: menu, id: id)
+        return menu
+    }
+
+    func menuWillOpen(_ menu: NSMenu) { isTrackingBookmarkMenu = true }
+    func menuDidClose(_ menu: NSMenu) { isTrackingBookmarkMenu = false }
+
+    func addSelectedBookmarkActions(to menu: NSMenu) {
+        guard !isHidden, let id = bookmarkID(at: table.selectedRow) else { return }
+        addBookmarkActions(to: menu, id: id)
+    }
+
+    private func addBookmarkActions(to menu: NSMenu, id: UUID) {
+        let rename = menu.addItem(withTitle: "Rename Bookmark…", action: #selector(renameBookmark(_:)), keyEquivalent: "")
+        let delete = menu.addItem(withTitle: "Delete Bookmark", action: #selector(deleteBookmark(_:)), keyEquivalent: "")
+        for item in [rename, delete] {
+            item.target = self
+            item.representedObject = id
+        }
+    }
+
+    @objc private func renameBookmark(_ item: NSMenuItem) {
+        if let id = item.representedObject as? UUID { reader?.renameLocationBookmark(id) }
+    }
+
+    @objc private func deleteBookmark(_ item: NSMenuItem) {
+        if let id = item.representedObject as? UUID { reader?.deleteLocationBookmark(id) }
+    }
+
+    func reloadBookmarks() {
+        if let reader { updatePageMark(reader.pageIndex) }
+        switch mode {
+        case .pages:
+            // Keep the existing thumbnail jobs when only their star captions have changed.
+            table.enumerateAvailableRowViews { [weak reader] rowView, index in
+                guard let cell = rowView.view(atColumn: 0) as? PageCell else { return }
+                cell.caption.stringValue = (reader?.bookmarks.contains(index) == true ? "★  " : "") + String(index + 1)
+            }
+        case .bookmarks: show(.bookmarks)
+        default: break
+        }
     }
 
     func show(_ mode: Mode) {
         guard let reader else { return }
+        let selectedBookmark = bookmarkID(at: table.selectedRow)
         self.mode = mode
         updateFooter()
         tabs.selectedSegment = mode.rawValue
-        table.allowsMultipleSelection = mode == .pages
-        table.rowHeight = mode == .pages ? 198 : 56
         switch mode {
         case .pages: rows = []
         case .bookmarks:
-            rows = reader.bookmarks.sorted().map { PDFRow(page: $0, label: "Page \($0 + 1)") }
+            let count = reader.canvas.document?.pageCount ?? 0
+            rows = reader.bookmarks.sorted().filter { (0..<count).contains($0) }
+                .map { PDFRow(page: $0, label: "Page \($0 + 1)") }
+            rows.append(contentsOf: reader.locationBookmarks.map {
+                PDFRow(page: $0.position.page, label: $0.name, bookmarkID: $0.id)
+            })
         case .results: rows = results
         case .contents:
             rows = outline ?? []
@@ -209,9 +303,21 @@ private final class PageCell: NSTableCellView {
                 }
             }
         }
+        // AppKit can request visible cells synchronously when the row height changes.
         table.reloadData()
+        table.allowsMultipleSelection = mode == .pages
+        let height: CGFloat = mode == .pages ? 198 : 56
+        if table.rowHeight != height { table.rowHeight = height }
         updateEmpty()
         select(reader.pageIndex)
+        if mode == .bookmarks {
+            let index = if let selectedBookmark { rows.firstIndex { $0.bookmarkID == selectedBookmark } }
+                        else { rows.firstIndex { $0.bookmarkID == nil && $0.page == reader.pageIndex } }
+            if let index {
+                table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
+                table.scrollRowToVisible(index)
+            } else { table.deselectAll(nil) }
+        }
     }
 
     func updateResults(_ batch: [PDFRow], reset: Bool = false, searching: Bool) {
@@ -229,17 +335,25 @@ private final class PageCell: NSTableCellView {
         empty.isHidden = mode == .pages || !rows.isEmpty
         switch mode {
         case .contents: empty.stringValue = outline == nil ? "Loading contents…" : "No table of contents"
-        case .bookmarks: empty.stringValue = "Bookmark a page with ⌘D."
+        case .bookmarks:
+            if reader?.bookmarksAreLoading == true { empty.stringValue = "Loading bookmarks…" }
+            else if reader?.canEditBookmarks == true { empty.stringValue = "Bookmark a page with ⌘D or add a location." }
+            else { empty.stringValue = "Bookmarks unavailable" }
         default: empty.stringValue = searching ? "Searching…" : "No results. Use ⌘F to search."
         }
     }
 
-    func select(_ page: Int) {
+    private func updatePageMark(_ page: Int) {
         let marked = reader?.bookmarks.contains(page) == true
+        mark.isEnabled = reader?.canEditBookmarks == true
         mark.toolTip = marked ? "Remove bookmark (⌘D)" : "Bookmark page (⌘D)"
         mark.image = NSImage(systemSymbolName: marked ? "bookmark.fill" : "bookmark", accessibilityDescription: mark.toolTip)
         mark.contentTintColor = marked ? .systemYellow : .white
-        guard !isHidden else { return }
+    }
+
+    func select(_ page: Int) {
+        updatePageMark(page)
+        guard !isHidden, mode != .bookmarks else { return }
         let index = mode == .pages ? page : rows.firstIndex { $0.page == page }
         guard let index, index < table.numberOfRows else { table.deselectAll(nil); return }
         if table.selectedRow != index || !table.rows(in: table.visibleRect).contains(index) {
@@ -265,6 +379,7 @@ private final class PageCell: NSTableCellView {
     func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
         guard let reader else { return nil }
         if mode == .pages {
+            guard row >= 0, row < reader.canvas.document?.pageCount ?? 0 else { return nil }
             let id = NSUserInterfaceItemIdentifier("thumbnail")
             let cell = table.makeView(withIdentifier: id, owner: nil) as? PageCell ?? PageCell()
             cell.identifier = id
@@ -277,6 +392,7 @@ private final class PageCell: NSTableCellView {
             }
             return cell
         }
+        guard rows.indices.contains(row) else { return nil }
         let id = NSUserInterfaceItemIdentifier("destination")
         let label = table.makeView(withIdentifier: id, owner: nil) as? NSTextField ?? NSTextField(wrappingLabelWithString: "")
         label.identifier = id
@@ -284,7 +400,8 @@ private final class PageCell: NSTableCellView {
         label.lineBreakMode = .byTruncatingTail
         label.textColor = .white
         let entry = rows[row]
-        label.stringValue = mode == .bookmarks ? entry.label : "\(entry.page + 1)   \(entry.label)"
+        if entry.bookmarkID != nil { label.stringValue = "\(entry.label)\nPage \(entry.page + 1)" }
+        else { label.stringValue = mode == .bookmarks ? entry.label : "\(entry.page + 1)   \(entry.label)" }
         label.toolTip = entry.label
         return label
     }
@@ -361,6 +478,7 @@ final class PDFScrubber: NSSlider {
 
 struct PDFExtras: Codable, Equatable {
     var bookmarks: Set<Int> = []
+    var locationBookmarks: [PDFLocationBookmark]?
     var rotations: [Int: Int] = [:]
     var anchor: CGPoint?
     var night = false
