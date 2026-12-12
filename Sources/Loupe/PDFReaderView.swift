@@ -67,6 +67,14 @@ private struct PDFHit: Sendable {
     private let password = NSSecureTextField()
     private let status = NSTextField(labelWithString: "Opening PDF…")
     private let bar = NSStackView()
+    private let more = NSButton()
+    private let history = NSSegmentedControl()
+    private let pages = NSSegmentedControl()
+    private let layoutMode = NSSegmentedControl()
+    private let continuousButton = NSButton()
+    private let zoom = NSSegmentedControl()
+    private let fits = NSSegmentedControl()
+    private let matches = NSSegmentedControl()
     private var load: Task<Void, Never>?
     private var lookup: Task<Void, Never>?
     private var hit: PDFHit?
@@ -97,46 +105,7 @@ private struct PDFHit: Sendable {
         canvas.displayBox = .cropBox
         canvas.displaysPageBreaks = true
         canvas.isHidden = true
-        bar.spacing = 6
-        bar.isHidden = true
-        func button(_ symbol: String, _ label: String, _ action: Selector) -> NSButton {
-            let b = NSButton(image: NSImage(systemSymbolName: symbol, accessibilityDescription: label)!,
-                             target: self, action: action)
-            b.bezelStyle = .accessoryBarAction
-            b.toolTip = label
-            bar.addArrangedSubview(b)
-            return b
-        }
-        _ = button("ellipsis.circle", "Reading options", #selector(options(_:)))
-        _ = button("chevron.up", "Previous page", #selector(previous))
-        _ = button("chevron.down", "Next page", #selector(next))
-        number.alignment = .center
-        number.setAccessibilityLabel("Page number")
-        number.target = self
-        number.action = #selector(jump)
-        number.widthAnchor.constraint(equalToConstant: 55).isActive = true
-        bar.addArrangedSubview(number)
-        bar.addArrangedSubview(total)
-        let minus = button("minus.magnifyingglass", "Zoom out (⌘−)", #selector(smaller))
-        let plus = button("plus.magnifyingglass", "Zoom in (⌘+)", #selector(larger))
-        let fit = button("arrow.up.left.and.arrow.down.right", "Fit page (⌘0)", #selector(fitPage))
-        let width = button("arrow.left.and.right", "Fit width (⌘2)", #selector(fitWidth))
-        search.placeholderString = "Find in PDF"
-        search.delegate = self
-        search.target = self
-        search.action = #selector(findNext)
-        search.sendsWholeSearchString = true
-        search.widthAnchor.constraint(greaterThanOrEqualToConstant: 100).isActive = true
-        bar.addArrangedSubview(search)
-        resultLabel.font = .preferredFont(forTextStyle: .caption1)
-        resultLabel.textColor = .secondaryLabelColor
-        resultLabel.isHidden = true
-        bar.addArrangedSubview(resultLabel)
-        let back = button("chevron.left", "Previous match (⇧⌘G)", #selector(findPrevious))
-        let forward = button("chevron.right", "Next match (⌘G)", #selector(findNext))
-        for b in [minus, plus, fit, width, back, forward, resultLabel] as [NSView] {
-            bar.setVisibilityPriority(.detachOnlyIfNecessary, for: b)
-        }
+        makeToolbar()
         password.placeholderString = "Password"
         password.target = self
         password.action = #selector(openDocument)
@@ -157,9 +126,178 @@ private struct PDFHit: Sendable {
         ])
         NotificationCenter.default.addObserver(self, selector: #selector(changed), name: .PDFViewPageChanged, object: canvas)
         NotificationCenter.default.addObserver(self, selector: #selector(scaleChanged), name: .PDFViewScaleChanged, object: canvas)
+        NotificationCenter.default.addObserver(self, selector: #selector(updateHistory), name: .PDFViewChangedHistory, object: canvas)
         openDocument()
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    // Keep the toolbar state tied to PDFKit so menus, gestures and keyboard changes agree.
+    private func makeToolbar() {
+        bar.spacing = 7
+        bar.detachesHiddenViews = true
+        bar.isHidden = true
+        func icon(_ name: String, _ label: String) -> NSImage {
+            NSImage(systemSymbolName: name, accessibilityDescription: label)!
+        }
+        func group(_ control: NSSegmentedControl, _ name: String, _ items: [(String, String)],
+                   _ action: Selector, mode: NSSegmentedControl.SwitchTracking = .momentary) {
+            control.identifier = NSUserInterfaceItemIdentifier(name)
+            control.setAccessibilityLabel(name)
+            control.segmentCount = items.count
+            control.trackingMode = mode
+            control.setContentCompressionResistancePriority(.required, for: .horizontal)
+            control.target = self
+            control.action = action
+            for (i, item) in items.enumerated() {
+                if !item.0.isEmpty { control.setImage(icon(item.0, item.1), forSegment: i) }
+                control.setToolTip(item.1, forSegment: i)
+                control.setWidth(30, forSegment: i)
+            }
+            bar.addArrangedSubview(control)
+        }
+        more.image = icon("ellipsis.circle", "Reading options")
+        more.imagePosition = .imageOnly
+        more.target = self
+        more.action = #selector(options(_:))
+        more.bezelStyle = .accessoryBarAction
+        more.toolTip = "Reading options"
+        bar.addArrangedSubview(more)
+        group(history, "Reading history", [("chevron.backward", "Back to previous location"),
+                                          ("chevron.forward", "Forward to next location")], #selector(historyStep))
+        group(pages, "Pages", [("arrow.up", "Previous page"), ("arrow.down", "Next page")],
+              #selector(pageStep))
+        number.alignment = .center
+        number.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+        number.setAccessibilityLabel("Page number")
+        number.toolTip = "Go to page (⌘L)"
+        number.target = self
+        number.action = #selector(jump)
+        number.widthAnchor.constraint(equalToConstant: 50).isActive = true
+        bar.addArrangedSubview(number)
+        total.textColor = .secondaryLabelColor
+        bar.addArrangedSubview(total)
+        group(layoutMode, "Page layout", [("rectangle.portrait", "Single page"), ("book", "Two pages")],
+              #selector(layoutPicked), mode: .selectOne)
+        continuousButton.identifier = NSUserInterfaceItemIdentifier("Continuous")
+        continuousButton.image = icon("rectangle.grid.1x2", "Continuous scrolling")
+        continuousButton.imagePosition = .imageLeading
+        continuousButton.title = "Continuous"
+        continuousButton.bezelStyle = .rounded
+        continuousButton.setButtonType(.pushOnPushOff)
+        continuousButton.target = self
+        continuousButton.action = #selector(continuous)
+        continuousButton.toolTip = "Toggle continuous scrolling"
+        continuousButton.setAccessibilityLabel("Continuous scrolling")
+        bar.addArrangedSubview(continuousButton)
+        group(zoom, "Zoom", [("minus.magnifyingglass", "Zoom out (⌘−)"), ("", "Actual size (⌘1)"),
+                             ("plus.magnifyingglass", "Zoom in (⌘+)")], #selector(zoomPicked))
+        zoom.setWidth(55, forSegment: 1)
+        group(fits, "Fit", [("viewfinder", "Fit page (⌘0)"),
+                            ("arrow.left.and.right.square", "Fit width (⌘2)"),
+                            ("arrow.up.and.down.square", "Fit height")], #selector(fitPicked), mode: .selectOne)
+        search.placeholderString = "Find in PDF"
+        search.delegate = self
+        search.target = self
+        search.action = #selector(findNext)
+        search.sendsWholeSearchString = true
+        search.widthAnchor.constraint(greaterThanOrEqualToConstant: 105).isActive = true
+        search.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        bar.addArrangedSubview(search)
+        resultLabel.font = .preferredFont(forTextStyle: .caption1)
+        resultLabel.textColor = .secondaryLabelColor
+        resultLabel.isHidden = true
+        bar.addArrangedSubview(resultLabel)
+        group(matches, "Search results", [("chevron.up", "Previous match (⇧⌘G)"), ("chevron.down", "Next match (⌘G)")],
+              #selector(matchStep))
+        matches.isEnabled = false
+        updateControls()
+        fitToolbar()
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        let resized = frame.width != newSize.width
+        super.setFrameSize(newSize)
+        if resized { fitToolbar() }
+    }
+
+    /// Keep a usable Find field and the page number. Bring back whole groups in priority order.
+    private func fitToolbar() {
+        let gap = bar.spacing
+        var space = bounds.width - 20 - 50 - 105 - more.intrinsicContentSize.width
+            - total.intrinsicContentSize.width - 3 * gap
+        if !resultLabel.isHidden { space -= resultLabel.intrinsicContentSize.width + gap }
+        let hideTotal = space < 0
+        if total.isHidden != hideTotal { total.isHidden = hideTotal }
+        if hideTotal { space += total.intrinsicContentSize.width + gap }
+        let position: NSControl.ImagePosition = bounds.width < 500 ? .imageOnly : .imageLeading
+        if continuousButton.imagePosition != position { continuousButton.imagePosition = position }
+        for item in [pages, continuousButton, layoutMode, history, zoom, fits, matches] as [NSControl] {
+            let width = item.intrinsicContentSize.width + gap
+            let hide = width > space
+            if !hide { space -= width }
+            if item.isHidden != hide { item.isHidden = hide }
+        }
+    }
+
+    private func updateControls() {
+        let layout = twoPages ? 1 : 0
+        if layoutMode.selectedSegment != layout { layoutMode.selectedSegment = layout }
+        let state: NSControl.StateValue = scrolling ? .on : .off
+        if continuousButton.state != state { continuousButton.state = state }
+        if (continuousButton.bezelColor != nil) != scrolling {
+            continuousButton.bezelColor = scrolling ? .controlAccentColor : nil
+        }
+        updateZoom()
+        setEnabled(pages, 0, canvas.canGoToPreviousPage)
+        setEnabled(pages, 1, canvas.canGoToNextPage)
+        updateHistory()
+    }
+
+    private func updateZoom() {
+        let selected = switch fitMode {
+        case .fit: 0
+        case .fitWidth: 1
+        case .fitHeight: 2
+        default: -1
+        }
+        if fits.selectedSegment != selected { fits.selectedSegment = selected }
+        let text = "\(Int((canvas.scaleFactor * 100).rounded()))%"
+        if zoom.label(forSegment: 1) != text { zoom.setLabel(text, forSegment: 1) }
+    }
+
+    private func setEnabled(_ group: NSSegmentedControl, _ index: Int, _ enabled: Bool) {
+        if group.isEnabled(forSegment: index) != enabled { group.setEnabled(enabled, forSegment: index) }
+    }
+
+    @objc private func updateHistory() {
+        setEnabled(history, 0, canvas.canGoBack)
+        setEnabled(history, 1, canvas.canGoForward)
+    }
+
+    @objc private func historyStep() {
+        if history.selectedSegment == 0 { historyBack() } else { historyForward() }
+    }
+    @objc private func historyBack() { cancelMotion(); canvas.goBack(nil); focus() }
+    @objc private func historyForward() { cancelMotion(); canvas.goForward(nil); focus() }
+    @objc private func previous() { perform(.previous) }
+    @objc private func next() { perform(.next) }
+    @objc private func pageStep() { perform(pages.selectedSegment == 0 ? .previous : .next) }
+    @objc private func layoutPicked() { display(pair: layoutMode.selectedSegment == 1, continuous: scrolling) }
+    @objc private func zoomPicked() {
+        switch zoom.selectedSegment {
+        case 0: smaller()
+        case 1: actualSize()
+        default: larger()
+        }
+    }
+    @objc private func fitPicked() {
+        switch fits.selectedSegment {
+        case 0: fitPage()
+        case 1: fitWidth()
+        default: fitHeight()
+        }
+    }
+    @objc private func matchStep() { find(backwards: matches.selectedSegment == 0) }
 
     @objc private func openDocument() {
         load?.cancel()
@@ -183,6 +321,7 @@ private struct PDFHit: Sendable {
             let target = min(max(0, initialPage), doc.pageCount - 1)
             canvas.document = doc
             total.stringValue = "/ \(doc.pageCount)"
+            fitToolbar()
             fitPage()
             if target > 0, let page = doc.page(at: target) { canvas.go(to: page) }
             changed()
@@ -204,13 +343,26 @@ private struct PDFHit: Sendable {
 
     func cancelMotion() { pointer.cancel() }
 
+    func follow(_ link: PDFAnnotation) {
+        cancelMotion()
+        if let destination = (link.action as? PDFActionGoTo)?.destination ?? link.destination {
+            canvas.go(to: destination)
+        } else if let action = link.action {
+            canvas.perform(action)
+        } else if let url = link.url {
+            canvas.perform(PDFActionURL(url: url))
+        }
+    }
+
     @objc private func scaleChanged() {
         if !fitting { fitMode = nil }
+        updateZoom()
     }
 
     @objc private func changed() {
         if number.currentEditor() == nil { number.stringValue = String(max(0, pageIndex) + 1) }
         updateFit()
+        updateControls()
         onPageChange?()
     }
 
@@ -258,12 +410,14 @@ private struct PDFHit: Sendable {
         canvas.autoScales = false
         fitMode = mode
         updateFit()
+        updateControls()
     }
 
     func setScale(_ value: CGFloat) {
         fitMode = nil
         canvas.autoScales = false
         canvas.scaleFactor = value
+        updateZoom()
     }
 
     @objc private func options(_ sender: NSButton) {
@@ -273,6 +427,17 @@ private struct PDFHit: Sendable {
             item.target = self
             item.state = checked ? .on : .off
         }
+        if pages.isHidden {
+            add("Previous Page", #selector(previous))
+            add("Next Page", #selector(next))
+        }
+        if matches.isHidden && matches.isEnabled {
+            add("Previous Match", #selector(findPrevious))
+            add("Next Match", #selector(findNext))
+        }
+        if canvas.canGoBack { add("Back to Previous Location", #selector(historyBack)) }
+        if canvas.canGoForward { add("Forward to Next Location", #selector(historyForward)) }
+        if menu.numberOfItems > 0 { menu.addItem(.separator()) }
         add("Pan with Mouse", #selector(hand), checked: !selectsText)
         add("Select Text (⌥-drag)", #selector(textTool), checked: selectsText)
         menu.addItem(.separator())
@@ -299,7 +464,7 @@ private struct PDFHit: Sendable {
         canvas.displayMode = pair ? (continuous ? .twoUpContinuous : .twoUp)
                                   : (continuous ? .singlePageContinuous : .singlePage)
         if let page { canvas.go(to: page) }
-        if let mode { fit(mode) } else { setScale(scale) }
+        if let mode { fit(mode) } else { setScale(scale); updateControls() }
     }
 
     @objc private func continuous() { display(pair: twoPages, continuous: !scrolling) }
@@ -312,8 +477,6 @@ private struct PDFHit: Sendable {
     @objc func actualSize() { cancelMotion(); setScale(1) }
     @objc private func larger() { zoomStep(1) }
     @objc private func smaller() { zoomStep(-1) }
-    @objc private func next() { perform(.next) }
-    @objc private func previous() { perform(.previous) }
 
     func zoomStep(_ steps: Int) {
         cancelMotion()
@@ -378,20 +541,24 @@ private struct PDFHit: Sendable {
     private func resetSearch() {
         lookup?.cancel()
         hit = nil
+        matches.isEnabled = !search.stringValue.isEmpty
         canvas.clearSelection()
         resultLabel.isHidden = true
+        fitToolbar()
     }
 
-    @objc private func findNext() { find(backwards: false) }
     @objc private func findPrevious() { find(backwards: true) }
+    @objc private func findNext() { find(backwards: false) }
 
     private func find(backwards: Bool) {
         lookup?.cancel()
         let term = search.stringValue
         guard !term.isEmpty else { resetSearch(); return }
         if term != query { hit = nil; query = term }
+        matches.isEnabled = true
         resultLabel.stringValue = "Searching…"
         resultLabel.isHidden = false
+        fitToolbar()
         let start = pageIndex, key = password.stringValue
         lookup = Task(priority: .userInitiated) { [weak self, url, hit] in
             let result = try? await Self.worker.run {
@@ -401,10 +568,12 @@ private struct PDFHit: Sendable {
             guard let result, let page = canvas.document?.page(at: result.page),
                   let selection = page.selection(for: result.range) else {
                 resultLabel.stringValue = "No matches"
+                fitToolbar()
                 NSSound.beep()
                 return
             }
             resultLabel.isHidden = true
+            fitToolbar()
             self.hit = result
             canvas.setCurrentSelection(selection, animate: false)
             canvas.go(to: selection)
@@ -414,6 +583,7 @@ private struct PDFHit: Sendable {
     func cancelSearch() {
         lookup?.cancel()
         resultLabel.isHidden = true
+        fitToolbar()
     }
 
     func handle(_ event: NSEvent) -> Bool {

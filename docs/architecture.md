@@ -534,7 +534,11 @@ use the reader's action dispatcher. The reader derives page and spread scales fr
 `PDFPointer` translates window-space drag deltas into the magnified clip view and uses the photo
 velocity tracker, coast, right-drag stops and thumb zoom. A display link runs only for a coast
 or to reopen the wheel gate on the next frame. Resigning key, losing visibility and closing stop motion.
-Option-drag, the text tool and annotations pass through to PDFKit. A serial worker opens documents
+An unmodified press over a link stays pending until release over the same annotation. Crossing the drag
+threshold transfers the gesture to pan. Option-drag and non-link annotations pass through to PDFKit.
+The reader follows local destinations through PDFKit and observes its navigation history, page and scale
+to keep the controls current. The toolbar fits whole control groups to the available width, with a compact
+continuous scrolling toggle and a menu for hidden commands. A serial worker opens documents
 and searches a separate document one page at a time, returning only a page index and text range.
 A new query, hiding the tab or leaving the reader cancels search. Closing also cancels loading and
 drops the PDFKit document. Passwords stay in the reader's secure field for its lifetime.

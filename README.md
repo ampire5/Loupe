@@ -189,7 +189,11 @@ The viewer uses the same key bindings as photos, including overrides in `input.c
 | **Z** or middle click | Toggle fit and 100% |
 | **⌘L** | Select the page number |
 
-Use **… → Continuous Scrolling** to switch between continuous and paged reading. Pinch or use **+** and **−** to zoom. **⌘0**, **⌘1** and **⌘2** still fit the page, show actual size and fit the width.
+Click an internal link to jump to its destination. Use the left and right chevrons to retrace your steps, and the up and down arrows to turn pages.
+
+Choose one page or a spread on the toolbar. **Continuous** toggles scrolling in either layout. In narrow windows it shows two stacked pages. The zoom percentage resets the scale to 100% when clicked. **…** keeps the reading commands available when the window is too narrow for their buttons.
+
+Pinch or use **+** and **−** to zoom. **⌘0**, **⌘1** and **⌘2** still fit the page, show actual size and fit the width.
 
 Press **⌘F**, type a phrase and press Return. **⌘G** and **⇧⌘G** move between matches. Search uses the document’s text layer. Image-only scans need OCR before text search is available.
 

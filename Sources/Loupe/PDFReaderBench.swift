@@ -50,10 +50,33 @@ import PDFKit
             try? await Task.sleep(for: .milliseconds(150))
             if round == 4 {
                 await checkInput(reader, window: window)
-                window.setContentSize(NSSize(width: 320, height: 420))
+                await checkLink(reader, window: window)
+                let bar = reader.subviews.compactMap { $0 as? NSStackView }.first!
+                guard let toggle = bar.arrangedSubviews.first(where: { $0.identifier?.rawValue == "Continuous" }) as? NSButton,
+                      let layout = bar.arrangedSubviews.first(where: { $0.identifier?.rawValue == "Page layout" }) as? NSSegmentedControl
+                else { fail("layout controls") }
+                reader.actualSize()
+                toggle.performClick(nil)
+                guard reader.canvas.displayMode == .singlePage, toggle.state == .off else { fail("paged toggle") }
+                reader.perform(.toggleSpread)
+                guard reader.canvas.displayMode == .twoUp, layout.selectedSegment == 1 else { fail("paired pages") }
+                for width in [1000, 770, 520, 440, 320] {
+                    window.setContentSize(NSSize(width: width, height: 420))
+                    window.displayIfNeeded()
+                    let visible = bar.arrangedSubviews.filter { !$0.isHidden }
+                    let frames = visible.map { bar.convert($0.bounds, from: $0) }.sorted { $0.minX < $1.minX }
+                    guard !toggle.isHidden, frames.allSatisfy({ $0.minX >= -1 && $0.maxX <= bar.bounds.width + 1 }),
+                          zip(frames, frames.dropFirst()).allSatisfy({ $0.maxX <= $1.minX }) else {
+                        fail("overlapping or clipped toolbar at \(width) pt")
+                    }
+                }
+                toggle.performClick(nil)
+                guard reader.canvas.displayMode == .twoUpContinuous, toggle.state == .on else { fail("continuous toggle") }
+                reader.perform(.toggleSpread)
+                reader.fitPage()
+                reader.perform(.first)
                 window.displayIfNeeded()
-                guard let bar = reader.subviews.compactMap({ $0 as? NSStackView }).first,
-                      let search = bar.arrangedSubviews.compactMap({ $0 as? NSSearchField }).first,
+                guard let search = bar.arrangedSubviews.compactMap({ $0 as? NSSearchField }).first,
                       search.frame.width >= 90, bar.frame.width <= 320 else { fail("compact toolbar") }
                 if let term = doc.page(at: 0)?.string?.split(whereSeparator: { !$0.isLetter })
                     .first(where: { $0.count > 3 }) {
@@ -82,6 +105,91 @@ import PDFKit
         }
         a.window?.close()
         exit(0)
+    }
+
+    /// An in-memory link keeps the workload independent of the source file's annotations.
+    private static func checkLink(_ reader: PDFReaderView, window: NSWindow) async {
+        let canvas = reader.canvas
+        guard let doc = canvas.document, let first = doc.page(at: 0), let target = doc.page(at: doc.pageCount / 2)
+        else { fail("link fixture") }
+        reader.perform(.first)
+        window.displayIfNeeded()
+        let box = first.bounds(for: .cropBox)
+        let rect = CGRect(x: box.midX - 40, y: box.midY - 12, width: 80, height: 24)
+        let link = PDFAnnotation(bounds: rect, forType: .link, withProperties: nil)
+        let destination = target.bounds(for: .cropBox)
+        link.action = PDFActionGoTo(destination: PDFDestination(page: target, at: CGPoint(x: destination.minX, y: destination.maxY)))
+        first.addAnnotation(link)
+        defer { first.removeAnnotation(link) }
+        let center = canvas.convert(CGPoint(x: rect.midX, y: rect.midY), from: first)
+        let location = canvas.convert(center, to: nil)
+        let start = ProcessInfo.processInfo.systemUptime
+        func event(_ type: NSEvent.EventType, _ offset: Double, _ dt: Double) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: CGPoint(x: location.x + offset, y: location.y), modifierFlags: [],
+                timestamp: start + dt, windowNumber: window.windowNumber, context: nil,
+                eventNumber: 1, clickCount: 1, pressure: 1)!
+        }
+        guard reader.handle(event(.leftMouseDown, 0, 0)) else { fail("link press not handled by reader") }
+        window.sendEvent(event(.leftMouseDragged, 10, 0.02))
+        window.sendEvent(event(.leftMouseUp, 10, 0.04))
+        guard reader.pageIndex == 0 else { fail("drag activated link") }
+        window.sendEvent(event(.leftMouseDown, 0, 0.08))
+        window.sendEvent(event(.leftMouseUp, 1, 0.12))
+        window.displayIfNeeded()
+        guard reader.pageIndex == doc.pageCount / 2 else { fail("internal link landed on \(reader.pageIndex)") }
+        guard canvas.canGoBack else { fail("missing back history") }
+        guard let toolbar = reader.subviews.compactMap({ $0 as? NSStackView }).first,
+              let history = toolbar.arrangedSubviews.first(where: { $0.identifier?.rawValue == "Reading history" })
+                as? NSSegmentedControl else { fail("history buttons") }
+        func historyStep(_ i: Int) async {
+            guard history.isEnabled(forSegment: i) else { fail("disabled history") }
+            let point = history.convert(CGPoint(x: history.bounds.width * (i == 0 ? 0.25 : 0.75),
+                                                y: history.bounds.midY), to: nil)
+            func press(_ type: NSEvent.EventType) -> NSEvent {
+                NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+            }
+            window.postEvent(press(.leftMouseUp), atStart: true)
+            window.sendEvent(press(.leftMouseDown))
+            let deadline = ContinuousClock.now + .seconds(1)
+            let expected = i == 0 ? 0 : doc.pageCount / 2
+            while reader.pageIndex != expected && ContinuousClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        await historyStep(0)
+        guard reader.pageIndex == 0 else { fail("link back") }
+        await historyStep(1)
+        guard reader.pageIndex == doc.pageCount / 2 else { fail("link forward") }
+        await historyStep(0)
+        guard reader.pageIndex == 0 else { fail("second back") }
+        print("PDF link, drag and back passed")
+
+        // Also exercise a saved internal destination when the document has a linked contents page.
+        for index in 0..<min(doc.pageCount, 6) {
+            guard let page = doc.page(at: index) else { continue }
+            for item in page.annotations where item !== link && item.type == "Link" {
+                guard let destination = (item.action as? PDFActionGoTo)?.destination ?? item.destination,
+                      let target = destination.page, target !== page else { continue }
+                canvas.go(to: page)
+                window.displayIfNeeded()
+                let p = CGPoint(x: item.bounds.midX, y: item.bounds.midY)
+                let point = canvas.convert(p, from: page)
+                guard canvas.bounds.contains(point), page.annotation(at: p) === item else { continue }
+                let location = canvas.convert(point, to: nil)
+                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    let click = NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                        context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+                    guard reader.handle(click) else { fail("embedded link input") }
+                }
+                guard canvas.visiblePages.contains(target) else { fail("embedded destination") }
+                print("Embedded link passed", index + 1, "to", doc.index(for: target) + 1)
+                reader.perform(.first)
+                return
+            }
+        }
     }
 
     private static func checkInput(_ reader: PDFReaderView, window: NSWindow) async {

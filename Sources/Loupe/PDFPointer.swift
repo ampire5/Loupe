@@ -9,6 +9,7 @@ import LoupeCore
     private var canvas: PDFView { reader.canvas }
     private var scroll: NSScrollView? { canvas.documentView?.enclosingScrollView }
     private var last: CGPoint?
+    private var pressedLink: PDFAnnotation?
     private var velocity = DragVelocityTracker()
     private var clicks = PrimaryClickGestures()
     private var glide: InertiaCoast?
@@ -30,6 +31,7 @@ import LoupeCore
     func cancel() {
         if last != nil { NSCursor.arrow.set() }
         last = nil
+        pressedLink = nil
         thumb = nil
         wheelGate.cancel()
         velocity.reset()
@@ -50,6 +52,12 @@ import LoupeCore
         return !(hit is NSScroller)
     }
 
+    private func annotation(at position: CGPoint) -> PDFAnnotation? {
+        let point = canvas.convert(position, from: nil)
+        guard let page = canvas.page(for: point, nearest: false) else { return nil }
+        return page.annotation(at: canvas.convert(point, to: page))
+    }
+
     func handle(_ event: NSEvent, selectsText: Bool) -> Bool {
         switch event.type {
         case .leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown, .rightMouseDragged, .rightMouseUp,
@@ -64,24 +72,41 @@ import LoupeCore
             guard zoom == nil else { return true }
             cancel()
             guard overCanvas(p) else { return false }
-            let point = canvas.convert(p, from: nil)
-            guard !selectsText, event.modifierFlags.isDisjoint(with: [.option, .control, .command]),
-                  let page = canvas.page(for: point, nearest: true),
-                  page.annotation(at: canvas.convert(point, to: page)) == nil else { return false }
+            guard event.modifierFlags.isDisjoint(with: [.option, .control, .command]) else { return false }
+            if let annotation = annotation(at: p) {
+                // PDFKit returns "Link" for type and "/Link" for the subtype constant.
+                guard annotation.type == "Link" || annotation.type == PDFAnnotationSubtype.link.rawValue,
+                      annotation.action != nil || annotation.destination != nil || annotation.url != nil else { return false }
+                pressedLink = annotation
+                clicks = PrimaryClickGestures()
+            } else {
+                guard !selectsText else { return false }
+                clicks.mouseDown(at: p, time: t, touching: false)
+            }
             reader.focus()
-            clicks.mouseDown(at: p, time: t, touching: false)
             last = p
             velocity.add(pixels, at: t)
         case .leftMouseDragged:
             guard let previous = last else { return false }
+            if pressedLink != nil {
+                guard hypot(p.x - previous.x, p.y - previous.y) >= GestureAxisLock.slop else { return true }
+                pressedLink = nil
+            }
             clicks.mouseDragged(to: p)
             velocity.add(pixels, at: t)
             last = p
             NSCursor.closedHand.set()
             pan(x: p.x - previous.x, y: p.y - previous.y)
         case .leftMouseUp:
-            guard last != nil else { return false }
+            guard let start = last else { return false }
             last = nil
+            if let link = pressedLink {
+                pressedLink = nil
+                if hypot(p.x - start.x, p.y - start.y) < GestureAxisLock.slop, annotation(at: p) === link {
+                    reader.follow(link)
+                }
+                return true
+            }
             NSCursor.arrow.set()
             if clicks.mouseUp(at: p, interval: NSEvent.doubleClickInterval) {
                 reader.perform(.browse)
