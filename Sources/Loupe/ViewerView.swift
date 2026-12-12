@@ -130,6 +130,7 @@ import UniformTypeIdentifiers
     private var dragStart: ViewTransform?
     /// Whether the thumbnail strip holds a press of its own (scrub, resize); the window controller owns the strip.
     var isStripPressed: () -> Bool = { false }
+    var isReorderingOverviewTabs: () -> Bool = { false }
     /// Right-button zoom in progress (nil outside one), with the press point and whether the cursor has
     /// travelled far enough to count as a drag rather than a click.
     private var rmbZoom: RMBZoom?
@@ -1024,7 +1025,9 @@ import UniformTypeIdentifiers
     /// an "ended" for the fingers on the pad; drop whatever the recogniser remembered.
     override func viewDidHide() { super.viewDidHide(); sessionDidChange() }
     override func viewDidUnhide() { super.viewDidUnhide(); sessionDidChange() }
-    @objc private func historyVisibilityChanged(_ note: Notification) { sessionDidChange() }
+    @objc private func historyVisibilityChanged(_ note: Notification) {
+        if !isReorderingOverviewTabs() { sessionDidChange() }
+    }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -1057,6 +1060,7 @@ import UniformTypeIdentifiers
     }
 
     @objc private func windowDidResignKey(_ notification: Notification) {
+        guard !isReorderingOverviewTabs() else { return }
         resetTouches()
         resetContinuousZoom()
         folderScroll.buttonsReleased()
@@ -1065,7 +1069,9 @@ import UniformTypeIdentifiers
     }
 
     /// A freshly opened or re-focused window hides a resting cursor too, without waiting for a move.
-    @objc private func windowDidBecomeKey(_ notification: Notification) { cursorAutohide.activity() }
+    @objc private func windowDidBecomeKey(_ notification: Notification) {
+        if !isReorderingOverviewTabs() { cursorAutohide.activity() }
+    }
 
     @objc private func windowWillChangeFullScreen(_ notification: Notification) {
         resetContinuousZoom()

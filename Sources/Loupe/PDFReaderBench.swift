@@ -33,6 +33,7 @@ import PDFKit
            CommandLine.arguments.count > argument + 1 {
             let other = URL(fileURLWithPath: CommandLine.arguments[argument + 1])
             await checkSearchReturn(url, other, registry: registry)
+            await checkNativeTabSearchReturn(url, other, registry: registry)
             exit(0)
         }
 
@@ -468,6 +469,97 @@ import PDFKit
             window(index).close()
         }
         print("search return passed in two PDF windows, including Escape, recents and session restore")
+    }
+
+    /// Uses the normal registry open route to put an unopened PDF in a fresh native tab group.
+    private static func checkNativeTabSearchReturn(_ long: URL, _ short: URL, registry: WindowRegistry) async {
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+        registry.onTabOverviewVisibilityChange = { $0.setTabOverviewVisible($1) }
+        registry.tabOverviewSources = { $0.tabOverviewSources(rank: $1) }
+        let first = registry.makeController!()
+        guard let firstWindow = first.window else { fail("missing first PDF tab window") }
+        firstWindow.tabbingMode = .disallowed
+        firstWindow.setContentSize(NSSize(width: 1000, height: 700))
+        firstWindow.center()
+        first.showWindow(nil)
+        firstWindow.tabbingMode = .preferred
+        first.bringToFront()
+        first.open(long)
+        await waitFor("first PDF tab opens and is visible") {
+            first.pdfReader?.canvas.document != nil && firstWindow.occlusionState.contains(.visible)
+        }
+        guard let firstReader = first.pdfReader else { fail("missing first PDF tab reader") }
+
+        func searchField(_ reader: PDFReaderView) -> NSSearchField {
+            guard let bar = reader.subviews.compactMap({ $0 as? NSStackView }).first,
+                  let field = bar.arrangedSubviews.compactMap({ $0 as? NSSearchField }).first
+            else { fail("missing PDF tab search field") }
+            return field
+        }
+        func find(_ term: String, in field: NSSearchField) {
+            field.stringValue = term
+            guard field.sendAction(field.action, to: field.target) else { fail("PDF tab search action") }
+        }
+        func hasRecent(_ term: String, in field: NSSearchField) -> Bool {
+            field.searchMenuTemplate?.item(withTitle: term) != nil
+        }
+
+        let firstField = searchField(firstReader)
+        let absent = "neutral-tab-search-with-no-match"
+        let secondTerm = "page 3, line 1."
+        find(absent, in: firstField)
+        guard firstReader.canReturnToReading else { fail("first tab cannot start searching") }
+
+        registry.open(.file(short), force: .tab, from: first)
+        await waitFor("short PDF opened in selected native tab") {
+            guard let group = firstWindow.tabGroup, group.windows.count == 2,
+                  let selected = group.selectedWindow, selected !== firstWindow else { return false }
+            return registry.controllers.contains {
+                $0.window === selected && $0.pdfReader?.canvas.document != nil && selected.occlusionState.contains(.visible)
+            }
+        }
+        guard let secondWindow = firstWindow.tabGroup?.selectedWindow, secondWindow !== firstWindow,
+              let second = registry.controllers.first(where: { $0.window === secondWindow }),
+              let secondReader = second.pdfReader, let secondOrigin = secondReader.canvas.currentPage else {
+            fail("missing short PDF tab")
+        }
+        func anchor(_ canvas: PDFView, on page: PDFPage) -> CGPoint {
+            canvas.convert(CGPoint(x: canvas.bounds.midX, y: canvas.bounds.midY), to: page)
+        }
+        let secondStart = anchor(secondReader.canvas, on: secondOrigin)
+        let secondField = searchField(secondReader)
+        find(secondTerm, in: secondField)
+        await waitFor("short tab's first search match") { secondReader.canvas.currentSelection?.string == secondTerm }
+        guard !hasRecent(absent, in: secondField), !hasRecent(secondTerm, in: firstField) else {
+            fail("PDF tabs shared query history")
+        }
+
+        first.bringToFront()
+        await waitFor("long PDF tab returned to front") {
+            firstWindow.tabGroup?.selectedWindow === firstWindow && firstWindow.occlusionState.contains(.visible)
+        }
+        guard firstReader.canReturnToReading && hasRecent(absent, in: firstField) else { fail("first tab lost its return") }
+        find(absent + "-again", in: firstField)
+        registry.showTabOverview(in: firstWindow)
+        guard registry.canCloseFocusedTabInOverview(in: firstWindow) == true,
+              registry.closeFocusedTabInOverview(in: firstWindow) else { fail("close searching PDF in overview") }
+        await waitFor("closed PDF retired and remaining tab visible") {
+            !registry.hasViewer(first) && firstReader.canvas.document == nil && secondWindow.occlusionState.contains(.visible)
+        }
+        try? await Task.sleep(for: .milliseconds(50))
+        guard firstReader.navigation.results.isEmpty, !firstReader.canReturnToReading,
+              !hasRecent(absent, in: firstField), secondReader.canReturnToReading, hasRecent(secondTerm, in: secondField) else {
+            fail("close affected the wrong search owner")
+        }
+        secondReader.returnToReading()
+        let restored = anchor(secondReader.canvas, on: secondOrigin)
+        guard secondReader.canvas.visiblePages.contains(secondOrigin), !secondReader.canReturnToReading,
+              hypot(secondStart.x - restored.x, secondStart.y - restored.y) < 2 else {
+            fail("remaining PDF tab lost its reading point")
+        }
+        secondWindow.close()
+        print("search return and close during search passed in a native PDF tab group")
     }
 
     private static func checkSearchContinuation(_ url: URL, registry: WindowRegistry) async {

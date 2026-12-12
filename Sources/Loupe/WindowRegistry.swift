@@ -44,7 +44,7 @@ import StashKitUI
     private var overview: TabOverviewController?
     private var overviewRefreshScheduled = false
     private var overviewGroupObservers: [NSKeyValueObservation] = []
-    private var isReorderingOverviewTabs = false
+    private(set) var isReorderingOverviewTabs = false
     private var overviewThumbnailObserver: NSObjectProtocol?
     private var overviewInvalidationTask: Task<Void, Never>?
     private var overviewThumbnailEpoch: TabOverviewThumbnailEpoch?
@@ -91,7 +91,11 @@ import StashKitUI
         let observers = [
             observe(NSWindow.didBecomeKeyNotification) { $0.becameKey($1) },
             observe(NSWindow.didResignKeyNotification) { registry, controller in
-                if !registry.isReorderingOverviewTabs, let window = controller.window, registry.tabOverview(in: window) != nil {
+                guard !registry.isReorderingOverviewTabs, let window = controller.window,
+                      registry.tabOverview(in: window) != nil else { return }
+                // Native tab moves can briefly move key status as AppKit updates the group.
+                DispatchQueue.main.async { [weak registry, weak window] in
+                    guard let registry, let window, !window.isKeyWindow, registry.tabOverview(in: window) != nil else { return }
                     registry.dismissTabOverview()
                 }
             },
@@ -367,6 +371,9 @@ import StashKitUI
             }
         }
         isReorderingOverviewTabs = false
+        if group.selectedWindow === anchor {
+            (anchor.windowController as? ViewerWindowController)?.restoreHomeSidebarAfterTabSelection()
+        }
         refreshVisibility(refreshOverview: false)
         scheduleLastSave()
         return group.windows == desired
@@ -956,6 +963,15 @@ import StashKitUI
 
     private func becameKey(_ controller: ViewerWindowController) {
         guard !isReorderingOverviewTabs else { return }
+        if let owner = overviewOwner {
+            if owner === controller { return }
+            DispatchQueue.main.async { [weak self, weak controller, weak owner] in
+                guard let self, let controller, controller.window?.isKeyWindow == true else { return }
+                if let owner, self.overviewOwner === owner { self.dismissTabOverview() }
+                self.becameKey(controller)
+            }
+            return
+        }
         controller.openPending()
         scheduleLastSave()
         if active !== controller {

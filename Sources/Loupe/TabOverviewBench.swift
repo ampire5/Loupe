@@ -18,7 +18,8 @@ import PDFKit
         let photos = [first, second]
         let urls = photos + [pdf, video]
         print("tabs\tround\taction\tmain-thread-ms")
-        for count in [1, 15, 30] {
+        let fullscreenOnly = ProcessInfo.processInfo.environment["LOUPE_TAB_OVERVIEW_BENCH_FULLSCREEN"] == "only"
+        for count in fullscreenOnly ? [1] : [1, 15, 30] {
             let reader = FileReader(threads: 1)
             let cache = ImageCache(loader: MetalPyramidLoader(), reader: reader)
             let thumbs = ThumbnailStore(directory: nil, reader: reader, thumbSize: 320, limitBytes: 0)
@@ -113,12 +114,17 @@ import PDFKit
             await wait("native group of \(count)") {
                 (window.tabGroup?.windows.count ?? 1) == count && (window.tabGroup?.selectedWindow ?? window) === window
             }
+            if closeFromMenu != nil {
+                app.activate(ignoringOtherApps: true)
+                window.makeKeyAndOrderFront(nil)
+                await wait("native fixture becomes key") { NSApp.keyWindow === window }
+            }
             // Let the already-visible source settle before taking the history and activity baseline.
             _ = await history.lastViewed(urls)
             var peakPreviewBytes = 0
             for round in 1...5 {
-                let ranks = registry.controllers.map(registry.activityRank)
                 let before = await history.lastViewed(urls)
+                let ranks = registry.controllers.map(registry.activityRank)
                 let firstResponder = window.firstResponder
                 time(count, round, round == 1 ? "show-first" : "show-return") {
                     show(registry, window: window)
@@ -156,10 +162,10 @@ import PDFKit
                 time(count, round, "cancel") {
                     key(53, characters: "\u{1b}", window: window, overview: overview, useWindowInput: useWindowInput)
                 }
-                guard registry.tabOverview(in: window) == nil, window.firstResponder === firstResponder,
-                      registry.controllers.map(registry.activityRank) == ranks, deferred.allSatisfy({ $0.pending != nil }) else {
-                    fail("cancelling changed focus, activity, or deferred opens")
-                }
+                guard registry.tabOverview(in: window) == nil else { fail("Escape did not dismiss overview") }
+                guard window.firstResponder === firstResponder else { fail("cancelling changed first responder") }
+                guard registry.controllers.map(registry.activityRank) == ranks else { fail("cancelling changed activity") }
+                guard deferred.allSatisfy({ $0.pending != nil }) else { fail("cancelling opened a deferred tab") }
                 guard await history.lastViewed(urls) == before else { fail("overview changed Last Viewed") }
             }
             print("\(count) tabs, peak retained preview bytes at rest \(peakPreviewBytes)")
@@ -251,6 +257,12 @@ import PDFKit
             fail("independent native groups")
         }
         let unrelated = nativeIDs(in: otherWindow)
+        func changeNativeOrder(_ change: () -> Void) {
+            let wasKey = window.isKeyWindow
+            change()
+            group.selectedWindow = window
+            if wasKey, !window.isKeyWindow { window.makeKey() }
+        }
         anchor.bringToFront()
         await wait("management anchor selected") { group.selectedWindow === window }
         let ranks = registry.controllers.map(registry.activityRank)
@@ -283,8 +295,7 @@ import PDFKit
             fail("Space did not pin the grid's focused tab")
         }
         let gridFocus = window.firstResponder
-        group.insertWindow(moverWindow, at: group.windows.count - 1)
-        group.selectedWindow = window
+        changeNativeOrder { group.insertWindow(moverWindow, at: group.windows.count - 1) }
         guard nativeIDs(in: window).last == moverID else { fail("AppKit did not move the pinned tab externally") }
         await wait("external order normalized in AppKit and on the cards") {
             nativeIDs(in: window) == pinnedOrder && cardsMatchNativeOrder(overview, in: window)
@@ -296,8 +307,7 @@ import PDFKit
         guard registry.controllers.map(registry.activityRank) == ranks, let last = group.windows.last else {
             fail("pinning activated another tab")
         }
-        group.insertWindow(last, at: 0)
-        group.selectedWindow = window
+        changeNativeOrder { group.insertWindow(last, at: 0) }
         await wait("native order changed outside the overview") { overview.filteredIDs == nativeIDs(in: window) }
         let beforeDrop = overview.filteredIDs
         let beforeDropRanks = registry.controllers.map(registry.activityRank)
@@ -337,9 +347,10 @@ import PDFKit
 
         guard overview.clickPinForBench(moverID) else { fail("moving pinned window") }
         let beforeDeparture = overview.filteredIDs
-        otherGroup.insertWindow(moverWindow, at: otherGroup.windows.count)
-        otherGroup.selectedWindow = otherWindow
-        group.selectedWindow = window
+        changeNativeOrder {
+            otherGroup.insertWindow(moverWindow, at: otherGroup.windows.count)
+            otherGroup.selectedWindow = otherWindow
+        }
         await wait("departure removed the tab from the current group") { !overview.filteredIDs.contains(moverID) }
         guard !overview.attemptDropForBench(moverID, toGap: 2, from: beforeDeparture),
               nativeIDs(in: otherWindow) == unrelated + [moverID] else { fail("stale drop affected a moved tab") }
@@ -352,7 +363,8 @@ import PDFKit
               cardsMatchNativeOrder(destination, in: otherWindow), destination.isPinnedForBench(moverID),
               otherGroup.selectedWindow === otherWindow, mover.pending != nil else { fail("native group lost the moved tab's pin") }
         registry.dismissTabOverview(in: otherWindow, restoreFocus: true)
-        if ProcessInfo.processInfo.environment["LOUPE_TAB_OVERVIEW_BENCH_FULLSCREEN"] == "1" {
+        if let fullscreen = ProcessInfo.processInfo.environment["LOUPE_TAB_OVERVIEW_BENCH_FULLSCREEN"],
+           fullscreen == "1" || fullscreen == "only" {
             await verifyFullscreenManagement(registry, window: window, useWindowInput: useWindowInput)
         }
 
@@ -432,6 +444,11 @@ import PDFKit
     private static func verifyFullscreenManagement(_ registry: WindowRegistry, window: NSWindow,
                                                    useWindowInput: Bool) async {
         NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
+        await wait("management window is key before entering fullscreen") { NSApp.keyWindow === window }
+        if let viewer = window.windowController as? ViewerWindowController {
+            window.makeFirstResponder(viewer.viewerView)
+        }
         let center = NotificationCenter.default
         var entered = false, exited = false
         let enter = center.addObserver(forName: NSWindow.didEnterFullScreenNotification, object: window, queue: .main) { _ in
@@ -444,10 +461,31 @@ import PDFKit
             center.removeObserver(enter)
             center.removeObserver(exit)
         }
-        window.toggleFullScreen(nil)
+        FileHandle.standardError.write(Data("tab management entering native fullscreen\n".utf8))
+        DispatchQueue.main.async { window.toggleFullScreen(nil) }
         await wait("management window entered native fullscreen") { entered }
-        verifyNativeMoveScale(registry, window: window, count: nativeIDs(in: window).count, useWindowInput: useWindowInput)
-        window.toggleFullScreen(nil)
+        FileHandle.standardError.write(Data("tab management entered native fullscreen\n".utf8))
+        await withCheckedContinuation { (complete: CheckedContinuation<Void, Never>) in
+            DispatchQueue.main.async {
+                show(registry, window: window)
+                complete.resume()
+            }
+        }
+        try? await Task.sleep(for: .milliseconds(150))
+        guard let overview = registry.tabOverview(in: window) else { fail("missing fullscreen overview") }
+        let order = nativeIDs(in: window)
+        let tab = order[1]
+        guard overview.clickPinForBench(tab), nativeIDs(in: window).first == tab,
+              cardsMatchNativeOrder(overview, in: window), window.tabGroup?.selectedWindow === window else {
+            fail("pin changed the selected fullscreen tab")
+        }
+        try? await Task.sleep(for: .milliseconds(150))
+        let pinned = nativeIDs(in: window)
+        guard overview.clickPinForBench(tab), overview.attemptDropForBench(tab, toGap: 2, from: pinned),
+              nativeIDs(in: window) == order else { fail("restore fullscreen native order") }
+        key(53, characters: "\u{1b}", window: window, overview: overview, useWindowInput: useWindowInput)
+        guard registry.tabOverview(in: window) == nil else { fail("fullscreen overview did not close") }
+        DispatchQueue.main.async { window.toggleFullScreen(nil) }
         await wait("management window exited native fullscreen") { exited }
         print("tab management verified in native fullscreen")
     }

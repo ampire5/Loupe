@@ -37,7 +37,6 @@ private actor StripCoverageProjection {
     // Confirmations can arrive during an asynchronous read or resize. Replay at most one slice on delivery.
     private var reportedDuringProjection: Set<Int> = []
     private var scrub = CoverageScrub()
-    private var escapeMonitor: Any?
 
     init(history: FileViewHistory) {
         self.history = history
@@ -320,8 +319,6 @@ private actor StripCoverageProjection {
     }
 
     func endScrub(commit: Bool) {
-        if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }
-        escapeMonitor = nil
         guard let candidate = scrub.candidate else { return }
         let destination = scrub.end(releasing: commit, current: current)
         invalidateMarker(at: candidate)
@@ -335,16 +332,7 @@ private actor StripCoverageProjection {
     }
 
     override func mouseDown(with event: NSEvent) {
-        guard beginScrub(at: fraction(of: convert(event.locationInWindow, from: nil))) else { return }
-        escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            let handled = MainActor.assumeIsolated {
-                guard let self, event.window === self.window, event.keyCode == 53,
-                      event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else { return false }
-                self.cancelScrub()
-                return true
-            }
-            return handled ? nil : event
-        }
+        beginScrub(at: fraction(of: convert(event.locationInWindow, from: nil)))
     }
 
     override func mouseDragged(with event: NSEvent) {

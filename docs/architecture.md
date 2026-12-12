@@ -498,13 +498,32 @@ for Last Viewed while leaving coverage unknown. Ordered coverage uses positions 
 list, independent of the last open position. Path moves update persisted and cached history, and
 late callbacks keep the newer date. See `ViewingCoverageTests` and `--file-view-history-bench`.
 
+`StripController` passes the active playlist order and current position to `StripCoverageView`.
+The view reads H1 history only while the strip and its controls are visible and the session has a
+successful listing or an authoritative source order. A shared utility lane
+projects ordered membership into width-dependent bins. Confirmed visits update the affected bins.
+Changing the list, losing visibility or disabling the map cancels old work, and unconfirmed coverage
+has its own display state. A path move also invalidates a map still showing the same order. Adjacent
+move notices coalesce without being reordered across presentation dates. A drag moves the candidate
+marker until release. The controller commits
+that position through the filmstrip scrub path once, with cancellation leaving the viewer at its
+starting position. A coverage press owns strip input until it ends, and opening the tab overview
+cancels the press before the overview receives input. See `CoverageBinsTests` and
+`--strip-coverage-bench`.
+
 ## Tab overview
 
 `WindowRegistry` owns the overview for the current AppKit tab group, using its live tab IDs and order.
 `TabOverviewController` presents a collection view inside the selected window and restores its previous
 first responder on dismissal. Opening the grid bypasses tab activation, including deferred opens.
 The window forwards navigation to the grid before sending input to the underlying viewer.
-The controller resolves a selected card in the live group before acting.
+The controller resolves a selected card in the live group before acting. Pinning lives with the
+window until it closes. The registry puts pinned windows first in the native group on entry and
+during live group changes, then derives card order and numbers from AppKit. Reordering preserves the
+selected window and suppresses transient key and visibility updates during the native mutation.
+Filtering disables drag reordering when it hides any cards. The close button and File menu use the native close path for
+the focused card. The overview protects the last tab and retains native close confirmation and
+Reopen Closed Tab behavior.
 
 Visible cells request one preview at a time from ready thumbnail data or a resident PDF page.
 The overview drops results after reuse or dismissal and releases its byte-bounded cache on memory
@@ -589,6 +608,10 @@ Next results resumes with a fresh worker document at the verified revision. Both
 check the file revision before and after the synchronous PDFKit open.
 A new query clears the list. Document and request generations reject stale callbacks.
 Closing also cancels loading and drops the PDFKit document. Passwords are used only in memory.
+The reader records the first search origin before showing results. Return to Reading cancels search
+and restores that reader's page anchor, zoom, layout and navigation panel. The running reader alone
+holds the origin and its recent queries. PDFKit continues to own Back and Forward. Neither search
+context enters saved views or session snapshots.
 
 `PDFPreviews` renders whole crop boxes with an independent Core Graphics document on one serial worker.
 It prioritizes current pages, then adjacent spreads. Fast turns bias the queue in the reading

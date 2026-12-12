@@ -44,6 +44,14 @@ public final class FileViewHistory: @unchecked Sendable, PathMoving {
     private let queue = DispatchQueue(label: "loupe.file-views", qos: .utility)
     private let lock = NSLock()
     private let capacity: Int
+    private final class PathMoveNotice: @unchecked Sendable {
+        let first: PathMove
+        // Accessed only under FileViewHistory.lock.
+        var containsMultipleMoves = false
+
+        init(_ first: PathMove) { self.first = first }
+    }
+    private var pendingPathMoveNotice: PathMoveNotice?
     private var reserved = 0
     private var waiters: [UUID: @Sendable () -> Void] = [:]
     private var addresses: [UUID: FileViewAddress] = [:]
@@ -176,6 +184,8 @@ public final class FileViewHistory: @unchecked Sendable, PathMoving {
         }
         let dates = Dictionary(batch.map { ($0.url, memory[Self.key($0.url)] ?? $0.date) }, uniquingKeysWith: max)
         let epoch = currentEpoch
+        // A date notification separates move batches so the main queue sees the original mutation order.
+        lock.withLock { pendingPathMoveNotice = nil }
         release(batch.map(\.id))
         DispatchQueue.main.async { [self] in
             guard epoch == currentEpoch else { return }
@@ -614,7 +624,31 @@ public final class FileViewHistory: @unchecked Sendable, PathMoving {
                 record(earlier)
                 _ = persist(.move(from: move.from, to: move.to))
                 moveMemory(move)
+                schedulePathMoveNotice(move)
             }
+        }
+    }
+
+    private func schedulePathMoveNotice(_ move: PathMove) {
+        let notice = lock.withLock { () -> PathMoveNotice? in
+            if let pendingPathMoveNotice {
+                pendingPathMoveNotice.containsMultipleMoves = true
+                return nil
+            }
+            let notice = PathMoveNotice(move)
+            pendingPathMoveNotice = notice
+            return notice
+        }
+        guard let notice else { return }
+        DispatchQueue.main.async { [self] in
+            let coalesced = lock.withLock {
+                if pendingPathMoveNotice === notice { pendingPathMoveNotice = nil }
+                return notice.containsMultipleMoves
+            }
+            let change: [String: Any] = coalesced
+                ? ["pathMovesCoalesced": true]
+                : ["pathMove": notice.first]
+            NotificationCenter.default.post(name: Self.didChange, object: self, userInfo: change)
         }
     }
 

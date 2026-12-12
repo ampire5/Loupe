@@ -11,6 +11,7 @@ import AppKit
     }
 
     var onVisibilityChange: (() -> Void)?
+    var isReorderingOverviewTabs: () -> Bool = { false }
     private weak var window: NSWindow?
     private var monitor: Any?
     private var observers: [NSObjectProtocol] = []
@@ -37,8 +38,12 @@ import AppKit
         observe(NSMenu.didEndTrackingNotification, object: nil) { owner in
             owner.menusOpen = max(0, owner.menusOpen - 1); owner.evaluate()
         }
-        observe(NSWindow.didResignKeyNotification, object: window) { $0.setVisible(false) }
-        observe(NSWindow.didBecomeKeyNotification, object: window) { $0.evaluate() }
+        observe(NSWindow.didResignKeyNotification, object: window) {
+            if !$0.isReorderingOverviewTabs() { $0.setVisible(false) }
+        }
+        observe(NSWindow.didBecomeKeyNotification, object: window) {
+            if !$0.isReorderingOverviewTabs() { $0.evaluate() }
+        }
         observe(NSWindow.willCloseNotification, object: window) { $0.stop() }
         evaluate()
     }

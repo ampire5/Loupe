@@ -94,17 +94,17 @@ import Testing
     }
 }
 
-private final class HistoryNotifications: @unchecked Sendable {
+private final class HistoryNotifications<Event: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
-    private var dates: [Date] = []
-    func append(_ date: Date) { lock.withLock { dates.append(date) } }
-    var values: [Date] { lock.withLock { dates } }
+    private var events: [Event] = []
+    func append(_ event: Event) { lock.withLock { events.append(event) } }
+    var values: [Event] { lock.withLock { events } }
 }
 @MainActor @Suite struct FileViewHistoryNotificationTests {
     @Test func delayedOlderFrameCannotRegressLiveTimestamp() async throws {
         let history = FileViewHistory(database: nil)
         let url = URL(fileURLWithPath: "/Examples/cat.jpg")
-        let probe = HistoryNotifications()
+        let probe = HistoryNotifications<Date>()
         let observer = NotificationCenter.default.addObserver(forName: FileViewHistory.didChange, object: history, queue: .main) { note in
             if let dates = note.userInfo?["dates"] as? [URL: Date], let date = dates[url] { probe.append(date) }
         }
@@ -119,6 +119,39 @@ private final class HistoryNotifications: @unchecked Sendable {
         let deadline = ContinuousClock.now + .seconds(2)
         while probe.values.count < 3, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(1)) }
         #expect(probe.values == [first, later, later])
+    }
+
+    @Test func moveNoticesCoalesceWithoutCrossingPresentationDates() async throws {
+        let history = FileViewHistory(database: nil)
+        let a = URL(fileURLWithPath: "/Examples/a.jpg"), b = URL(fileURLWithPath: "/Examples/b.jpg")
+        let c = URL(fileURLWithPath: "/Examples/c.jpg"), d = URL(fileURLWithPath: "/Examples/d.jpg")
+        let e = URL(fileURLWithPath: "/Examples/e.jpg")
+        let probe = HistoryNotifications<String>()
+        let observer = NotificationCenter.default.addObserver(forName: FileViewHistory.didChange,
+                                                              object: history, queue: .main) { note in
+            if let move = note.userInfo?["pathMove"] as? PathMove { probe.append(move.from) }
+            if note.userInfo?["pathMovesCoalesced"] as? Bool == true { probe.append("several moves") }
+            if let dates = note.userInfo?["dates"] as? [URL: Date], dates[c] != nil { probe.append("shown") }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        history.movePaths(from: a, to: b)
+        let candidate = history.presentation(for: c, client: UUID(), retry: {})
+        let receipt = try #require(candidate)
+        let date = Date(timeIntervalSince1970: 1234)
+        receipt.presented(at: date)
+        history.movePaths(from: c, to: d)
+        history.flush()
+        // Clear this batch before starting the independent pair of consecutive moves.
+        let first = ContinuousClock.now + .seconds(2)
+        while probe.values.count < 3, ContinuousClock.now < first { try await Task.sleep(for: .milliseconds(1)) }
+        #expect(probe.values == [a.path, "shown", c.path])
+        history.movePaths(from: d, to: e)
+        history.movePaths(from: b, to: a)
+        history.flush()
+        let deadline = ContinuousClock.now + .seconds(2)
+        while probe.values.count < 4, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(1)) }
+        #expect(probe.values == [a.path, "shown", c.path, "several moves"])
+        #expect(await history.lastViewed([c, d, e]) == [e: date])
     }
 }
 

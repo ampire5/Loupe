@@ -569,6 +569,12 @@ import UniformTypeIdentifiers
         }
     }
 
+    @objc func closeTab(_ sender: Any?) {
+        if let window = NSApp.keyWindow, let viewer = window.windowController as? ViewerWindowController,
+           viewer.registry?.closeFocusedTabInOverview(in: window) == true { return }
+        NSApp.sendAction(#selector(NSWindow.performClose(_:)), to: nil, from: sender)
+    }
+
     /// File › Reopen Closed Tab (⇧⌘T): the tab closed last, beside the current one.
     @objc func reopenClosedTab(_ sender: Any?) { registry.reopenClosedTab() }
 
@@ -624,6 +630,36 @@ import UniformTypeIdentifiers
             return false
         }
         return NSApp.sendAction(action, to: item.target, from: item)
+    }
+
+    static func sendBenchCloseTabMenuShortcut(in window: NSWindow) async -> Bool {
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        window.makeKey()
+        let deadline = ContinuousClock.now + .seconds(2)
+        while NSApp.keyWindow !== window && ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        guard NSApp.keyWindow === window,
+              let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                                          timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                          characters: "w", charactersIgnoringModifiers: "w",
+                                          isARepeat: false, keyCode: 13) else { return false }
+        let oldDelegate = NSApp.delegate
+        let oldMain = NSApp.mainMenu
+        let oldWindows = NSApp.windowsMenu
+        let oldHelp = NSApp.helpMenu
+        let delegate = AppDelegate()
+        NSApp.delegate = delegate
+        defer {
+            NSApp.delegate = oldDelegate
+            NSApp.mainMenu = oldMain
+            NSApp.windowsMenu = oldWindows
+            NSApp.helpMenu = oldHelp
+        }
+        let menu = makeMainMenu(pluginMenu: NSMenu())
+        NSApp.mainMenu = menu
+        return withExtendedLifetime(delegate) { menu.performKeyEquivalent(with: event) }
     }
     #endif
 
@@ -751,6 +787,8 @@ import UniformTypeIdentifiers
         for name in names {
             folderNoteObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
+                    if self?.registry.isReorderingOverviewTabs == true,
+                       name == NSWindow.didBecomeMainNotification || name == NSWindow.didBecomeKeyNotification { return }
                     self?.settingsStore?.folderContextDidChange()
                     SettingsPanel.refreshFolderOverrides()
                 }
@@ -762,6 +800,14 @@ import UniformTypeIdentifiers
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if item.action == #selector(showInFinder(_:)) || item.action == #selector(copyPath(_:)) {
             return registry.current?.session.playlist?.current.isFileURL == true
+        }
+        if item.action == #selector(closeTab(_:)) {
+            if let window = NSApp.keyWindow, let viewer = window.windowController as? ViewerWindowController,
+               let allowed = viewer.registry?.canCloseFocusedTabInOverview(in: window) { return allowed }
+            let action = #selector(NSWindow.performClose(_:))
+            let nativeItem = NSMenuItem(title: item.title, action: action, keyEquivalent: item.keyEquivalent)
+            guard let target = NSApp.target(forAction: action, to: nil, from: nativeItem) else { return false }
+            return (target as? NSMenuItemValidation)?.validateMenuItem(nativeItem) ?? true
         }
         if item.action == #selector(reopenClosedTab(_:)) { return registry.canReopenTab }
         if item.action == #selector(showTabOverview(_:)) { return registry.canShowTabOverview }
@@ -984,7 +1030,7 @@ import UniformTypeIdentifiers
         stash.tag = stashItemTag
         file.addItem(.separator())
         // ⌘W closes the tab, ⇧⌘W the window with all its tabs, ⇧⌘T brings the last closed tab back, as in a browser.
-        file.addItem(withTitle: "Close Tab", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        file.addItem(withTitle: "Close Tab", action: #selector(closeTab(_:)), keyEquivalent: "w")
         file.addItem(withTitle: "Close Window", action: #selector(ViewerWindowController.closeWindow(_:)), keyEquivalent: "w")
             .keyEquivalentModifierMask = [.command, .shift]
         file.addItem(withTitle: "Reopen Closed Tab", action: #selector(reopenClosedTab(_:)), keyEquivalent: "t")

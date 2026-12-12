@@ -56,6 +56,8 @@ import LoupeRender
     /// The folder an open entered whose listing is not in yet: its interim one-file playlist says nothing of the count,
     /// so the stats bar gives `N / …` (`folderCounted`). Cleared by the quick names pass or the listing, whichever is first.
     private var uncountedFolder: URL?
+    /// A successful listing or an authoritative source supplied this playlist's membership.
+    private(set) var coverageOrderIsKnown = false
     /// Explicit playlist replacement supersedes snapshots of an earlier visit, including to the same folder.
     private var folderListingGeneration = 0
     /// False while the current photo's folder is still being listed after an open.
@@ -669,6 +671,7 @@ import LoupeRender
         let fresh = file != playlist?.current
         if let recursive {
             folderListingGeneration &+= 1
+            coverageOrderIsKnown = false
             playlist = Playlist(recursiveRoot: recursive.root, sort: recursive.sort, current: file)
             endScrubOnReplace()
             uncountedFolder = file.deletingLastPathComponent()
@@ -679,6 +682,7 @@ import LoupeRender
                 guard let self, !Task.isCancelled, self.wantsOpenFolder(token, isWanted: nil), let list else { return }
                 self.openFolderTask = nil
                 self.uncountedFolder = nil
+                self.coverageOrderIsKnown = true
                 if !self.apply(list) { self.onChange?() }
             }
             return
@@ -689,6 +693,7 @@ import LoupeRender
             playlist = list
         } else {
             folderListingGeneration &+= 1
+            coverageOrderIsKnown = false
             playlist = Playlist(files: [file], current: file)
             uncountedFolder = file.deletingLastPathComponent()
             endScrubOnReplace()
@@ -807,12 +812,13 @@ import LoupeRender
         Task { [weak self] in
             let started = ContinuousClock.now
             let listed = await Playlist.quickList(current: file, sort: BrowserSort.forFolder(folder, settings: settings))
-            guard let self, self.uncountedFolder == folder, self.wantsFolderListing(folder, generation: generation) else { return }
+            guard let self, !self.coverageOrderIsKnown, self.wantsFolderListing(folder, generation: generation) else { return }
             DebugLog.log("folder names \(folder.lastPathComponent): \(listed.map { "\($0.files.count) files" } ?? "failed") "
                          + "in \(Int((ContinuousClock.now - started) / .milliseconds(1))) ms")
             guard let listed, let ordered = await self.orderFolderListing(listed, in: folder, generation: generation),
-                  self.uncountedFolder == folder, self.wantsFolderListing(folder, generation: generation) else { return }
+                  !self.coverageOrderIsKnown, self.wantsFolderListing(folder, generation: generation) else { return }
             self.uncountedFolder = nil
+            self.coverageOrderIsKnown = true
             if !self.apply(ordered) { self.onChange?() }   // the count is known now, even where nothing changed
             for waiter in self.rereads.takeWaiters(folder) { waiter() }
         }
@@ -948,7 +954,11 @@ import LoupeRender
             if case .applied = outcome {
                 let counting = self.uncountedFolder == folder
                 if counting { self.uncountedFolder = nil }
-                if let listed { self.apply(listed) } else if counting { self.onChange?() }
+                if let listed {
+                    let becameKnown = !self.coverageOrderIsKnown
+                    self.coverageOrderIsKnown = true
+                    if !self.apply(listed), becameKnown { self.onChange?() }
+                } else if counting { self.onChange?() }
             }
             self.watcher.listed(in: took, succeeded: listed != nil)
             for waiter in waiters { waiter() }
@@ -977,6 +987,7 @@ import LoupeRender
     private func installFolderPlaylist(_ list: Playlist) {
         folderListingGeneration &+= 1
         uncountedFolder = nil
+        coverageOrderIsKnown = true
         playlist = list
         endScrubOnReplace()
     }

@@ -413,6 +413,9 @@ import UniformTypeIdentifiers
             self.toast.show(SpreadKeys.toast(on: true, refusal: refusal))
         }
         windowedToolbarReveal.onVisibilityChange = { [weak self] in self?.applyStatsLayout() }
+        let isReorderingOverviewTabs = { [weak self] in self?.registry?.isReorderingOverviewTabs == true }
+        viewerView.isReorderingOverviewTabs = isReorderingOverviewTabs
+        windowedToolbarReveal.isReorderingOverviewTabs = isReorderingOverviewTabs
         viewerView.onToggleToolbarPin = { [weak self] in self?.toggleToolbarPin() }
         viewerView.onShowToolbar = { [weak self] in self?.setViewerToolbar($0, pinInFullScreen: true) }
         viewerView.onShowStrip = { [weak self] in self?.strip.setStripVisibility($0) }
@@ -526,13 +529,15 @@ import UniformTypeIdentifiers
             return self?.registry?.tabOverview(in: window)
         }
         window.onKeyDown = { [weak self] in self?.windowKey($0) ?? false }
+        window.onCancelCoverageDrag = { [weak strip] in strip?.cancelCoverageDrag() ?? false }
         window.onFileViewTrashKey = { [weak self] in self?.fileViewTrashKey($0) ?? false }
         window.onViewerInput = { [weak self] event in
+            if event.type == .scrollWheel, self?.strip.isCoveragePressed == true { return true }
             if let reader = self?.pdfReader { return reader.handle(event) }
             return self?.windowPlaybackInput(event) ?? false
         }
         strip.view.onScroll = { [weak viewerView] in viewerView?.scrollWheel(with: $0) }
-        viewerView.isStripPressed = { [weak strip] in strip?.view.isPressed ?? false }
+        viewerView.isStripPressed = { [weak strip] in strip?.isPressed ?? false }
         strip.isScrollSpent = { [weak viewerView] in viewerView?.stripScrollIsSpent($0) ?? false }
         let center = NotificationCenter.default
         func observe(_ name: Notification.Name, _ action: @escaping @MainActor (ViewerWindowController) -> Void) {
@@ -551,6 +556,7 @@ import UniformTypeIdentifiers
         observe(NSWindow.didExitFullScreenNotification) { $0.setFullScreen(false) }
         observe(NSWindow.didChangeScreenNotification) { $0.updateScreenSize() }
         let updateVisibility: @MainActor (ViewerWindowController) -> Void = {
+            guard $0.registry?.isReorderingOverviewTabs != true else { return }
             $0.updateDiagnosticsTimer()
             $0.layoutFolderSlots()
             $0.loadingIndicator.refreshAnimation()
@@ -559,6 +565,7 @@ import UniformTypeIdentifiers
         observe(NSWindow.didDeminiaturizeNotification, updateVisibility)
         observe(NSWindow.didChangeOcclusionStateNotification, updateVisibility)
         observe(NSWindow.didBecomeKeyNotification) {
+            guard $0.registry?.isReorderingOverviewTabs != true else { return }
             $0.session.isKeyWindow = true
             $0.restoreHomeSidebarAfterTabSelection()
             $0.syncFullScreen()   // a tab moved into or out of a full-screen window
@@ -566,6 +573,7 @@ import UniformTypeIdentifiers
             $0.applyToolbarVisibility()   // `⌥⌘T` in another window or tab since this one was in front
         }
         observe(NSWindow.didResignKeyNotification) {
+            guard $0.registry?.isReorderingOverviewTabs != true else { return }
             // A press whose release goes to another window must not fire later; a tab step's press goes on (`tabAction`).
             if !MouseButtons.shared.keepsPresses { MouseButtons.shared.cancelAll() }
             $0.pdfReader?.cancelMotion()
@@ -702,6 +710,7 @@ import UniformTypeIdentifiers
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
+        guard registry?.isReorderingOverviewTabs != true else { return }
         pdfReader?.refreshPreviews()
         updatePlayback()
         folderSlots?.refreshObjectFeedbackBinding()
@@ -863,6 +872,7 @@ import UniformTypeIdentifiers
         registry?.open(.file(url), force: force, from: self)
     }
 
+
     /// `new-tab`, `new-window`, `close-tab`, `next-tab`, `previous-tab` (input.conf keys and buttons): what File › New
     /// Tab, New Window, Close and Window › Next / Previous Tab do; the tab steps go round the window's tabs. A held
     /// button that steps tabs stays held in the tab it lands on, so its wheel goes on stepping, unless Stash covers
@@ -871,7 +881,9 @@ import UniformTypeIdentifiers
         switch action {
         case .newTab: newWindowForTab(nil)
         case .newWindow: newViewerWindow(nil)
-        case .closeTab: window?.performClose(nil)
+        case .closeTab:
+            guard let window, registry?.closeFocusedTabInOverview(in: window) != true else { return }
+            window.performClose(nil)
         case .closeWindow: closeWindow(nil)
         case .back: goBack(nil)
         case .browse: browseFolder(nil)
@@ -1108,6 +1120,7 @@ import UniformTypeIdentifiers
             pdfReader?.cancelMotion()
         }
         isTabOverviewVisible = visible
+        strip.setControlsCovered(visible || fileHistoryCoveredByHome)
         viewerView.sessionDidChange()
         comparisonView?.setTabOverviewVisible(visible)
     }
@@ -1362,6 +1375,34 @@ import UniformTypeIdentifiers
     var benchStripThumbnails: (ready: Int, visible: Int) { strip.benchThumbnails }
     func showBenchStrip() { strip.setStripVisibility(true) }
 
+    #if DEBUG
+    var benchStripCoverage: (bins: Int, seen: Int, complete: Bool, current: Int)? { strip.benchViewingCoverage }
+    var isBenchStripPressed: Bool { strip.isPressed }
+    func benchViewerReceivesKey(_ event: NSEvent) -> Bool {
+        guard let window = window as? ViewerWindow else { return false }
+        var delivered = false
+        let handler = window.onKeyDown
+        window.onKeyDown = { _ in delivered = true; return true }
+        defer { window.onKeyDown = handler }
+        window.sendEvent(event)
+        return delivered
+    }
+    func benchStripIgnoresScroll(_ event: NSEvent) -> Bool {
+        if case .ignore? = strip.view.routeScroll?(event) { return true }
+        return false
+    }
+    func configureBenchStrip(mode: StripWindowMode, coverage: Bool) {
+        var config = Settings.shared.config
+        config.stripWindow = mode
+        config.stripViewingCoverage = coverage
+        strip.apply(config)
+    }
+    func hideBenchStrip() { strip.setStripVisibility(false) }
+    func scrubBenchStripCoverage(fractions: [Double], commit: Bool) -> Bool {
+        strip.benchViewingCoverageScrub(fractions: fractions, commit: commit)
+    }
+    #endif
+
     /// File › Stash Library (⇧⌘L): Home on Stash.
     @objc func showStashLibrary(_ sender: Any?) { showHome(tab: .stash) }
 
@@ -1387,7 +1428,7 @@ import UniformTypeIdentifiers
         Settings.shared.saveAsDefault(["home-sidebar": homeView.isSidebarVisible ? "yes" : "no"])
     }
 
-    private func restoreHomeSidebarAfterTabSelection() {
+    func restoreHomeSidebarAfterTabSelection() {
         guard let homeView else { return }
         if isShowingHome {
             homeView.isSidebarVisible = Settings.shared.config.homeSidebar
@@ -1543,7 +1584,7 @@ import UniformTypeIdentifiers
             viewerView.sessionDidChange()
         }
         loadingIndicator.isViewerShown = !covered
-        strip.setControlsCovered(covered)
+        strip.setControlsCovered(covered || isTabOverviewVisible)
         viewerView.setUpscaleCovered(covered)
     }
 
@@ -1791,7 +1832,8 @@ import UniformTypeIdentifiers
         }
         view.onSidebarToggle = { [weak self, weak view] in
             guard let self, let view, let window = self.window, self.isShowingHome else { return }
-            if let group = window.tabGroup, group.selectedWindow !== window || !window.isKeyWindow {
+            if let group = window.tabGroup, registry?.isReorderingOverviewTabs == true ||
+                group.selectedWindow !== window || !window.isKeyWindow {
                 // AppKit copies the outgoing tab's divider position during a tab swap. HomeScreenKit
                 // reports that collapse through the toggle callback. Match the split view without
                 // saving a preference, so didBecomeKey can restore the user's setting.
@@ -4584,7 +4626,8 @@ import UniformTypeIdentifiers
 /// `performKeyEquivalent` is no place for that: AppKit offers it only keys with ⌘ or ⌃.
 private final class ViewerWindow: NSWindow {
     var tabOverview: (() -> TabOverviewController?)?
-    private var overviewEscapeHeld = false
+    private var escapeHeld = false
+    var onCancelCoverageDrag: (() -> Bool)?
     var onKeyDown: ((NSEvent) -> Bool)?
     var onViewerInput: ((NSEvent) -> Bool)?
     var onFileViewTrashKey: ((NSEvent) -> Bool)?
@@ -4595,33 +4638,43 @@ private final class ViewerWindow: NSWindow {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if isOverviewEscapeRepeat(event) { return true }
+        if isOwnedEscapeRepeat(event) { return true }
         if tabOverview?() != nil { return super.performKeyEquivalent(with: event) }
+        if cancelCoverageDrag(with: event) { return true }
         if onFileViewTrashKey?(event) == true { return true }
         if onViewerInput?(event) == true { return true }
         return super.performKeyEquivalent(with: event)
     }
 
     override func sendEvent(_ event: NSEvent) {
-        if isOverviewEscapeRepeat(event) { return }
+        if isOwnedEscapeRepeat(event) { return }
         if let overview = tabOverview?() {
             if !overview.handle(event) {
                 super.sendEvent(event)
             } else if event.type == .keyDown, event.keyCode == 53, tabOverview?() == nil {
-                overviewEscapeHeld = true
+                escapeHeld = true
             }
             return
         }
+        if cancelCoverageDrag(with: event) { return }
         if onFileViewTrashKey?(event) == true { return }
         if onViewerInput?(event) == true { return }
         if event.type == .keyDown, onKeyDown?(event) == true { return }
         super.sendEvent(event)
     }
 
-    private func isOverviewEscapeRepeat(_ event: NSEvent) -> Bool {
+    private func cancelCoverageDrag(with event: NSEvent) -> Bool {
+        guard event.type == .keyDown, event.keyCode == 53,
+              event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+              onCancelCoverageDrag?() == true else { return false }
+        escapeHeld = true
+        return true
+    }
+
+    private func isOwnedEscapeRepeat(_ event: NSEvent) -> Bool {
         guard event.type == .keyDown || event.type == .keyUp, event.keyCode == 53 else { return false }
-        if event.type == .keyDown, event.isARepeat { return overviewEscapeHeld }
-        overviewEscapeHeld = false
+        if event.type == .keyDown, event.isARepeat { return escapeHeld }
+        escapeHeld = false
         return false
     }
 }

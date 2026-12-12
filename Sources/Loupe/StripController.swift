@@ -249,6 +249,12 @@ extension Notification.Name {
     var isPressed: Bool { view.isPressed || isCoveragePressed }
     var isCoveragePressed: Bool { coverage.isScrubbing }
 
+    func cancelCoverageDrag() -> Bool {
+        guard isCoveragePressed else { return false }
+        coverage.cancelScrub()
+        return true
+    }
+
     private var isMoving: Bool { scroll.isMoving || dragging }
 
     init(session: ViewerSession, store: ThumbnailStore, photosLibrary: any PhotosLibraryAccess = PhotosLibrary.shared) {
@@ -446,7 +452,7 @@ extension Notification.Name {
 
     private var coverageShouldShow: Bool {
         !closed && coverageEnabled && photosWorkVisible && !controlsCovered && isShown
-            && session.playlist != nil && session.folderCounted
+            && session.playlist != nil && session.coverageOrderIsKnown
     }
 
     private func updateCoverageVisibility() { coverage.setActive(coverageShouldShow) }
@@ -506,6 +512,7 @@ extension Notification.Name {
             if setCellHeight(height) { reloadAll() }
         }
         if reservesSpace != reserved { onReservesSpaceChange?() }
+        setViewingCoverageEnabled(config.stripViewingCoverage)
         update()
     }
 

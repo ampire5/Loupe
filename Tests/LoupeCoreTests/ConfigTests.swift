@@ -498,6 +498,7 @@ import Foundation
     strip-fade-in=80
     strip-fade-out=400
     strip-jump-preview=no
+    strip-viewing-coverage=no
     strip-loading-indicator=yes
     thumb-size=768
     thumb-cache-size=512M
@@ -513,6 +514,7 @@ import Foundation
     expected.stripFadeInMilliseconds = 80
     expected.stripFadeOutMilliseconds = 400
     expected.stripJumpPreview = false
+    expected.stripViewingCoverage = false
     expected.stripLoadingIndicator = true
     expected.thumbSize = 768
     expected.thumbCacheBytes = 512 << 20
@@ -525,7 +527,7 @@ import Foundation
     let c = Config()
     #expect(c.stripWindow == .over && c.stripHeight == 105 && c.stripHideDelayMilliseconds == 150)
     #expect(c.stripCellMax == 1.5 && c.stripCornerRadius == 8 && c.stripScrollDirection == .natural)
-    #expect(c.stripJumpPreview && c.stripLoadingIndicator)
+    #expect(c.stripJumpPreview && c.stripLoadingIndicator && c.stripViewingCoverage)
     #expect(c.thumbSize == 512 && c.thumbCacheBytes == 2 << 30)
 }
 
@@ -598,11 +600,13 @@ import Foundation
     c.stripScrollDirection = .reversed
     c.stripHideDelayMilliseconds = 250
     c.stripJumpPreview = false
+    c.stripViewingCoverage = false
     c.stripLoadingIndicator = true
     c.thumbSize = 1024
     c.thumbCacheBytes = 3 << 29
     let keys = ["strip-window", "strip-height", "strip-cell-max", "strip-corner-radius",
-                "strip-scroll-direction", "strip-hide-delay", "strip-jump-preview", "strip-loading-indicator", "thumb-size", "thumb-cache-size"]
+                "strip-scroll-direction", "strip-hide-delay", "strip-jump-preview", "strip-viewing-coverage",
+                "strip-loading-indicator", "thumb-size", "thumb-cache-size"]
     for key in keys { #expect(Config.keys.contains(key), "\(key)") }
     let text = keys.compactMap { k in c.text(forKey: k).map { "\(k)=\($0)" } }.joined(separator: "\n")
     #expect(text.contains("thumb-cache-size=1536M"))
@@ -1240,7 +1244,8 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
     "strip-window": ("beside", "wide"), "strip-height": ("120", "10"), "strip-cell-max": ("1", "2"),
     "strip-corner-radius": ("4", "99"), "strip-scroll-direction": ("reversed", "sideways"),
     "strip-hide-delay": ("800", "-1"), "strip-fade-in": ("100", "5000"), "strip-fade-out": ("100", "5000"),
-    "strip-jump-preview": ("no", "maybe"), "strip-loading-indicator": ("no", "maybe"),
+    "strip-jump-preview": ("no", "maybe"), "strip-viewing-coverage": ("no", "maybe"),
+    "strip-loading-indicator": ("no", "maybe"),
     "thumb-size": ("768", "100"), "thumb-cache-size": ("0", "-5"), "folder-poll": ("2000", "100"), "folder-view-memory": ("no", "maybe"),
     "folder-scroll-gesture": ("no", "maybe"), "folder-scroll-direction": ("reversed", "left"), "folder-scroll-threshold": ("100", "1"),
     "folder-scroll-repeat": ("500", "50"), "config-warnings": ("no", "maybe"), "folder-toast": ("no", "maybe"),

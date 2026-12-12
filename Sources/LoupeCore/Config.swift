@@ -424,6 +424,8 @@ public struct Config: Equatable, Sendable {
     /// `strip-jump-preview`: show the stretched thumbnail at once on a jump or scrub (`no`: a normal
     /// transition, as `show-blurry` says).
     public var stripJumpPreview = true
+    /// `strip-viewing-coverage`: show viewing coverage beside the thumbnails while the strip is open.
+    public var stripViewingCoverage = true
     /// `strip-loading-indicator`: a spinner while only the thumbnail is on screen.
     public var stripLoadingIndicator = true
     /// `thumb-size`: pixels on the long side, 256...1024 (part of the thumbnail cache key).
@@ -721,7 +723,7 @@ public struct Config: Equatable, Sendable {
                               "vibrance", "vibrance-amount",
                               "strip-window", "strip-height", "strip-cell-max", "strip-corner-radius", "strip-scroll-direction",
                               "strip-hide-delay", "strip-fade-in", "strip-fade-out",
-                              "strip-jump-preview", "strip-loading-indicator",
+                              "strip-jump-preview", "strip-viewing-coverage", "strip-loading-indicator",
                               "thumb-size", "thumb-cache-size", "folder-poll", "folder-view-memory",
                               "folder-scroll-gesture", "folder-scroll-direction", "folder-scroll-threshold", "folder-scroll-repeat",
                               "archive-folders", "folder-toast",
@@ -877,6 +879,7 @@ public struct Config: Equatable, Sendable {
         case "strip-fade-in": return String(stripFadeInMilliseconds)
         case "strip-fade-out": return String(stripFadeOutMilliseconds)
         case "strip-jump-preview": return stripJumpPreview ? "yes" : "no"
+        case "strip-viewing-coverage": return stripViewingCoverage ? "yes" : "no"
         case "strip-loading-indicator": return stripLoadingIndicator ? "yes" : "no"
         case "thumb-size": return String(thumbSize)
         case "thumb-cache-size": return Self.memoryText(thumbCacheBytes)
@@ -1216,6 +1219,8 @@ public struct Config: Equatable, Sendable {
             if let v = Int(value), (0...2000).contains(v) { stripFadeOutMilliseconds = v } else { return .badValue }
         case "strip-jump-preview":
             if let v = Self.bool(value) { stripJumpPreview = v } else { return .badValue }
+        case "strip-viewing-coverage":
+            if let v = Self.bool(value) { stripViewingCoverage = v } else { return .badValue }
         case "strip-loading-indicator":
             if let v = Self.bool(value) { stripLoadingIndicator = v } else { return .badValue }
         case "thumb-size":
