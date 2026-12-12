@@ -243,6 +243,10 @@ import UniformTypeIdentifiers
     /// stepped at the repeat rate), but none until the last step's photo is on screen as `key-step` asks. Separate
     /// from the wheel's gate, so neither holds the other.
     private var keyGate = StepGate(oncePerFrame: false)
+    private var photoTransitionCadence = PhotoTransitionPolicy.Cadence()
+    var photoTransitionConfiguration = PhotoTransitionIntent.Configuration.initial {
+        didSet { if photoTransitionConfiguration != oldValue { cancelPhotoTransition() } }
+    }
     /// `haptic-end`: one bump per push against an end of the folder, for previous / next by a wheel notch, a key or a
     /// mouse button (`folderEnd`); trackpad swipes and menu clicks do not vibrate the mouse.
     private var endBump = EndBump()
@@ -285,6 +289,8 @@ import UniformTypeIdentifiers
         // Raw trackpad touches for the three-finger swipe. Delivering them does not take anything away
         // from scroll, magnify or mouse events, which AppKit keeps synthesising from the same fingers.
         allowedTouchTypes = [.indirect]
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(photoAccessibilityChanged),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
         cursorAutohide.canHide = { [unowned self] in isMouseOverPicture && NSEvent.pressedMouseButtons == 0 }
     }
 
@@ -313,6 +319,7 @@ import UniformTypeIdentifiers
     /// levels (`revision`), the orientation or the transform changed; called on every session change.
     func sessionDidChange() {
         guard !didTearDown else { return }
+        if session.hasPhotoTransition, !canRoutePhotoTransition { cancelPhotoTransition() }
         validateSubjectPanOwner()
         stepGatesPhotoShown()
         if let url = session.entry?.url, url == session.playlist?.current, smartZoomArrival.observe(url) {
@@ -396,6 +403,7 @@ import UniformTypeIdentifiers
             || showsUpscaleAtFit != showedUpscaleAtFit || otherEnhanced !== shownCompanionUpscale
             || otherPrefers != companionPrefersUpscale || otherAtFit != companionAtFit
         if changed {
+            let outgoingPhoto = shownPhoto
             if image !== shownImage {
                 let photo = image.flatMap { _ in session.entry?.url }
                 imageDidChange(samePhoto: photo != nil && photo == shownPhoto)
@@ -425,6 +433,7 @@ import UniformTypeIdentifiers
             page.upscaleImage = enhanced
             page.prefersNeuralUpscale = prefersUpscale
             page.showsUpscaleAtFit = showsUpscaleAtFit
+            session.handOffPhotoTransition(replacing: outgoingPhoto)
             if let layout, layout.rects.count == 2 {
                 // Two pages, left to right on screen, each in its rect of the virtual picture the transform shows.
                 var other = RenderPage(image: companion, orientation: companionOrientation, color: companionColor,
@@ -665,6 +674,7 @@ import UniformTypeIdentifiers
                 if fingersOff { releaseRubber() }
                 return
             }
+            if event.scrollingDeltaX != 0 || event.scrollingDeltaY != 0 { session.cancelPhotoTransition() }
             DebugLog.log("scroll pan \(event.scrollingDeltaX), \(event.scrollingDeltaY)\(momentum.isEmpty ? "" : " momentum")")
             if momentum.isEmpty {
                 if tracksReadingPan, longImageScroll.beganPanning(phase: phase) {
@@ -706,6 +716,7 @@ import UniformTypeIdentifiers
                                                                 invertedFromDevice: event.isDirectionInvertedFromDevice)
         let fresh = EndBump.isFreshNotch(at: event.timestamp, previous: lastWheelNotch)
         lastWheelNotch = event.timestamp
+        let transition = photoStep(.wheel, at: event.timestamp, repeated: !momentum.isEmpty)
         let waited = wheelGate.pending
         guard wheelGate.request(now: event.timestamp) else {
             if let waited, !wheelGate.isActive {
@@ -721,11 +732,45 @@ import UniformTypeIdentifiers
         wakeWheelLink()
         let wait = Settings.shared.config.wheelStep
         let step = down ? 1 : -1
-        let moved = session.go(by: step, wait: wait)
+        let moved = session.go(by: step, wait: wait, transition: transition)
         if moved { wheelGate.stepped(waitFor: wait, now: event.timestamp) }
         folderEnd(moved: moved, direction: step, fresh: fresh)
         // A step that went nowhere (an end of the folder) leaves the photo on screen: that may end the wait at once.
         stepGatesPhotoShown()
+    }
+
+    /// A raw photo input cancels even if StepGate will drop it. There is no timer, retry, or input queue.
+    private func photoStep(_ source: PhotoTransitionIntent.Source, at timestamp: TimeInterval,
+                           repeated: Bool) -> PhotoTransitionIntent.Step? {
+        session.cancelPhotoTransition()
+        let config = photoTransitionConfiguration
+        guard config.style != .instant, config.durationMS > 0 else { return nil }
+        let rapid = photoTransitionCadence.record(at: timestamp)
+        let allowed = PhotoTransitionPolicy.allows(durationMS: config.durationMS, repeated: repeated,
+            scrubbing: session.isScrubbing,
+            reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, rapid: rapid)
+            && canRoutePhotoTransition
+        DebugLog.log("photo transition input \(source.rawValue) at \(timestamp) repeat \(repeated) rapid \(rapid)"
+                     + " -> \(allowed ? "eligible" : "cut")")
+        guard allowed else { return nil }
+        return .init(source: source, configuration: config, timestamp: timestamp)
+    }
+
+    private var canRoutePhotoTransition: Bool {
+        guard !didTearDown, let window, window.isKeyWindow, window.isVisible,
+              window.occlusionState.contains(.visible), !window.isMiniaturized, !isHiddenOrHasHiddenAncestor,
+              !isCovered(), !isCheatSheetOpen(), !isLongImageInputBlocked(),
+              !session.isScrubbing, !isStripPressed() else { return false }
+        return window.attachedSheet == nil && NSApp.modalWindow == nil && !(window.firstResponder is NSTextInputClient)
+    }
+
+    func cancelPhotoTransition() {
+        session.cancelPhotoTransition()
+        photoTransitionCadence = .init()
+    }
+
+    @objc private func photoAccessibilityChanged() {
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { cancelPhotoTransition() }
     }
 
     /// Tells both step gates what the screen shows of the current photo, while a step waits for it.
@@ -827,7 +872,7 @@ import UniformTypeIdentifiers
     private func performTrackpad(_ gesture: MouseButton, at timestamp: TimeInterval) -> Bool {
         guard let input = Settings.shared.inputMap.mouse(gesture, .tap) else { return false }
         DebugLog.log("trackpad \(gesture.rawValue) -> \(InputConf.text(of: input))")
-        performMouse(input, steps: 1, fresh: true, at: timestamp)
+        performMouse(input, steps: 1, fresh: true, at: timestamp, source: .trackpad)
         return true
     }
 
@@ -925,7 +970,8 @@ import UniformTypeIdentifiers
         let free = scrollGuard.scroll(phase: ScrollPhase(rawValue: event.phase.rawValue),
                                       momentum: ScrollPhase(rawValue: event.momentumPhase.rawValue),
                                       touches: touchCount, start: ScrollStart(center: t.center, mode: t.mode))
-        if !free { DebugLog.log("strip scroll ignored (gesture spent, touches \(touchCount))") }
+        if free { session.cancelPhotoTransition() }
+        else { DebugLog.log("strip scroll ignored (gesture spent, touches \(touchCount))") }
         return !free
     }
 
@@ -1026,6 +1072,7 @@ import UniformTypeIdentifiers
     func teardown() {
         guard !didTearDown else { return }
         didTearDown = true
+        cancelPhotoTransition()
         stopFileViewHistory()
         neuralUpscale.close()
         feedbackMenuTask?.cancel()
@@ -1173,6 +1220,7 @@ import UniformTypeIdentifiers
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        cancelPhotoTransition()
         longImageRepeatAtEdge = nil
         let center = NotificationCenter.default
         center.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: nil)
@@ -1218,6 +1266,7 @@ import UniformTypeIdentifiers
     }
 
     @objc private func windowWillChangeFullScreen(_ notification: Notification) {
+        cancelPhotoTransition()
         resetContinuousZoom()
         stopInertiaAtZoomTarget()
     }
@@ -1247,8 +1296,8 @@ import UniformTypeIdentifiers
 
     func cancelPlaybackNavigation() { playbackThreeFingerSwipe.reset() }
 
-    private func stepThreeFingerSwipe(next: Bool) {
-        if !session.go(by: next ? 1 : -1), session.playlist != nil {
+    private func stepThreeFingerSwipe(next: Bool, transition: PhotoTransitionIntent.Step? = nil) {
+        if !session.go(by: next ? 1 : -1, transition: transition), session.playlist != nil {
             navigationFeedback(for: "end of photo list", pattern: .alignment)
         }
     }
@@ -1300,6 +1349,7 @@ import UniformTypeIdentifiers
             threeFingerSwipe.reset()
             return
         }
+        let continuingSwipe = threeFingerSwipe.hasRecognizedSwipe
         guard let step = threeFingerSwipe.update(touches: points, at: time, doubleTapInterval: NSEvent.doubleClickInterval) else { return }
         DebugLog.log("three fingers -> \(step)")
         if step == .tap {
@@ -1317,7 +1367,8 @@ import UniformTypeIdentifiers
         }
         switch step {
         case .next, .previous:
-            stepThreeFingerSwipe(next: step == .next)
+            let transition = photoStep(.trackpad, at: time, repeated: continuingSwipe)
+            stepThreeFingerSwipe(next: step == .next, transition: transition)
         case .up, .down:
             if !performTrackpad(step == .up ? .threeUp : .threeDown, at: time) {
                 onShowStrip?(step == .up)
@@ -1482,6 +1533,7 @@ import UniformTypeIdentifiers
     /// An overlay that takes the mouse (the cheat sheet, the info panel) opened or closed: the cursor is chosen afresh, since the
     /// remembered shape may no longer be the one on screen.
     func overlayDidChange(blocksSubjectPan: Bool = false) {
+        if isCheatSheetOpen() { cancelPhotoTransition() }
         if blocksSubjectPan { cancelSubjectPan() } else { validateSubjectPanOwner() }
         shownCursor = nil
         refreshCursor()
@@ -1756,7 +1808,7 @@ import UniformTypeIdentifiers
 
     /// A key's action, as `keyDown` performs it (`LOUPE_AUTOPAN_MODE=keys`).
     func debugPerform(_ action: KeyAction) {
-        perform(action, at: ProcessInfo.processInfo.systemUptime)
+        perform(action, at: ProcessInfo.processInfo.systemUptime, source: .keyboard)
     }
 
     /// A pinch held `factor` past the upper zoom limit about the view centre and released: the spring-back.
@@ -2119,12 +2171,15 @@ import UniformTypeIdentifiers
     /// A `toggle-*` / `cycle-*` action that did something answers with `haptic-toggle` here, on the key and button path
     /// only: a menu click (`performKeyAction`) does not vibrate the mouse. `fresh`: a new press, not a key's
     /// auto-repeat (for `haptic-end`, `EndBump`).
-    func perform(_ input: InputAction, at timestamp: TimeInterval, fresh: Bool) {
+    func perform(_ input: InputAction, at timestamp: TimeInterval, fresh: Bool,
+                 source: PhotoTransitionIntent.Source = .keyboard) {
         switch input {
         case .action(let bound):
             // Bindings have one meaning in both workflows.
             let action = bound
-            if perform(action, at: timestamp, fresh: fresh), InputConf.isToggle(action) { MouseHaptics.shared.toggle() }
+            if perform(action, at: timestamp, fresh: fresh, source: source), InputConf.isToggle(action) {
+                MouseHaptics.shared.toggle()
+            }
         case .add(let key, let step): onAdjust?(key, step, 1)
         case .zoomStep: zoomStep(1)
         case .ignore: break
@@ -2139,7 +2194,8 @@ import UniformTypeIdentifiers
     /// (`InputAction.folderStep`, `buttonFolderStep`; `tabStep`, `buttonTabStep`). `fresh`: the
     /// fire is a press (a tap, a long press, a chord), not a wheel or move step of a held button (for `haptic-end`,
     /// `EndBump`).
-    func performMouse(_ input: InputAction, steps: Int, fresh: Bool, at timestamp: TimeInterval) {
+    func performMouse(_ input: InputAction, steps: Int, fresh: Bool, at timestamp: TimeInterval,
+                      source: PhotoTransitionIntent.Source = .mouseButton) {
         if isCheatSheetOpen() {
             if fresh { onToggleCheatSheet?() }
             return
@@ -2155,7 +2211,7 @@ import UniformTypeIdentifiers
         switch input {
         case .add(let key, let step): onAdjust?(key, step, steps)
         case .zoomStep: zoomStep(steps)
-        default: perform(input, at: timestamp, fresh: fresh)
+        default: perform(input, at: timestamp, fresh: fresh, source: source)
         }
     }
 
@@ -2254,7 +2310,8 @@ import UniformTypeIdentifiers
     /// nothing (Esc out of full screen, a folder key without a photo). `fresh` is for `haptic-end` (`keyStep`): nil for
     /// a menu click and the debug driver, which do not vibrate the mouse.
     @discardableResult
-    private func perform(_ action: KeyAction, at timestamp: TimeInterval, fresh: Bool? = nil) -> Bool {
+    private func perform(_ action: KeyAction, at timestamp: TimeInterval, fresh: Bool? = nil,
+                         source: PhotoTransitionIntent.Source = .menu) -> Bool {
         let t = zoomBase
         if Self.zoomCommands.contains(action) { session.noteManualZoom(); invalidateSmartZoomRequest(); session.subjectZoom = false; subjectZoomPress = nil }
         switch action {
@@ -2303,15 +2360,17 @@ import UniformTypeIdentifiers
         case .panRight: panByKey(dx: Self.keyPanFraction, dy: 0)
         case .panDown: panByKey(dx: 0, dy: Self.keyPanFraction)
         case .panUp: panByKey(dx: 0, dy: -Self.keyPanFraction)
-        case .previous: keyStep("previous", by: -1, now: timestamp, fresh: fresh)
-        case .next: keyStep("next", by: 1, now: timestamp, fresh: fresh)
+        case .previous, .next:
+            let transition = photoStep(source, at: timestamp, repeated: fresh == false)
+            keyStep(action.rawValue, by: action == .next ? 1 : -1, now: timestamp, fresh: fresh, transition: transition)
         case .nextUnseen: return onUnseenNavigation?(.next) ?? false
         case .previousUnseen: return onUnseenNavigation?(.previous) ?? false
         case .firstUnseen: return onUnseenNavigation?(.first) ?? false
         case .nextReadingScreen, .previousReadingScreen:
-            return stepLongImage(forward: action == .nextReadingScreen, repeatKey: fresh == false, at: timestamp)
+            return stepLongImage(forward: action == .nextReadingScreen, repeatKey: fresh == false,
+                                 at: timestamp, source: source)
         case .skipReadingFile, .skipReadingFileBack:
-            return skipLongImage(forward: action == .skipReadingFile)
+            return skipLongImage(forward: action == .skipReadingFile, at: timestamp, fresh: fresh, source: source)
         case .previousFolder: goFolder(-1)
         case .nextFolder: goFolder(1)
         case .first: go("first") { session.goFirst() }
@@ -2631,6 +2690,7 @@ import UniformTypeIdentifiers
     }
 
     func cancelLongImageInput() {
+        cancelPhotoTransition()
         cancelSubjectPan()
         longImageRepeatAtEdge = nil
         longImageScroll.fingersLifted()
@@ -2664,8 +2724,12 @@ import UniformTypeIdentifiers
 
     /// A screen step within the photo, or a file step when the current photo is ordinary or at its reading edge.
     @discardableResult
-    func stepLongImage(forward: Bool, repeatKey: Bool = false, at timestamp: TimeInterval? = nil) -> Bool {
+    func stepLongImage(forward: Bool, repeatKey: Bool = false, at timestamp: TimeInterval? = nil,
+                       source: PhotoTransitionIntent.Source = .keyboard) -> Bool {
         guard canStepLongImage else { return false }
+        let now = timestamp ?? ProcessInfo.processInfo.systemUptime
+        // The reading route may consume the press without a file step. It still supersedes any transition.
+        let transition = photoStep(timestamp == nil ? .menu : source, at: now, repeated: repeatKey)
         if !repeatKey { longImageRepeatAtEdge = nil }
         guard !repeatKey || longImageRepeatAtEdge != forward else { return true }
         guard !longImageHasActiveGesture else { return true }
@@ -2688,20 +2752,24 @@ import UniformTypeIdentifiers
         }
 
         keyStep(forward ? "next screen" : "previous screen", by: forward ? 1 : -1,
-                now: timestamp ?? ProcessInfo.processInfo.systemUptime, fresh: timestamp.map { _ in !repeatKey },
+                now: now, fresh: timestamp.map { _ in !repeatKey }, transition: transition,
                 longImageStep: longImageFileStep(edge: forward ? .start : .end))
         return true
     }
 
     /// Explicit file navigation stays available from any screen of a supported photo.
     @discardableResult
-    func skipLongImage(forward: Bool) -> Bool {
+    func skipLongImage(forward: Bool, at timestamp: TimeInterval? = nil, fresh: Bool? = nil,
+                       source: PhotoTransitionIntent.Source = .menu) -> Bool {
         guard canStepLongImage else { return false }
+        let now = timestamp ?? ProcessInfo.processInfo.systemUptime
+        let transition = photoStep(source, at: now, repeated: fresh == false)
         guard !longImageHasActiveGesture else { return true }
         longImageRepeatAtEdge = nil
         keyGate.cancel()
         keyStep(forward ? "skip next" : "skip previous", by: forward ? 1 : -1,
-                now: ProcessInfo.processInfo.systemUptime, fresh: nil, longImageStep: longImageFileStep(edge: .start))
+                now: now, fresh: fresh, transition: transition,
+                longImageStep: longImageFileStep(edge: .start), endFeedback: false)
         return true
     }
 
@@ -2726,9 +2794,10 @@ import UniformTypeIdentifiers
     /// A previous / next key: a press or an auto-repeat steps once the last key step's photo is shown as `key-step`
     /// asks (`StepGate`), otherwise it is dropped, not queued, so a held key shows every photo instead of skipping
     /// the ones it did not wait for. The wait's limit runs on the event's clock, like the wheel's. A step that stopped
-    /// at an end of the folder may answer with `haptic-end` (`fresh` non-nil: a key or a mouse button, not a menu
-    /// click).
-    private func keyStep(_ what: String, by step: Int, now: TimeInterval, fresh: Bool?, longImageStep: LongImageController.FileStep? = nil) {
+    /// at an end of the folder may answer with `haptic-end` when feedback is enabled and there is a key or mouse press.
+    private func keyStep(_ what: String, by step: Int, now: TimeInterval, fresh: Bool?,
+                         transition: PhotoTransitionIntent.Step?, longImageStep: LongImageController.FileStep? = nil,
+                         endFeedback: Bool = true) {
         let waited = keyGate.pending
         guard keyGate.request(now: now) else {
             stopInertiaAtZoomTarget()   // a dropped press still ends a coast
@@ -2740,9 +2809,9 @@ import UniformTypeIdentifiers
         if longImageStep != nil { longImageScroll.takeOver() }
         let wait = Settings.shared.config.keyStep
         var moved = false
-        go(what) { moved = session.go(by: step, wait: wait, longImageStep: longImageStep) }
+        go(what) { moved = session.go(by: step, wait: wait, longImageStep: longImageStep, transition: transition) }
         if moved { keyGate.stepped(waitFor: wait, now: now) }
-        if let fresh { folderEnd(moved: moved, direction: step, fresh: fresh) }
+        if endFeedback, let fresh { folderEnd(moved: moved, direction: step, fresh: fresh) }
         // A step that went nowhere (an end of the folder) leaves the photo on screen: that may end the wait at once.
         stepGatesPhotoShown()
     }

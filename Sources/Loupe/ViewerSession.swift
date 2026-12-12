@@ -174,6 +174,7 @@ import LoupeRender
     /// The comparison tab has no viewer playlist. Both fixed photos occupy the
     /// current-photo slots in this tab's existing cache session.
     func showComparison(_ files: [URL], onEntry: @escaping (CacheEntryView<TiledImage>, URL) -> Void) {
+        cancelPhotoTransition()
         longImage.cancelArrival()
         comparisonGeneration &+= 1
         comparisonFiles = files
@@ -527,6 +528,8 @@ import LoupeRender
 
     /// Called on the main actor after any state change above.
     var onChange: (() -> Void)?
+    /// Photo-only events. The view publishes a replacement just before updating the render snapshot.
+    var onPhotoTransition: ((PhotoTransitionIntent.Event) -> Void)?
     var onFolderMembershipChange: ((URL) -> Void)?
     /// Returns true when a web page request will handle this boundary step.
     var onSourceStep: ((_ step: Int, _ reachedBoundary: Bool) -> Bool)?
@@ -587,6 +590,10 @@ import LoupeRender
     private var chain: Task<Void, Never>?
     /// The last step's sign (+1 / -1) and whether the current photo has been dwelt on.
     private var direction = 1
+    private var photoNavigationGeneration: UInt64 = 0
+    private enum TransitionPhase { case waiting, ready, handedOff }
+    private var photoTransition: (intent: PhotoTransitionIntent, phase: TransitionPhase)?
+    var hasPhotoTransition: Bool { photoTransition != nil }
     /// The playlist index of the photo that was current before this one (spec §11.1.7: it keeps its full
     /// resolution if it has it); nil after opening a file or when the playlist was replaced. With two pages its pair's
     /// other page keeps it too, taken from the plan (`SpreadNavigation.previousCompanion`): for a strip scrub this is
@@ -704,7 +711,10 @@ import LoupeRender
     func setPhotosViewerVisible(_ visible: Bool) {
         guard photosViewerVisible != visible else { return }
         photosViewerVisible = visible
-        if !visible { longImage.cancelScreenStep() }
+        if !visible {
+            cancelPhotoTransition()
+            longImage.cancelScreenStep()
+        }
         guard playlist?.isSourceOrdered == true else { return }
         setActivity(active: requestedCacheActive, visible: requestedCacheVisible, lastActive: lastActive)
     }
@@ -724,6 +734,7 @@ import LoupeRender
     func setActivity(active: Bool, visible: Bool, lastActive: Int) {
         guard !closed else { return }
         if comparisonFiles != nil, requestedCacheVisible != visible { comparisonGeneration &+= 1 }
+        if !active || !visible { cancelPhotoTransition() }
         requestedCacheActive = active
         if requestedCacheVisible && !visible { longImage.cancelScreenStep() }
         requestedCacheVisible = visible
@@ -770,6 +781,7 @@ import LoupeRender
 
     func open(_ url: URL, recursive: RecursivePhotoListing? = nil, preservesSavedView: Bool = false) {
         guard url.isFileURL else { return }
+        cancelPhotoTransition()
         stashNavigator = nil
         cancelOpenFolder()
         // A zip from Finder, `open` or Open… opens like a folder (Stash spec §2.4); `openFolder` lists it off the main
@@ -844,6 +856,7 @@ import LoupeRender
     /// `isWanted` is asked once the listing is in: false (a newer Stash click) leaves the photos as they are.
     func openFolder(_ folder: URL, isWanted: (@MainActor () -> Bool)? = nil,
                     completion: (@MainActor (Bool) -> Void)? = nil) {
+        cancelPhotoTransition()
         cancelOpenFolder()
         let token = openFolderToken, navigator = self.navigator, name = folder.lastPathComponent
         folderMessage = FolderRequest.loadingText
@@ -879,6 +892,7 @@ import LoupeRender
     func openFolderStripTarget(_ target: FolderTarget, isWanted: @escaping @MainActor () -> Bool,
                                completion: @escaping @MainActor (Bool) -> Void) {
         guard !closed, !target.images.isEmpty, isWanted() else { completion(false); return }
+        cancelPhotoTransition()
         cancelOpenFolder(); cancelFolderRequest()
         let positions = self.positions
         let sort = BrowserSort.forFolder(target.folder, settings: Settings.shared.folderSettings)
@@ -945,7 +959,9 @@ import LoupeRender
     /// `wheel-step` or the keys' `key-step`, which decides what of the new photo is shown at once (see `stepWait`);
     /// nil for other steps.
     @discardableResult
-    func go(by step: Int, wait: StepWait? = nil, longImageStep: LongImageController.FileStep? = nil) -> Bool {
+    func go(by step: Int, wait: StepWait? = nil, longImageStep: LongImageController.FileStep? = nil,
+            transition: PhotoTransitionIntent.Step? = nil) -> Bool {
+        cancelPhotoTransition()
         guard var list = playlist, longImageStep == nil || canStepLongImage else { return false }
         longImage.supersedeBoundary()
         let before = list.index
@@ -959,7 +975,8 @@ import LoupeRender
         }
         if web { _ = onSourceStep?(step, false) }
         playlist = list
-        navigated(direction: step.signum(), from: before, wait: wait, readingEdge: longImageStep?.edge ?? .start)
+        navigated(direction: step.signum(), from: before, wait: wait, readingEdge: longImageStep?.edge ?? .start,
+                  transition: transition)
         return true
     }
 
@@ -1151,6 +1168,7 @@ import LoupeRender
     /// folder…" and the current photo stays. At the first / last sibling nothing happens; a failure keeps the
     /// current folder and says why. A second request while one is pending is ignored.
     func goFolder(by step: Int, reversingTrackpadSwipe: Bool = false, onEntered: (() -> Void)? = nil) {
+        cancelPhotoTransition()
         if reversingTrackpadSwipe, pendingTrackpadFolderDirection == -step {
             // The old folder is still on screen. Turning back before the first move lands keeps it there.
             cancelFolderRequest()
@@ -1235,6 +1253,7 @@ import LoupeRender
     /// on the current photo's cell does nothing until the drag leaves it (`StripScrub`).
     func scrub(to index: Int) {
         guard var list = playlist, list.files.indices.contains(index) else { return }
+        cancelPhotoTransition()
         let before = list.index, wasScrubbing = isScrubbing
         switch scrubState.reach(index, current: before) {
         case .none:
@@ -1319,11 +1338,13 @@ import LoupeRender
 
     /// Home / End: the first / last photo, or the first page of the first / last pair (`SpreadNavigation`).
     func goFirst() {
+        cancelPhotoTransition()
         guard let list = playlist, let target = spread.first(from: list.index, count: list.files.count) else { return }
         navigate { _ = $0.move(by: target - $0.index) }
     }
 
     func goLast() {
+        cancelPhotoTransition()
         guard let list = playlist, let target = spread.last(from: list.index, count: list.files.count) else { return }
         navigate { _ = $0.move(by: target - $0.index) }
     }
@@ -1347,8 +1368,22 @@ import LoupeRender
     /// `opened`: `open` brought it, so its full resolution needs no dwell (`opened`).
     private func navigated(direction: Int, from previous: Int?, fromStrip: Bool = false, wait: StepWait? = nil,
                            fresh: Bool = false, opened: Bool = false,
-                           readingEdge: LongImageController.Edge? = .start) {
+                           readingEdge: LongImageController.Edge? = .start,
+                           transition: PhotoTransitionIntent.Step? = nil) {
         guard let current = playlist?.current else { return }
+        cancelPhotoTransition()
+        photoNavigationGeneration &+= 1
+        if let transition, let outgoing = entry?.url, outgoing != current, standIn == nil,
+           image?.finestResidentLevel != nil, comparisonFiles == nil, !isScrubbing,
+           current.pathExtension.lowercased() != "pdf", PlaybackMedia.candidate(current) != .video {
+            let intent = PhotoTransitionIntent(generation: photoNavigationGeneration, direction: direction,
+                                               style: transition.configuration.style,
+                                               durationMS: transition.configuration.durationMS,
+                                               timestamp: transition.timestamp, source: transition.source,
+                                               from: outgoing, to: current)
+            photoTransition = (intent, .waiting)
+            DebugLog.log("photo transition waiting \(intent.generation) \(intent.source.rawValue) direction \(direction)")
+        }
         if longImage.enabled {
             let wantsEdge = isLongImageReadingPhoto(current) && (laidOut != current || readingEdge == .end)
             longImage.beginArrival(of: current, at: wantsEdge ? readingEdge : nil)
@@ -1658,6 +1693,31 @@ import LoupeRender
 
     // MARK: Entries
 
+    /// Cancels pending work or a replacement already in the renderer. Called synchronously on new input.
+    func cancelPhotoTransition() {
+        guard let transition = photoTransition else { return }
+        photoTransition = nil
+        let generation = transition.intent.generation
+        DebugLog.log("photo transition cancel \(generation) \(transition.phase)")
+        onPhotoTransition?(.cancel(generation: generation))
+    }
+
+    func handOffPhotoTransition(replacing outgoing: URL?) {
+        guard let transition = photoTransition, transition.phase == .ready else { return }
+        let intent = transition.intent
+        guard intent.from == outgoing else { cancelPhotoTransition(); return }
+        photoTransition?.phase = .handedOff
+        DebugLog.log("photo transition replace \(intent.generation) \(intent.source.rawValue) at \(intent.timestamp)")
+        onPhotoTransition?(.replace(intent))
+    }
+
+    /// A renderer completion can only release the replacement it started.
+    func finishPhotoTransition(generation: UInt64) {
+        guard let transition = photoTransition, transition.phase == .handedOff,
+              transition.intent.generation == generation else { return }
+        photoTransition = nil
+    }
+
     private func cacheDidUpdate(_ url: URL) {
         guard !closed else { return }
         if let comparisonFiles, comparisonFiles.contains(url) {
@@ -1684,20 +1744,22 @@ import LoupeRender
     /// step with `thumb` to a photo with nothing resident seeds its thumbnail then (one already decoded or
     /// seeded shows that instead, with no thumbnail read).
     func refresh(atNavigation: Bool = false) {
-        guard let url = playlist?.current, PlaybackMedia.candidate(url) != .video else { return }
-        let cache = self.cache
+        guard !closed, let url = playlist?.current, PlaybackMedia.candidate(url) != .video else { return }
+        let cache = self.cache, generation = photoNavigationGeneration
         enqueue { [weak self] in
             let entry = await cache.entry(url)
-            await self?.received(entry, of: url, atNavigation: atNavigation)
+            await self?.received(entry, of: url, atNavigation: atNavigation, generation: generation)
         }
     }
 
     /// `refresh`'s answer: the cache's entry for `url` (nil: none yet), read after every cache call made before it.
-    private func received(_ entry: CacheEntryView<TiledImage>?, of url: URL, atNavigation: Bool) {
-        guard playlist?.current == url else { return }
+    private func received(_ entry: CacheEntryView<TiledImage>?, of url: URL, atNavigation: Bool, generation: UInt64) {
+        guard generation == photoNavigationGeneration, isOpen(on: url) else { return }
         let shownBefore = self.entry?.url
         if let entry {
             consider(entry, atNavigation: atNavigation)
+            // A broken candidate can synchronously navigate to another photo.
+            guard generation == photoNavigationGeneration, isOpen(on: url) else { return }
         } else if self.entry?.url != url {
             loadingName = url.lastPathComponent
         }
@@ -1726,6 +1788,8 @@ import LoupeRender
         previewsCurrent = setting == .thumb && next != nil
         if action != .keep { DebugLog.log("stand-in \(url.lastPathComponent): \(action == .seed ? "strip cell" : "blank")") }
         guard next != standIn else { return }
+        // A cover has already replaced the outgoing picture on screen. Its later removal is a refinement.
+        if next != nil { cancelPhotoTransition() }
         standIn = next
         onChange?()
     }
@@ -1832,6 +1896,7 @@ import LoupeRender
     /// the view the screen has.
     private func show(_ e: CacheEntryView<TiledImage>, atNavigation: Bool) {
         let samePhoto = entry?.url == e.url
+        let outgoing = entry?.url
         if !samePhoto {
             settleZoom()   // a zoom key pressed while the photo loaded: the photo gets the mode it asked for
             rememberOutgoingFraming()
@@ -1849,6 +1914,14 @@ import LoupeRender
         adoptCompanion()
         loadingName = nil
         error = e.failure
+        if let transition = photoTransition, transition.phase == .waiting, transition.intent.to == e.url {
+            if outgoing == transition.intent.from, e.failure == nil, e.info != nil,
+               e.pyramid?.finestResidentLevel != nil {
+                photoTransition?.phase = .ready
+            } else {
+                cancelPhotoTransition()
+            }
+        }
         if let info = e.info, e.failure == nil {
             let ordinary = ordinaryTransform(showing: e.url, size: layoutSize(info))
             if laidOut != e.url {
@@ -2331,6 +2404,7 @@ import LoupeRender
     /// The viewer goes away: its view is saved, its timers stop and it leaves the shared cache (its photos are kept
     /// but go first when memory runs short).
     func close() {
+        cancelPhotoTransition()
         recordView()
         watcher.stop()
         stripAspects.close()
