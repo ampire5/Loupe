@@ -45,7 +45,10 @@ extension ThumbnailStore {
     func enforceMemoryCap() {
         guard madeBytes > memoryCap else { return }
         let target = memoryCap / 10 * 9
-        for url in memoryVictims() {
+        let victims = memoryVictims()
+        guard !victims.isEmpty else { return }
+        invalidateTabOverviewThumbnails()
+        for url in victims {
             guard madeBytes > target else { break }
             if listed[url] != nil { evicted.insert(url) }
             forget(url)

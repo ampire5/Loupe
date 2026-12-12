@@ -317,11 +317,14 @@ import HomeScreenModel
         let names = ["a.jpg", "b.jpg"]
         let ids = try db.sync(folder: folderX, files: listing(names))
         try putAll(db, ids)
-        #expect(try db.reopenIfDeleted() == .nothing)
+        var replacements = 0
+        #expect(try db.reopenIfDeleted(beforeReplacing: { replacements += 1 }) == .nothing)
+        #expect(replacements == 0)
 
         try remove(dir, "Thumbs.db", "Thumbs.db-wal", "Thumbs.db-shm")
-        #expect(try db.reopenIfDeleted() == .thumbnails)
-        #expect(try db.reopenIfDeleted() == .nothing)
+        #expect(try db.reopenIfDeleted(beforeReplacing: { replacements += 1 }) == .thumbnails)
+        #expect(try db.reopenIfDeleted(beforeReplacing: { replacements += 1 }) == .nothing)
+        #expect(replacements == 1)
         #expect(try db.sync(folder: folderX, files: listing(names)) == ids)     // the catalog survived
         #expect(try db.hasThumbnail(Array(ids.values)).isEmpty)
         try putAll(db, ids)

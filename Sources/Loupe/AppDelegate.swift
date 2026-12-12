@@ -156,6 +156,9 @@ import UniformTypeIdentifiers
         Settings.shared.thumbnails = thumbnails
         thumbnailsReady = Self.connect(cache, to: thumbnails, framingGate: framingLibrary.gate)
         registry.makeController = { [unowned self] in self.makeController() }
+        registry.tabOverviewSources = { $0.tabOverviewSources(rank: $1) }
+        registry.tabOverviewThumbnailInvalidations = { await $0.tabOverviewInvalidations(epoch: $1) }
+        registry.onTabOverviewVisibilityChange = { $0.setTabOverviewVisible($1) }
         // Active as it is added: its first photo is planned at once.
         let controller = makeController()
         // The first window takes the place and size it was left at and keeps them; the others cascade from the front one.
@@ -601,6 +604,29 @@ import UniformTypeIdentifiers
     @objc func showNextTab(_ sender: Any?) { NSApp.keyWindow?.selectNextTab(sender) }
     @objc func showPreviousTab(_ sender: Any?) { NSApp.keyWindow?.selectPreviousTab(sender) }
 
+    @objc func showTabOverview(_ sender: Any?) { registry.showTabOverview() }
+
+    #if DEBUG
+    static func checkTabOverviewMenuRoute() -> Bool {
+        let oldDelegate = NSApp.delegate
+        let oldWindows = NSApp.windowsMenu
+        let oldHelp = NSApp.helpMenu
+        let delegate = AppDelegate()
+        NSApp.delegate = delegate
+        defer {
+            NSApp.delegate = oldDelegate
+            NSApp.windowsMenu = oldWindows
+            NSApp.helpMenu = oldHelp
+        }
+        let menu = makeMainMenu(pluginMenu: NSMenu())
+        let action = #selector(showTabOverview(_:))
+        guard let item = menu.item(withTitle: "Window")?.submenu?.items.first(where: { $0.action == action }) else {
+            return false
+        }
+        return NSApp.sendAction(action, to: item.target, from: item)
+    }
+    #endif
+
     /// File › New Tab (⌘T) while the key window is not a viewer (Settings): a tab in the current viewer's window. A
     /// viewer's own `newWindowForTab` comes first in its responder chain.
     @objc func newWindowForTab(_ sender: Any?) { registry.newTab() }
@@ -738,6 +764,7 @@ import UniformTypeIdentifiers
             return registry.current?.session.playlist?.current.isFileURL == true
         }
         if item.action == #selector(reopenClosedTab(_:)) { return registry.canReopenTab }
+        if item.action == #selector(showTabOverview(_:)) { return registry.canShowTabOverview }
         if item.action == #selector(showNextTab(_:)) || item.action == #selector(showPreviousTab(_:)) {
             return (NSApp.keyWindow?.tabGroup?.windows.count ?? 0) > 1
         }
@@ -836,6 +863,7 @@ import UniformTypeIdentifiers
     /// side button (`mx-side-buttons=watch`) comes the same way as a diverted one, through `AppKitButtonFilter`. Times
     /// are the service's, on NSEvent's clock (`systemUptime`).
     private static func button(_ cid: UInt16, pressed: Bool, at time: TimeInterval) {
+        guard !keyWindowShowsTabOverview else { return }
         DebugLog.log("mx \(pressed ? "pressed" : "released") \(hex(cid))")
         guard let b = MouseButton(cid: cid) else { return }
         guard pressed else {
@@ -852,6 +880,7 @@ import UniformTypeIdentifiers
     /// be scaled to `input.conf`'s steps and is dropped.
     private static func thumbWheel(delta: Int, touching: Bool, phase: ThumbPhase,
                                    stepsPerRevolution: Int?, at time: TimeInterval) {
+        guard !keyWindowShowsTabOverview else { return }
         DebugLog.log("mx thumb wheel \(delta) touching \(touching) \(phase) per turn \(stepsPerRevolution ?? 0)")
         guard let perTurn = stepsPerRevolution,
               !MouseButtons.shared.thumbWheel(delta: delta, stepsPerRevolution: perTurn),
@@ -867,6 +896,10 @@ import UniformTypeIdentifiers
                                                      began: phase == .began, ended: phase == .ended, at: time)
     }
 
+
+    private static var keyWindowShowsTabOverview: Bool {
+        (NSApp.keyWindow?.windowController as? ViewerWindowController)?.isTabOverviewVisible == true
+    }
 
     private static func hex(_ cid: UInt16) -> String { "0x" + String(format: "%04x", cid) }
 
@@ -1065,6 +1098,9 @@ import UniformTypeIdentifiers
         // `}` / `{` with ⌘, as Safari and Finder have them: the shifted bracket is what the keyboard sends.
         window.addItem(withTitle: "Next Tab", action: #selector(showNextTab(_:)), keyEquivalent: "}")
         window.addItem(withTitle: "Previous Tab", action: #selector(showPreviousTab(_:)), keyEquivalent: "{")
+        let overview = window.addItem(withTitle: "Tab Overview…", action: #selector(showTabOverview(_:)),
+                                      keyEquivalent: "")
+        overview.showKey(of: .showTabOverview)
         window.addItem(.separator())
         main.addItem(submenu: window, title: "Window")
         NSApp.windowsMenu = window

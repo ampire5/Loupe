@@ -35,7 +35,7 @@ public enum KeyAction: String, CaseIterable, Sendable {
     /// Global output grain; restores the last enabled style.
     case toggleGrain, saveGrain, toggleDeband, saveDeband
     /// Tabs and windows, as ⌘T, ⌘N, ⌘W and ⌘⇧] / ⌘⇧[ do: no built-in key or button, only `input.conf` lines.
-    case newTab, newWindow, closeTab, nextTab, previousTab
+    case newTab, newWindow, closeTab, nextTab, previousTab, showTabOverview
     /// File › Open in New Tab / Open in New Window: the Open panel, then a new tab or window whatever `open-in` says.
     case openInNewTab, openInNewWindow
     /// Home in this tab (File › Home, ⇧⌘H).
@@ -126,7 +126,7 @@ public struct KeyMap: Sendable, Equatable {
     }
 
     /// The actions whose keys work in a viewer window whatever it shows: Home over the viewer, a page with no photo.
-    public static let windowActions: Set<KeyAction> = [.toggleFullScreen]
+    public static let windowActions: Set<KeyAction> = [.toggleFullScreen, .showTabOverview]
 
     /// `lookup` for a key pressed while the viewer does not have the keys: a `windowActions` key (or its swallowed
     /// repeat), else `.unbound`, so every other key stays with what is on screen.
@@ -346,6 +346,7 @@ public struct KeyMap: Sendable, Equatable {
         .shiftSpread: ("Shift the pairs by a page (this folder)", .view),
         .newTab: ("New tab", .tabs),
         .newWindow: ("New window", .tabs),
+        .showTabOverview: ("Show tab overview", .tabs),
         .closeTab: ("Close tab", .tabs),
         .closeWindow: ("Close window (all its tabs)", .tabs),
         .reopenTab: ("Reopen the last closed tab", .tabs),

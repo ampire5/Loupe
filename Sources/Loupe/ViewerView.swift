@@ -49,8 +49,12 @@ import UniformTypeIdentifiers
     private var shownPhoto: URL?
     private let historyClient = UUID()
     private let historyVisibility = FileViewVisibility()
+    private var didTearDown = false
+    private var didStopFileViewHistory = false
+    var canRecordFileViews: () -> Bool = { true }
     private var historyWasVisible = false
     private var viewReceipts: [URL: FileViewReceipt] = [:]
+    private var fileViewVisits: [URL: FileViewVisit] = [:]
     /// `shownImage.revision` when handed over: a level arriving in (or evicted from) the same image redraws.
     private var shownRevision: Int?
     private var shownTransform: ViewTransform?
@@ -284,6 +288,7 @@ import UniformTypeIdentifiers
     /// Pushes the session's image, its orientation and the transform to the render thread when the image, its resident
     /// levels (`revision`), the orientation or the transform changed; called on every session change.
     func sessionDidChange() {
+        guard !didTearDown else { return }
         stepGatesPhotoShown()
         if let url = session.entry?.url, url == session.playlist?.current, smartZoomArrival.observe(url) {
             session.manualZoomPhoto = nil
@@ -326,7 +331,9 @@ import UniformTypeIdentifiers
                                       cache: session.cache, eligible: lookahead)
         let primaryURL = image == nil ? nil : session.entry?.url
         let companionURL = companion == nil ? nil : session.shownCompanion?.url
-        let historyVisible = window?.occlusionState.contains(.visible) == true && !isHiddenOrHasHiddenAncestor
+        let historyVisible = window?.occlusionState.contains(.visible) == true && window?.isMiniaturized == false
+            && !didStopFileViewHistory && !isHiddenOrHasHiddenAncestor && !session.isScrubbing && canRecordFileViews()
+        if !historyVisible && historyVisibility.isVisible { session.fileViewHistory.cancelWait(for: historyClient) }
         historyVisibility.setVisible(historyVisible)
         let possibleURLs = Set([primaryURL, companionURL].compactMap { $0 })
         var visibleURLs = Set<URL>()
@@ -341,13 +348,17 @@ import UniformTypeIdentifiers
                 visibleURLs.insert(primaryURL)
             }
         }
+        // An obscured visit keeps its identity while any pending presentation is retired.
+        // An uncommitted scrub must leave the previous visit available when it returns.
+        if !session.isScrubbing { fileViewVisits = fileViewVisits.filter { possibleURLs.contains($0.key) } }
         viewReceipts = viewReceipts.filter { historyVisible && possibleURLs.contains($0.key)
             && (!$0.value.isPending || visibleURLs.contains($0.key)) }
-        let missing = visibleURLs.filter { viewReceipts[$0] == nil }
+        let missing = visibleURLs.filter { viewReceipts[$0] == nil && fileViewVisits[$0]?.isConfirmed != true }
         if !missing.isEmpty {
             let urls = Array(missing)
+            for url in urls where fileViewVisits[url] == nil { fileViewVisits[url] = FileViewVisit() }
             guard let receipts = session.fileViewHistory.presentations(for: urls, client: historyClient,
-                visibility: historyVisibility, retry: { [weak self] in
+                visibility: historyVisibility, visits: fileViewVisits, retry: { [weak self] in
                     DispatchQueue.main.async { [weak self] in self?.sessionDidChange() }
                 }) else { return }
             for (url, receipt) in zip(urls, receipts) { viewReceipts[url] = receipt }
@@ -868,7 +879,19 @@ import UniformTypeIdentifiers
         neuralUpscale.onChange?()
     }
 
+    func stopFileViewHistory() {
+        guard !didStopFileViewHistory else { return }
+        didStopFileViewHistory = true
+        historyVisibility.setVisible(false)
+        session.fileViewHistory.cancelWait(for: historyClient)
+        viewReceipts.removeAll()
+        fileViewVisits.removeAll()
+    }
+
     func teardown() {
+        guard !didTearDown else { return }
+        didTearDown = true
+        stopFileViewHistory()
         neuralUpscale.close()
         feedbackMenuTask?.cancel()
         stopInertiaAtZoomTarget()
@@ -1008,6 +1031,9 @@ import UniformTypeIdentifiers
         let center = NotificationCenter.default
         center.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: nil)
         historyVisibility.setVisible(false)
+        historyWasVisible = false
+        session.fileViewHistory.cancelWait(for: historyClient)
+        viewReceipts.removeAll(keepingCapacity: true)
         center.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
         center.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
         center.removeObserver(self, name: NSWindow.willEnterFullScreenNotification, object: nil)
@@ -2143,7 +2169,7 @@ import UniformTypeIdentifiers
         case .cyclePanIndicators, .savePanIndicators: return onPanIndicatorKey?(action) ?? false
         case .toggleSpread, .saveSpread, .shiftSpread: return onSpreadKey?(action) ?? false
         case .newTab, .newWindow, .closeTab, .nextTab, .previousTab, .openInNewTab, .openInNewWindow, .home, .back,
-             .reopenTab, .closeWindow, .browse:
+             .reopenTab, .closeWindow, .browse, .showTabOverview:
             onTabAction?(action)
         }
         return true

@@ -89,6 +89,7 @@ struct PhotoComparisonTitle {
     private var config: Config
     private let history: FileViewHistory?
     private let historyVisibility = FileViewVisibility()
+    private var tabOverviewVisible = false
 
     init(files: [URL], config: Config, visible: Bool, history: FileViewHistory? = nil,
          keys: @escaping @MainActor () -> KeyMap = { Settings.shared.inputMap.keys }) {
@@ -266,8 +267,14 @@ struct PhotoComparisonTitle {
         right.canvas.stopRendering()
     }
 
+    func setTabOverviewVisible(_ covered: Bool) {
+        guard covered != tabOverviewVisible else { return }
+        tabOverviewVisible = covered
+        updateHistoryVisibility()
+    }
+
     private func updateHistoryVisibility() {
-        setHistoryVisible(visible && window != nil && !isHiddenOrHasHiddenAncestor)
+        setHistoryVisible(visible && window != nil && !isHiddenOrHasHiddenAncestor && !tabOverviewVisible)
     }
 
     private func setHistoryVisible(_ showsHistory: Bool) {

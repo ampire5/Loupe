@@ -1125,7 +1125,7 @@ import LoupeRender
         DebugLog.log("scrub end on \(current.lastPathComponent)")
         sendFocus()
         startDwell(on: current)
-        if PlaybackMedia.candidate(current) != nil { onChange?() }
+        onChange?()
     }
 
     /// The playlist was just replaced (a re-read, another folder, a file of another folder opened): a strip scrub on

@@ -722,8 +722,13 @@ public final class ThumbnailDatabase {
     /// a new `catalog_id` and so empties `Thumbs.db`. Returns what was recreated: after `.catalog` no
     /// earlier file id may be used again (see `Reopened`).
     public func reopenIfDeleted() throws -> Reopened {
+        try reopenIfDeleted(beforeReplacing: {})
+    }
+
+    package func reopenIfDeleted(beforeReplacing: () -> Void) throws -> Reopened {
         let catalogChanged = catalog.fileChanged
         guard catalogChanged || thumbs.fileChanged else { return .nothing }
+        beforeReplacing()
         catalog.close()
         thumbs.close()
         let oldID = catalogID

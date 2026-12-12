@@ -20,14 +20,16 @@ import LoupeCore
     /// not act on a photo nobody sees; the cards and the page have the system's own events.
     var target: () -> ViewerView? = {
         guard let controller = NSApp.keyWindow?.windowController as? ViewerWindowController,
-              !controller.isShowingHome else { return nil }
+              !controller.isShowingHome, !controller.isTabOverviewVisible else { return nil }
         return controller.viewerView
     }
 
     /// The Folders tab of the key window while it covers the viewer: a click of the back and forward buttons is its
     /// Back and Forward there (file browser spec §3.1), whatever the layout binds them to on a photo.
     var browser: () -> HomeBrowserView? = {
-        (NSApp.keyWindow?.windowController as? ViewerWindowController)?.browserView
+        guard let controller = NSApp.keyWindow?.windowController as? ViewerWindowController,
+              !controller.isTabOverviewVisible else { return nil }
+        return controller.browserView
     }
 
     /// The side buttons' control IDs LogiMouse hears itself right now (`LogiMouse.watching`, set by `AppDelegate`):

@@ -484,6 +484,35 @@ the window loses key status or changes fullscreen state.
 Pinch and thumb-wheel end events discard their state. Right-button release can hand its state to mouse inertia.
 See the [Soft Detents / Semantic Stops](../AGENTS.md#soft-detents--semantic-stops) interaction guidelines.
 
+## Confirmed photo views
+
+`FileViewHistory` stores the date of the latest confirmed presentation of each photo in `file_views`. A
+`FileViewReceipt` ties a successful renderer callback to a bounded write reservation and a visibility
+interval. The viewer admits the visible parts of a spread together. Comparison panes confirm
+independently. Their `FileViewVisit` survives a temporary cover so a later valid callback can complete
+the same visit. WindowRegistry supplies native tab visibility. Hidden content, uncommitted scrub
+previews and Web Images do not advance history.
+
+File View and coverage use the same chunked utility reads. A partial read can supply known dates
+for Last Viewed while leaving coverage unknown. Ordered coverage uses positions in the specific
+list, independent of the last open position. Path moves update persisted and cached history, and
+late callbacks keep the newer date. See `ViewingCoverageTests` and `--file-view-history-bench`.
+
+## Tab overview
+
+`WindowRegistry` owns the overview for the current AppKit tab group, using its live tab IDs and order.
+`TabOverviewController` presents a collection view inside the selected window and restores its previous
+first responder on dismissal. Opening the grid bypasses tab activation, including deferred opens.
+The window forwards navigation to the grid before sending input to the underlying viewer.
+The controller resolves a selected card in the live group before acting.
+
+Visible cells request one preview at a time from ready thumbnail data or a resident PDF page.
+The overview drops results after reuse or dismissal and releases its byte-bounded cache on memory
+pressure. Thumbnail lookup cannot read the original. The overlay suspends photo history
+confirmation for the covered viewer and comparison panes. Preview invalidation uses the existing
+thumbnail catalog and PDF backing lifetimes, with one thumbnail subscription while the overview
+is visible. See `--tab-overview-bench`.
+
 ## Photo comparison
 
 File View's ordered selection and the viewer's two-step toolbar and File menu actions route to `WindowRegistry`.
@@ -549,10 +578,17 @@ An unmodified press over a link stays pending until release over the same annota
 threshold transfers the gesture to pan. Option-drag and non-link annotations pass through to PDFKit.
 The reader follows local destinations through PDFKit and observes its navigation history, page and scale
 to keep the controls current. The toolbar fits whole control groups to the available width, with a compact
-continuous scrolling toggle and a menu for hidden commands. A serial worker opens documents
-and searches a separate document one page at a time, returning only a page index and text range.
-A new query, hiding the tab or leaving the reader cancels search. Closing also cancels loading and
-drops the PDFKit document. Passwords are used only in memory.
+continuous scrolling toggle and a menu for hidden commands. A dedicated worker opens documents
+independently of search. Each reader owns a `PDFSearchCoordinator` and a separate search document.
+A shared lane schedules one bounded page slice at a time. It gives a fresh Next or Previous
+request the first slice, then rotates between readers. Within a reader, the explicit result takes
+priority over filling the result list. Only page indexes, text ranges and bounded snippets leave the worker.
+Hiding the tab or leaving search releases the search document and preserves the published list
+and its cursor. The reader also releases the search document after completing its work. Find or
+Next results resumes with a fresh worker document at the verified revision. Both opening paths
+check the file revision before and after the synchronous PDFKit open.
+A new query clears the list. Document and request generations reject stale callbacks.
+Closing also cancels loading and drops the PDFKit document. Passwords are used only in memory.
 
 `PDFPreviews` renders whole crop boxes with an independent Core Graphics document on one serial worker.
 It prioritizes current pages, then adjacent spreads. Fast turns bias the queue in the reading
@@ -564,7 +600,7 @@ unrecognized layer layout PDFKit draws normally.
 `PDFNavigation` reuses vertical table cells for pages, contents, bookmarks and search results.
 Pinned navigation takes space and a left-edge hover shows an overlay. A serial worker renders
 visible thumbnails and scrubber previews and reads outline destinations. Reuse cancels thumbnail
-jobs. `PDFResultIndex` streams page-local match snippets independently of Next and Previous.
+jobs. Search streams page-local match snippets to the table in bounded batches.
 The next result batch continues from the first omitted character range. `PDFTools` uses independent
 documents for local Vision OCR, region capture, PDF extraction and PNG export. A comparison mounts
 a second reader with independent controls and shares page and relative center under a reentry guard.

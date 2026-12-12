@@ -76,6 +76,7 @@ extension ThumbnailStore {
     /// asked of the new path, off the actor (`locate` may block on a slow share); the old one is the same volume and
     /// parent with the old name.
     public func moveSummaries(from: URL, to: URL) async {
+        invalidateTabOverviewThumbnails()
         let locate = self.locate
         guard let location = await Self.offActor(qos: Self.coverQoS, { locate(to.appendingPathComponent("_")) })
         else { return }

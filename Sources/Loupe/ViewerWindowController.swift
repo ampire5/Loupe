@@ -64,6 +64,9 @@ import UniformTypeIdentifiers
     private var photosGeneration = 0
     private var photosIsVisible = true
     private var playbackVisible = false
+    private var fileHistoryCoveredByHome = false
+    private var replacingViewerContentForHistory = false
+    private(set) var isTabOverviewVisible = false
     private var playbackActive = false
     private var embeddedPlayback: EmbeddedPlayback?
     private var playbackStripLayout = PlaybackTransportLayout(height: 0)
@@ -434,6 +437,11 @@ import UniformTypeIdentifiers
         viewerView.subjectOverlayView.onSettled = { [weak self] url, transform in self?.lookAtCrop(url, transform) }
         viewerView.onTabAction = { [weak self] in self?.tabAction($0) }
         viewerView.isCovered = { [weak self] in self?.isShowingHome ?? false }
+        viewerView.canRecordFileViews = { [weak self] in
+            guard let self else { return false }
+            return (registry == nil || playbackVisible)
+                && !fileHistoryCoveredByHome && !isTabOverviewVisible && !replacingViewerContentForHistory
+        }
         viewerView.onAdjust = { [weak self] key, step, steps in self?.adjust(key: key, step: step, steps: steps) }
         viewerView.onToast = { [weak self] text in self?.toast.show(text) }
         viewerView.onSmartZoomChanged = { [weak self] in self?.folderSlots?.refreshSmartZoom() }
@@ -512,6 +520,10 @@ import UniformTypeIdentifiers
             guard let self else { return }
             self.infoPanel.place(); self.layoutFolderSlots()
             self.scheduleToolbarLayoutReconciliation()
+        }
+        window.tabOverview = { [weak self, weak window] in
+            guard let window else { return nil }
+            return self?.registry?.tabOverview(in: window)
         }
         window.onKeyDown = { [weak self] in self?.windowKey($0) ?? false }
         window.onFileViewTrashKey = { [weak self] in self?.fileViewTrashKey($0) ?? false }
@@ -651,10 +663,15 @@ import UniformTypeIdentifiers
         warningsOverlay.show(settings.warnings)
     }
 
+    func stopPresentationsForWindowClose() {
+        viewerView.stopFileViewHistory()
+        comparisonView?.stopRendering()
+    }
+
     /// The window goes away: nothing it does from here on is the user's choice of full screen or not.
     func windowWillClose(_ notification: Notification) {
+        stopPresentationsForWindowClose()
         pdfReader?.close()
-        comparisonView?.stopRendering()
         webImageViewer?.pause()
         framingLearning?.close()
         stopPhotos()
@@ -859,6 +876,7 @@ import UniformTypeIdentifiers
         case .back: goBack(nil)
         case .browse: browseFolder(nil)
         case .reopenTab: registry?.reopenClosedTab()
+        case .showTabOverview: registry?.showTabOverview()
         case .openInNewTab: openInNewTab(nil)
         case .openInNewWindow: openInNewWindow(nil)
         case .home: showHome()
@@ -970,7 +988,9 @@ import UniformTypeIdentifiers
 
     func showComparison(_ files: [URL]) {
         guard let window, let container = window.contentView else { return }
-        let view = PhotoComparisonView(files: files, config: Settings.shared.config, visible: playbackVisible)
+        let view = PhotoComparisonView(files: files, config: Settings.shared.config, visible: playbackVisible,
+                                       history: positions.fileViews)
+        view.setTabOverviewVisible(isTabOverviewVisible)
         view.onClose = { [weak self] in self?.window?.performClose(nil) }
         view.onRetry = { [weak self, weak view] url in
             self?.session.retryComparisonPhoto(url) { [weak view] entry in view?.finishRetry(entry, for: url) }
@@ -996,6 +1016,7 @@ import UniformTypeIdentifiers
     private func makePDFReader(_ url: URL, view: String?, restoring: Bool) -> PDFReaderView {
         let reader = PDFReaderView(url: url, view: view ?? positions.pdfView(for: url))
         reader.onTabAction = { [weak self] in self?.tabAction($0) }
+        reader.onTabOverviewPreviewChange = { [weak self] in self?.registry?.tabOverviewContentChanged() }
         // A restored tab enters Recent only when the reader moves to a different page.
         var lastPage: Int?
         var opening = true
@@ -1015,9 +1036,10 @@ import UniformTypeIdentifiers
     }
 
     private func mountViewer(_ view: NSView, in window: NSWindow, container: NSView) {
+        setViewerCoveredByHome(true)
+        registry?.dismissTabOverview(in: window, restoreFocus: false)
         windowedToolbarReveal.setEnabled(false, for: window)
         window.toolbar?.isVisible = false
-        setViewerCoveredByHome(true)
         viewerView.isHidden = true
         view.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(view)
@@ -1033,11 +1055,12 @@ import UniformTypeIdentifiers
 
     private func clearCustomViewer() {
         guard hasCustomViewer else { return }
+        comparisonView?.stopRendering()
+        if let window { registry?.dismissTabOverview(in: window, restoreFocus: false) }
         pdfReader?.close()
         pdfReader?.removeFromSuperview()
         pdfReader = nil
         if let comparisonView {
-            comparisonView.stopRendering()
             comparisonView.removeFromSuperview()
             self.comparisonView = nil
             session.clearComparison()
@@ -1068,11 +1091,38 @@ import UniformTypeIdentifiers
         return panel
     }
 
+    func tabOverviewSources(rank: Int) -> TabOverviewSources {
+        let covers = fileViewBrowser.flatMap { browser in
+            homeSources?.folders.tabOverviewCovers(at: browser.location, selected: browser.selectedEntry)
+        }
+        return TabOverviewSources(comparisonFiles: comparisonView?.files ?? [],
+                                  folderCoverFiles: covers?.files ?? [], folderCoverStamps: covers?.revisions ?? [:],
+                                  pdfPageImage: pdfReader?.tabOverviewPageImage,
+                                  facts: tabFacts(rank: rank, normalizePaths: false))
+    }
+
+    func setTabOverviewVisible(_ visible: Bool) {
+        guard visible != isTabOverviewVisible else { return }
+        if visible {
+            MouseButtons.shared.cancelAll()
+            pdfReader?.cancelMotion()
+        }
+        isTabOverviewVisible = visible
+        viewerView.sessionDidChange()
+        comparisonView?.setTabOverviewVisible(visible)
+    }
+
     /// What `OpenRouter` knows of this tab: nothing open while Stash is on screen (no file, folder or gallery). The tab
     /// is its session's id, the window its tab group as it is now.
-    func tabFacts(rank: Int) -> TabFacts {
-        let current = isShowingHome ? nil : (pdfReader?.url ?? session.playlist?.current)?.standardizedFileURL
-        let folder = current.flatMap { $0.isFileURL ? OpenRouter.folder(of: $0) : nil }
+    func tabFacts(rank: Int, normalizePaths: Bool = true) -> TabFacts {
+        let source = isShowingHome ? nil : (pdfReader?.url ?? session.playlist?.current)
+        let current = normalizePaths ? source?.standardizedFileURL : source
+        let folder = current.flatMap { url -> URL? in
+            guard url.isFileURL else { return nil }
+            if normalizePaths { return OpenRouter.folder(of: url) }
+            if PDFFile.matches(url) || ArchivePath.isArchive(url) { return url }
+            return ArchivePath.split(url)?.archive ?? url.deletingLastPathComponent()
+        }
         let gallery = stashGallery.flatMap { $0.folder.path == folder?.path ? $0.id : nil }
         let group = window.map { $0.tabGroup.map(ObjectIdentifier.init) ?? ObjectIdentifier($0) }
         return TabFacts(tab: session.cacheID.raw, window: group.map { Int(bitPattern: $0) } ?? 0, current: current,
@@ -1366,9 +1416,12 @@ import UniformTypeIdentifiers
     /// Home over the viewer on `tab` (nil: `home-tab`); Stash only with `stash-url` set, else Recent. Recent and the
     /// sessions are read afresh each time they are shown; Folders keeps its location or reveals the current photo.
     func showHome(tab: HomeTab? = nil, revealCurrentPhoto: Bool = false) {
+        replacingViewerContentForHistory = true
+        defer { replacingViewerContentForHistory = false }
         recentOpen.cancel()
         let documentURL = pdfReader?.url
         clearCustomViewer()
+        if let window { registry?.dismissTabOverview(in: window, restoreFocus: false) }
         folderSlots?.setActive(false)
         guard let window else { return }
         windowedToolbarReveal.setEnabled(false, for: window)
@@ -1452,6 +1505,7 @@ import UniformTypeIdentifiers
         recentOpen.cancel()
         folderSlots?.setActive(session.playlist?.current.isFileURL == true)
         guard let homeView, !homeView.isHidden else { return }
+        if let window { registry?.dismissTabOverview(in: window, restoreFocus: false) }
         homeView.isHidden = true
         setViewerCoveredByHome(false)
         updatePlayback()
@@ -1484,6 +1538,10 @@ import UniformTypeIdentifiers
     }
 
     private func setViewerCoveredByHome(_ covered: Bool) {
+        if fileHistoryCoveredByHome != covered {
+            fileHistoryCoveredByHome = covered
+            viewerView.sessionDidChange()
+        }
         loadingIndicator.isViewerShown = !covered
         strip.setControlsCovered(covered)
         viewerView.setUpscaleCovered(covered)
@@ -1641,9 +1699,13 @@ import UniformTypeIdentifiers
         let view = HomeView(source: source)
         collections.openPhotoOrFolder = { [weak self] in self?.choosePhotoOrFolder() }
         source.webImagesTabVisible = browserWindowIsVisible
+        folders.setHistoryWindowVisible(browserWindowIsVisible)
         source.onWebImageOpen = { [weak self] result, search in self?.openWebImage(result, in: search) }
         source.onWebImagesSettings = { (NSApp.delegate as? AppDelegate)?.openSettings(page: "web-images") }
-        source.onFileListingComplete = { [weak self] in self?.scheduleBrowserRecovery() }
+        source.onFileListingComplete = { [weak self] in
+            self?.scheduleBrowserRecovery()
+            self?.registry?.tabOverviewContentChanged()
+        }
         source.onEverythingOpen = { [weak self] url in
             guard let self else { return }
             if PDFFile.matches(url), let registry { registry.open(.file(url), openIn: .replace, from: self) }
@@ -1674,6 +1736,7 @@ import UniformTypeIdentifiers
         view.browser.onSelectionChange = { [weak self] entry in
             self?.browserInspector?.loader.select(entry)
             self?.scheduleBrowserRecovery()
+            self?.registry?.tabOverviewContentChanged()
         }
         source.view = view.browser
         view.browser.unreadable = .app
@@ -1701,6 +1764,7 @@ import UniformTypeIdentifiers
             if tab != .recent { self.recentOpen.cancel() }
             if tab == .folders { self.hasBrowsed = true }
             if tab == .stash { self.stash?.page.focusPage() }
+            self.registry?.tabOverviewContentChanged()
             // `grid-style-memory=folder`: each folder its own Square / Aspect, before its cards are laid out.
             self.applyGridStyle()
             self.updateTitle()
@@ -3141,7 +3205,9 @@ import UniformTypeIdentifiers
         let key = KeyboardLayout.characters(for: event)?.lowercased()
         switch Settings.shared.inputMap.keys.windowLookup(keyCode: event.keyCode, character: key, modifiers: modifiers,
                                                           isRepeat: event.isARepeat) {
-        case .action: window.toggleFullScreen(nil)                      // full screen is the only window action
+        case .action(.action(.toggleFullScreen)): window.toggleFullScreen(nil)
+        case .action(.action(.showTabOverview)): registry?.showTabOverview()
+        case .action: return false
         case .ignoredRepeat: break                                      // a held F: not typed into Home's names
         case .unbound: return false
         }
@@ -3738,14 +3804,17 @@ import UniformTypeIdentifiers
     func browserVisibilityChanged(_ visible: Bool) {
         browserWindowIsVisible = visible
         homeSources?.home.webImagesTabVisible = visible
+        homeSources?.folders.setHistoryWindowVisible(visible)
         if !visible { webImageViewer?.pause() }
         else { updateWebImageViewer() }
         updateBrowserInspectorActivity()
     }
 
     func playbackVisibilityChanged(_ visible: Bool, active: Bool) {
-        let becameVisible = visible && !playbackVisible
+        let visibilityChanged = visible != playbackVisible
+        let becameVisible = visible && visibilityChanged
         playbackVisible = visible
+        if visibilityChanged { viewerView.sessionDidChange() }
         playbackActive = active
         if !visible { pdfReader?.cancelMotion(); pdfReader?.cancelSearch(); pdfReader?.suspendPreviews() }
         else if becameVisible { pdfReader?.resumePreviews() }
@@ -4514,21 +4583,46 @@ import UniformTypeIdentifiers
 /// grid would take as the first letter of a name can be the window's (`ViewerWindowController.windowKey`). A view's
 /// `performKeyEquivalent` is no place for that: AppKit offers it only keys with ⌘ or ⌃.
 private final class ViewerWindow: NSWindow {
+    var tabOverview: (() -> TabOverviewController?)?
+    private var overviewEscapeHeld = false
     var onKeyDown: ((NSEvent) -> Bool)?
     var onViewerInput: ((NSEvent) -> Bool)?
     var onFileViewTrashKey: ((NSEvent) -> Bool)?
 
+    override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+        if let overview = tabOverview?(), !overview.allowsFirstResponder(responder) { return false }
+        return super.makeFirstResponder(responder)
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if isOverviewEscapeRepeat(event) { return true }
+        if tabOverview?() != nil { return super.performKeyEquivalent(with: event) }
         if onFileViewTrashKey?(event) == true { return true }
         if onViewerInput?(event) == true { return true }
         return super.performKeyEquivalent(with: event)
     }
 
     override func sendEvent(_ event: NSEvent) {
+        if isOverviewEscapeRepeat(event) { return }
+        if let overview = tabOverview?() {
+            if !overview.handle(event) {
+                super.sendEvent(event)
+            } else if event.type == .keyDown, event.keyCode == 53, tabOverview?() == nil {
+                overviewEscapeHeld = true
+            }
+            return
+        }
         if onFileViewTrashKey?(event) == true { return }
         if onViewerInput?(event) == true { return }
         if event.type == .keyDown, onKeyDown?(event) == true { return }
         super.sendEvent(event)
+    }
+
+    private func isOverviewEscapeRepeat(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown || event.type == .keyUp, event.keyCode == 53 else { return false }
+        if event.type == .keyDown, event.isARepeat { return overviewEscapeHeld }
+        overviewEscapeHeld = false
+        return false
     }
 }
 

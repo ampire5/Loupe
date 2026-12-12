@@ -25,7 +25,13 @@ import StashKitUI
     /// The last viewer window closed (not when the app quits with windows open).
     var onLastClosed: (() -> Void)?
     /// The app is quitting (`applicationWillTerminate`): the windows closing then hand the active session to none.
-    var isQuitting = false { didSet { if isQuitting { dismissTabOverview(restoreFocus: false) } } }
+    var isQuitting = false {
+        didSet {
+            guard isQuitting, !oldValue else { return }
+            for entry in entries { entry.controller.stopPresentationsForWindowClose() }
+            dismissTabOverview(restoreFocus: false)
+        }
+    }
     /// A new controller with the app's shared stores, already added (`AppDelegate.makeController`).
     var makeController: (() -> ViewerWindowController)?
     var framingLibrary: FramingLearningLibrary?
@@ -315,13 +321,9 @@ import StashKitUI
         }
         if controller.isShowingHome {
             if let browser = controller.browserView, case .folder(let folder) = browser.location, folder.isFileURL {
-                let selected = browser.selectedEntry.flatMap { $0.isFile ? $0.url : nil }
-                var seen: Set<URL> = []
-                let cover = ([selected].compactMap { $0 } + sources.folderCoverFiles).filter { seen.insert($0).inserted }
+                let cover = sources.folderCoverFiles
                 return card(.fileView, name: folder.lastPathComponent, folder: folder.path,
-                            preview: cover.isEmpty ? .none : .folderCover(cover, revisions: sources.folderCoverStamps.filter {
-                                seen.contains($0.key)
-                            }))
+                            preview: cover.isEmpty ? .none : .folderCover(cover, revisions: sources.folderCoverStamps))
             }
             return card(.home, name: WindowTitle.title(of: controller.shownTab))
         }
@@ -889,6 +891,7 @@ import StashKitUI
     /// done), else the last key one left. A later key change re-activates as usual.
     private func closed(_ controller: ViewerWindowController) {
         guard let i = index(of: controller) else { return }
+        controller.stopPresentationsForWindowClose()
         if sessions != nil, beforeCloses == nil {
             beforeCloses = snapshot()
             DispatchQueue.main.async { [weak self] in self?.beforeCloses = nil }

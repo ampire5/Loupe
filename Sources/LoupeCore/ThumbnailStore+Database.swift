@@ -37,6 +37,7 @@ extension ThumbnailStore {
             recovering = true
             defer { recovering = false }
             do {
+                invalidateTabOverviewThumbnails()
                 reopened(try db.replaceDamaged())
             } catch {
                 warn("cannot recreate the thumbnail cache (\(error)); thumbnails stay in memory")
@@ -53,7 +54,10 @@ extension ThumbnailStore {
     /// Before a batch and a folder sync: the databases deleted under us (the user emptied `Caches/Loupe`) are
     /// made again. True when that happened, in which case every folder was synced anew.
     func checkReopen() -> Bool {
-        guard let result = perform("reopen", { try $0.reopenIfDeleted() }), result != .nothing else { return false }
+        let result = perform("reopen") { db in
+            try db.reopenIfDeleted(beforeReplacing: invalidateTabOverviewThumbnails)
+        }
+        guard let result, result != .nothing else { return false }
         reopened(result)
         return true
     }
@@ -73,6 +77,7 @@ extension ThumbnailStore {
     }
 
     func closeDatabase() {
+        invalidateTabOverviewThumbnails()
         if case .open(let db) = disk { db.close() }
         databaseEpoch += 1
         commitTimer?.cancel()
@@ -137,6 +142,7 @@ extension ThumbnailStore {
     /// Down to 90 % of the limit, oldest access first; what went from the open folders is not made again
     /// until they are opened again.
     func enforceLimit() {
+        invalidateTabOverviewThumbnails()
         let before = stored
         guard perform("limit", { db -> Void in
             _ = try db.enforceLimit(limitBytes)

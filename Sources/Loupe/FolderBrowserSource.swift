@@ -48,6 +48,7 @@ extension Notification.Name {
     /// Which listing is still wanted: one of a place the user has left delivers nothing.
     private var gate = BrowserListingGate()
     private var listingOwner = 0
+    private var overviewListing: (owner: Int, location: BrowserLocation)?
     /// The last complete listings, newest last.
     private var memory: [(path: String, listing: BrowserListing)] = []
     private static let memoryLimit = 8
@@ -801,6 +802,7 @@ extension Notification.Name {
 
     /// The entries on screen: what `wantImages` and the menus look up by id.
     private func remember(_ entries: [BrowserEntry]) {
+        overviewListing = view.map { (listingOwner, $0.location) }
         shown = Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         shownCards = shown.values.reduce(0) { $0 + ($1.kind == .folder || $1.kind == .archive ? 1 : 0) }
         shownFiles = entries.filter { $0.kind == .file }.map(\.url)
@@ -2159,6 +2161,21 @@ extension Notification.Name {
     /// The photos of the last request in view and the margin: before the complete listing (names only, no stamps)
     /// the generator does not count them, so the progress counts those without a stamp in view.
     private var requestedVisible: [URL] = []
+
+    func tabOverviewCovers(at location: BrowserLocation, selected: BrowserEntry?) -> (files: [URL], revisions: [URL: FileStamp]) {
+        guard let overviewListing, overviewListing.owner == listingOwner, overviewListing.location == location else {
+            return ([], [:])
+        }
+        let selection = selected.flatMap { entry in
+            entry.isFile && shown[entry.id]?.url == entry.url ? entry.url : nil
+        }
+        let candidates = [selection].compactMap { $0 } + Array(shownFiles.prefix(4))
+        var unique: Set<URL> = []
+        let files = candidates.filter { unique.insert($0).inserted }
+        var revisions: [URL: FileStamp] = [:]
+        for url in files { revisions[url] = stamps[url] }
+        return (files, revisions)
+    }
     /// Photos of the folder on screen whose picture was given (from the catalog too, before their stamps): one in view
     /// without a stamp but with its picture does not wait for the share.
     /// Photos of the folder on screen whose header gave no facts (`sendFacts`).

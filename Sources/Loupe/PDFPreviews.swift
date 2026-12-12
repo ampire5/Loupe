@@ -33,6 +33,9 @@ private actor Rasterizer {
     private var work: Task<Void, Never>?
     private static var suspended = false
     var onReady: (() -> Void)?
+    var onClear: (() -> Void)?
+
+    func tabOverviewImage(at index: Int) -> CGImage? { pages[index]?.image }
 
     static func pressure(_ level: MemoryPressure) {
         suspended = level != .normal
@@ -48,8 +51,10 @@ private actor Rasterizer {
         work = nil
         for layer in layers.values { layer.removeFromSuperlayer() }
         layers.removeAll()
+        let hadPages = !pages.isEmpty
         pages.removeAll()
         order.removeAll()
+        if hadPages { onClear?() }
     }
 
     func bounds(_ index: Int) -> CGRect? {

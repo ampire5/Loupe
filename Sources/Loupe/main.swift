@@ -17,6 +17,20 @@ if let i = CommandLine.arguments.firstIndex(of: "--framing-learning-bench"), Com
 }
 
 #if DEBUG
+if let index = CommandLine.arguments.firstIndex(of: "--tab-overview-bench"),
+   CommandLine.arguments.count > index + 4 {
+    let urls = CommandLine.arguments[(index + 1)...(index + 4)].map { URL(fileURLWithPath: $0) }
+    MainActor.assumeIsolated {
+        Task { @MainActor in
+            await TabOverviewBench.run(first: urls[0], second: urls[1], pdf: urls[2], video: urls[3],
+                                       sources: { $0.tabOverviewSources(rank: $1) },
+                                       visibility: { $0.setTabOverviewVisible($1) },
+                                       thumbnailInvalidations: { await $0.tabOverviewInvalidations(epoch: $1) },
+                                       useWindowInput: true)
+        }
+        NSApplication.shared.run()
+    }
+}
 if let index = CommandLine.arguments.firstIndex(of: "--pdf-bench"), CommandLine.arguments.count > index + 1 {
     let url = URL(fileURLWithPath: CommandLine.arguments[index + 1])
     MainActor.assumeIsolated {

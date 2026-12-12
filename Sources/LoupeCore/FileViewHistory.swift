@@ -103,17 +103,14 @@ public final class FileViewHistory: @unchecked Sendable, PathMoving {
     public func presentation(for url: URL, client: UUID, visibility: FileViewVisibility? = nil,
                              visit: FileViewVisit? = nil,
                              retry: @escaping @Sendable () -> Void) -> FileViewReceipt? {
-        presentations(for: [url], client: client, visibility: visibility, visit: visit, retry: retry)?.first
+        presentations(for: [url], client: client, visibility: visibility,
+                      visits: visit.map { [url: $0] } ?? [:], retry: retry)?.first
     }
 
     /// All-or-nothing admission for a spread, so a partial pair cannot retain a slot it can never present.
     public func presentations(for urls: [URL], client: UUID, visibility: FileViewVisibility? = nil,
+                              visits: [URL: FileViewVisit] = [:],
                               retry: @escaping @Sendable () -> Void) -> [FileViewReceipt]? {
-        presentations(for: urls, client: client, visibility: visibility, visit: nil, retry: retry)
-    }
-
-    private func presentations(for urls: [URL], client: UUID, visibility: FileViewVisibility?, visit: FileViewVisit?,
-                               retry: @escaping @Sendable () -> Void) -> [FileViewReceipt]? {
         let count = urls.count { !WebImageLocation.owns($0) }
         return lock.withLock {
             guard reserved + count <= capacity else { waiters[client] = retry; return nil }
@@ -124,7 +121,7 @@ public final class FileViewHistory: @unchecked Sendable, PathMoving {
                 guard !WebImageLocation.owns(url) else { return .excluded }
                 let address = FileViewAddress(url)
                 addresses[address.id] = address
-                return FileViewReceipt(history: self, address: address, visibility: visibility, visit: visit)
+                return FileViewReceipt(history: self, address: address, visibility: visibility, visit: visits[url])
             }
         }
     }

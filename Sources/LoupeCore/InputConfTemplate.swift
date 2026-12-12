@@ -144,6 +144,7 @@ public enum InputConfTemplate {
     #   Bind them to a key or button like any other action:
     #   new-tab                                        new tab (as ⌘T)
     #   new-window                                     new window (as ⌘N)
+    #   show-tab-overview                              show the tabs in the current window
     #   close-tab                                      close tab (as ⌘W)
     #   close-window                                   close window with all its tabs (as ⇧⌘W)
     #   reopen-tab                                     reopen the last closed tab (as ⇧⌘T)

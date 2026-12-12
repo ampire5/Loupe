@@ -24,8 +24,8 @@ private func action(_ code: UInt16, _ character: String? = nil, _ modifiers: Key
 /// Actions with no key of their own by default: they are on the mouse (spec §4; the info panel also has ⌘I in the menu),
 /// and input.conf can add a key. Framing confirmations have menu-owned Option shortcuts.
 /// The tab and window actions have no key or button at all (⌘T, ⌘N, ⌘W, ⌘⇧] / ⌘⇧[ are the menu's): input.conf only.
-private let mouseOnlyByDefault: Set<KeyAction> = [.toggleUpscaleOriginal, .toggleInfoPanel, .newTab, .newWindow, .closeTab, .nextTab, .previousTab,
-                                                       .openInNewTab, .openInNewWindow, .home,
+private let actionsWithoutDefaultKeys: Set<KeyAction> = [.toggleUpscaleOriginal, .toggleInfoPanel, .newTab, .newWindow, .closeTab, .nextTab, .previousTab,
+                                                       .openInNewTab, .openInNewWindow, .home, .showTabOverview,
                                                        .back, .reopenTab, .closeWindow,
                                                        .screenShare, .manualZoom, .fillSubject,
                                                        .confirmDetail, .confirmOverview, .confirmDetailAndNext, .confirmOverviewAndNext,
@@ -43,11 +43,11 @@ private let mouseOnlyByDefault: Set<KeyAction> = [.toggleUpscaleOriginal, .toggl
 @Test func everyActionHasLabel() {
     for a in KeyAction.allCases {
         let label = map.label(a)
-        #expect(mouseOnlyByDefault.contains(a) || !label.keys.isEmpty, "\(a) has no key text")
+        #expect(actionsWithoutDefaultKeys.contains(a) || !label.keys.isEmpty, "\(a) has no key text")
         #expect(!label.title.isEmpty, "\(a) has no title")
     }
     #expect(map.bindings.contains { $0.action == .toggleStrip })
-    for a in KeyAction.allCases where !mouseOnlyByDefault.contains(a) {
+    for a in KeyAction.allCases where !actionsWithoutDefaultKeys.contains(a) {
         #expect(map.bindings.contains { $0.action == a }, "\(a) is bound to no key")
     }
 }
@@ -119,7 +119,7 @@ private let usCharacters: [UInt16: (plain: String?, shifted: String?)] = [
         .zoomSubject: "⇧Z", .cycleStepPan: "⌥K", .saveStepPan: "⌥⇧K", .cycleZoomAnchor: "⌥Z", .saveZoomAnchor: "⌥⇧Z",
     ]
     for a in KeyAction.allCases {
-        #expect(map.label(a).keys == (mouseOnlyByDefault.contains(a) ? "" : expected[a]), "\(a): \(map.label(a).keys)")
+        #expect(map.label(a).keys == (actionsWithoutDefaultKeys.contains(a) ? "" : expected[a]), "\(a): \(map.label(a).keys)")
     }
     for b in map.bindings {
         for code in b.keyCodes { #expect(KeyMap.keyName(code) != nil, "keyCode \(code) has no name") }

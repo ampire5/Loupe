@@ -114,6 +114,8 @@ private struct ReadingState: Codable, Equatable {
     private(set) lazy var pointer = PDFPointer(reader: self)
     private var selectsText = false
     var onTabAction: ((KeyAction) -> Void)?
+    var onTabOverviewPreviewChange: (() -> Void)?
+    var tabOverviewPageImage: CGImage? { previews.tabOverviewImage(at: pageIndex) }
     var twoPages: Bool { canvas.displayMode == .twoUp || canvas.displayMode == .twoUpContinuous }
     private var scrolling: Bool { canvas.displayMode == .singlePageContinuous || canvas.displayMode == .twoUpContinuous }
     private var fitting = false
@@ -144,7 +146,9 @@ private struct ReadingState: Codable, Equatable {
             guard let self else { return }
             previews.attach(to: canvas)
             if ignoresMargins { updateFit() }
+            onTabOverviewPreviewChange?()
         }
+        previews.onClear = { [weak self] in self?.onTabOverviewPreviewChange?() }
         canvas.displayBox = .cropBox
         canvas.displaysPageBreaks = true
         canvas.isHidden = true
@@ -776,10 +780,14 @@ private struct ReadingState: Codable, Equatable {
     static let actions: Set<KeyAction> = [
         .next, .previous, .first, .last, .toggleSpread, .shiftSpread, .fit, .fitWidth, .fitHeight, .fill,
         .actual100, .actual200, .actual400, .toggleFitActual, .zoomIn, .zoomOut,
-        .panLeft, .panRight, .panUp, .panDown, .browse, .back, .home, .toggleFullScreen
+        .panLeft, .panRight, .panUp, .panDown, .browse, .back, .home, .toggleFullScreen, .showTabOverview
     ]
 
     @discardableResult func perform(_ action: KeyAction) -> Bool {
+        if action == .showTabOverview, let onTabAction {
+            onTabAction(action)
+            return true
+        }
         guard Self.actions.contains(action), canvas.document != nil else { return false }
         cancelMotion()
         switch action {

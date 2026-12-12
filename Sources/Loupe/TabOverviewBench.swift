@@ -14,6 +14,7 @@ import PDFKit
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         app.finishLaunching()
+        if useWindowInput, !AppDelegate.checkTabOverviewMenuRoute() { fail("Window menu action route") }
         let photos = [first, second]
         let urls = photos + [pdf, video]
         print("tabs\tround\taction\tmain-thread-ms")
@@ -58,6 +59,29 @@ import PDFKit
                 document.bringToFront()
                 document.open(pdf)
                 await wait("PDF tab") { document.pdfReader?.canvas.document != nil }
+                if useWindowInput, let pdfReader = document.pdfReader, let pdfWindow = document.window {
+                    pdfReader.focus()
+                    pdfReader.showNavigation(.pages, pinned: false)
+                    await wait("floating PDF navigation") {
+                        !pdfReader.navigation.isHidden && pdfReader.navigation.frame.minX > 0
+                    }
+                    show(registry, window: pdfWindow)
+                    guard registry.tabOverview(in: pdfWindow) != nil else { fail("overview over PDF") }
+                    pdfWindow.sendEvent(keyEvent(53, characters: "\u{1b}", in: pdfWindow))
+                    let repeated = keyEvent(53, characters: "\u{1b}", isRepeat: true, in: pdfWindow)
+                    pdfWindow.sendEvent(repeated)
+                    guard registry.tabOverview(in: pdfWindow) == nil,
+                          !pdfReader.navigation.isHidden,
+                          pdfReader.navigation.layer?.animation(forKey: "hiding") == nil else {
+                        fail("Escape repeat reached PDF navigation")
+                    }
+                    pdfWindow.sendEvent(keyEvent(53, characters: "\u{1b}", type: .keyUp, in: pdfWindow))
+                    pdfWindow.sendEvent(keyEvent(53, characters: "\u{1b}", in: pdfWindow))
+                    guard pdfReader.navigation.isHidden ||
+                          pdfReader.navigation.layer?.animation(forKey: "hiding") != nil else {
+                        fail("fresh Escape did not reach PDF navigation")
+                    }
+                }
                 let browser = addTab(to: window, registry: registry)
                 browser.bringToFront()
                 browser.startBrowsing(first.deletingLastPathComponent())
@@ -332,10 +356,11 @@ import PDFKit
         else if !overview.handle(event) { fail("overview did not handle key \(code)") }
     }
 
-    private static func keyEvent(_ code: UInt16, characters: String, modifiers: NSEvent.ModifierFlags = [], in window: NSWindow) -> NSEvent {
-        guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+    private static func keyEvent(_ code: UInt16, characters: String, modifiers: NSEvent.ModifierFlags = [],
+                                 isRepeat: Bool = false, type: NSEvent.EventType = .keyDown, in window: NSWindow) -> NSEvent {
+        guard let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: modifiers, timestamp: 0,
                                           windowNumber: window.windowNumber, context: nil, characters: characters,
-                                          charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)
+                                          charactersIgnoringModifiers: characters, isARepeat: isRepeat, keyCode: code)
         else { fail("could not create key \(code)") }
         return event
     }
