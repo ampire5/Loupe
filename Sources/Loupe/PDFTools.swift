@@ -87,26 +87,6 @@ actor PDFTools {
     }
 }
 
-/// A separate document owns search text. Each call processes one page and returns small snippets.
-actor PDFResultIndex {
-    private var doc: PDFDocument?
-    func matches(_ source: PDFSource, page: Int, term: String, offset: Int, limit: Int) throws -> [PDFRow] {
-        try Task.checkCancellation()
-        if doc == nil { doc = try source.open() }
-        guard let text = doc?.page(at: page)?.string as NSString? else { return [] }
-        var start = offset, results: [PDFRow] = []
-        while start < text.length, results.count < limit, !Task.isCancelled {
-            let range = text.range(of: term, options: .caseInsensitive, range: NSRange(location: start, length: text.length - start))
-            guard range.location != NSNotFound, range.length > 0 else { break }
-            let left = max(0, range.location - 30)
-            let snippet = text.substring(with: NSRange(location: left, length: min(105, text.length - left)))
-            results.append(PDFRow(page: page, label: snippet.replacingOccurrences(of: "\n", with: " "), range: range))
-            start = NSMaxRange(range)
-        }
-        return results
-    }
-}
-
 final class PDFRegion: NSView {
     var capture: ((CGRect) -> Void)?
     private var origin = CGPoint.zero

@@ -4,8 +4,8 @@ import UniformTypeIdentifiers
 import CoreImage
 import LoupeCore
 
-/// One blocking operation at a time across windows. Keep cancellation in the caller's task.
-private actor PDFWorker {
+/// One document open at a time across windows, independent of text search.
+private actor PDFOpenWorker {
     func run<T: Sendable>(_ body: @Sendable () throws -> T) throws -> T {
         try Task.checkCancellation()
         return try body()
@@ -16,44 +16,22 @@ private actor PDFWorker {
 private struct LoadedPDF: @unchecked Sendable {
     let document: PDFDocument?
     let locked: Bool
+    let revision: PDFSearchFileRevision
 
-    init(url: URL, password: String) {
-        let pdf = PDFDocument(url: url)
-        if let pdf, pdf.isLocked, !password.isEmpty { _ = pdf.unlock(withPassword: password) }
-        locked = pdf?.isLocked == true
-        document = !locked && (pdf?.pageCount ?? 0) > 0 ? pdf : nil
-        _ = document?.page(at: 0)?.bounds(for: .cropBox)
-    }
-}
-
-private struct PDFHit: Sendable {
-    let page: Int
-    let range: NSRange
-
-    /// Stop at the next match. Even a very common term costs one page of text at a time.
-    static func find(url: URL, password: String, query: String, start: Int,
-                     after: Self?, backwards: Bool) throws -> Self? {
-        guard let pdf = LoadedPDF(url: url, password: password).document else { return nil }
-        let count = pdf.pageCount
-        let first = min(max(0, after?.page ?? start), count - 1)
-        let options: NSString.CompareOptions = backwards ? [.caseInsensitive, .backwards] : .caseInsensitive
-        for step in 0...(after == nil ? count - 1 : count) {
+    init(url: URL, password: String) throws {
+        let opened = try PDFSearchFileRevision.readStable(url) {
+            let pdf = PDFDocument(url: url)
             try Task.checkCancellation()
-            let index = (first + (backwards ? -step : step) + count) % count
-            let hit: Self? = autoreleasepool {
-                guard let text = pdf.page(at: index)?.string as NSString? else { return nil }
-                var span = NSRange(location: 0, length: text.length)
-                if step == 0, let after, NSMaxRange(after.range) <= text.length {
-                    let end = NSMaxRange(after.range)
-                    span = backwards ? NSRange(location: 0, length: after.range.location)
-                                     : NSRange(location: end, length: text.length - end)
-                }
-                let range = text.range(of: query, options: options, range: span)
-                return range.location == NSNotFound ? nil : Self(page: index, range: range)
-            }
-            if let hit { return hit }
+            if let pdf, pdf.isLocked, !password.isEmpty { _ = pdf.unlock(withPassword: password) }
+            try Task.checkCancellation()
+            let locked = pdf?.isLocked == true
+            let ready = !locked && (pdf?.pageCount ?? 0) > 0 ? pdf : nil
+            _ = ready?.page(at: 0)?.bounds(for: .cropBox)
+            return (document: ready, locked: locked)
         }
-        return nil
+        document = opened.value.document
+        locked = opened.value.locked
+        revision = opened.revision
     }
 }
 
@@ -70,14 +48,14 @@ private struct ReadingState: Codable, Equatable {
 }
 
 @MainActor final class PDFReaderView: NSView, NSSearchFieldDelegate {
-    private static let worker = PDFWorker()
+    private static let opener = PDFOpenWorker()
     let url: URL
     let canvas = PDFView()
     private(set) lazy var navigation = PDFNavigation(reader: self)
     private let sidebar = NSButton()
     private let scrub = PDFScrubber()
     private var extras = PDFExtras()
-    private var resultsTask: Task<Void, Never>?
+    private let documentSearch = PDFSearchCoordinator()
     private var operation: Task<Void, Never>?
     private var tracking: NSTrackingArea?
     private var hidePanel: Task<Void, Never>?
@@ -129,7 +107,7 @@ private struct ReadingState: Codable, Equatable {
     private let fits = NSSegmentedControl()
     private let matches = NSSegmentedControl()
     private var load: Task<Void, Never>?
-    private var lookup: Task<Void, Never>?
+    private var searchRevision: PDFSearchFileRevision?
     private var hit: PDFHit?
     private var query = ""
     private(set) var fitMode: ZoomMode?
@@ -390,9 +368,14 @@ private struct ReadingState: Codable, Equatable {
 
     @objc private func openDocument() {
         load?.cancel()
+        documentSearch.replaceDocument()
+        if !query.isEmpty { navigation.updateResults([], reset: true, searching: false) }
+        query = ""
+        hit = nil
+        searchRevision = nil
         let key = password.stringValue
         load = Task(priority: .userInitiated) { [weak self, url] in
-            let result = try? await Self.worker.run { LoadedPDF(url: url, password: key) }
+            let result = try? await Self.opener.run { try LoadedPDF(url: url, password: key) }
             guard !Task.isCancelled, let self else { return }
             guard let doc = result?.document else {
                 if result?.locked == true {
@@ -402,6 +385,7 @@ private struct ReadingState: Codable, Equatable {
                 } else { status.stringValue = "Couldn’t open this PDF." }
                 return
             }
+            searchRevision = result?.revision
             status.isHidden = true
             password.isHidden = true
             bar.isHidden = false
@@ -446,13 +430,14 @@ private struct ReadingState: Codable, Equatable {
         navigation.stop()
         hideBar?.cancel()
         hidePanel?.cancel()
-        resultsTask?.cancel()
+        documentSearch.close()
+        navigation.updateResults([], reset: true, searching: false)
         operation?.cancel()
         pendingAnchor?.cancel()
         scrub.dismiss()
         previews.clear()
         load?.cancel()
-        lookup?.cancel()
+        load = nil
         NotificationCenter.default.removeObserver(self)
         canvas.document = nil
         password.stringValue = ""
@@ -846,58 +831,97 @@ private struct ReadingState: Codable, Equatable {
     }
 
     private func resetSearch() {
-        lookup?.cancel()
-        resultsTask?.cancel()
-        navigation.updateResults([], reset: true, searching: false)
-        query = ""
+        if !query.isEmpty {
+            documentSearch.cancel()
+            query = ""
+            navigation.updateResults([], reset: true, searching: false)
+        }
+        clearMatchStatus()
         hit = nil
         matches.isEnabled = !search.stringValue.isEmpty
         canvas.clearSelection()
-        resultLabel.isHidden = true
-        fitToolbar()
     }
 
     @objc private func findPrevious() { find(backwards: true) }
     @objc private func findNext() { find(backwards: false) }
 
     private func find(backwards: Bool) {
-        lookup?.cancel()
         let term = search.stringValue
         guard !term.isEmpty else { resetSearch(); return }
-        if term != query {
-            hit = nil
-            query = term
-            listMatches(term)
-        }
+        guard !suspended, let doc = canvas.document else { return }
         matches.isEnabled = true
         resultLabel.stringValue = "Searching…"
         resultLabel.isHidden = false
         fitToolbar()
-        let start = pageIndex, key = password.stringValue
-        lookup = Task(priority: .userInitiated) { [weak self, url, hit] in
-            let result = try? await Self.worker.run {
-                try PDFHit.find(url: url, password: key, query: term, start: start, after: hit, backwards: backwards)
-            }
-            guard let self, !Task.isCancelled else { return }
-            guard let result, let page = canvas.document?.page(at: result.page),
-                  let selection = page.selection(for: result.range) else {
-                resultLabel.stringValue = "No matches"
-                fitToolbar()
-                NSSound.beep()
+        if term == query {
+            documentSearch.next(source: source, from: pageIndex, after: hit, backwards: backwards)
+        } else {
+            hit = nil
+            query = term
+            navigation.updateResults([], reset: true, searching: true)
+            if paneWidth >= 540 { showResults() }
+            documentSearch.start(source: source, revision: searchRevision, pageCount: doc.pageCount,
+                                 term: term, from: pageIndex, backwards: backwards,
+                                 onMatch: { [weak self] in self?.showMatch($0) },
+                                 onList: { [weak self] in self?.showMatchList($0) })
+        }
+    }
+
+    private func showMatch(_ result: PDFSearchResponse) {
+        switch result {
+        case let .match(hit):
+            guard let page = canvas.document?.page(at: hit.page), let selection = page.selection(for: hit.range) else {
+                showMatch(.finished(.unavailable))
                 return
             }
             resultLabel.isHidden = true
-            fitToolbar()
-            self.hit = result
+            self.hit = hit
             canvas.setCurrentSelection(selection, animate: false)
             canvas.go(to: selection)
+        case let .finished(status):
+            switch status {
+            case .noMatches: resultLabel.stringValue = "No matches"
+            case .noText: resultLabel.stringValue = "No searchable text"
+            case .unavailable:
+                resultLabel.stringValue = "Couldn’t search this PDF."
+            }
+            resultLabel.isHidden = false
+            NSSound.beep()
+        }
+        fitToolbar()
+    }
+
+    private func showMatchList(_ update: PDFSearchListUpdate) {
+        switch update {
+        case let .rows(rows):
+            navigation.updateResults(rows, searching: true)
+        case .paused:
+            navigation.updateResults([], searching: false)
+            if !navigation.results.isEmpty { offerMoreResults() }
+        case let .resumed(reset):
+            navigation.nextResults = nil
+            navigation.updateResults([], reset: reset, searching: true)
+        case let .finished(more):
+            navigation.updateResults([], searching: false)
+            if more { offerMoreResults() }
+        }
+    }
+
+    private func offerMoreResults() {
+        navigation.nextResults = { [weak self] in
+            guard let self, !suspended, canvas.document != nil else { return }
+            documentSearch.continueList(source: source)
         }
     }
 
     func cancelSearch() {
-        resultsTask?.cancel()
-        query = ""
-        lookup?.cancel()
+        documentSearch.pause()
+        hit = nil
+        clearMatchStatus()
+    }
+
+    private func clearMatchStatus() {
+        guard !resultLabel.isHidden else { return }
         resultLabel.isHidden = true
         fitToolbar()
     }
@@ -1018,34 +1042,6 @@ extension PDFReaderView {
             canvas.go(to: PDFDestination(page: page, at: point))
         } else { canvas.go(to: page) }
         focus()
-    }
-
-    private func listMatches(_ term: String, start: Int = 0, offset: Int = 0) {
-        resultsTask?.cancel()
-        guard let doc = canvas.document else { return }
-        navigation.updateResults([], reset: true, searching: true)
-        if paneWidth >= 540 { showResults() }
-        resultsTask = Task(priority: .utility) { [weak self, source, count = doc.pageCount] in
-            let index = PDFResultIndex()
-            var remaining = 10000
-            for page in start..<count {
-                guard !Task.isCancelled else { break }
-                let batch = try? await index.matches(source, page: page, term: term,
-                                                     offset: page == start ? offset : 0, limit: remaining + 1)
-                guard !Task.isCancelled, let batch else { break }
-                if batch.count > remaining, let next = batch.last?.range {
-                    self?.navigation.updateResults(Array(batch.prefix(remaining)), searching: false)
-                    self?.navigation.nextResults = { [weak self] in
-                        self?.listMatches(term, start: page, offset: next.location)
-                    }
-                    return
-                }
-                remaining -= batch.count
-                if !batch.isEmpty { self?.navigation.updateResults(batch, searching: true) }
-            }
-            guard !Task.isCancelled else { return }
-            self?.navigation.updateResults([], searching: false)
-        }
     }
 
     private func anchor(on page: PDFPage) -> CGPoint {

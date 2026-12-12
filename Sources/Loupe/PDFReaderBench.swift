@@ -22,6 +22,18 @@ import PDFKit
             return controller
         }
 
+        if let argument = CommandLine.arguments.firstIndex(of: "--search-contention"),
+           CommandLine.arguments.count > argument + 1 {
+            let other = URL(fileURLWithPath: CommandLine.arguments[argument + 1])
+            await checkSearchContention(long: url, short: other, registry: registry)
+            exit(0)
+        }
+
+        if CommandLine.arguments.contains("--search-continuation") {
+            await checkSearchContinuation(url, registry: registry)
+            exit(0)
+        }
+
         let a = registry.makeController!()
         a.window?.setContentSize(CGSize(width: 1000, height: 700))
         a.showWindow(nil)
@@ -148,6 +160,191 @@ import PDFKit
         }
         a.window?.close()
         exit(0)
+    }
+
+    private static func checkSearchContinuation(_ url: URL, registry: WindowRegistry) async {
+        let control = registry.makeController!()
+        guard let window = control.window, let visible = NSScreen.main?.visibleFrame else { fail("continuation window") }
+        let width = min(1000, floor(visible.width / 2))
+        let height = min(700, visible.height)
+        window.tabbingMode = .disallowed
+        window.setFrame(CGRect(x: visible.minX, y: visible.maxY - height, width: width, height: height), display: false)
+        func showWindow() {
+            control.showWindow(nil)
+            control.bringToFront()
+            window.orderFrontRegardless()
+            window.displayIfNeeded()
+        }
+        showWindow()
+        await waitFor("initial visible PDF window") { window.occlusionState.contains(.visible) }
+        control.open(url)
+        guard let reader = control.pdfReader else { fail("continuation PDF routing") }
+        await waitFor("continuation PDF open") { reader.canvas.document != nil }
+        window.displayIfNeeded()
+        guard let bar = reader.subviews.compactMap({ $0 as? NSStackView }).first,
+              let field = bar.arrangedSubviews.compactMap({ $0 as? NSSearchField }).first else { fail("find field") }
+        reader.showNavigation(.results)
+        field.stringValue = "needle"
+        field.sendAction(field.action, to: field.target)
+        await waitFor("first 10,000 rows") {
+            reader.navigation.results.count == 10_000 && reader.navigation.nextResults != nil
+        }
+        guard let first = reader.navigation.results.first,
+              let last = reader.navigation.results.last, let end = last.range else { fail("first result batch") }
+        func originalBatchIsVisible() -> Bool {
+            let navigation = reader.navigation
+            return navigation.results.count == 10_000 && navigation.results.first?.page == first.page
+                && navigation.results.first?.range == first.range && navigation.results.last?.range == end
+                && navigation.nextResults != nil
+        }
+
+        field.selectText(nil)
+        guard field.currentEditor() != nil, let escape = NSEvent.keyEvent(with: .keyDown, location: .zero,
+            modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53),
+            reader.handle(escape), originalBatchIsVisible() else { fail("Escape discarded the result batch") }
+
+        let selection = reader.canvas.currentSelection
+        field.sendAction(field.action, to: field.target)
+        await waitFor("find same query after Escape") {
+            reader.canvas.currentSelection != nil && reader.canvas.currentSelection !== selection
+        }
+        guard originalBatchIsVisible() else { fail("Find replaced the published result batch") }
+
+        window.orderOut(nil)
+        await waitFor("PDF window hidden") { !window.occlusionState.contains(.visible) }
+        guard originalBatchIsVisible() else { fail("hiding discarded the result batch") }
+        showWindow()
+        await waitFor("PDF window visible") { window.occlusionState.contains(.visible) }
+        guard originalBatchIsVisible() else { fail("revealing changed the result batch") }
+
+        reader.navigation.nextResults?()
+        await waitFor("continued result batch") {
+            reader.navigation.results.count == 1 && reader.navigation.nextResults == nil
+        }
+        guard let only = reader.navigation.results.first, let range = only.range,
+              only.page == last.page, range.location > end.location else { fail("first omitted match") }
+        print("search continuation passed: Escape, same-term Find, hide, reveal, row 10,001")
+        window.close()
+    }
+
+    private static func waitFor(_ description: String, until ready: () -> Bool) async {
+        let deadline = ContinuousClock.now + .seconds(15)
+        while !ready() {
+            guard ContinuousClock.now < deadline else { fail(description) }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    private static func checkSearchContention(long: URL, short: URL, registry: WindowRegistry) async {
+        let control = registry.makeController!()
+        let other = registry.makeController!()
+        guard let screen = NSScreen.main, let firstWindow = control.window, let secondWindow = other.window else {
+            fail("two-window search setup")
+        }
+        let visible = screen.visibleFrame
+        let width = min(1000, floor(visible.width / 2))
+        let height = min(700, visible.height)
+        func showWindow(_ owner: ViewerWindowController, _ window: NSWindow, column: Int) {
+            window.tabbingMode = .disallowed
+            window.setFrame(CGRect(x: visible.minX + Double(column) * width, y: visible.maxY - height,
+                                   width: width, height: height), display: false)
+            owner.showWindow(nil)
+            owner.bringToFront()
+            window.orderFrontRegardless()
+        }
+        func bothVisible() -> Bool {
+            firstWindow.occlusionState.contains(.visible) && secondWindow.occlusionState.contains(.visible)
+        }
+        print("search contention pid", ProcessInfo.processInfo.processIdentifier)
+        for round in 1...4 {
+            showWindow(control, firstWindow, column: 0)
+            showWindow(other, secondWindow, column: 1)
+            await waitFor("two visible PDF windows") { bothVisible() }
+            if round == 1 { print("search contention window frames", firstWindow.frame, secondWindow.frame) }
+            control.open(long)
+            guard let reader = control.pdfReader else { fail("long PDF routing") }
+            let deadline = ContinuousClock.now + .seconds(60)
+            while reader.canvas.document == nil {
+                guard ContinuousClock.now < deadline else { fail("long PDF open") }
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            firstWindow.displayIfNeeded()
+            if !firstWindow.occlusionState.contains(.visible) { showWindow(control, firstWindow, column: 0) }
+            if !secondWindow.occlusionState.contains(.visible) { showWindow(other, secondWindow, column: 1) }
+            await waitFor("visible long PDF before Find") { bothVisible() }
+            guard let toolbar = reader.subviews.compactMap({ $0 as? NSStackView }).first,
+                  let field = toolbar.arrangedSubviews.compactMap({ $0 as? NSSearchField }).first else {
+                fail("visible search windows")
+            }
+            field.stringValue = "LOUPE-Zero-Matches-9834853"
+            field.sendAction(field.action, to: field.target)
+            // Submit the competing open after Find has entered its worker.
+            try? await Task.sleep(for: .milliseconds(15))
+            let started = ContinuousClock.now
+            let cpuStart = cpu()
+            other.open(short)
+            let openActionCPU = (cpu() - cpuStart) * 1000
+            guard let second = other.pdfReader else { fail("short PDF routing") }
+            var opened: Duration?
+            var match: Duration?
+            var list: Duration?
+            var searchFinished: Duration?
+            var shortTerm = ""
+            repeat {
+                if opened == nil, let document = second.canvas.document {
+                    if !secondWindow.occlusionState.contains(.visible) { showWindow(other, secondWindow, column: 1) }
+                    await waitFor("visible short PDF before Find") { bothVisible() }
+                    secondWindow.displayIfNeeded()
+                    opened = started.duration(to: .now)
+                    guard let secondToolbar = second.subviews.compactMap({ $0 as? NSStackView }).first,
+                          let secondField = secondToolbar.arrangedSubviews.compactMap({ $0 as? NSSearchField }).first,
+                          let term = document.page(at: 0)?.string?.split(whereSeparator: { !$0.isLetter })
+                            .first(where: { $0.count > 3 }) else { fail("short PDF search fixture") }
+                    shortTerm = String(term)
+                    secondField.stringValue = shortTerm
+                    secondField.sendAction(secondField.action, to: secondField.target)
+                }
+                if match == nil, second.canvas.currentSelection?.string?.lowercased() == shortTerm.lowercased(),
+                   !shortTerm.isEmpty {
+                    match = started.duration(to: .now)
+                }
+                if list == nil, let result = second.navigation.results.first,
+                   result.label.lowercased().contains(shortTerm.lowercased()) {
+                    list = started.duration(to: .now)
+                }
+                if searchFinished == nil, toolbar.arrangedSubviews.compactMap({ $0 as? NSTextField })
+                    .contains(where: { !$0.isHidden && $0.stringValue == "No matches" }) {
+                    searchFinished = started.duration(to: .now)
+                }
+                guard ContinuousClock.now < deadline else {
+                    fail("contention round \(round) open=\(opened != nil), match=\(match != nil), "
+                        + "list=\(list != nil), miss=\(searchFinished != nil), visible=\(firstWindow.occlusionState.contains(.visible))/"
+                        + "\(secondWindow.occlusionState.contains(.visible))")
+                }
+                try? await Task.sleep(for: .milliseconds(5))
+            } while opened == nil || match == nil || list == nil || searchFinished == nil
+            print("search contention round", round, "pages", reader.canvas.document?.pageCount ?? 0,
+                  "short open", opened!, "short match", match!, "short list", list!,
+                  "missing search", searchFinished!, "open action CPU ms", openActionCPU)
+            guard opened! < searchFinished!, match! < searchFinished!, list! < searchFinished! else {
+                fail("short PDF work waited for the other window's search")
+            }
+
+            // Close the owner while a fresh missing search has been submitted.
+            field.stringValue = "LOUPE-Zero-Matches-Second-9834853"
+            field.sendAction(field.action, to: field.target)
+            control.showHome(tab: .folders)
+            guard control.pdfReader == nil, reader.canvas.document == nil,
+                  reader.navigation.results.isEmpty else { fail("search owner release") }
+            try? await Task.sleep(for: .milliseconds(30))
+            guard reader.canvas.currentSelection == nil, reader.navigation.results.isEmpty else {
+                fail("late search answer after close")
+            }
+            other.showHome(tab: .folders)
+        }
+        firstWindow.close()
+        secondWindow.close()
     }
 
     /// An in-memory link keeps the workload independent of the source file's annotations.
