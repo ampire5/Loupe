@@ -64,6 +64,16 @@ public struct FolderCardFacts: Sendable {
         return FolderVisit(index: index, count: count, visited: recent.opened)
     }
 
+    /// Recent uses the kit's collection cards. Their subtitle and bar expose progress without changing the card
+    /// identity, order or cover. Positive arrivals get their own badge so they don't displace the position.
+    package static func applyResume(_ resume: ResumeSummary, to card: inout BrowserEntry) {
+        card.subtitle = resume.cardLine ?? card.subtitle
+        card.progress = resume.fraction
+        if let arrivals = resume.newPhotos, arrivals > 0 {
+            card.badge = "+\(BrowserSummary.number(arrivals)) new"
+        }
+    }
+
     /// Presentations supply the count and check mark. The saved position supplies the visit date and new-photo label.
     public func cardSummary(visit: FolderVisit?, config: Config, coverage: PhotoProgress? = nil) -> CardSummary {
         var card = CardSummary(twoPages: config.spread, rightToLeft: config.spread && config.spreadRightToLeft)

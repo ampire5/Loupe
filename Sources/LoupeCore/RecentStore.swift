@@ -1,5 +1,11 @@
 import Foundation
 
+extension FolderPositions {
+    package static var pdfPageCoverageDidChange: Notification.Name {
+        Notification.Name("LoupePDFPageCoverageDidChange")
+    }
+}
+
 /// Folders and archives remember a child file. PDFs have their own card per document.
 public enum RecentKind: String, Sendable {
     case folder, archive, pdf
@@ -56,16 +62,44 @@ public struct RecentEntry: Equatable, Sendable {
 public final class RecentStore: @unchecked Sendable {
     public static let storedLimit = 200
 
+    package struct ResumeState: Sendable {
+        package let entry: RecentEntry
+        let files: [URL]?
+        let previousVisit: [URL]?
+        let isViewerOrder: Bool
+        package let version: UUID
+        package let cardToken: UUID
+    }
+
+    private struct Visit {
+        var token = UUID()
+        var version = UUID()
+        var cardToken = UUID()
+        var files: [URL]?
+        var previousVisit: [URL]?
+        var visitedFiles: [URL]?
+        var latestWasVisit = false
+
+        var count: Int { (files?.count ?? 0) + (previousVisit?.count ?? 0) + (visitedFiles?.count ?? 0) }
+    }
+
+    // Retain three views of the same benchmark-sized listing (see ThumbnailStore's cover name budget).
+    // Older entries fall back to their stored position when that shared budget is exhausted.
+    private static let membershipBudget = 3 * ThumbnailStore.coverSubfolderNameLimit
+
     private let database: StateDatabase?
     private let debounce: Duration
     private let now: @Sendable () -> Date
     private let queue = DispatchQueue(label: "loupe.recent", qos: .utility)
     private let lock = NSLock()
     private var entries: [String: RecentEntry] = [:]
+    private var visits: [String: Visit] = [:]
     private var dirty: Set<String> = []
     private var writeScheduled = false
     private let failureLog = WriteFailureLog()
     private var changeHandler: (@Sendable () -> Void)?
+    private var resumeListeners: [UUID: AsyncStream<Void>.Continuation] = [:]
+    private var resumeNotificationPending = false
 
     /// Called on the main queue after a change.
     public var onChange: (@Sendable () -> Void)? {
@@ -96,6 +130,7 @@ public final class RecentStore: @unchecked Sendable {
                     index: r.isNull(8) ? nil : Int(r.int(8)), count: r.isNull(9) ? nil : Int(r.int(9)),
                     opened: Date(timeIntervalSinceReferenceDate: r.double(10)), hidden: r.int(11) != 0)
                 entries[entry.path] = entry
+                visits[entry.path] = Visit()
             }
         }
     }
@@ -111,6 +146,9 @@ public final class RecentStore: @unchecked Sendable {
             entry.kind = kind
             entry.opened = now()
             entry.hidden = false
+            let previous = e?.kind == kind && e?.gallery == nil && gallery == nil ? visits[path] : nil
+            let card = e?.hidden == false && e?.kind == kind ? visits[path]?.cardToken : nil
+            visits[path] = Visit(cardToken: card ?? UUID(), files: previous?.files, previousVisit: previous?.visitedFiles)
             if let gallery {
                 entry.gallery = gallery
                 entry.title = title
@@ -127,6 +165,8 @@ public final class RecentStore: @unchecked Sendable {
         let path = Self.key(url)
         change(path) { previous in
             if opening {
+                let card = previous?.hidden == false && previous?.kind == .pdf ? visits[path]?.cardToken : nil
+                visits[path] = Visit(cardToken: card ?? UUID())
                 return RecentEntry(path: path, kind: .pdf, gallery: nil, title: nil, file: nil,
                                    index: page, count: count, opened: now(), hidden: false)
             }
@@ -154,6 +194,8 @@ public final class RecentStore: @unchecked Sendable {
         change(path) { e in
             guard var entry = e, !entry.hidden else { return nil }
             entry.hidden = true
+            visits[path]?.token = UUID()
+            visits[path]?.cardToken = UUID()
             return entry
         }
     }
@@ -167,6 +209,108 @@ public final class RecentStore: @unchecked Sendable {
     /// The entry of `folder`, hidden or not; nil when it has none.
     public func entry(for folder: URL) -> RecentEntry? {
         lock.withLock { entries[Self.key(folder)] }
+    }
+
+    /// The listing producer captures this at the start of work for a visible card. Hiding or entering the same
+    /// path again invalidates its receipts, even if the date and recorded file happen to be identical.
+    package func visitToken(for folder: URL) -> UUID? {
+        let path = Self.key(folder)
+        return lock.withLock { entries[path]?.hidden == false ? visits[path]?.token : nil }
+    }
+
+    /// Accepts an already complete, immediate list. A viewer visit supplies viewer order. File View supplies
+    /// membership only. The caller validates its own listing generation before delivering here.
+    package func recordMembership(_ files: [URL], in folder: URL, for visit: UUID, visited: Bool) {
+        let path = Self.key(folder)
+        let accepted = lock.withLock {
+            guard let entry = entries[path], !entry.hidden, entry.kind != .pdf, entry.gallery == nil,
+                  var receipt = visits[path], receipt.token == visit else { return false }
+            let retained = files.count <= Self.membershipBudget / 3 ? files : nil
+            receipt.files = retained
+            receipt.latestWasVisit = visited
+            if visited { receipt.visitedFiles = retained }
+            receipt.version = UUID()
+            visits[path] = receipt
+
+            var cost = visits.values.reduce(0) { $0 + $1.count }
+            guard cost > Self.membershipBudget else { return true }
+            let older = entries.values.sorted { ($0.opened, $0.path) < ($1.opened, $1.path) }
+            for entry in older where entry.path != path && cost > Self.membershipBudget {
+                guard let removed = visits[entry.path], removed.count > 0 else { continue }
+                cost -= removed.count
+                visits[entry.path] = Visit(token: removed.token, cardToken: removed.cardToken)
+            }
+            return true
+        }
+        if accepted { notifyResumeListeners() }
+    }
+
+    package func resumeState(for entry: RecentEntry) -> ResumeState? {
+        lock.withLock {
+            guard entries[entry.path] == entry, !entry.hidden, let visit = visits[entry.path] else { return nil }
+            return resumeState(entry, visit: visit)
+        }
+    }
+
+    /// Read the live contents of a card from an existing listing pass, without picking or sorting new cards.
+    package func resumeState(path: String, onCard token: UUID) -> ResumeState? {
+        lock.withLock {
+            guard let entry = entries[path], !entry.hidden, let visit = visits[path],
+                  visit.cardToken == token else { return nil }
+            return resumeState(entry, visit: visit)
+        }
+    }
+
+    private func resumeState(_ entry: RecentEntry, visit: Visit) -> ResumeState {
+        let baseline = visit.previousVisit ?? (visit.latestWasVisit ? nil : visit.visitedFiles)
+        return ResumeState(entry: entry, files: visit.files, previousVisit: baseline,
+                           isViewerOrder: visit.latestWasVisit, version: visit.version, cardToken: visit.cardToken)
+    }
+
+    package func isCurrent(_ state: ResumeState) -> Bool {
+        lock.withLock { entries[state.entry.path] == state.entry && visits[state.entry.path]?.version == state.version }
+    }
+
+    /// Presentation receipts can change coverage without changing position or the list of files.
+    package func invalidateResumeCoverage(paths: Set<String>, pdf: Bool = false) {
+        let changed = lock.withLock {
+            var changed = false
+            for path in paths {
+                guard let entry = entries[path], !entry.hidden, entry.gallery == nil, (entry.kind == .pdf) == pdf else { continue }
+                visits[path]?.version = UUID()
+                changed = true
+            }
+            return changed
+        }
+        if changed { notifyResumeListeners() }
+    }
+
+    /// An active Recent listing wakes once for a burst of changes and then reads the latest card versions.
+    package func resumeChanges() -> AsyncStream<Void> {
+        AsyncStream(bufferingPolicy: .bufferingNewest(1)) { receiver in
+            let id = UUID()
+            lock.withLock { resumeListeners[id] = receiver }
+            receiver.onTermination = { [weak self] _ in
+                self?.lock.withLock { self?.resumeListeners[id] = nil }
+            }
+        }
+    }
+
+    private func notifyResumeListeners() {
+        let schedule = lock.withLock {
+            guard !resumeNotificationPending, !resumeListeners.isEmpty else { return false }
+            resumeNotificationPending = true
+            return true
+        }
+        guard schedule else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let listeners = lock.withLock {
+                resumeNotificationPending = false
+                return Array(resumeListeners.values)
+            }
+            for listener in listeners { listener.yield(()) }
+        }
     }
 
     /// The newest `limit` entries not hidden, newest first.
@@ -189,9 +333,11 @@ public final class RecentStore: @unchecked Sendable {
         let schedule = lock.withLock { () -> Bool? in
             guard let entry = body(entries[path]) else { return nil }
             entries[path] = entry
+            visits[path]?.version = UUID()
             dirty.insert(path)
             while entries.count > Self.storedLimit, let oldest = entries.values.min(by: { $0.opened < $1.opened }) {
                 entries[oldest.path] = nil
+                visits[oldest.path] = nil
                 dirty.insert(oldest.path)
             }
             guard database != nil, !writeScheduled else { return false }
@@ -199,6 +345,7 @@ public final class RecentStore: @unchecked Sendable {
             return true
         }
         guard let schedule else { return }
+        notifyResumeListeners()
         if let handler = onChange { DispatchQueue.main.async { handler() } }
         guard schedule else { return }
         queue.asyncAfter(deadline: .now() + debounce.seconds) { [self] in
@@ -259,12 +406,15 @@ extension RecentStore: PathMoving {
             for (key, var entry) in entries {
                 if let new = move.moved(key) {
                     entries[key] = nil
+                    visits[key] = nil
                     entry.path = new
                     entries[new] = entry
+                    visits[new] = Visit()
                     dirty.formUnion([key, new])
                     changed = true
                 } else if let file = entry.file, let name = move.renamedFile(file, in: key) {
                     entries[key]?.file = name
+                    visits[key] = Visit(cardToken: visits[key]?.cardToken ?? UUID())
                     dirty.insert(key)
                     changed = true
                 }
@@ -275,6 +425,7 @@ extension RecentStore: PathMoving {
             return true
         }
         guard let schedule else { return }
+        notifyResumeListeners()
         if let handler = onChange { DispatchQueue.main.async { handler() } }
         guard schedule else { return }
         queue.asyncAfter(deadline: .now() + debounce.seconds) { [self] in
