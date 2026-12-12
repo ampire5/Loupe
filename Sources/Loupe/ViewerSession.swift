@@ -60,6 +60,7 @@ import LoupeRender
     private(set) var coverageOrderIsKnown = false
     /// Explicit playlist replacement supersedes snapshots of an earlier visit, including to the same folder.
     private var folderListingGeneration = 0
+    var viewingOrderGeneration: Int { folderListingGeneration }
     /// False while the current photo's folder is still being listed after an open.
     var folderCounted: Bool { uncountedFolder == nil || uncountedFolder != playlist?.current.deletingLastPathComponent() }
 
@@ -173,6 +174,7 @@ import LoupeRender
     /// The comparison tab has no viewer playlist. Both fixed photos occupy the
     /// current-photo slots in this tab's existing cache session.
     func showComparison(_ files: [URL], onEntry: @escaping (CacheEntryView<TiledImage>, URL) -> Void) {
+        longImage.cancelArrival()
         comparisonGeneration &+= 1
         comparisonFiles = files
         onComparisonEntry = onEntry
@@ -227,6 +229,101 @@ import LoupeRender
         enqueue { await cache.setFocus(id, files: files, focus: focus) }
     }
 
+    private var longImage = LongImageController()
+    var isLongImageFramingActive: Bool { longImage.ordinaryView != nil }
+    var isLongImageReadingEnabled: Bool { longImage.enabled }
+
+    var canStepLongImage: Bool {
+        guard let url = playlist?.current else { return false }
+        return isLongImageReadingPhoto(url) && !isScrubbing
+    }
+
+    func longImageReadingUsesStripClearance(projectedHeight: CGFloat) -> Bool {
+        guard let owner = entry?.url, owner == playlist?.current, image != nil,
+              isLongImageReadingPhoto(owner), !isScrubbing else { return false }
+        if longImage.activePhoto == owner { return true }
+
+        guard LongImageRoute.qualifies(transform, projectedHeight: transform.viewSize.height)
+            || LongImageRoute.qualifies(transform, projectedHeight: projectedHeight) else { return false }
+        longImage.activePhoto = owner
+        return true
+    }
+    var longImageOverlap: Double { longImage.overlap }
+    var longImageRoute: LongImageRoute? {
+        guard canStepLongImage, let owner = entry?.url, owner == playlist?.current, image != nil else { return nil }
+        let route = LongImageRoute(transform, rightToLeft: folderSpread.options.rightToLeft,
+                                   alreadyReading: longImage.activePhoto == owner)
+        if route != nil { longImage.activePhoto = owner }
+        return route
+    }
+
+    private func isLongImageReadingPhoto(_ url: URL) -> Bool {
+        guard longImage.enabled, !closed, comparisonFiles == nil, !folderSpread.on,
+              url == playlist?.current else { return false }
+        let ext = url.pathExtension.lowercased()
+        return ext != "pdf" && !PlaybackMedia.videoExtensions.contains(ext)
+    }
+
+    func setLongImageReading(enabled: Bool, overlap: Double) {
+        longImage.overlap = LongImageRoute.clampedOverlap(overlap)
+        guard longImage.enabled != enabled else { return }
+        longImage.cancelArrival()
+        longImage.activePhoto = nil
+        longImage.enabled = enabled
+        if enabled, let url = playlist?.current, isLongImageReadingPhoto(url) {
+            longImage.beginArrival(of: url, at: .start)
+            if let opening = applyLongImageArrival(ofShownPhotoOver: transform) { transform = opening }
+        } else if let ordinary = longImage.ordinaryView {
+            longImage.ordinaryView = nil
+            transform = ordinary.withViewSize(transform.viewSize, carry: resizeCarry)
+        }
+    }
+
+    func supersedeLongImageBoundary() {
+        longImage.supersedeBoundary()
+    }
+
+    func cancelLongImageInput() {
+        longImage.cancelScreenStep()
+    }
+
+    private func longImageOpening(_ url: URL, over base: ViewTransform) -> ViewTransform? {
+        guard !isScrubbing, isLongImageReadingPhoto(url), let arrival = longImage.arrival, arrival.url == url else { return nil }
+        return LongImageRoute(base, rightToLeft: folderSpread.options.rightToLeft)?.opening(atEnd: arrival.edge == .end)
+    }
+
+    /// The image may already be shown when reading is enabled, when the drawable initially gets its size,
+    /// or when a scrub commits. Defer the edge until both the wanted photo and the viewport are available.
+    private func applyLongImageArrival(ofShownPhotoOver ordinary: ViewTransform) -> ViewTransform? {
+        guard let url = entry?.url, image != nil, ordinary.viewSize.width > 0, ordinary.viewSize.height > 0,
+              !isScrubbing, longImage.arrival?.url == url, url == laidOut else { return nil }
+        // An initially near-fit photo may qualify on the next layout when a pinned strip reserves room.
+        // Leave the edge pending while sizing is inconclusive. Manual input and a new photo cancel it.
+        guard let opening = longImageOpening(url, over: ordinary) else { return nil }
+        longImage.arrival = nil
+        longImage.activePhoto = url
+        if longImage.ordinaryView == nil {
+            rememberOutgoingFraming()
+            manualCarryPhoto = nil
+            longImage.ordinaryView = ordinary
+        }
+        return opening
+    }
+
+    func resizeViewport(to size: CGSize) {
+        let carry = resizeCarry
+        var resized = transform.withViewSize(size, carry: carry)
+        if let ordinary = longImage.ordinaryView {
+            longImage.ordinaryView = ordinary.withViewSize(size, carry: carry)
+            resized = longImageRoute?.preservingEdge(in: resized) ?? resized
+            if let waiting = restore, waiting.file != laidOut {
+                // A drawable resize may change the reading transform without the user touching its framing.
+                restore = waiting.following(from: transform, to: resized)
+            }
+        }
+        transform = applyLongImageArrival(ofShownPhotoOver: resized) ?? resized
+    }
+
     /// The view sets `viewSize`; switching photos restores the tab's framing or uses `PhotoSwitchView`.
     /// Every change is reported through `onChange`.
     var transform = ViewTransform(imageSize: .zero, viewSize: .zero) {
@@ -267,6 +364,7 @@ import LoupeRender
     func setFitUpscale(_ on: Bool) {
         guard judgedTransform.fitUpscale != on || transform.fitUpscale != on else { return }
         settleZoom()
+        longImage.ordinaryView = longImage.ordinaryView?.withFitUpscale(on)
         transform = transform.withFitUpscale(on)   // didSet notifies; the window redraws
     }
 
@@ -296,13 +394,16 @@ import LoupeRender
     var framingCaptureOrigin: FramingCaptureOrigin?
     var learnedFraming: ((ViewTransform, SubjectBoxes, ZoomRules, FramingReference.Behavior) -> ViewTransform?)?
     func noteManualZoom() {
+        longImage.cancelArrival()
+        longImage.ordinaryView = nil
         if smartZoom.mode != .off, let url = entry?.url { recordFramingOrigin(url, input: zoomTarget ?? transform) }
         manualZoomPhoto = entry?.url
         if smartZoom.mode != .frame { noteAspectFramingEdit() }
     }
 
     func noteManualPan() {
-        if smartZoom.mode == .off { noteAspectFramingEdit() }
+        longImage.cancelArrival()
+        if smartZoom.mode == .off, !isLongImageFramingActive { noteAspectFramingEdit() }
     }
 
     private func noteAspectFramingEdit() {
@@ -593,6 +694,7 @@ import LoupeRender
     func setPhotosViewerVisible(_ visible: Bool) {
         guard photosViewerVisible != visible else { return }
         photosViewerVisible = visible
+        if !visible { longImage.cancelScreenStep() }
         guard playlist?.isSourceOrdered == true else { return }
         setActivity(active: requestedCacheActive, visible: requestedCacheVisible, lastActive: lastActive)
     }
@@ -613,6 +715,7 @@ import LoupeRender
         guard !closed else { return }
         if comparisonFiles != nil, requestedCacheVisible != visible { comparisonGeneration &+= 1 }
         requestedCacheActive = active
+        if requestedCacheVisible && !visible { longImage.cancelScreenStep() }
         requestedCacheVisible = visible
         let sourceVisible = comparisonFiles != nil ? visible : (playlist?.isSourceOrdered != true || photosViewerVisible)
         let active = active && sourceVisible, visible = visible && sourceVisible
@@ -646,7 +749,7 @@ import LoupeRender
         if let view, !ArchivePath.isArchive(url) {
             positions.record(folder: url.deletingLastPathComponent(), file: url.lastPathComponent, view: view)
         }
-        open(url)
+        open(url, preservesSavedView: view != nil)
     }
 
     /// How the photo on screen is looked at (`SavedView.text`), for a session snapshot; nil while none is shown.
@@ -655,7 +758,7 @@ import LoupeRender
         return SavedView(judgedTransform).text
     }
 
-    func open(_ url: URL, recursive: RecursivePhotoListing? = nil) {
+    func open(_ url: URL, recursive: RecursivePhotoListing? = nil, preservesSavedView: Bool = false) {
         guard url.isFileURL else { return }
         stashNavigator = nil
         cancelOpenFolder()
@@ -675,7 +778,8 @@ import LoupeRender
             playlist = Playlist(recursiveRoot: recursive.root, sort: recursive.sort, current: file)
             endScrubOnReplace()
             uncountedFolder = file.deletingLastPathComponent()
-            navigated(direction: 1, from: nil, fresh: fresh, opened: true)
+            navigated(direction: 1, from: nil, fresh: fresh, opened: true,
+                      readingEdge: preservesSavedView ? nil : .start)
             let token = openFolderToken
             openFolderTask = Task(priority: .userInitiated) { [weak self] in
                 let list = try? await FolderPlaylistPreparation.shared.prepare(recursive, current: file)
@@ -698,7 +802,8 @@ import LoupeRender
             uncountedFolder = file.deletingLastPathComponent()
             endScrubOnReplace()
         }
-        navigated(direction: 1, from: nil, fresh: fresh, opened: true)
+        navigated(direction: 1, from: nil, fresh: fresh, opened: true,
+                  readingEdge: preservesSavedView ? nil : .start)
         rereadFolder(.open)
         if uncountedFolder == file.deletingLastPathComponent() { quickList(file) }
     }
@@ -830,20 +935,21 @@ import LoupeRender
     /// `wheel-step` or the keys' `key-step`, which decides what of the new photo is shown at once (see `stepWait`);
     /// nil for other steps.
     @discardableResult
-    func go(by step: Int, wait: StepWait? = nil) -> Bool {
-        guard var list = playlist else { return false }
+    func go(by step: Int, wait: StepWait? = nil, longImageStep: LongImageController.FileStep? = nil) -> Bool {
+        guard var list = playlist, longImageStep == nil || canStepLongImage else { return false }
+        longImage.supersedeBoundary()
         let before = list.index
         let web = WebImageLocation.owns(list.current)
         guard let wanted = spread.target(from: before, by: step, count: list.files.count),
               let target = (folderSpread.on || web) ? wanted : indexPastBroken(wanted, step: step, in: list),
               list.move(by: target - before) else {
             if web { return onSourceStep?(step, true) ?? false }
-            if list.usesFolderListing { stepAfterReread(step) }
+            if list.usesFolderListing { stepAfterReread(step, longImageStep: longImageStep) }
             return false
         }
         if web { _ = onSourceStep?(step, false) }
         playlist = list
-        navigated(direction: step.signum(), from: before, wait: wait)
+        navigated(direction: step.signum(), from: before, wait: wait, readingEdge: longImageStep?.edge ?? .start)
         return true
     }
 
@@ -867,7 +973,8 @@ import LoupeRender
             var moved = list
             guard moved.move(by: target - list.index) else { continue }
             playlist = moved
-            navigated(direction: direction, from: list.index)
+            let edge = direction == self.direction ? longImage.arrival?.edge ?? .start : .start
+            navigated(direction: direction, from: list.index, readingEdge: edge)
             return true
         }
         return false
@@ -876,16 +983,21 @@ import LoupeRender
     /// A step past the end of the known list: once a re-read that started after it is in, the step is retried if
     /// the user is still on the photo the step left from (a burst of steps at the end makes at most one; at a list
     /// that did not grow the retry just fails again).
-    private func stepAfterReread(_ step: Int) {
+    private func stepAfterReread(_ step: Int, longImageStep: LongImageController.FileStep?) {
         guard let from = playlist?.current else { return }
+        let boundary = longImage.boundary(from: from)
         rereadFolder(.step { [weak self] in
-            guard let self, var list = self.playlist, list.usesFolderListing, list.current == from else { return }
+            guard let self, !self.closed, var list = self.playlist, list.usesFolderListing, list.current == from else { return }
+            if let boundary, !self.longImage.owns(boundary, current: list.current) { return }
+            if let longImageStep, !self.canStepLongImage || !longImageStep.canRetry() { return }
+
             let before = list.index
-            guard let target = self.spread.target(from: before, by: step, count: list.files.count),
+            guard let wanted = self.spread.target(from: before, by: step, count: list.files.count),
+                  let target = longImageStep == nil ? wanted : self.indexPastBroken(wanted, step: step, in: list),
                   list.move(by: target - before) else { return }
             DebugLog.log("folder grew at the end: step \(step) retried")
             self.playlist = list
-            self.navigated(direction: step.signum(), from: before)
+            self.navigated(direction: step.signum(), from: before, readingEdge: longImageStep?.edge ?? .start)
         })
     }
 
@@ -1134,6 +1246,7 @@ import LoupeRender
         guard scrubState.end(), let current = playlist?.current else { return }
         dwelling = false
         DebugLog.log("scrub end on \(current.lastPathComponent)")
+        if let opening = applyLongImageArrival(ofShownPhotoOver: transform) { transform = opening }
         sendFocus()
         startDwell(on: current)
         onChange?()
@@ -1221,8 +1334,13 @@ import LoupeRender
     /// applies to is `folder-view-memory`'s, `ViewRestore.pending`).
     /// `opened`: `open` brought it, so its full resolution needs no dwell (`opened`).
     private func navigated(direction: Int, from previous: Int?, fromStrip: Bool = false, wait: StepWait? = nil,
-                           fresh: Bool = false, opened: Bool = false) {
+                           fresh: Bool = false, opened: Bool = false,
+                           readingEdge: LongImageController.Edge? = .start) {
         guard let current = playlist?.current else { return }
+        if longImage.enabled {
+            let wantsEdge = isLongImageReadingPhoto(current) && (laidOut != current || readingEdge == .end)
+            longImage.beginArrival(of: current, at: wantsEdge ? readingEdge : nil)
+        }
         settleZoom()            // the new photo inherits the mode a zoom key asked for, not a frame on the way
         let enteringVideo = PlaybackMedia.candidate(current) == .video
         if let shown = entry?.url, enteringVideo || zoomFolder(of: shown) != zoomFolder(of: current) {
@@ -1422,6 +1540,7 @@ import LoupeRender
     func updateOrientationSetting() {
         let applies = Settings.shared.config.exifOrientation
         guard applies != appliesOrientation else { return }
+        longImage.cancelScreenStep()
         settleZoom()   // the turned photo keeps the mode a zoom key asked for
         let before = drawOrientation
         appliesOrientation = applies
@@ -1440,7 +1559,17 @@ import LoupeRender
         shownLayoutProvisional = made?.provisional ?? false
         if let entry, let info = entry.info, entry.failure == nil,
            layoutSize(info) != transform.imageSize || drawOrientation != before {
-            transform = transform.reoriented(to: layoutSize(info))   // didSet notifies when it changed
+            let size = layoutSize(info)
+            let reoriented = transform.reoriented(to: size)
+            if let ordinary = longImage.ordinaryView, isLongImageReadingPhoto(entry.url) {
+                let fallback = ordinary.reoriented(to: size).withViewSize(reoriented.viewSize, carry: resizeCarry)
+                let opening = LongImageRoute(reoriented, rightToLeft: folderSpread.options.rightToLeft)?.opening(atEnd: false)
+                longImage.ordinaryView = opening == nil ? nil : fallback
+                longImage.activePhoto = opening == nil ? nil : entry.url
+                transform = opening ?? fallback
+            } else {
+                transform = reoriented   // didSet notifies when it changed
+            }
         }
         sendFocus()
         companionDidChange()
@@ -1451,13 +1580,22 @@ import LoupeRender
     /// Sharpness planning and display consult the same tab memory, including pending edits on the outgoing photo.
     private func transform(showing url: URL, size: CGSize, over base: ViewTransform? = nil) -> ViewTransform {
         let current = base ?? judgedTransform
+        return longImageOpening(url, over: current.withImageSize(size))
+            ?? ordinaryTransform(showing: url, size: size, over: base)
+    }
+
+    private func ordinaryTransform(showing url: URL, size: CGSize, over base: ViewTransform? = nil) -> ViewTransform {
+        let current = base ?? judgedTransform
+        let arrivalBase = if url != laidOut, let ordinary = longImage.ordinaryView {
+            ordinary.withViewSize(current.viewSize, carry: resizeCarry)
+        } else { current }
         var rules = zoomRules(url)
         let manual = smartZoom.mode == .off
         if !manual, let from = entry?.url, from != url {
-            leaveForBrowse(from, to: url, view: current)
+            leaveForBrowse(from, to: url, view: arrivalBase)
         }
         if smartZoom.mode != .frame, rules.keep, url != laidOut, collapseView?.page != url,
-           let saved = currentAspectMemory.framing(size: size, viewport: current.viewSize, rules: rules) {
+           let saved = currentAspectMemory.framing(size: size, viewport: arrivalBase.viewSize, rules: rules) {
             return applyingRememberedFraming(saved, to: url)
         }
         if smartZoom.mode != .frame, let saved = restored(url, size: size, over: current) {
@@ -1465,7 +1603,7 @@ import LoupeRender
             guard url != laidOut else { return saved }
             return subjectBoxes(url).flatMap { smartFraming(url, shown: saved, boxes: $0) } ?? saved
         }
-        if smartZoom.mode != .frame, let collapsed = collapseView?.transform(for: url, size: size, over: current) { return collapsed }
+        if smartZoom.mode != .frame, let collapsed = collapseView?.transform(for: url, size: size, over: arrivalBase) { return collapsed }
         let changesFolder = laidOut.map { zoomFolder(of: $0) != zoomFolder(of: url) } ?? true
         let arrival: PhotoSwitchView.Arrival = if url == laidOut { .laidOut }
             else if url == freshOpen || (manual && (rules.keep || changesFolder)) { .opened }
@@ -1473,7 +1611,7 @@ import LoupeRender
         // Pan still chooses the subject position. An unseen aspect starts at the folder's opening zoom.
         if smartZoom.mode == .pan { rules.keep = false }
         // The photo on screen keeps the transform it has (a frame of a zoom animation included), as before.
-        let shown = PhotoSwitchView.shown(arrival, current: arrival == .laidOut ? base ?? transform : current,
+        let shown = PhotoSwitchView.shown(arrival, current: arrival == .laidOut ? base ?? transform : arrivalBase,
                                           imageSize: size, rules: rules, subject: arrival == .switched ? subjectBoxes(url) : nil)
         guard arrival != .laidOut else { return shown }
         guard smartZoom.mode != .off else { return shown }
@@ -1648,6 +1786,7 @@ import LoupeRender
     /// they are in or `FramingHold.wait` passes, then considers it again.
     private func holdsForFraming(_ e: CacheEntryView<TiledImage>, byStep: Bool, atNavigation: Bool) -> Bool {
         let url = e.url
+        if let info = e.info, longImageOpening(url, over: transform.withImageSize(layoutSize(info))) != nil { return false }
         if let hold = framingHold, hold.url == url { return !hold.ended }
         guard let info = e.info, let pyramid = e.pyramid,
               FramingHold.holds(framing: smartZoom.mode == .frame,
@@ -1699,11 +1838,14 @@ import LoupeRender
         loadingName = nil
         error = e.failure
         if let info = e.info, e.failure == nil {
-            let next = transform(showing: e.url, size: layoutSize(info))
+            let ordinary = ordinaryTransform(showing: e.url, size: layoutSize(info))
             if laidOut != e.url {
                 manualCarryPhoto = nil
+                longImage.ordinaryView = nil
+                longImage.activePhoto = nil
             }
             laidOut = e.url   // before the transform changes: what its observers ask of this photo keeps this view
+            let next = applyLongImageArrival(ofShownPhotoOver: ordinary) ?? ordinary
             if freshOpen == e.url { freshOpen = nil }
             if collapseView?.page == e.url { collapseView = nil }
             if let restore, restore.file == e.url {
@@ -1736,6 +1878,7 @@ import LoupeRender
                 return
             }
         } else if e.failure != nil {
+            if longImage.arrival?.url == e.url { longImage.arrival = nil }
             if restore?.file == e.url { restore = nil }
             // A failed page in a pair: laid out at its stand-in beside the good page, which draws (`ownSize`).
             if shownLayout != nil {
@@ -1837,7 +1980,15 @@ import LoupeRender
     func updateSpreadRules() {
         guard let current = playlist?.current,
               spreadState.setRules(spreadRules(current), folder: current.deletingLastPathComponent()) else { return }
+        longImage.cancelArrival()
         let rules = spreadState.rules, options = rules.options
+        if rules.on, longImage.enabled {
+            longImage.activePhoto = nil
+            if let ordinary = longImage.ordinaryView {
+                longImage.ordinaryView = nil
+                if laidOut == entry?.url { transform = ordinary.withViewSize(transform.viewSize, carry: resizeCarry) }
+            }
+        }
         DebugLog.log("spread \(rules.on ? "on" : "off")\(options.shift ? " shifted" : "")"
                      + (options.rightToLeft ? " rtl" : "")
                      + (options.landscapeAlone ? " wide from \(options.wideRatio)" : " landscape paired"))
@@ -2156,7 +2307,7 @@ import LoupeRender
         guard photo.isFileURL, let entry, entry.url == photo, entry.failure == nil, entry.info != nil else { return }
         let folder = photo.deletingLastPathComponent(), name = photo.lastPathComponent
         guard positions.fileName(in: folder) == name else { return }
-        positions.record(folder: folder, file: name, view: SavedView(judgedTransform))
+        positions.record(folder: folder, file: name, view: SavedView(longImage.ordinaryView ?? judgedTransform))
     }
 
     /// The current photo's view, saved before the app quits (and flushes the positions).

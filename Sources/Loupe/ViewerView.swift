@@ -122,6 +122,12 @@ import UniformTypeIdentifiers
     /// folder's values.
     var onAdjust: ((String, Double, Int) -> Void)?
     var isCheatSheetOpen: () -> Bool = { false }
+    /// The effective input map may explicitly bind Space to Next, even though its action matches the built-in.
+    var usesDefaultLongImageSpace: () -> Bool = { true }
+    /// Other surfaces that share the window and can take over its navigation.
+    var isLongImageInputBlocked: () -> Bool = { false }
+    /// A hold that reached the reading edge may not cross it. A fresh press re-arms the route.
+    private var longImageRepeatAtEdge: Bool?
     /// The key that closed the cheat sheet, while it is held: its auto-repeat must not go on to act (an arrow would
     /// step photos right after the sheet went).
     /// Cursor position (view pixels) at the previous drag event; nil outside a drag.
@@ -192,6 +198,7 @@ import UniformTypeIdentifiers
     private var ignoreTouchesUntilLift = false
     private var panFingerSign = 1.0
     private var scrollGuard = ScrollGestureGuard<ScrollStart>()
+    private var longImageScroll = LongImageScrollOwnership()
     private struct ScrollStart { var center: CGPoint; var mode: ZoomMode }
     /// Left-drag release velocity (fed in `mouseDown`/`mouseDragged`) and the glide that follows it. The
     /// display link exists only while a coast runs, so an idle viewer costs nothing.
@@ -505,6 +512,11 @@ import UniformTypeIdentifiers
     }
 
     override func scrollWheel(with event: NSEvent) {
+        let phase = ScrollPhase(rawValue: event.phase.rawValue)
+        let momentum = ScrollPhase(rawValue: event.momentumPhase.rawValue)
+        let tracksReadingPan = session.isLongImageReadingEnabled && event.hasPreciseScrollingDeltas
+        if tracksReadingPan, !longImageScroll.receives(phase: phase, momentum: momentum) { return }
+
         let scroll = lockedScrollDelta(event)
         if MouseButtons.shared.wheel(event, delta: scroll) {
             if MouseButtons.shared.rightZoomSuppressed { endRMBZoom() }
@@ -512,8 +524,6 @@ import UniformTypeIdentifiers
             return
         }
         invalidateSmartZoomRequest()
-        let phase = ScrollPhase(rawValue: event.phase.rawValue)
-        let momentum = ScrollPhase(rawValue: event.momentumPhase.rawValue)
         if !event.hasPreciseScrollingDeltas {
             stopInertiaAtZoomTarget()     // a notch steps photos
         } else if momentum.isEmpty {
@@ -546,6 +556,9 @@ import UniformTypeIdentifiers
             }
             DebugLog.log("scroll pan \(event.scrollingDeltaX), \(event.scrollingDeltaY)\(momentum.isEmpty ? "" : " momentum")")
             if momentum.isEmpty {
+                if tracksReadingPan, longImageScroll.beganPanning(phase: phase) {
+                    session.supersedeLongImageBoundary()
+                }
                 if touchCount >= 2 {
                     panFingerSign = FingerDirection.sign(invertedFromDevice: event.isDirectionInvertedFromDevice)
                 } else if phase.contains(.began) || phase.isEmpty {
@@ -1023,7 +1036,11 @@ import UniformTypeIdentifiers
 
     /// Touches stop arriving when the window loses key status or the view leaves its window, again without
     /// an "ended" for the fingers on the pad; drop whatever the recogniser remembered.
-    override func viewDidHide() { super.viewDidHide(); sessionDidChange() }
+    override func viewDidHide() {
+        super.viewDidHide()
+        cancelLongImageInput()
+        sessionDidChange()
+    }
     override func viewDidUnhide() { super.viewDidUnhide(); sessionDidChange() }
     @objc private func historyVisibilityChanged(_ note: Notification) {
         if !isReorderingOverviewTabs() { sessionDidChange() }
@@ -1031,6 +1048,7 @@ import UniformTypeIdentifiers
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        longImageRepeatAtEdge = nil
         let center = NotificationCenter.default
         center.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: nil)
         historyVisibility.setVisible(false)
@@ -1061,6 +1079,7 @@ import UniformTypeIdentifiers
 
     @objc private func windowDidResignKey(_ notification: Notification) {
         guard !isReorderingOverviewTabs() else { return }
+        cancelLongImageInput()
         resetTouches()
         resetContinuousZoom()
         folderScroll.buttonsReleased()
@@ -1088,6 +1107,7 @@ import UniformTypeIdentifiers
         primaryClickGestures = PrimaryClickGestures()
         panFingerSign = 1
         scrollGuard.fingersLifted()
+        longImageScroll.fingersLifted()
     }
 
     func trackPlaybackNavigation(_ points: [CGPoint], at time: TimeInterval) {
@@ -1113,6 +1133,7 @@ import UniformTypeIdentifiers
         let points = event.touches(matching: .touching, in: self).map(\.normalizedPosition)
         let time = event.timestamp
         touchCount = points.count
+        if points.isEmpty { longImageScroll.fingersLifted() }
         let statusTap = primaryClickGestures.touches(points, at: time, interval: NSEvent.doubleClickInterval)
         if statusTap, !ignoreTouchesUntilLift, heldTrackpadSwipe == nil, !isStripPressed() {
             onDoubleTapStatus?()
@@ -1418,7 +1439,8 @@ import UniformTypeIdentifiers
     /// `SubjectGlide.window` and its view is still the one it came with (`SubjectGlide`); otherwise the view stays.
     func subjectsArrived(for url: URL, boxes: SubjectBoxes?) {
         // A ⇧Z or 3 waiting for these boxes answers itself (`subjectZoomArrived`): no glide under it.
-        guard subjectZoomPress?.url != url, framePress?.photo != url, session.manualZoomPhoto != url, session.smartZoom.mode != .off else { return }
+        guard !session.isLongImageFramingActive, subjectZoomPress?.url != url, framePress?.photo != url,
+              session.manualZoomPhoto != url, session.smartZoom.mode != .off else { return }
         // Both active modes own the point of interest, including slow results, until manual input cancels it.
         guard let boxes, let glide = subjectGlide,
               SubjectGlide.shouldGlide(shownAt: glide.shownAt, now: glide.shownAt,
@@ -1942,7 +1964,13 @@ import UniformTypeIdentifiers
         // The search field owns ordinary keys while the help is open.
         if isCheatSheetOpen() { return true }
         switch KeyboardLayout.viewerBinding(event) {
-        case .action(let input): perform(input, at: event.timestamp, fresh: !event.isARepeat)
+        case .action(let input):
+            if session.isLongImageReadingEnabled, input == .action(.next), event.keyCode == 49,
+               flags.isDisjoint(with: [.option, .shift]), usesDefaultLongImageSpace(),
+               stepLongImage(forward: true, repeatKey: event.isARepeat, at: event.timestamp) {
+                return true
+            }
+            perform(input, at: event.timestamp, fresh: !event.isARepeat)
         case .ignoredRepeat: break                                      // a held f, i, z, folder key…: not beeped at
         case .unbound: return false
         }
@@ -2244,6 +2272,7 @@ import UniformTypeIdentifiers
     private func toggleSubjectZoom() {
         guard let url = session.entry?.url, url == session.playlist?.current else { return }
         guard session.currentPages?.second == nil else { onToast?("Zoom to Subject: not in two-page view"); return }
+        if session.isLongImageFramingActive { session.noteManualZoom() }
         if !session.subjectZoom { subjectZoomBefore = zoomBase }
         subjectZoomPress = (url, zoomBase, false)
         onSubjectZoom?(url)
@@ -2282,8 +2311,8 @@ import UniformTypeIdentifiers
     func applySmartZoom(cycleGroup: Bool = false, groupDirection: Int = 1) {
         invalidateSmartZoomRequest()
         session.manualZoomPhoto = nil
-        guard session.smartZoom.mode != .off, let url = session.entry?.url, url == session.playlist?.current,
-              session.currentPages?.second == nil else { return }
+        guard !session.isLongImageFramingActive, session.smartZoom.mode != .off,
+              let url = session.entry?.url, url == session.playlist?.current, session.currentPages?.second == nil else { return }
         if let boxes = session.subjectBoxes(url) {
             frameNow(url, boxes: boxes, cycleGroup: cycleGroup, groupDirection: groupDirection)
         } else {
@@ -2385,6 +2414,89 @@ import UniformTypeIdentifiers
         return CGPoint(x: p.x, y: size.height - p.y)
     }
 
+    func cancelLongImageInput() {
+        longImageRepeatAtEdge = nil
+        longImageScroll.fingersLifted()
+        session.cancelLongImageInput()
+    }
+
+    func setLongImageReading(enabled: Bool, overlap: Double) {
+        if enabled != session.isLongImageReadingEnabled {
+            longImageRepeatAtEdge = nil
+            longImageScroll = LongImageScrollOwnership()
+            invalidateSmartZoomRequest()
+            stopInertiaAtZoomTarget()
+        }
+        session.setLongImageReading(enabled: enabled, overlap: overlap)
+    }
+
+    func longImageReadingUsesStripClearance(additionalBottomInset: CGFloat) -> Bool {
+        guard session.isLongImageReadingEnabled else { return false }
+        let drawable = session.transform.viewSize
+        let height = additionalBottomInset > 0
+            ? (max(0, bounds.height - additionalBottomInset) * backing).rounded()
+            : drawable.height
+        return session.longImageReadingUsesStripClearance(projectedHeight: height)
+    }
+
+    var canStepLongImage: Bool {
+        guard session.canStepLongImage, !didTearDown, let window, window.isVisible, !window.isMiniaturized,
+              !isHiddenOrHasHiddenAncestor, !isCovered(), !isCheatSheetOpen(), !isLongImageInputBlocked() else { return false }
+        return window.attachedSheet == nil && NSApp.modalWindow == nil && !(window.firstResponder is NSTextInputClient)
+    }
+
+    /// A screen step within the photo, or a file step when the current photo is ordinary or at its reading edge.
+    @discardableResult
+    func stepLongImage(forward: Bool, repeatKey: Bool = false, at timestamp: TimeInterval? = nil) -> Bool {
+        guard canStepLongImage else { return false }
+        if !repeatKey { longImageRepeatAtEdge = nil }
+        guard !repeatKey || longImageRepeatAtEdge != forward else { return true }
+        guard !longImageHasActiveGesture else { return true }
+        session.supersedeLongImageBoundary()
+
+        if session.longImageRoute != nil {
+            invalidateSmartZoomRequest()
+            session.subjectZoom = false
+            stopInertia()
+            if let page = session.longImageRoute?.page(overlap: session.longImageOverlap, forward: forward) {
+                longImageScroll.takeOver()
+                if page.atEdge { longImageRepeatAtEdge = forward }
+                session.transform = page.transform
+                return true
+            }
+            longImageRepeatAtEdge = forward
+            if repeatKey { return true }
+        }
+
+        keyStep(forward ? "next screen" : "previous screen", by: forward ? 1 : -1,
+                now: timestamp ?? ProcessInfo.processInfo.systemUptime, fresh: timestamp.map { _ in !repeatKey },
+                longImageStep: longImageFileStep(edge: forward ? .start : .end))
+        return true
+    }
+
+    /// Explicit file navigation stays available from any screen of a supported photo.
+    @discardableResult
+    func skipLongImage(forward: Bool) -> Bool {
+        guard canStepLongImage else { return false }
+        guard !longImageHasActiveGesture else { return true }
+        longImageRepeatAtEdge = nil
+        keyGate.cancel()
+        keyStep(forward ? "skip next" : "skip previous", by: forward ? 1 : -1,
+                now: ProcessInfo.processInfo.systemUptime, fresh: nil, longImageStep: longImageFileStep(edge: .start))
+        return true
+    }
+
+    private var longImageHasActiveGesture: Bool {
+        dragPoint != nil || rmbZoom != nil || pinch != nil || isStripPressed() || longImageScroll.hasFingerPan
+    }
+
+    private func longImageFileStep(edge: LongImageController.Edge) -> LongImageController.FileStep {
+        LongImageController.FileStep(edge: edge, canRetry: { [weak self] in
+            guard let self else { return false }
+            return self.canStepLongImage && !self.longImageHasActiveGesture
+        })
+    }
+
     /// Navigation by key repeats while the key is held; loads are serialised and stale ones dropped.
     private func go(_ what: String, _ action: () -> Void) {
         DebugLog.log("key \(what)")
@@ -2397,7 +2509,7 @@ import UniformTypeIdentifiers
     /// the ones it did not wait for. The wait's limit runs on the event's clock, like the wheel's. A step that stopped
     /// at an end of the folder may answer with `haptic-end` (`fresh` non-nil: a key or a mouse button, not a menu
     /// click).
-    private func keyStep(_ what: String, by step: Int, now: TimeInterval, fresh: Bool?) {
+    private func keyStep(_ what: String, by step: Int, now: TimeInterval, fresh: Bool?, longImageStep: LongImageController.FileStep? = nil) {
         let waited = keyGate.pending
         guard keyGate.request(now: now) else {
             stopInertiaAtZoomTarget()   // a dropped press still ends a coast
@@ -2406,9 +2518,10 @@ import UniformTypeIdentifiers
             return
         }
         if let waited { DebugLog.log("key gate open: \(waited.wait) not shown after \(StepGate.waitLimit) s") }
+        if longImageStep != nil { longImageScroll.takeOver() }
         let wait = Settings.shared.config.keyStep
         var moved = false
-        go(what) { moved = session.go(by: step, wait: wait) }
+        go(what) { moved = session.go(by: step, wait: wait, longImageStep: longImageStep) }
         if moved { keyGate.stepped(waitFor: wait, now: now) }
         if let fresh { folderEnd(moved: moved, direction: step, fresh: fresh) }
         // A step that went nowhere (an end of the folder) leaves the photo on screen: that may end the wait at once.
@@ -2470,7 +2583,7 @@ import UniformTypeIdentifiers
         if session.transform.viewSize != size {
             session.settleZoom()   // a resize starts from the target of a zoom animation (M4b spec §2.3)
             rubber.reset()   // the new size zeroes the offset; a spring would only find it gone
-            session.transform = session.transform.withViewSize(size, carry: session.resizeCarry)   // notifies -> sessionDidChange
+            session.resizeViewport(to: size)   // notifies -> sessionDidChange
         }
     }
 }
