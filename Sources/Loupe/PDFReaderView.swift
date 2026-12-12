@@ -1,5 +1,7 @@
 import AppKit
 import PDFKit
+import UniformTypeIdentifiers
+import CoreImage
 import LoupeCore
 
 /// One blocking operation at a time across windows. Keep cancellation in the caller's task.
@@ -64,16 +66,49 @@ private struct ReadingState: Codable, Equatable {
     var book: Bool
     var rtl: Bool
     var trim: Bool
+    var extras: PDFExtras?
 }
 
 @MainActor final class PDFReaderView: NSView, NSSearchFieldDelegate {
     private static let worker = PDFWorker()
     let url: URL
     let canvas = PDFView()
+    private(set) lazy var navigation = PDFNavigation(reader: self)
+    private let sidebar = NSButton()
+    private let scrub = PDFScrubber()
+    private var extras = PDFExtras()
+    private var resultsTask: Task<Void, Never>?
+    private var operation: Task<Void, Never>?
+    private var tracking: NSTrackingArea?
+    private var hidePanel: Task<Void, Never>?
+    private var hideBar: Task<Void, Never>?
+    private var canvasEnd: NSLayoutConstraint!
+    private var barEnd: NSLayoutConstraint!
+    private var paneWidth: CGFloat { comparison == nil ? bounds.width : bounds.width / 2 }
+    private var leading: NSLayoutConstraint!
+    private var top: NSLayoutConstraint!
+    private var region: PDFRegion?
+    private(set) var comparison: PDFReaderView?
+    private weak var primary: PDFReaderView?
+    private var syncing = false
+    private var dragInComparison = false
+    private var suspended = false
+    var mouseReader: PDFReaderView {
+        guard let comparison, let window,
+              comparison.frame.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil)) else { return self }
+        return comparison
+    }
+    private var synchronized = true
+    private var awaitingAnchor = false
+    private var pendingAnchor: Task<Void, Never>?
+    private var animated: Bool { !UserDefaults.standard.bool(forKey: "PDFDisableAnimation") }
+    var bookmarks: Set<Int> { extras.bookmarks }
+    var source: PDFSource { PDFSource(url: url, password: password.stringValue, rotations: extras.rotations) }
     private let number = NSTextField(string: "")
     private let total = NSTextField(labelWithString: "")
     private let search = NSSearchField()
     private let resultLabel = NSTextField(labelWithString: "")
+    var makeCompanion: ((URL) -> PDFReaderView?)?
     var onViewChange: ((String) -> Void)?
     var onReadingPage: ((Int, Int) -> Void)?
     private var state: ReadingState
@@ -119,6 +154,7 @@ private struct ReadingState: Codable, Equatable {
                                         continuous: true, book: config.spreadShift, rtl: config.spreadRightToLeft, trim: false)
         savedView = view ?? "pdf:0"
         ignoresMargins = state.trim
+        extras = state.extras ?? PDFExtras()
         super.init(frame: .zero)
         wantsLayer = true
         layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
@@ -143,12 +179,27 @@ private struct ReadingState: Codable, Equatable {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
+        scrub.owner = self
+        scrub.target = self
+        scrub.action = #selector(scrubPage)
+        scrub.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(scrub)
+        bar.wantsLayer = true
+        navigation.isHidden = true
+        addSubview(navigation)
+        canvasEnd = canvas.trailingAnchor.constraint(equalTo: trailingAnchor)
+        barEnd = bar.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10)
+        leading = canvas.leadingAnchor.constraint(equalTo: leadingAnchor)
+        top = canvas.topAnchor.constraint(equalTo: topAnchor, constant: 40)
         NSLayoutConstraint.activate([
             bar.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
-            bar.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            barEnd,
             bar.topAnchor.constraint(equalTo: topAnchor), bar.heightAnchor.constraint(equalToConstant: 40),
-            canvas.topAnchor.constraint(equalTo: bar.bottomAnchor), canvas.bottomAnchor.constraint(equalTo: bottomAnchor),
-            canvas.leadingAnchor.constraint(equalTo: leadingAnchor), canvas.trailingAnchor.constraint(equalTo: trailingAnchor),
+            top, leading, canvasEnd,
+            canvas.bottomAnchor.constraint(equalTo: scrub.topAnchor),
+            scrub.leadingAnchor.constraint(equalTo: canvas.leadingAnchor, constant: 6),
+            scrub.trailingAnchor.constraint(equalTo: canvas.trailingAnchor, constant: -6),
+            scrub.heightAnchor.constraint(equalToConstant: 16), scrub.bottomAnchor.constraint(equalTo: bottomAnchor),
             status.centerXAnchor.constraint(equalTo: centerXAnchor), status.centerYAnchor.constraint(equalTo: centerYAnchor),
             password.centerXAnchor.constraint(equalTo: centerXAnchor), password.widthAnchor.constraint(equalToConstant: 220),
             password.topAnchor.constraint(equalTo: status.bottomAnchor, constant: 10)
@@ -190,6 +241,12 @@ private struct ReadingState: Codable, Equatable {
         more.action = #selector(options(_:))
         more.bezelStyle = .accessoryBarAction
         more.toolTip = "Reading options"
+        sidebar.image = icon("sidebar.left", "Page sidebar")
+        sidebar.bezelStyle = .accessoryBarAction
+        sidebar.toolTip = "Pages, contents, bookmarks and results (⌃⌘←)"
+        sidebar.target = self
+        sidebar.action = #selector(toggleSidebar)
+        bar.addArrangedSubview(sidebar)
         bar.addArrangedSubview(more)
         group(history, "Reading history", [("chevron.backward", "Back to previous location"),
                                           ("chevron.forward", "Forward to next location")], #selector(historyStep))
@@ -246,19 +303,22 @@ private struct ReadingState: Codable, Equatable {
     override func setFrameSize(_ newSize: NSSize) {
         let resized = frame.width != newSize.width
         super.setFrameSize(newSize)
-        if resized { fitToolbar() }
+        if resized { updatePanes(); fitToolbar() }
     }
 
     /// Keep a usable Find field and the page number. Bring back whole groups in priority order.
     private func fitToolbar() {
         let gap = bar.spacing
-        var space = bounds.width - 20 - 50 - 105 - more.intrinsicContentSize.width
+        var space = paneWidth - 20 - 50 - 105 - more.intrinsicContentSize.width
             - total.intrinsicContentSize.width - 3 * gap
         if !resultLabel.isHidden { space -= resultLabel.intrinsicContentSize.width + gap }
+        let buttonWidth = sidebar.intrinsicContentSize.width + gap
+        sidebar.isHidden = space < buttonWidth + continuousButton.intrinsicContentSize.width + gap
+        if !sidebar.isHidden { space -= buttonWidth }
         let hideTotal = space < 0
         if total.isHidden != hideTotal { total.isHidden = hideTotal }
         if hideTotal { space += total.intrinsicContentSize.width + gap }
-        let position: NSControl.ImagePosition = bounds.width < 500 ? .imageOnly : .imageLeading
+        let position: NSControl.ImagePosition = paneWidth < 500 ? .imageOnly : .imageLeading
         if continuousButton.imagePosition != position { continuousButton.imagePosition = position }
         for item in [pages, continuousButton, layoutMode, history, zoom, fits, matches] as [NSControl] {
             let width = item.intrinsicContentSize.width + gap
@@ -348,13 +408,26 @@ private struct ReadingState: Codable, Equatable {
             canvas.isHidden = false
             layoutSubtreeIfNeeded()
             let target = min(max(0, state.page), doc.pageCount - 1)
+            extras.bookmarks = extras.bookmarks.filter { (0..<doc.pageCount).contains($0) }
+            for (index, rotation) in extras.rotations where (0..<doc.pageCount).contains(index) {
+                doc.page(at: index)?.rotation = rotation
+            }
             canvas.document = doc
+            scrub.maxValue = Double(doc.pageCount - 1)
+            scrub.isEnabled = doc.pageCount > 1
+            if extras.pinned { showNavigation(.pages, pinned: true) }
+            updateFullscreen()
+            applyNight()
             total.stringValue = "/ \(doc.pageCount)"
             fitToolbar()
             let saved = state
             if let mode = saved.fit { fit(mode) } else { setScale(saved.scale > 0 ? saved.scale : 1) }
             if target > 0, let page = doc.page(at: target) { canvas.go(to: page) }
+            if let point = saved.extras?.anchor, let page = doc.page(at: target) {
+                place(point, on: page)
+            }
             restoring = false
+            primary?.syncPosition()
             if let clip = canvas.documentView?.enclosingScrollView?.contentView {
                 clip.postsBoundsChangedNotifications = true
                 NotificationCenter.default.addObserver(self, selector: #selector(alignFit),
@@ -367,7 +440,16 @@ private struct ReadingState: Codable, Equatable {
 
     func close() {
         cancelMotion()
+        remember()
         restoring = true
+        stopComparison()
+        navigation.stop()
+        hideBar?.cancel()
+        hidePanel?.cancel()
+        resultsTask?.cancel()
+        operation?.cancel()
+        pendingAnchor?.cancel()
+        scrub.dismiss()
         previews.clear()
         load?.cancel()
         lookup?.cancel()
@@ -378,7 +460,7 @@ private struct ReadingState: Codable, Equatable {
 
     func focus() { window?.makeFirstResponder(password.isHidden ? canvas : password) }
 
-    func cancelMotion() { pointer.cancel() }
+    func cancelMotion() { pointer.cancel(); comparison?.pointer.cancel() }
 
     func follow(_ link: PDFAnnotation) {
         cancelMotion()
@@ -393,9 +475,12 @@ private struct ReadingState: Codable, Equatable {
 
     private func remember() {
         guard !restoring, !fitting, canvas.document != nil else { return }
+        if let page = canvas.currentPage, canvas.bounds.width > 0, canvas.bounds.height > 0 {
+            extras.anchor = anchor(on: page)
+        }
         let current = ReadingState(page: pageIndex, scale: canvas.scaleFactor, fit: fitMode,
                                    paired: twoPages, continuous: scrolling, book: canvas.displaysAsBook,
-                                   rtl: canvas.displaysRTL, trim: ignoresMargins)
+                                   rtl: canvas.displaysRTL, trim: ignoresMargins, extras: extras)
         guard current != state || !savedView.hasPrefix("pdf:{"),
               let data = try? JSONEncoder().encode(current) else { return }
         state = current
@@ -410,11 +495,12 @@ private struct ReadingState: Codable, Equatable {
     }
 
     func refreshPreviews() {
-        guard !restoring, let window, window.isVisible, window.isKeyWindow || NSApp.keyWindow == nil,
+        guard primary == nil, !suspended, !restoring, let window, window.isVisible, window.isKeyWindow || NSApp.keyWindow == nil,
               let doc = canvas.document else { return }
-        previews.prepare(spreadIndices, count: doc.pageCount, url: url, password: password.stringValue,
+        previews.prepare(spreadIndices, count: doc.pageCount, source: source,
                          display: window.screen?.colorSpace?.cgColorSpace)
         previews.attach(to: canvas)
+        previews.refine(spreadIndices, source: source, scale: canvas.scaleFactor, screen: window.screen)
         scheduleBacking()
     }
 
@@ -422,11 +508,27 @@ private struct ReadingState: Codable, Equatable {
     func hasPreview(_ index: Int) -> Bool { previews.bounds(index) != nil }
     #endif
 
-    func suspendPreviews() { previews.clear() }
+    func resumePreviews() {
+        suspended = false
+        if !navigation.isHidden { navigation.show(navigation.mode) }
+        comparison?.resumePreviews()
+        refreshPreviews()
+    }
+
+    func suspendPreviews() {
+        suspended = true
+        previews.clear()
+        navigation.stop()
+        scrub.dismiss()
+        comparison?.cancelMotion()
+        comparison?.cancelSearch()
+        comparison?.suspendPreviews()
+    }
 
     @objc private func scaleChanged() {
         if !fitting { fitMode = nil; updateElasticity() }
         updateZoom()
+        if !restoring { previews.refine(spreadIndices, source: source, scale: canvas.scaleFactor, screen: window?.screen) }
         scheduleBacking()
         remember()
     }
@@ -438,6 +540,11 @@ private struct ReadingState: Codable, Equatable {
         refreshPreviews()
         remember()
         if !restoring, let doc = canvas.document, canvas.currentPage != nil {
+            syncPosition()
+            scrub.integerValue = pageIndex
+            sidebar.image = NSImage(systemSymbolName: bookmarks.contains(pageIndex) ? "bookmark.fill" : "sidebar.left",
+                                    accessibilityDescription: "Page sidebar")
+            if !navigation.isHidden { navigation.select(pageIndex) }
             onReadingPage?(pageIndex, doc.pageCount)
         }
     }
@@ -455,8 +562,35 @@ private struct ReadingState: Codable, Equatable {
         }
     }
 
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: bounds, options: [.activeInKeyWindow, .mouseMoved, .mouseEnteredAndExited], owner: self)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseMoved(with event: NSEvent) { track(convert(event.locationInWindow, from: nil)) }
+    override func mouseExited(with event: NSEvent) { track(convert(event.locationInWindow, from: nil)) }
+    private func updatePanes() {
+        guard canvasEnd != nil else { return }
+        let end = paneWidth - bounds.width
+        if canvasEnd.constant != end { canvasEnd.constant = end; barEnd.constant = end - 10 }
+        let pin = extras.pinned && paneWidth >= 540
+        let width = min(220, max(184, bounds.width * 0.21))
+        if leading.constant != (pin ? width : 0) { leading.constant = pin ? width : 0 }
+    }
+
     override func layout() {
         super.layout()
+        let pin = leading.constant > 0
+        let width = pin ? leading.constant : min(220, max(184, paneWidth * 0.21))
+        let inset = pin ? 0.0 : 6.0
+        navigation.frame = NSRect(x: inset, y: 16 + inset, width: width,
+                                  height: max(0, bounds.height - 56 - 2 * inset))
+        navigation.layer?.cornerRadius = pin ? 0 : 12
+        navigation.layer?.shadowOpacity = pin ? 0 : 0.24
+        if let comparison { comparison.frame = CGRect(x: bounds.midX, y: 0, width: bounds.width / 2, height: bounds.height) }
         updateFit()
     }
 
@@ -498,6 +632,16 @@ private struct ReadingState: Codable, Equatable {
     @objc private func alignFit() {
         scheduleBacking()
         centerFit(explicit: false)
+        guard !restoring, !fitting, !centering, !syncing else { return }
+        syncPosition()
+        guard !awaitingAnchor else { return }
+        awaitingAnchor = true
+        pendingAnchor = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled, let self else { return }
+            awaitingAnchor = false
+            remember()
+        }
     }
 
     private func centerFit(explicit: Bool) {
@@ -554,12 +698,32 @@ private struct ReadingState: Codable, Equatable {
     }
 
     @objc private func options(_ sender: NSButton) {
+        hideBar?.cancel()
+        hideBar = nil
         let menu = NSMenu()
         func add(_ title: String, _ action: Selector, checked: Bool = false) {
             let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
             item.target = self
             item.state = checked ? .on : .off
         }
+        add("Show Page Sidebar", #selector(toggleSidebar), checked: !navigation.isHidden)
+        add("Table of Contents", #selector(contents))
+        add("Bookmarks", #selector(showMarks))
+        add(bookmarks.contains(pageIndex) ? "Remove Bookmark" : "Bookmark Page (⌘D)", #selector(toggleBookmark))
+        add("Search Results", #selector(showResults))
+        menu.addItem(.separator())
+        add("Dark Paper", #selector(toggleNight), checked: extras.night)
+        add("Animate Page Turns", #selector(toggleAnimation), checked: animated)
+        add("Rotate Page Clockwise", #selector(rotatePage))
+        add("Recognize Text on Page…", #selector(recognize))
+        add("Copy Area as Image…", #selector(copyArea))
+        add("Export Selected Pages as PDF…", #selector(exportPDF))
+        add("Export Selected Pages as PNG…", #selector(exportPNG))
+        if primary == nil {
+            add(comparison == nil ? "Compare with PDF…" : "Close Comparison", #selector(compare))
+            if comparison != nil { add("Synchronize Scrolling", #selector(toggleSync), checked: synchronized) }
+        } else { add("Close Comparison", #selector(compare)) }
+        menu.addItem(.separator())
         if pages.isHidden {
             add("Previous Page", #selector(previous))
             add("Next Page", #selector(next))
@@ -653,8 +817,8 @@ private struct ReadingState: Codable, Equatable {
             if fitMode == nil && abs(canvas.scaleFactor - 1) < 0.0001 { fitPage() } else { actualSize() }
         case .zoomIn: larger()
         case .zoomOut: smaller()
-        case .previous: canvas.goToPreviousPage(nil)
-        case .next: canvas.goToNextPage(nil)
+        case .previous: turn(forward: false)
+        case .next: turn(forward: true)
         case .first: canvas.goToFirstPage(nil)
         case .last: canvas.goToLastPage(nil)
         case .panLeft: pointer.pan(x: canvas.bounds.width / 10, y: 0)
@@ -683,6 +847,9 @@ private struct ReadingState: Codable, Equatable {
 
     private func resetSearch() {
         lookup?.cancel()
+        resultsTask?.cancel()
+        navigation.updateResults([], reset: true, searching: false)
+        query = ""
         hit = nil
         matches.isEnabled = !search.stringValue.isEmpty
         canvas.clearSelection()
@@ -697,7 +864,11 @@ private struct ReadingState: Codable, Equatable {
         lookup?.cancel()
         let term = search.stringValue
         guard !term.isEmpty else { resetSearch(); return }
-        if term != query { hit = nil; query = term }
+        if term != query {
+            hit = nil
+            query = term
+            listMatches(term)
+        }
         matches.isEnabled = true
         resultLabel.stringValue = "Searching…"
         resultLabel.isHidden = false
@@ -724,6 +895,8 @@ private struct ReadingState: Codable, Equatable {
     }
 
     func cancelSearch() {
+        resultsTask?.cancel()
+        query = ""
         lookup?.cancel()
         resultLabel.isHidden = true
         fitToolbar()
@@ -731,14 +904,37 @@ private struct ReadingState: Codable, Equatable {
 
     func handle(_ event: NSEvent) -> Bool {
         guard canvas.document != nil else { return false }
+        if let comparison, let window {
+            let inRight = event.type == .keyDown
+                ? (window.firstResponder as? NSView)?.isDescendant(of: comparison) == true
+                : comparison.frame.contains(convert(event.locationInWindow, from: nil))
+            switch event.type {
+            case .leftMouseDown, .rightMouseDown: dragInComparison = inRight
+            case .leftMouseUp, .rightMouseUp, .leftMouseDragged, .rightMouseDragged:
+                defer { if event.type == .leftMouseUp || event.type == .rightMouseUp { dragInComparison = false } }
+                return dragInComparison ? comparison.handle(event) : pointer.handle(event, selectsText: selectsText)
+            default: break
+            }
+            if inRight { return comparison.handle(event) }
+        }
         if event.type != .keyDown { return pointer.handle(event, selectsText: selectsText) }
+        if event.keyCode == 53, region == nil, !navigation.isHidden, leading.constant == 0,
+           search.currentEditor() == nil, number.currentEditor() == nil {
+            extras.pinned = false
+            hideNavigation()
+            remember()
+            return true
+        }
+        if event.keyCode == 53, let region { region.removeFromSuperview(); self.region = nil; focus(); return true }
         let flags = event.modifierFlags.intersection([.command, .shift, .control, .option])
         let key = KeyboardLayout.characters(for: event)?.lowercased() ?? event.charactersIgnoringModifiers?.lowercased() ?? ""
+        if flags == [.control, .command], event.keyCode == 123 { toggleSidebar(); return true }
         if flags == .command || (flags == [.command, .shift] && ["g", "+", "="].contains(key)) {
             switch key {
-            case "f": search.selectText(nil)
+            case "d": toggleBookmark()
+            case "f": revealToolbar(); search.selectText(nil)
             case "g": find(backwards: flags.contains(.shift))
-            case "l": number.selectText(nil)
+            case "l": revealToolbar(); number.selectText(nil)
             case "+", "=": larger()
             case "-": smaller()
             case "0": fitPage()
@@ -761,5 +957,364 @@ private struct ReadingState: Codable, Equatable {
         case .ignoredRepeat: return true
         default: return false
         }
+    }
+}
+
+extension PDFReaderView {
+    @objc func toggleSidebar() {
+        if navigation.isHidden || !extras.pinned && paneWidth >= 540 {
+            showNavigation(navigation.isHidden ? .pages : navigation.mode, pinned: true)
+        }
+        else {
+            extras.pinned = false
+            hideNavigation()
+            updatePanes()
+            needsLayout = true
+            remember()
+        }
+    }
+
+    func showNavigation(_ mode: PDFNavigation.Mode, pinned: Bool = true) {
+        hidePanel?.cancel()
+        if pinned { extras.pinned = true }
+        updatePanes()
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+        if navigation.isHidden || navigation.layer?.animation(forKey: "hiding") != nil {
+            PDFMotion.reveal(navigation, key: "transform.translation.x", from: -navigation.frame.width)
+        }
+        navigation.show(mode)
+        sidebar.contentTintColor = .controlAccentColor
+        remember()
+    }
+
+    private func hideNavigation() {
+        navigation.stop()
+        sidebar.contentTintColor = nil
+        PDFMotion.hide(navigation, key: "transform.translation.x", to: -navigation.frame.width)
+    }
+
+    @objc private func contents() { showNavigation(.contents) }
+    @objc private func showMarks() { showNavigation(.bookmarks) }
+    @objc private func showResults() { showNavigation(.results) }
+    @objc func toggleBookmark() {
+        if extras.bookmarks.remove(pageIndex) == nil { extras.bookmarks.insert(pageIndex) }
+        if !navigation.isHidden { navigation.show(navigation.mode) }
+        sidebar.image = NSImage(systemSymbolName: bookmarks.contains(pageIndex) ? "bookmark.fill" : "sidebar.left",
+                                accessibilityDescription: "Page sidebar")
+        remember()
+    }
+
+    @objc private func scrubPage() { navigate(PDFRow(page: Int(scrub.doubleValue.rounded()), label: "")) }
+
+    func navigate(_ entry: PDFRow) {
+        guard let page = canvas.document?.page(at: entry.page) else { return }
+        cancelMotion()
+        if let range = entry.range, let selection = page.selection(for: range) {
+            hit = PDFHit(page: entry.page, range: range)
+            canvas.setCurrentSelection(selection, animate: false)
+            canvas.go(to: selection)
+        } else if let point = entry.point {
+            canvas.go(to: PDFDestination(page: page, at: point))
+        } else { canvas.go(to: page) }
+        focus()
+    }
+
+    private func listMatches(_ term: String, start: Int = 0, offset: Int = 0) {
+        resultsTask?.cancel()
+        guard let doc = canvas.document else { return }
+        navigation.updateResults([], reset: true, searching: true)
+        if paneWidth >= 540 { showResults() }
+        resultsTask = Task(priority: .utility) { [weak self, source, count = doc.pageCount] in
+            let index = PDFResultIndex()
+            var remaining = 10000
+            for page in start..<count {
+                guard !Task.isCancelled else { break }
+                let batch = try? await index.matches(source, page: page, term: term,
+                                                     offset: page == start ? offset : 0, limit: remaining + 1)
+                guard !Task.isCancelled, let batch else { break }
+                if batch.count > remaining, let next = batch.last?.range {
+                    self?.navigation.updateResults(Array(batch.prefix(remaining)), searching: false)
+                    self?.navigation.nextResults = { [weak self] in
+                        self?.listMatches(term, start: page, offset: next.location)
+                    }
+                    return
+                }
+                remaining -= batch.count
+                if !batch.isEmpty { self?.navigation.updateResults(batch, searching: true) }
+            }
+            guard !Task.isCancelled else { return }
+            self?.navigation.updateResults([], searching: false)
+        }
+    }
+
+    private func anchor(on page: PDFPage) -> CGPoint {
+        let p = canvas.convert(CGPoint(x: canvas.bounds.midX, y: canvas.bounds.midY), to: page)
+        let box = page.bounds(for: .cropBox)
+        return CGPoint(x: (p.x - box.minX) / max(1, box.width), y: (p.y - box.minY) / max(1, box.height))
+    }
+
+    private func place(_ anchor: CGPoint, on page: PDFPage) {
+        let box = page.bounds(for: .cropBox)
+        let p = canvas.convert(CGPoint(x: box.minX + anchor.x * box.width, y: box.minY + anchor.y * box.height), from: page)
+        guard p.x.isFinite, p.y.isFinite else { return }
+        pointer.pan(x: canvas.bounds.midX - p.x, y: canvas.bounds.midY - p.y)
+    }
+
+    func followHistory(forward: Bool) -> Bool {
+        guard forward ? canvas.canGoForward : canvas.canGoBack else { return false }
+        if forward { historyForward() } else { historyBack() }
+        return true
+    }
+
+    @objc private func toggleAnimation() { UserDefaults.standard.set(animated, forKey: "PDFDisableAnimation") }
+
+    private func turn(forward: Bool) {
+        if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion &&
+            (forward ? canvas.canGoToNextPage : canvas.canGoToPreviousPage) {
+            let transition = CATransition()
+            transition.type = .push
+            transition.subtype = forward ? .fromTop : .fromBottom
+            transition.duration = 0.16
+            transition.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            canvas.layer?.add(transition, forKey: "turn")
+        }
+        if forward { canvas.goToNextPage(nil) } else { canvas.goToPreviousPage(nil) }
+    }
+
+    @objc func rotatePage() {
+        guard let page = canvas.currentPage else { return }
+        let index = pageIndex
+        page.rotation = (page.rotation + 90) % 360
+        extras.rotations[index] = page.rotation
+        previews.clear()
+        canvas.layoutDocumentView()
+        canvas.go(to: page)
+        if !navigation.isHidden { navigation.show(navigation.mode) }
+        changed()
+    }
+
+    @objc func toggleNight() {
+        extras.night.toggle()
+        applyNight()
+        remember()
+    }
+
+    // Remap near-neutral ink and paper. Saturated illustration colors pass through unchanged.
+    private static let paperCube: Data = {
+        var values = [Float]()
+        for b in 0..<17 { for g in 0..<17 { for r in 0..<17 {
+            let saturation = Float(max(r, g, b) - min(r, g, b)) / 16
+            let lightness = Float(r + g + b) / 48
+            let amount = max(0, 1 - saturation * 8) * min(1, max(0, (abs(lightness - 0.5) - 0.19) * 5))
+            for component in [r, g, b] {
+                let x = Float(component) / 16
+                values.append(x + amount * (0.82 - 1.80 * x))
+            }
+            values.append(1)
+        } } }
+        return values.withUnsafeBytes { Data($0) }
+    }()
+
+    private func applyNight() {
+        guard let view = canvas.documentView?.enclosingScrollView?.contentView else { return }
+        if extras.night, let filter = CIFilter(name: "CIColorCube", parameters: [
+            "inputCubeDimension": 17, "inputCubeData": Self.paperCube
+        ]) { view.contentFilters = [filter] }
+        else { view.contentFilters = [] }
+    }
+
+    private func track(_ point: CGPoint) {
+        guard canvas.document != nil, NSEvent.pressedMouseButtons == 0 else { return }
+        if !extras.pinned && leading.constant == 0 {
+            if point.x >= 0 && point.x <= 3 && point.y < bounds.height - 40 {
+                if navigation.isHidden || navigation.layer?.animation(forKey: "hiding") != nil {
+                    showNavigation(.pages, pinned: false)
+                }
+            }
+            if point.x >= -200 && point.x <= navigation.frame.maxX && point.y >= 0 && point.y <= bounds.height {
+                hidePanel?.cancel()
+                hidePanel = nil
+            } else if !navigation.isHidden && hidePanel == nil {
+                hidePanel = Task { [weak self] in
+                    try? await Task.sleep(for: .milliseconds(150))
+                    guard let self, !Task.isCancelled else { return }
+                    hidePanel = nil
+                    if NSEvent.pressedMouseButtons == 0 && leading.constant == 0 { hideNavigation() }
+                }
+            }
+        }
+        guard window?.styleMask.contains(.fullScreen) == true else { return }
+        if point.y >= bounds.height - 4 { revealToolbar() }
+        if point.y >= bounds.height - 40 { hideBar?.cancel(); hideBar = nil }
+        else { scheduleToolbarHide() }
+    }
+
+    private func revealToolbar() {
+        hideBar?.cancel()
+        hideBar = nil
+        if bar.isHidden || bar.layer?.animation(forKey: "hiding") != nil {
+            PDFMotion.reveal(bar, key: "transform.translation.y", from: 40)
+        }
+    }
+
+    private func scheduleToolbarHide() {
+        guard hideBar == nil, !bar.isHidden else { return }
+        hideBar = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard let self, !Task.isCancelled else { return }
+            hideBar = nil
+            guard search.currentEditor() == nil, number.currentEditor() == nil, NSEvent.pressedMouseButtons == 0 else { return }
+            PDFMotion.hide(bar, key: "transform.translation.y", to: 40)
+        }
+    }
+
+    func updateFullscreen() {
+        guard canvas.document != nil else { return }
+        let full = window?.styleMask.contains(.fullScreen) == true
+        top.constant = full ? 0 : 40
+        bar.appearance = full ? NSAppearance(named: .darkAqua) : nil
+        bar.layer?.backgroundColor = full ? NSColor(white: 0.1, alpha: 0.96).cgColor : nil
+        bar.layer?.cornerRadius = full ? 9 : 0
+        if full { scheduleToolbarHide() } else { revealToolbar() }
+        comparison?.updateFullscreen()
+    }
+}
+
+extension PDFReaderView {
+    private func report(_ error: Error) {
+        guard let window else { return }
+        NSAlert(error: error).beginSheetModal(for: window)
+    }
+
+    @objc private func recognize() {
+        operation?.cancel()
+        resultLabel.stringValue = "OCR…"
+        resultLabel.isHidden = false
+        fitToolbar()
+        operation = Task(priority: .userInitiated) { [weak self, source, index = pageIndex] in
+            defer { self?.resultLabel.isHidden = true; self?.fitToolbar() }
+            do {
+                let text = try await PDFTools.shared.recognize(source, page: index)
+                guard !Task.isCancelled, let window = self?.window else { return }
+                let alert = NSAlert()
+                alert.messageText = "Recognized Text · Page \(index + 1)"
+                let box = NSTextView.scrollableTextView()
+                box.frame = CGRect(x: 0, y: 0, width: 420, height: 300)
+                let view = box.documentView as? NSTextView
+                view?.font = .systemFont(ofSize: 14)
+                view?.isEditable = false
+                view?.string = text.isEmpty ? "No text recognized." : text
+                alert.accessoryView = box
+                if !text.isEmpty { alert.addButton(withTitle: "Copy Text") }
+                alert.addButton(withTitle: "Close")
+                alert.beginSheetModal(for: window) { answer in
+                    if !text.isEmpty && answer == .alertFirstButtonReturn {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(text, forType: .string)
+                    }
+                }
+            } catch { if !Task.isCancelled { self?.report(error) } }
+        }
+    }
+
+    @objc private func copyArea() {
+        cancelMotion()
+        region?.removeFromSuperview()
+        let overlay = PDFRegion(frame: canvas.frame)
+        overlay.capture = { [weak self] rect in
+            guard let self, let doc = canvas.document, let page = canvas.page(for: CGPoint(x: rect.midX, y: rect.midY), nearest: false)
+            else { return }
+            region = nil
+            let crop = canvas.convert(rect, to: page)
+            operation = Task(priority: .userInitiated) { [weak self, source, index = doc.index(for: page)] in
+                do {
+                    let image = try await PDFTools.shared.image(source, page: index, region: crop)
+                    guard !Task.isCancelled else { return }
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.writeObjects([NSImage(cgImage: image, size: .zero)])
+                } catch { if !Task.isCancelled { self?.report(error) } }
+            }
+        }
+        region = overlay
+        addSubview(overlay)
+        window?.makeFirstResponder(overlay)
+    }
+
+    @objc private func exportPDF() { export(png: false) }
+    @objc private func exportPNG() { export(png: true) }
+    private func export(png: Bool) {
+        guard let window else { return }
+        var selected = IndexSet(integer: pageIndex)
+        if !navigation.isHidden && navigation.mode == .pages && !navigation.table.selectedRowIndexes.isEmpty {
+            selected = navigation.table.selectedRowIndexes
+        }
+        let panel: NSSavePanel
+        if png && selected.count > 1 {
+            let folder = NSOpenPanel()
+            folder.canChooseDirectories = true
+            folder.canChooseFiles = false
+            folder.canCreateDirectories = true
+            folder.prompt = "Export"
+            panel = folder
+        } else {
+            panel = NSSavePanel()
+            panel.allowedContentTypes = [png ? .png : .pdf]
+            panel.nameFieldStringValue = url.deletingPathExtension().lastPathComponent + "-selection." + (png ? "png" : "pdf")
+        }
+        panel.message = "Export \(selected.count) page(s). Use ⇧ or ⌘ in the page sidebar to select several."
+        panel.beginSheetModal(for: window) { [weak self, selected, source] response in
+            guard response == .OK, let target = panel.url, let self else { return }
+            operation?.cancel()
+            operation = Task(priority: .userInitiated) { [weak self] in
+                do { try await PDFTools.shared.export(source, pages: selected, to: target, png: png) }
+                catch { if !Task.isCancelled { self?.report(error) } }
+            }
+        }
+    }
+
+    @objc private func compare() {
+        if let primary { primary.stopComparison(); return }
+        if comparison != nil { stopComparison(); return }
+        guard let window else { return }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.pdf]
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let url = panel.url else { return }
+            self?.compareWith(url)
+        }
+    }
+
+    func compareWith(_ other: URL) {
+        let companion = other.standardizedFileURL == url.standardizedFileURL ? nil : makeCompanion?(other)
+        let reader = companion ?? PDFReaderView(url: other, view: "pdf:\(pageIndex)")
+        reader.primary = self
+        comparison = reader
+        addSubview(reader)
+        updatePanes()
+        needsLayout = true
+        fitToolbar()
+    }
+
+    func stopComparison() {
+        guard let other = comparison else { return }
+        other.removeFromSuperview()
+        other.close()
+        comparison = nil
+        updatePanes()
+        needsLayout = true
+        fitToolbar()
+    }
+
+    @objc private func toggleSync() { synchronized.toggle(); syncPosition() }
+
+    private func syncPosition() {
+        guard !syncing, !restoring, (primary ?? self).synchronized, let other = primary ?? comparison,
+              !other.restoring, !other.syncing, let doc = other.canvas.document, let current = canvas.currentPage,
+              let target = doc.page(at: min(pageIndex, doc.pageCount - 1)) else { return }
+        other.syncing = true
+        defer { other.syncing = false }
+        if other.canvas.currentPage !== target { other.canvas.go(to: target) }
+        other.place(anchor(on: current), on: target)
     }
 }

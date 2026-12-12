@@ -691,6 +691,7 @@ import UniformTypeIdentifiers
     }
 
     func windowDidEnterFullScreen(_ notification: Notification) {
+        pdfReader?.updateFullscreen()
         updatePlayback()
         isEnteringFullScreen = false
         applyFullScreenToolbar()
@@ -700,6 +701,7 @@ import UniformTypeIdentifiers
         finishFullScreenEntry()
     }
     func windowDidExitFullScreen(_ notification: Notification) {
+        pdfReader?.updateFullscreen()
         updatePlayback()
         rememberFullScreen(false)
     }
@@ -982,6 +984,16 @@ import UniformTypeIdentifiers
 
     private func showPDF(_ url: URL, view: String? = nil, restoring: Bool = false) {
         guard let window, let container = window.contentView else { return }
+        let reader = makePDFReader(url, view: view, restoring: restoring)
+        reader.makeCompanion = { [weak self] in self?.makePDFReader($0, view: nil, restoring: false) }
+        pdfReader = reader
+        mountViewer(reader, in: window, container: container)
+        updateTitle()
+        registry?.contentChanged()
+        reader.focus()
+    }
+
+    private func makePDFReader(_ url: URL, view: String?, restoring: Bool) -> PDFReaderView {
         let reader = PDFReaderView(url: url, view: view ?? positions.pdfView(for: url))
         reader.onTabAction = { [weak self] in self?.tabAction($0) }
         // A restored tab enters Recent only when the reader moves to a different page.
@@ -999,11 +1011,7 @@ import UniformTypeIdentifiers
             self?.positions.recordPDF(state, for: url)
             self?.registry?.contentChanged()
         }
-        pdfReader = reader
-        mountViewer(reader, in: window, container: container)
-        updateTitle()
-        registry?.contentChanged()
-        reader.focus()
+        return reader
     }
 
     private func mountViewer(_ view: NSView, in window: NSWindow, container: NSView) {
@@ -3740,7 +3748,7 @@ import UniformTypeIdentifiers
         playbackVisible = visible
         playbackActive = active
         if !visible { pdfReader?.cancelMotion(); pdfReader?.cancelSearch(); pdfReader?.suspendPreviews() }
-        else if becameVisible { pdfReader?.refreshPreviews() }
+        else if becameVisible { pdfReader?.resumePreviews() }
         comparisonView?.setVisible(visible)
         if becameVisible, isShowingComparison { session.refreshComparisonEntries() }
         viewerView.setUpscaleVisibility(visible, active: active)

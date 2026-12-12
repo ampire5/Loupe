@@ -18,11 +18,12 @@ public enum PDFFile {
         return (try ThumbnailEncoding.current.encode(image), info)
     }
 
-    public static func raster(_ page: CGPDFPage, maxSide: Int, display: CGColorSpace? = nil) throws -> CGImage {
+    public static func raster(_ page: CGPDFPage, maxSide: Int, display: CGColorSpace? = nil, rotation: Int? = nil) throws -> CGImage {
         guard maxSide > 0 else { throw DecodeError.unreadable }
         let box = page.getBoxRect(.cropBox).intersection(page.getBoxRect(.mediaBox))
         guard !box.isEmpty, box.width.isFinite, box.height.isFinite else { throw DecodeError.unreadable }
-        let rotated = page.rotationAngle % 180 != 0
+        let angle = rotation ?? Int(page.rotationAngle)
+        let rotated = angle % 180 != 0
         let longest = max(box.width, box.height)
         let width = max(1, Int(((rotated ? box.height : box.width) / longest * CGFloat(maxSide)).rounded()))
         let height = max(1, Int(((rotated ? box.width : box.height) / longest * CGFloat(maxSide)).rounded()))
@@ -39,7 +40,7 @@ public enum PDFFile {
         let size = rotated ? CGSize(width: box.height, height: box.width) : box.size
         context.scaleBy(x: rect.width / size.width, y: rect.height / size.height)
         context.concatenate(page.getDrawingTransform(.cropBox, rect: CGRect(origin: .zero, size: size),
-                                                     rotate: 0, preserveAspectRatio: true))
+                                                     rotate: Int32(angle) - page.rotationAngle, preserveAspectRatio: true))
         context.drawPDFPage(page)
         guard let image = context.makeImage() else { throw DecodeError.unreadable }
         return image

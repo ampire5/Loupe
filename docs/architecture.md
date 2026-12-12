@@ -527,7 +527,8 @@ session and stops both render loops. See `PhotoComparisonTests` and the real-win
 
 `ViewerWindowController` mounts `PDFReaderView` in the same window layout as photo comparison.
 The reader publishes a PDF view string with the page, scale, fit mode, spread layout, direction,
-continuous scrolling and margin preference. A session snapshot takes precedence over the per-file record.
+continuous scrolling and margin preference. Optional extras carry the normalized center in page
+space, local page rotations, bookmarks, paper color mode and sidebar pin. A session snapshot takes precedence over the per-file record.
 Legacy page numbers still work. FolderPositions keeps an independent set of up to 1000 PDF paths in
 `pdf_views`, sharing the folder write queue, rename handling and quit flush. No passwords enter this state.
 After a successful open, the reader reports the page and total to the window. `RecentStore`
@@ -554,8 +555,18 @@ A new query, hiding the tab or leaving the reader cancels search. Closing also c
 drops the PDFKit document. Passwords are used only in memory.
 
 `PDFPreviews` renders whole crop boxes with an independent Core Graphics document on one serial worker.
-It prioritizes current pages, then adjacent spreads. At most one reader owns the cache. Hiding, closing,
+It prioritizes current pages, then adjacent spreads. Fast turns bias the queue in the reading
+direction. At higher scales a delayed refinement keeps the previous backing until a larger image is ready.
+Margin fitting includes neighboring pages of similar proportions. At most one reader owns the cache. Hiding, closing,
 changing readers and memory pressure release its images. Moving cancels obsolete jobs between draws.
 The reader matches visible page geometry after layout to attach the backing below native tiles. On an
 unrecognized layer layout PDFKit draws normally.
+`PDFNavigation` reuses vertical table cells for pages, contents, bookmarks and search results.
+Pinned navigation takes space and a left-edge hover shows an overlay. A serial worker renders
+visible thumbnails and scrubber previews and reads outline destinations. Reuse cancels thumbnail
+jobs. `PDFResultIndex` streams page-local match snippets independently of Next and Previous.
+The next result batch continues from the first omitted character range. `PDFTools` uses independent
+documents for local Vision OCR, region capture, PDF extraction and PNG export. A comparison mounts
+a second reader with independent controls and shares page and relative center under a reentry guard.
+The window supplies history callbacks for both files. The session snapshot stores the primary tab.
 See `PDFFileTests` and the [real-window benchmark](bench/2026-12-12-pdf.md).

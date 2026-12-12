@@ -38,6 +38,10 @@ import PDFKit
             guard let doc = reader.canvas.document else { fail("document") }
             let window = a.window!
             window.displayIfNeeded()
+            if round == 1, CommandLine.arguments.contains("--navigation") {
+                await checkNavigation(reader, window: window)
+                exit(0)
+            }
             if round == 1, CommandLine.arguments.contains("--render-probe") {
                 await probe(reader)
                 exit(0)
@@ -229,6 +233,114 @@ import PDFKit
                 return
             }
         }
+    }
+
+    private static func checkNavigation(_ reader: PDFReaderView, window: NSWindow) async {
+        guard let doc = reader.canvas.document else { fail("navigation document") }
+        let deadline = ContinuousClock.now + .seconds(120)
+        for i in 1...4 {
+            measure(i, "sidebar") {
+                reader.showNavigation(.pages)
+                window.displayIfNeeded()
+            }
+            guard reader.navigation.table.numberOfRows == doc.pageCount else { fail("thumbnails") }
+            try? await Task.sleep(for: .milliseconds(350))
+            guard reader.canvas.frame.minX >= reader.navigation.frame.maxX else { fail("sidebar overlaps document") }
+            measure(i, "outline") { reader.showNavigation(.contents); window.displayIfNeeded() }
+            try? await Task.sleep(for: .milliseconds(60))
+            print("contents", reader.navigation.table.numberOfRows)
+            reader.toggleBookmark()
+            reader.showNavigation(.bookmarks)
+            guard reader.navigation.table.numberOfRows == 1 else { fail("bookmark") }
+            reader.toggleBookmark()
+            reader.toggleSidebar()
+            try? await Task.sleep(for: .milliseconds(190))
+        }
+        let bar = reader.subviews.compactMap { $0 as? NSStackView }.first!
+        let search = bar.arrangedSubviews.compactMap { $0 as? NSSearchField }.first!
+        if let term = doc.page(at: 0)?.string?.split(whereSeparator: { !$0.isLetter }).first(where: { $0.count > 3 }) {
+            search.stringValue = String(term)
+            search.sendAction(search.action, to: search.target)
+            while reader.navigation.results.isEmpty {
+                guard ContinuousClock.now < deadline else { fail("search results") }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            guard reader.navigation.mode == .results, let result = reader.navigation.results.first,
+                  result.label.lowercased().contains(String(term).lowercased()) else { fail("search snippet") }
+            reader.navigate(result)
+            reader.cancelSearch()
+            reader.toggleSidebar()
+        }
+        guard let scrub = reader.subviews.compactMap({ $0 as? PDFScrubber }).first else { fail("scrubber") }
+        func scrubEvent(_ type: NSEvent.EventType, _ fraction: CGFloat) -> NSEvent {
+            let point = scrub.convert(CGPoint(x: 6 + fraction * (scrub.bounds.width - 12), y: 8), to: nil)
+            return NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+        }
+        scrub.mouseDown(with: scrubEvent(.leftMouseDown, 0))
+        scrub.mouseDragged(with: scrubEvent(.leftMouseDragged, 0.5))
+        scrub.mouseUp(with: scrubEvent(.leftMouseUp, 0.5))
+        guard reader.pageIndex == doc.pageCount / 2 else { fail("scrub commit") }
+        reader.navigate(PDFRow(page: 2, label: ""))
+        reader.toggleBookmark()
+        reader.rotatePage()
+        reader.toggleNight()
+        window.displayIfNeeded()
+        try? await Task.sleep(for: .milliseconds(180))
+        reader.toggleNight()
+        let source = reader.source
+        let box = doc.page(at: 2)!.bounds(for: .cropBox)
+        do {
+            let tools = PDFTools.shared
+            let region = try await tools.image(source, page: 2, region: box.insetBy(dx: 30, dy: 30))
+            guard region.width > 100 else { fail("region") }
+            let target = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: target, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: target) }
+            let pdf = target.appendingPathComponent("pages.pdf")
+            try await tools.export(source, pages: [0, 2], to: pdf, png: false)
+            guard let copy = PDFDocument(url: pdf), copy.pageCount == 2, copy.page(at: 1)?.string == doc.page(at: 2)?.string,
+                  copy.page(at: 1)?.rotation == doc.page(at: 2)?.rotation else { fail("rotated PDF export") }
+            try await tools.export(source, pages: [0, 2], to: target, png: true)
+            guard try FileManager.default.contentsOfDirectory(atPath: target.path).count == 3 else { fail("PNG export") }
+            if CommandLine.arguments.contains("--ocr") {
+                let recognized = try await tools.recognize(source, page: 2)
+                print("OCR characters", recognized.count)
+            }
+        } catch { fail("tools \(error)") }
+        reader.compareWith(reader.url)
+        window.displayIfNeeded()
+        while reader.comparison?.canvas.document == nil {
+            guard ContinuousClock.now < deadline else { fail("compare") }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        guard reader.canvas.frame.maxX <= reader.comparison!.frame.minX else { fail("comparison layout") }
+        reader.navigate(PDFRow(page: 5, label: ""))
+        try? await Task.sleep(for: .milliseconds(250))
+        guard reader.comparison?.pageIndex == 5 else { fail("sync \(reader.comparison?.pageIndex ?? -1)") }
+        reader.stopComparison()
+        reader.setScale(2)
+        reader.pointer.pan(x: -40, y: 120)
+        try? await Task.sleep(for: .milliseconds(200))
+        func center(_ canvas: PDFView) -> CGPoint {
+            canvas.convert(CGPoint(x: canvas.bounds.midX, y: canvas.bounds.midY), to: canvas.currentPage!)
+        }
+        let before = center(reader.canvas)
+        let reopened = PDFReaderView(url: reader.url, view: reader.savedView)
+        reopened.frame = reader.bounds
+        reader.addSubview(reopened)
+        while reopened.canvas.document == nil {
+            guard ContinuousClock.now < deadline else { fail("anchor load") }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        try? await Task.sleep(for: .milliseconds(200))
+        let after = center(reopened.canvas)
+        print("anchor", before, after, reopened.pageIndex, reader.pageIndex)
+        guard reopened.bookmarks == [2], reopened.canvas.document?.page(at: 2)?.rotation == doc.page(at: 2)?.rotation,
+              hypot(before.x - after.x, before.y - after.y) < 1 else { fail("precise restore") }
+        reopened.close()
+        reopened.removeFromSuperview()
+        print("PDF navigation and tools passed")
     }
 
     private static func probe(_ reader: PDFReaderView) async {
