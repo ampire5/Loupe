@@ -100,6 +100,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         var expected: CGColorSpace?
         /// The photo is held back (`hold`): frames draw only the background, the layer already tagged for `image`.
         var held = false
+        var bypassColour = false
         var generation = 0
         var benchPresentation: (@Sendable (ViewTransform, CFTimeInterval, CFTimeInterval) -> Void)?
         /// When the newest `update` arrived, for the input→present measurement (`LOUPE_DEBUG`).
@@ -202,6 +203,16 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         changeIfNeeded { s in
             guard s.held != on else { return false }
             s.held = on
+            return true
+        }
+    }
+
+    /// Temporarily suppress the final correction LUT on both pages. Retain the
+    /// live cubes so edits or asynchronous colour analysis survive release.
+    func setColourBypass(_ on: Bool) {
+        changeIfNeeded { snapshot in
+            guard snapshot.bypassColour != on else { return false }
+            snapshot.bypassColour = on
             return true
         }
     }
@@ -605,7 +616,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
                          + " sharp=\(Self.isSharp(snapshot.pages, snapshot.transform))")
         }
         drawnGeneration = snapshot.generation
-        drawnColorRunning = snapshot.pages.colorRunning(at: drawTime)
+        drawnColorRunning = !snapshot.bypassColour && snapshot.pages.colorRunning(at: drawTime)
         let t = snapshot.transform
         DebugLog.log("frame \(snapshot.generation): \(target.width)x\(target.height) scale \(t.scale) mode \(t.mode) "
                      + String(format: "center %.4f,%.4f", t.center.x, t.center.y)
@@ -670,7 +681,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
             if neural { renderer.resample = saved }
             renderer.grainSourceScale = 1
         }
-        renderer.color = colorFrame(page.color, at: now)
+        renderer.color = snapshot.bypassColour ? nil : colorFrame(page.color, at: now)
         renderer.conversion = conversion
         renderer.encode(image: image, transform: transform, orientation: orientation, into: commands,
                         target: target, viewport: viewport, clears: first)

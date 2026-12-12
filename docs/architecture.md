@@ -26,6 +26,11 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
   active session. A native tab is a separate window/controller/session.
 - `ViewerWindowController` owns the AppKit view hierarchy, source adapters, panel presentation and one
   `ViewerSession`. `ViewerView` handles input/visual motion; `RenderLoop` owns the render thread.
+  `SurfaceColourPreview` leases the visible photo to local control-surface clients via the opaque
+  `colourToken` in the reply. A matching `colourBefore:<token>` bypasses both pages’ final correction
+  cubes in the render snapshot. Release with `colourAfter:<token>`. The lease also ends on focus or photo
+  change, Home, window closure, or 1.2 seconds without renewal. Folder settings and the live cubes stay
+  intact. `SurfaceColourPreviewTests` covers expiration, repeated input and stale tokens.
   Raw trackpad contacts distinguish held folder and toolbar swipes from unpressed photo and filmstrip swipes.
   Primary click handling pairs light contacts for the status bar and plain presses for the browser. Force
   pressure invalidates both candidates before the mouse button is released. Horizontal

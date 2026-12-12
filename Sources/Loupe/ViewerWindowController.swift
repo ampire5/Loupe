@@ -19,6 +19,9 @@ import UniformTypeIdentifiers
 @MainActor final class ViewerWindowController: NSWindowController, NSWindowDelegate, NSMenuItemValidation {
     let session: ViewerSession
     let viewerView: ViewerView
+    private lazy var surfaceColour = SurfaceColourPreview { [weak self] on in
+        self?.viewerView.setColourBypass(on)
+    }
     private(set) var pdfReader: PDFReaderView?
     private var hasCustomViewer: Bool { isShowingComparison || pdfReader != nil }
     private var comparisonView: PhotoComparisonView?
@@ -560,6 +563,7 @@ import UniformTypeIdentifiers
             $0.pdfReader?.dismissNavigationProgress()
             $0.embeddedPlayback?.cancelRightClick()
             $0.session.isKeyWindow = false
+            $0.surfaceColour.cancel()
             $0.strip.windowDidResignKey()
         }
         // A reload that turns `strip-loading-indicator` on or off while a thumbnail is on screen, or changes
@@ -654,6 +658,7 @@ import UniformTypeIdentifiers
 
     /// The window goes away: nothing it does from here on is the user's choice of full screen or not.
     func windowWillClose(_ notification: Notification) {
+        surfaceColour.cancel()
         pdfReader?.close()
         comparisonView?.stopRendering()
         webImageViewer?.pause()
@@ -1365,6 +1370,7 @@ import UniformTypeIdentifiers
     /// Home over the viewer on `tab` (nil: `home-tab`); Stash only with `stash-url` set, else Recent. Recent and the
     /// sessions are read afresh each time they are shown; Folders keeps its location or reveals the current photo.
     func showHome(tab: HomeTab? = nil, revealCurrentPhoto: Bool = false) {
+        surfaceColour.cancel()
         recentOpen.cancel()
         let documentURL = pdfReader?.url
         clearCustomViewer()
@@ -1555,6 +1561,9 @@ import UniformTypeIdentifiers
         default: break
         }
         if let action = KeyAction(rawValue: request), allowed.contains(action) { performViewerAction(action) }
+        let current = window?.isKeyWindow == true && NSApp.isActive && !hasCustomViewer &&
+            session.entry?.url == session.playlist?.current ? comparisonPhoto : nil
+        surfaceColour.receive(request, current: current)
         let status = session.imageStatus
         let config = effectiveConfig
         let zoomMode: String = switch session.transform.mode {
@@ -1565,7 +1574,8 @@ import UniformTypeIdentifiers
         case .actual(1): "1:1"
         case .actual, .free: "Вручную"
         }
-        return ["status": "ready", "auto": config.autoColor ? "\(Int(config.autoColorStrength * 100))%" : "OFF",
+        return ["status": "ready", "colourToken": surfaceColour.token, "colourBefore": surfaceColour.active ? "1" : "0",
+                "auto": config.autoColor ? "\(Int(config.autoColorStrength * 100))%" : "OFF",
                 "vibrance": config.vibrance ? "\(Int(config.vibranceAmount * 100))%" : "OFF",
                 "autoLevel": String(Int((config.autoColorStrength * 100).rounded())),
                 "vibranceLevel": String(Int((config.vibranceAmount * 100).rounded())),
@@ -2850,6 +2860,7 @@ import UniformTypeIdentifiers
     private var subjectsAsked: String?
 
     private func sessionDidChange() {
+        surfaceColour.invalidateIfChanged(session.playlist?.current)
         updateWebImageViewer()
         folderSlots?.synchronize(folder: session.playlist?.current.isFileURL == true ? session.playlist?.current.deletingLastPathComponent() : nil)
         folderSlots?.setActive(!isShowingHome && session.playlist?.current.isFileURL == true)
