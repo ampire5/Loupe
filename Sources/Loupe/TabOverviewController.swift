@@ -57,6 +57,7 @@ struct TabOverviewCard: Equatable {
     let kind: Kind
     let rank: Int
     let preview: Preview
+    var pinned = false
 }
 
 struct TabOverviewPreviewResult: Sendable {
@@ -65,7 +66,8 @@ struct TabOverviewPreviewResult: Sendable {
 }
 
 /// One reusable overlay over the selected viewer window. The actual tab stays selected until a card is invoked.
-@MainActor final class TabOverviewController: NSObject, NSCollectionViewDataSource, NSCollectionViewDelegate, NSSearchFieldDelegate {
+@MainActor final class TabOverviewController: NSObject, NSCollectionViewDataSource, NSCollectionViewDelegate, NSSearchFieldDelegate, NSDraggingSource {
+    private static let tabDragType = NSPasteboard.PasteboardType("org.loupe.tab-overview-tab")
     private static let itemID = NSUserInterfaceItemIdentifier("TabOverviewItem")
     private static let spacing: CGFloat = 12
     private static let minCardWidth: CGFloat = 186
@@ -82,6 +84,15 @@ struct TabOverviewPreviewResult: Sendable {
     private let grid = NSCollectionView()
     private let layout = NSCollectionViewFlowLayout()
     private let empty = NSTextField(labelWithString: "No matching tabs")
+    private let reorderHint = NSTextField(labelWithString: "Clear the search to reorder tabs.")
+    private var scrollTop: NSLayoutConstraint!
+    private var scrollTopBelowHint: NSLayoutConstraint!
+    private struct Drag {
+        let id: Int
+        let order: [Int]
+        let token = UUID().uuidString
+    }
+    private var drag: Drag?
     private let obscured = NSHashTable<NSView>.weakObjects()
     private var attachmentConstraints: [NSLayoutConstraint] = []
     private weak var previousResponder: NSResponder?
@@ -91,6 +102,7 @@ struct TabOverviewPreviewResult: Sendable {
     private var currentID: Int?
     private var cards: [TabOverviewCard] = []
     private var byID: [Int: TabOverviewCard] = [:]
+    private var pinnedIDs = Set<Int>()
     private var searchNames: [Int: String] = [:]
     private var tabsByThumbnail: [URL: Set<Int>] = [:]
     private(set) var filteredIDs: [Int] = []
@@ -105,6 +117,9 @@ struct TabOverviewPreviewResult: Sendable {
     private var schedulePending = false
     private var onCancel: (() -> Void)?
     private var onChoose: ((Int) -> Void)?
+    private var onClose: ((Int) -> Void)?
+    private var onTogglePin: ((Int) -> Void)?
+    private var onMove: ((Int, Int, [Int]) -> Bool)?
     private var requestPreview: ((TabOverviewCard, Int) async -> TabOverviewPreviewResult)?
     private var isPreviewSourceCurrent: ((TabOverviewCard) -> Bool)?
 
@@ -139,16 +154,22 @@ struct TabOverviewPreviewResult: Sendable {
         grid.allowsMultipleSelection = false
         grid.autoresizingMask = [.width]
         grid.setAccessibilityLabel("Tabs in this window")
+        grid.setAccessibilityHelp("Press Space to pin or unpin the focused tab. Move it with Option-Shift-Left Arrow or Option-Shift-Right Arrow.")
+        grid.registerForDraggedTypes([Self.tabDragType])
         scroll.documentView = grid
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         empty.textColor = .secondaryLabelColor
+        reorderHint.textColor = .secondaryLabelColor
+        reorderHint.isHidden = true
 
-        for view in [title, search, close, scroll, empty] as [NSView] {
+        for view in [title, search, close, scroll, empty, reorderHint] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(view)
         }
+        scrollTop = scroll.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 12)
+        scrollTopBelowHint = scroll.topAnchor.constraint(equalTo: reorderHint.bottomAnchor, constant: 8)
         NSLayoutConstraint.activate([
             title.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 18),
             title.topAnchor.constraint(equalTo: root.topAnchor, constant: 14),
@@ -157,7 +178,9 @@ struct TabOverviewPreviewResult: Sendable {
             search.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 10),
             search.leadingAnchor.constraint(equalTo: title.leadingAnchor),
             search.trailingAnchor.constraint(equalTo: close.trailingAnchor),
-            scroll.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 12),
+            reorderHint.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+            reorderHint.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 8),
+            scrollTop,
             scroll.leadingAnchor.constraint(equalTo: title.leadingAnchor, constant: -2),
             scroll.trailingAnchor.constraint(equalTo: close.trailingAnchor, constant: 2),
             scroll.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -10),
@@ -173,7 +196,9 @@ struct TabOverviewPreviewResult: Sendable {
     func present(in window: NSWindow, cards: [TabOverviewCard], current: Int,
                  requestPreview: @escaping (TabOverviewCard, Int) async -> TabOverviewPreviewResult,
                  isPreviewSourceCurrent: @escaping (TabOverviewCard) -> Bool = { _ in true },
-                 onChoose: @escaping (Int) -> Void, onCancel: @escaping () -> Void) {
+                 onChoose: @escaping (Int) -> Void, onCancel: @escaping () -> Void,
+                 onClose: ((Int) -> Void)? = nil, onTogglePin: ((Int) -> Void)? = nil,
+                 onMove: ((Int, Int, [Int]) -> Bool)? = nil) {
         guard self.window == nil, let content = window.contentView,
               let layoutGuide = window.contentLayoutGuide as? NSLayoutGuide else { return }
         self.window = window
@@ -188,6 +213,9 @@ struct TabOverviewPreviewResult: Sendable {
         self.isPreviewSourceCurrent = isPreviewSourceCurrent
         self.onChoose = onChoose
         self.onCancel = onCancel
+        self.onClose = onClose
+        self.onTogglePin = onTogglePin
+        self.onMove = onMove
         Self.onscreen = self
         search.stringValue = ""
         for sibling in content.subviews where !sibling.isAccessibilityHidden() {
@@ -231,12 +259,17 @@ struct TabOverviewPreviewResult: Sendable {
         }
         onCancel = nil
         onChoose = nil
+        onClose = nil
+        onTogglePin = nil
+        onMove = nil
+        drag = nil
         requestPreview = nil
         isPreviewSourceCurrent = nil
         resetPreviews()
         displayed.removeAll()
         cards.removeAll()
         byID.removeAll()
+        pinnedIDs.removeAll()
         searchNames.removeAll()
         tabsByThumbnail.removeAll()
         filteredIDs.removeAll()
@@ -246,9 +279,9 @@ struct TabOverviewPreviewResult: Sendable {
     }
 
     func stillOwnsGroup(of owner: NSWindow) -> Bool {
-        guard window === owner else { return false }
-        guard let group = owner.tabGroup, group.windows.count > 1 else { return true }
-        return group === originalGroup && group.selectedWindow === owner
+        guard window === owner, owner.tabGroup === originalGroup else { return false }
+        guard let group = originalGroup, group.windows.count > 1 else { return true }
+        return group.selectedWindow === owner
     }
 
     /// The window uses this at its first-responder boundary, including async focus requests from the covered tab.
@@ -269,6 +302,7 @@ struct TabOverviewPreviewResult: Sendable {
         invalidatePreviews(changed)
         self.cards = cards
         byID = newByID
+        pinnedIDs = Set(cards.filter(\.pinned).map(\.id))
         searchNames = Dictionary(uniqueKeysWithValues: cards.map { ($0.id, $0.name + "\n" + $0.folder) })
         tabsByThumbnail.removeAll(keepingCapacity: true)
         for card in cards {
@@ -287,7 +321,19 @@ struct TabOverviewPreviewResult: Sendable {
     private func applyFilter(reconfigure: Bool, revealFocus: Bool) {
         let matches = TabOverviewModel.filtered(ids: cards.map(\.id), names: searchNames, query: search.stringValue)
         let next = TabOverviewModel.focus(in: matches, keeping: focusedID, current: currentID)
+        let hidesTabs = cards.count > 1 && matches.count < cards.count
+        if reorderHint.isHidden == hidesTabs {
+            reorderHint.isHidden = !hidesTabs
+            if hidesTabs {
+                scrollTop.isActive = false
+                scrollTopBelowHint.isActive = true
+            } else {
+                scrollTopBelowHint.isActive = false
+                scrollTop.isActive = true
+            }
+        }
         if matches != filteredIDs {
+            drag = nil
             filteredIDs = matches
             grid.reloadData()
         } else if reconfigure {
@@ -345,7 +391,21 @@ struct TabOverviewPreviewResult: Sendable {
             }
             return true
         }
+        if responder === grid, modifiers == [.option, .shift], [123, 124].contains(event.keyCode) {
+            if let id = focusedID, let index = filteredIDs.firstIndex(of: id) {
+                _ = moveTab(id, toGap: index + (event.keyCode == 123 ? -1 : 2), in: filteredIDs)
+            }
+            return true
+        }
         if modifiers.isEmpty {
+            if responder === grid, event.keyCode == 49 {
+                if !event.isARepeat, let id = focusedID { onTogglePin?(id) }
+                return true
+            }
+            if responder === grid, [51, 117].contains(event.keyCode) {
+                if !event.isARepeat { closeFocusedTab() }
+                return true
+            }
             if responder === close, [36, 49, 76].contains(event.keyCode) { return false }
             let move: TabOverviewModel.Move?
             switch event.keyCode {
@@ -369,7 +429,7 @@ struct TabOverviewPreviewResult: Sendable {
         let hasText = event.characters?.unicodeScalars.contains {
             !CharacterSet.controlCharacters.contains($0) && !(0xf700...0xf8ff).contains($0.value)
         } == true
-        guard modifiers.isDisjoint(with: [.command, .control]), editor?.delegate !== search,
+        guard modifiers.isDisjoint(with: [.command, .control]), responder !== search, editor?.delegate !== search,
               hasText || event.keyCode == 51 else { return false }
         if window.makeFirstResponder(search) { window.firstResponder?.keyDown(with: event) }
         return true
@@ -384,7 +444,81 @@ struct TabOverviewPreviewResult: Sendable {
     }
 
     private func configure(_ item: TabOverviewItem, with card: TabOverviewCard) {
-        item.show(card, current: card.id == currentID, previews: previews[card.id]) { [weak self] in self?.onChoose?(card.id) }
+        item.show(card, current: card.id == currentID, previews: previews[card.id],
+                  canClose: cards.count > 1, choose: { [weak self] in self?.onChoose?(card.id) },
+                  close: { [weak self] in self?.onClose?(card.id) },
+                  togglePin: { [weak self] in self?.onTogglePin?(card.id) },
+                  drag: { [weak self] view, event in self?.beginDrag(card.id, from: view, with: event) })
+    }
+
+    func closeFocusedTab() {
+        if let focusedID { onClose?(focusedID) }
+    }
+
+    private var canReorderTabs: Bool { cards.count > 1 && filteredIDs.count == cards.count }
+
+    private func proposedOrder(_ id: Int, toGap gap: Int, in order: [Int]) -> [Int]? {
+        guard canReorderTabs, order == filteredIDs else { return nil }
+        return TabOverviewOrder.moving(id, toGap: gap, in: order, pinned: pinnedIDs)
+    }
+
+    private func moveTab(_ id: Int, toGap gap: Int, in order: [Int]) -> Bool {
+        guard proposedOrder(id, toGap: gap, in: order) != nil,
+              onMove?(id, gap, order) == true else { return false }
+        setFocus(id, reveal: true)
+        return true
+    }
+
+    private func beginDrag(_ id: Int, from view: NSView, with event: NSEvent) {
+        guard canReorderTabs, drag == nil, filteredIDs.contains(id), let window,
+              stillOwnsGroup(of: window),
+              let image = NSImage(systemSymbolName: "rectangle.on.rectangle", accessibilityDescription: "Move Tab")
+        else { return }
+        let drag = Drag(id: id, order: filteredIDs)
+        self.drag = drag
+        let payload = NSPasteboardItem()
+        payload.setString(drag.token, forType: Self.tabDragType)
+        let item = NSDraggingItem(pasteboardWriter: payload)
+        let point = view.convert(event.locationInWindow, from: nil)
+        item.setDraggingFrame(NSRect(x: point.x - 16, y: point.y - 16, width: 32, height: 32), contents: image)
+        view.beginDraggingSession(with: [item], event: event, source: self)
+    }
+
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        context == .withinApplication ? .move : []
+    }
+
+    func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        drag = nil
+    }
+
+    private func currentDrag(_ info: NSDraggingInfo) -> Drag? {
+        guard let drag, info.draggingSource as? TabOverviewController === self,
+              info.draggingPasteboard.string(forType: Self.tabDragType) == drag.token else { return nil }
+        return drag
+    }
+
+    func collectionView(_ collectionView: NSCollectionView, validateDrop draggingInfo: NSDraggingInfo,
+                        proposedIndexPath: AutoreleasingUnsafeMutablePointer<NSIndexPath>,
+                        dropOperation: UnsafeMutablePointer<NSCollectionView.DropOperation>) -> NSDragOperation {
+        guard let drag = currentDrag(draggingInfo) else { return [] }
+        let path = proposedIndexPath.pointee as IndexPath
+        var gap = path.item
+        if dropOperation.pointee == .on, let frame = layout.layoutAttributesForItem(at: path)?.frame {
+            let x = grid.convert(draggingInfo.draggingLocation, from: nil).x
+            let trailing = grid.userInterfaceLayoutDirection == .rightToLeft ? x < frame.midX : x >= frame.midX
+            if trailing { gap += 1 }
+        }
+        guard proposedOrder(drag.id, toGap: gap, in: drag.order) != nil else { return [] }
+        proposedIndexPath.pointee = IndexPath(item: gap, section: 0) as NSIndexPath
+        dropOperation.pointee = .before
+        return .move
+    }
+
+    func collectionView(_ collectionView: NSCollectionView, acceptDrop draggingInfo: NSDraggingInfo,
+                        indexPath: IndexPath, dropOperation: NSCollectionView.DropOperation) -> Bool {
+        guard dropOperation == .before, let drag = currentDrag(draggingInfo) else { return false }
+        return moveTab(drag.id, toGap: indexPath.item, in: drag.order)
     }
 
     func collectionView(_ collectionView: NSCollectionView, willDisplay item: NSCollectionViewItem,
@@ -506,6 +640,23 @@ struct TabOverviewPreviewResult: Sendable {
         return responder === search
     }
     var filteredKinds: [TabOverviewCard.Kind] { filteredIDs.compactMap { byID[$0]?.kind } }
+    var filteredNumbersForBench: [Int] { filteredIDs.compactMap { byID[$0]?.number } }
+
+    var searchEditorForBench: NSTextView? { search.currentEditor() as? NSTextView }
+    func isPinnedForBench(_ id: Int) -> Bool { pinnedIDs.contains(id) }
+    var explainsDisabledReorderForBench: Bool { !reorderHint.isHidden }
+
+    func clickPinForBench(_ id: Int) -> Bool {
+        root.layoutSubtreeIfNeeded()
+        guard let index = filteredIDs.firstIndex(of: id),
+              let item = grid.item(at: IndexPath(item: index, section: 0)) as? TabOverviewItem else { return false }
+        item.performPinClickForBench()
+        return true
+    }
+
+    func attemptDropForBench(_ id: Int, toGap gap: Int, from order: [Int]) -> Bool {
+        moveTab(id, toGap: gap, in: order)
+    }
     var loadedPreviewBytes: Int { previewBytes }
     var loadedPreviewCount: Int { previews.values.flatMap { $0 }.compactMap { $0 }.count }
     var isPreviewWorkPending: Bool { previewTask != nil || schedulePending }
@@ -562,6 +713,8 @@ struct TabOverviewPreviewResult: Sendable {
 @MainActor private final class TabOverviewItem: NSCollectionViewItem {
     static let previewHeight: CGFloat = 100
     private let button = TabOverviewCardButton()
+    private let pinButton = NSButton()
+    private let closeButton = NSButton()
     private let previewStack = NSStackView()
     private let left = TabOverviewPicture()
     private let right = TabOverviewPicture()
@@ -569,12 +722,40 @@ struct TabOverviewPreviewResult: Sendable {
     private let folder = NSTextField(labelWithString: "")
     private let details = NSTextField(labelWithString: "")
     private var choose: (() -> Void)?
+    private var close: (() -> Void)?
+    private var togglePin: (() -> Void)?
     private(set) var tabID: Int?
 
     override func loadView() {
-        view = button
+        view = NSView()
         button.target = self
         button.action = #selector(invoke)
+        pinButton.action = #selector(pinTab)
+        closeButton.action = #selector(closeTab)
+        closeButton.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Close Tab")
+        let actions = NSStackView(views: [pinButton, closeButton])
+        actions.spacing = 4
+        for control in [pinButton, closeButton] {
+            control.bezelStyle = .accessoryBarAction
+            control.imagePosition = .imageOnly
+            control.target = self
+            NSLayoutConstraint.activate([
+                control.widthAnchor.constraint(equalToConstant: 24),
+                control.heightAnchor.constraint(equalToConstant: 24),
+            ])
+        }
+        button.translatesAutoresizingMaskIntoConstraints = false
+        actions.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(button)
+        view.addSubview(actions)
+        NSLayoutConstraint.activate([
+            button.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            button.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            button.topAnchor.constraint(equalTo: view.topAnchor),
+            button.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            actions.topAnchor.constraint(equalTo: view.topAnchor, constant: 13),
+            actions.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -13),
+        ])
         previewStack.orientation = .horizontal
         previewStack.distribution = .fillEqually
         previewStack.spacing = 4
@@ -614,15 +795,28 @@ struct TabOverviewPreviewResult: Sendable {
         }
     }
 
-    func show(_ card: TabOverviewCard, current: Bool, previews: [CGImage?]?, choose: @escaping () -> Void) {
+    func show(_ card: TabOverviewCard, current: Bool, previews: [CGImage?]?, canClose: Bool,
+              choose: @escaping () -> Void, close: @escaping () -> Void, togglePin: @escaping () -> Void,
+              drag: @escaping (NSView, NSEvent) -> Void) {
         _ = view
         tabID = card.id
         self.choose = choose
+        self.close = close
+        self.togglePin = togglePin
+        button.drag = drag
         name.stringValue = card.name
         folder.stringValue = card.folder
         details.stringValue = "\(card.number) · \(card.kind.rawValue)" + (current ? " · Current" : "")
-        button.setAccessibilityLabel(["\(card.number)", card.name, card.folder, card.kind.rawValue, current ? "Current tab" : ""]
+        button.setAccessibilityLabel(["\(card.number)", card.name, card.folder, card.kind.rawValue,
+                                      current ? "Current tab" : "", card.pinned ? "Pinned" : ""]
             .filter { !$0.isEmpty }.joined(separator: ", "))
+        let pinAction = card.pinned ? "Unpin Tab" : "Pin Tab"
+        pinButton.image = NSImage(systemSymbolName: card.pinned ? "pin.fill" : "pin", accessibilityDescription: pinAction)
+        pinButton.setAccessibilityLabel("\(pinAction) — \(card.name)")
+        pinButton.toolTip = "\(pinAction) (Space in the tab grid)"
+        closeButton.setAccessibilityLabel("Close Tab — \(card.name)")
+        closeButton.toolTip = canClose ? "Close Tab" : "This is the last tab in the window."
+        closeButton.isEnabled = canClose
         button.toolTip = [card.name, card.folder].filter { !$0.isEmpty }.joined(separator: "\n")
         button.current = current
         button.selected = isSelected
@@ -641,13 +835,24 @@ struct TabOverviewPreviewResult: Sendable {
         super.prepareForReuse()
         tabID = nil
         choose = nil
+        close = nil
+        togglePin = nil
+        button.drag = nil
         setPreviews(nil)
     }
 
+    #if DEBUG
+    func performPinClickForBench() { pinButton.performClick(nil) }
+    #endif
+
     @objc private func invoke() { choose?() }
+    @objc private func closeTab() { close?() }
+    @objc private func pinTab() { togglePin?() }
 }
 
 @MainActor private final class TabOverviewCardButton: NSButton {
+    private var pressedAt: NSPoint?
+    var drag: ((NSView, NSEvent) -> Void)?
     var current = false { didSet { needsDisplay = true } }
     var selected = false {
         didSet {
@@ -679,6 +884,24 @@ struct TabOverviewPreviewResult: Sendable {
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard super.hitTest(point) != nil else { return nil }
         return self
+    }
+
+    // Keep the existing single-click card action, starting an AppKit drag only after pointer travel.
+    override func mouseDown(with event: NSEvent) {
+        pressedAt = event.locationInWindow
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let pressedAt, hypot(event.locationInWindow.x - pressedAt.x, event.locationInWindow.y - pressedAt.y) >= 5
+        else { return }
+        self.pressedAt = nil
+        drag?(self, event)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        defer { pressedAt = nil }
+        guard pressedAt != nil, bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+        performClick(nil)
     }
 }
 

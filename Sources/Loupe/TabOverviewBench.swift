@@ -10,9 +10,9 @@ import PDFKit
                     sources: ((ViewerWindowController, Int) -> TabOverviewSources)? = nil,
                     visibility: ((ViewerWindowController, Bool) -> Void)? = nil,
                     thumbnailInvalidations: ((ThumbnailStore, TabOverviewThumbnailEpoch) async -> AsyncStream<Void>)? = nil,
-                    useWindowInput: Bool = false) async -> Never {
+                    useWindowInput: Bool = false, closeFromMenu: ((NSWindow) async -> Bool)? = nil) async -> Never {
         let app = NSApplication.shared
-        app.setActivationPolicy(.accessory)
+        app.setActivationPolicy(closeFromMenu == nil ? .accessory : .regular)
         app.finishLaunching()
         if useWindowInput, !AppDelegate.checkTabOverviewMenuRoute() { fail("Window menu action route") }
         let photos = [first, second]
@@ -168,7 +168,10 @@ import PDFKit
                 await verifyFocus(registry, window: window, viewer: anchor.viewerView, useWindowInput: useWindowInput)
                 await verifyPreviewReplacement(in: window, id: anchor.session.cacheID.raw, url: first)
                 await verifyRejectedPreviews(in: window, id: anchor.session.cacheID.raw, url: first, store: thumbs)
+                await verifyManagement(registry, anchor: anchor, photos: photos, pdf: pdf,
+                                       useWindowInput: useWindowInput, closeFromMenu: closeFromMenu)
             }
+            if count > 1 { verifyNativeMoveScale(registry, window: window, count: count, useWindowInput: useWindowInput) }
             if let deferredPDF {
                 show(registry, window: window)
                 guard let overview = registry.tabOverview(in: window) else { fail("open for deferred PDF") }
@@ -215,6 +218,334 @@ import PDFKit
         }
         print("tab overview bench passed")
         exit(0)
+    }
+
+    private static func verifyManagement(_ registry: WindowRegistry, anchor: ViewerWindowController,
+                                         photos: [URL], pdf: URL, useWindowInput: Bool,
+                                         closeFromMenu: ((NSWindow) async -> Bool)?) async {
+        guard let window = anchor.window else { fail("missing management window") }
+        let owner = anchor.session.cacheID.raw
+        show(registry, window: window)
+        guard let single = registry.tabOverview(in: window), registry.canCloseFocusedTabInOverview(in: window) == false,
+              registry.closeFocusedTabInOverview(in: window), nativeIDs(in: window) == [owner] else {
+            fail("last-tab guard")
+        }
+        key(53, characters: "\u{1b}", window: window, overview: single, useWindowInput: useWindowInput)
+        guard registry.canCloseFocusedTabInOverview(in: window) == nil else { fail("close outside overview") }
+
+        let ordinary = addTab(to: window, registry: registry)
+        ordinary.restore(.lazy(.file(path: pdf.path, view: "pdf:1")))
+        let ordinaryID = ordinary.session.cacheID.raw
+        let mover = addTab(to: window, registry: registry)
+        mover.restore(.lazy(.file(path: photos[1].path, view: nil)))
+        let moverID = mover.session.cacheID.raw
+        registry.openComparison(photos, from: anchor)
+        guard let comparison = registry.controllers.last, comparison.isShowingComparison,
+              let other = registry.makeController?(), let otherWindow = other.window else { fail("management fixtures") }
+        let comparisonID = comparison.session.cacheID.raw
+        otherWindow.tabbingMode = .disallowed
+        otherWindow.orderFront(nil)
+        otherWindow.tabbingMode = .preferred
+        _ = addTab(to: otherWindow, registry: registry)
+        guard let group = window.tabGroup, let otherGroup = otherWindow.tabGroup, group !== otherGroup else {
+            fail("independent native groups")
+        }
+        let unrelated = nativeIDs(in: otherWindow)
+        anchor.bringToFront()
+        await wait("management anchor selected") { group.selectedWindow === window }
+        let ranks = registry.controllers.map(registry.activityRank)
+        show(registry, window: window)
+        guard let overview = registry.tabOverview(in: window), overview.filteredIDs == nativeIDs(in: window),
+              overview.filteredIDs.count == 4 else { fail("management group membership") }
+        for round in 1...3 {
+            for id in [moverID, ordinaryID] {
+                time(4, round, "pin-inactive") {
+                    guard overview.clickPinForBench(id) else { fail("pin control") }
+                }
+            }
+            guard nativeIDs(in: window).prefix(2) == [moverID, ordinaryID], overview.filteredIDs == nativeIDs(in: window),
+                  group.selectedWindow === window, ordinary.pending != nil, mover.pending != nil else {
+                fail("pins were not reflected in the native group")
+            }
+            for id in [moverID, ordinaryID] {
+                time(4, round, "unpin-inactive") {
+                    guard overview.clickPinForBench(id) else { fail("unpin control") }
+                }
+            }
+            guard nativeIDs(in: window).prefix(2) == [ordinaryID, moverID] else { fail("unpin kept the old partition") }
+        }
+        verifySpaceInSearch(overview, window: window, useWindowInput: useWindowInput)
+        key(48, characters: "\t", window: window, overview: overview, useWindowInput: useWindowInput)
+        focusCard(moverID, in: overview, window: window, useWindowInput: useWindowInput)
+        key(49, characters: " ", window: window, overview: overview, useWindowInput: useWindowInput)
+        let pinnedOrder = nativeIDs(in: window)
+        guard overview.isPinnedForBench(moverID), pinnedOrder.first == moverID, let moverWindow = mover.window else {
+            fail("Space did not pin the grid's focused tab")
+        }
+        let gridFocus = window.firstResponder
+        group.insertWindow(moverWindow, at: group.windows.count - 1)
+        group.selectedWindow = window
+        guard nativeIDs(in: window).last == moverID else { fail("AppKit did not move the pinned tab externally") }
+        await wait("external order normalized in AppKit and on the cards") {
+            nativeIDs(in: window) == pinnedOrder && cardsMatchNativeOrder(overview, in: window)
+        }
+        guard overview.focusedID == moverID, window.firstResponder === gridFocus, group.selectedWindow === window,
+              ordinary.pending != nil, mover.pending != nil else { fail("normalization changed focus or opened a deferred tab") }
+        key(49, characters: " ", window: window, overview: overview, useWindowInput: useWindowInput)
+        guard !overview.isPinnedForBench(moverID), overview.focusedID == moverID else { fail("Space did not unpin the same tab") }
+        guard registry.controllers.map(registry.activityRank) == ranks, let last = group.windows.last else {
+            fail("pinning activated another tab")
+        }
+        group.insertWindow(last, at: 0)
+        group.selectedWindow = window
+        await wait("native order changed outside the overview") { overview.filteredIDs == nativeIDs(in: window) }
+        let beforeDrop = overview.filteredIDs
+        let beforeDropRanks = registry.controllers.map(registry.activityRank)
+        let dragged = beforeDrop[1]
+        var afterDrop = beforeDrop
+        afterDrop.swapAt(1, 2)
+        time(4, 1, "drop-inactive") {
+            guard overview.attemptDropForBench(dragged, toGap: 3, from: beforeDrop) else { fail("valid drop refused") }
+        }
+        guard nativeIDs(in: window) == afterDrop, overview.filteredIDs == afterDrop else { fail("drop did not reorder native tabs") }
+        key(53, characters: "\u{1b}", window: window, overview: overview, useWindowInput: useWindowInput)
+        show(registry, window: window)
+        guard registry.tabOverview(in: window) === overview else { fail("reopen after model drop") }
+        let beforeMove = overview.filteredIDs
+        let ownerIndex = beforeMove.firstIndex(of: owner)!
+        let moveLeft = ownerIndex > 0
+        var expected = beforeMove
+        expected.swapAt(ownerIndex, ownerIndex + (moveLeft ? -1 : 1))
+        key(48, characters: "\t", window: window, overview: overview, useWindowInput: useWindowInput)
+        time(4, 1, "keyboard-move-current") {
+            key(moveLeft ? 123 : 124, characters: moveLeft ? "\u{f702}" : "\u{f703}", modifiers: [.option, .shift],
+                window: window, overview: overview, useWindowInput: useWindowInput)
+        }
+        guard nativeIDs(in: window) == expected, overview.filteredIDs == expected, group.selectedWindow === window else {
+            fail("keyboard reorder did not keep the selected tab")
+        }
+        overview.updateSearchForBench(pdf.lastPathComponent)
+        guard overview.filteredIDs == [ordinaryID], overview.explainsDisabledReorderForBench,
+              !overview.attemptDropForBench(ordinaryID, toGap: 0, from: expected), nativeIDs(in: window) == expected else {
+            fail("filtered overview allowed a drop or omitted the explanation")
+        }
+        overview.updateSearchForBench("")
+        guard !overview.explainsDisabledReorderForBench, registry.controllers.map(registry.activityRank) == beforeDropRanks,
+              ordinary.pending != nil, mover.pending != nil, nativeIDs(in: otherWindow) == unrelated else {
+            fail("reorder activated another tab or affected another group")
+        }
+
+        guard overview.clickPinForBench(moverID) else { fail("moving pinned window") }
+        let beforeDeparture = overview.filteredIDs
+        otherGroup.insertWindow(moverWindow, at: otherGroup.windows.count)
+        otherGroup.selectedWindow = otherWindow
+        group.selectedWindow = window
+        await wait("departure removed the tab from the current group") { !overview.filteredIDs.contains(moverID) }
+        guard !overview.attemptDropForBench(moverID, toGap: 2, from: beforeDeparture),
+              nativeIDs(in: otherWindow) == unrelated + [moverID] else { fail("stale drop affected a moved tab") }
+        key(53, characters: "\u{1b}", window: window, overview: overview, useWindowInput: useWindowInput)
+        guard registry.tabOverview(in: window) == nil,
+              !overview.attemptDropForBench(ordinaryID, toGap: 0, from: expected) else { fail("cancel accepted a late drop") }
+        registry.showTabOverview(in: otherWindow)
+        let destinationOrder = [moverID] + unrelated
+        guard let destination = registry.tabOverview(in: otherWindow), nativeIDs(in: otherWindow) == destinationOrder,
+              cardsMatchNativeOrder(destination, in: otherWindow), destination.isPinnedForBench(moverID),
+              otherGroup.selectedWindow === otherWindow, mover.pending != nil else { fail("native group lost the moved tab's pin") }
+        registry.dismissTabOverview(in: otherWindow, restoreFocus: true)
+        if ProcessInfo.processInfo.environment["LOUPE_TAB_OVERVIEW_BENCH_FULLSCREEN"] == "1" {
+            await verifyFullscreenManagement(registry, window: window, useWindowInput: useWindowInput)
+        }
+
+        ordinary.bringToFront()
+        ordinary.openPending()
+        await wait("management PDF opened on page 2") { ordinary.pdfReader?.canvas.document != nil && ordinary.pdfReader?.pageIndex == 1 }
+        guard let reader = ordinary.pdfReader else { fail("management PDF") }
+        _ = reader.perform(.first)
+        await wait("manual PDF page turn") { reader.pageIndex == 0 }
+        reader.setScale(2.5)
+        guard let beforePan = pdfCenter(reader) else { fail("reading point before pan") }
+        let beforePanView = reader.savedView
+        reader.pointer.pan(x: -80, y: 120)
+        await wait("manual PDF pan changed and saved the reading point") {
+            reader.savedView != beforePanView && pdfCenter(reader).map { hypot($0.x - beforePan.x, $0.y - beforePan.y) > 5 } == true
+        }
+        guard let readingPoint = pdfCenter(reader) else { fail("saved reading point before close") }
+        anchor.bringToFront()
+        await wait("management anchor selected after PDF zoom and pan") { group.selectedWindow === window }
+        show(registry, window: window)
+        guard let reopened = registry.tabOverview(in: window) else { fail("reopen management overview") }
+        focusCard(comparisonID, in: reopened, window: window, useWindowInput: useWindowInput)
+        guard reopened.focusedID == comparisonID, registry.closeFocusedTabInOverview(in: window) else {
+            fail("close focused comparison")
+        }
+        await wait("comparison closed from overview") { !registry.hasViewer(comparison) }
+        guard !registry.canReopenTab, group.selectedWindow === window else { fail("comparison entered Reopen Closed Tab") }
+
+        reopened.updateSearchForBench(pdf.lastPathComponent)
+        guard reopened.focusedID == ordinaryID, registry.canCloseFocusedTabInOverview(in: window) == true,
+              let ordinaryWindow = ordinary.window else { fail("ordinary close target") }
+        let veto = RefuseClose()
+        let delegate = ordinaryWindow.delegate
+        ordinaryWindow.delegate = veto
+        _ = registry.closeFocusedTabInOverview(in: window)
+        ordinaryWindow.delegate = delegate
+        guard veto.attempts == 1, registry.hasViewer(ordinary), !registry.canReopenTab else { fail("AppKit close veto") }
+        if let closeFromMenu {
+            guard await closeFromMenu(window) else { fail("File menu close command") }
+        } else {
+            time(2, 1, "close-inactive") { _ = registry.closeFocusedTabInOverview(in: window) }
+        }
+        await wait("ordinary tab closed from overview") { !registry.hasViewer(ordinary) }
+        guard registry.canReopenTab, group.selectedWindow === window, nativeIDs(in: window) == [owner] else {
+            fail("ordinary tab did not enter the reopen stack")
+        }
+        registry.reopenClosedTab()
+        await wait("reopened PDF with its saved page and zoom") {
+            registry.controllers.contains { controller in
+                guard controller !== ordinary, let restored = controller.pdfReader, restored.url == pdf else { return false }
+                return restored.pageIndex == 0 && abs(restored.canvas.scaleFactor - 2.5) < 0.01 && pdfCenter(restored) != nil
+            }
+        }
+        guard let restored = registry.controllers.compactMap(\.pdfReader).first(where: { $0.url == pdf }),
+              let center = pdfCenter(restored) else { fail("reopened reading point") }
+        let readingPointDelta = hypot(center.x - readingPoint.x, center.y - readingPoint.y)
+        print("tab management reopened PDF reading point delta \(readingPointDelta) pt")
+        guard readingPointDelta < 2 else { fail("reopened PDF did not reach its saved reading point") }
+        anchor.bringToFront()
+        await wait("management window selected after reopen") {
+            group.selectedWindow === window && nativeIDs(in: window).count == 2
+        }
+        registry.dismissTabOverview(in: window, restoreFocus: true)
+        show(registry, window: window)
+        guard let current = registry.tabOverview(in: window), current.focusedID == owner else { fail("close current card") }
+        key(48, characters: "\t", window: window, overview: current, useWindowInput: useWindowInput)
+        time(2, 1, "close-current-keyboard") {
+            key(51, characters: "\u{7f}", window: window, overview: current, useWindowInput: useWindowInput)
+        }
+        await wait("current tab closed from the grid") { !registry.hasViewer(anchor) }
+        guard registry.tabOverview(in: window) == nil, nativeIDs(in: otherWindow) == destinationOrder else {
+            fail("closing current tab affected the second group")
+        }
+        print("tab management verified native order, filtering, group ownership, close veto and reopen")
+    }
+
+    private static func verifyFullscreenManagement(_ registry: WindowRegistry, window: NSWindow,
+                                                   useWindowInput: Bool) async {
+        NSApp.activate()
+        let center = NotificationCenter.default
+        var entered = false, exited = false
+        let enter = center.addObserver(forName: NSWindow.didEnterFullScreenNotification, object: window, queue: .main) { _ in
+            MainActor.assumeIsolated { entered = true }
+        }
+        let exit = center.addObserver(forName: NSWindow.didExitFullScreenNotification, object: window, queue: .main) { _ in
+            MainActor.assumeIsolated { exited = true }
+        }
+        defer {
+            center.removeObserver(enter)
+            center.removeObserver(exit)
+        }
+        window.toggleFullScreen(nil)
+        await wait("management window entered native fullscreen") { entered }
+        verifyNativeMoveScale(registry, window: window, count: nativeIDs(in: window).count, useWindowInput: useWindowInput)
+        window.toggleFullScreen(nil)
+        await wait("management window exited native fullscreen") { exited }
+        print("tab management verified in native fullscreen")
+    }
+
+    private static func verifyNativeMoveScale(_ registry: WindowRegistry, window: NSWindow, count: Int, useWindowInput: Bool) {
+        for round in 1...3 {
+            show(registry, window: window)
+            guard let overview = registry.tabOverview(in: window) else { fail("large group overview") }
+            let original = nativeIDs(in: window)
+            let first = original[0]
+            let last = original[count - 1]
+            time(count, round, "drop-first-to-last") {
+                guard overview.attemptDropForBench(first, toGap: count, from: original) else { fail("large native drop") }
+            }
+            let moved = nativeIDs(in: window)
+            guard moved.first != first, moved.last == first, moved[count - 2] == last,
+                  window.tabGroup?.selectedWindow === window else { fail("large native group selection or drop") }
+            time(count, round, "drop-last-to-first") {
+                guard overview.attemptDropForBench(first, toGap: 0, from: moved) else { fail("large native reverse drop") }
+            }
+            guard nativeIDs(in: window) == original, let group = window.tabGroup else { fail("large native order was not restored") }
+            let pinned = original[1]
+            let pinnedWindow = group.windows[1]
+            guard overview.clickPinForBench(pinned) else { fail("pin for large group normalization") }
+            let pinnedOrder = [pinned, first] + original.dropFirst(2)
+            key(53, characters: "\u{1b}", window: window, overview: overview, useWindowInput: useWindowInput)
+            group.insertWindow(pinnedWindow, at: count - 1)
+            group.selectedWindow = window
+            guard nativeIDs(in: window).last == pinned else { fail("large group external move") }
+            time(count, round, "show-normalizing-pin-order") { show(registry, window: window) }
+            guard registry.tabOverview(in: window) === overview, nativeIDs(in: window) == pinnedOrder,
+                  cardsMatchNativeOrder(overview, in: window), group.selectedWindow === window else {
+                fail("large native group wasn't normalized before publishing cards")
+            }
+            guard overview.clickPinForBench(pinned), overview.attemptDropForBench(pinned, toGap: 2, from: pinnedOrder),
+                  nativeIDs(in: window) == original else { fail("large native normalization fixture reset") }
+            key(53, characters: "\u{1b}", window: window, overview: overview, useWindowInput: useWindowInput)
+        }
+    }
+
+    private static func verifySpaceInSearch(_ overview: TabOverviewController, window: NSWindow, useWindowInput: Bool) {
+        for _ in 0..<3 where !overview.focusedSearchControl {
+            key(48, characters: "\t", window: window, overview: overview, useWindowInput: useWindowInput)
+        }
+        guard overview.focusedSearchControl, let focused = overview.focusedID else { fail("search focus for Space") }
+        let space = keyEvent(49, characters: " ", in: window)
+        let pinned = overview.isPinnedForBench(focused)
+        guard !overview.handle(space) else { fail("overview intercepted Space from search") }
+        if useWindowInput { window.sendEvent(space) }
+        else { window.firstResponder?.keyDown(with: space) }
+        guard overview.isPinnedForBench(focused) == pinned, overview.focusedSearchControl else { fail("search Space changed the grid") }
+        if let editor = overview.searchEditorForBench {
+            let range = NSRange(location: 0, length: editor.string.utf16.count)
+            editor.insertText("sample", replacementRange: range)
+            guard !overview.handle(space) else { fail("overview intercepted Space from the field editor") }
+            editor.setMarkedText("入力", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+            guard editor.hasMarkedText(), !overview.handle(space) else { fail("overview intercepted composing Space") }
+            editor.unmarkText()
+            editor.selectAll(nil)
+            editor.deleteBackward(nil)
+        }
+        overview.updateSearchForBench("")
+    }
+
+    private static func pdfCenter(_ reader: PDFReaderView) -> CGPoint? {
+        let canvas = reader.canvas
+        guard let page = canvas.currentPage, canvas.bounds.width > 0, canvas.bounds.height > 0 else { return nil }
+        return canvas.convert(CGPoint(x: canvas.bounds.midX, y: canvas.bounds.midY), to: page)
+    }
+
+    private static func cardsMatchNativeOrder(_ overview: TabOverviewController, in window: NSWindow) -> Bool {
+        let ids = nativeIDs(in: window)
+        return overview.filteredIDs == ids && overview.filteredNumbersForBench == ids.indices.map { $0 + 1 }
+    }
+
+    private static func focusCard(_ id: Int, in overview: TabOverviewController, window: NSWindow, useWindowInput: Bool) {
+        guard let focused = overview.focusedID, let start = overview.filteredIDs.firstIndex(of: focused),
+              let destination = overview.filteredIDs.firstIndex(of: id) else { fail("tab card focus target") }
+        let earlier = destination < start
+        for _ in 0..<abs(destination - start) {
+            key(earlier ? 123 : 124, characters: earlier ? "\u{f702}" : "\u{f703}", window: window, overview: overview,
+                useWindowInput: useWindowInput)
+        }
+        guard overview.focusedID == id else { fail("arrow keys did not focus the intended card") }
+    }
+
+    private static func nativeIDs(in window: NSWindow) -> [Int] {
+        (window.tabGroup?.windows ?? [window]).compactMap {
+            ($0.windowController as? ViewerWindowController)?.session.cacheID.raw
+        }
+    }
+
+    private final class RefuseClose: NSObject, NSWindowDelegate {
+        var attempts = 0
+        func windowShouldClose(_ sender: NSWindow) -> Bool {
+            attempts += 1
+            return false
+        }
     }
 
     private static func addTab(to window: NSWindow, registry: WindowRegistry) -> ViewerWindowController {

@@ -13,6 +13,7 @@ import StashKitUI
         var observers: [NSObjectProtocol]
         /// `activityRank`: larger = key more recently; 0 = never key.
         var rank = 0
+        var pinnedInOverview = false
         /// The visibility last sent to the session; nil before the first.
         var visible: Bool?
     }
@@ -42,6 +43,8 @@ import StashKitUI
     private weak var overviewOwner: ViewerWindowController?
     private var overview: TabOverviewController?
     private var overviewRefreshScheduled = false
+    private var overviewGroupObservers: [NSKeyValueObservation] = []
+    private var isReorderingOverviewTabs = false
     private var overviewThumbnailObserver: NSObjectProtocol?
     private var overviewInvalidationTask: Task<Void, Never>?
     private var overviewThumbnailEpoch: TabOverviewThumbnailEpoch?
@@ -88,7 +91,7 @@ import StashKitUI
         let observers = [
             observe(NSWindow.didBecomeKeyNotification) { $0.becameKey($1) },
             observe(NSWindow.didResignKeyNotification) { registry, controller in
-                if let window = controller.window, registry.tabOverview(in: window) != nil {
+                if !registry.isReorderingOverviewTabs, let window = controller.window, registry.tabOverview(in: window) != nil {
                     registry.dismissTabOverview()
                 }
             },
@@ -144,8 +147,14 @@ import StashKitUI
         let owner = Self.tabID(anchor)
         overviewOwner = anchor
         onTabOverviewVisibilityChange?(anchor, true)
+        let group = normalizedOverviewGroup(in: window)
+        guard overviewOwner === anchor else { return }
+        guard (window.tabGroup?.selectedWindow ?? window) === window else {
+            dismissTabOverview()
+            return
+        }
         observeOverviewThumbnails(for: controller, in: anchor.session.thumbnails)
-        controller.present(in: window, cards: tabOverviewCards(in: window), current: owner,
+        controller.present(in: window, cards: tabOverviewCards(for: group), current: owner,
                            requestPreview: { [weak self] card, side in
             await self?.tabOverviewPictures(for: card, maxPixel: side, owner: owner) ?? TabOverviewPreviewResult()
         }, isPreviewSourceCurrent: { [weak self] card in
@@ -155,7 +164,23 @@ import StashKitUI
             self?.chooseOverviewTab(id, owner: owner)
         }, onCancel: { [weak self] in
             self?.dismissTabOverview()
+        }, onClose: { [weak self] id in
+            self?.overviewCloseTarget(id, owner: owner)?.performClose(nil)
+        }, onTogglePin: { [weak self] id in
+            self?.toggleOverviewPin(id, owner: owner)
+        }, onMove: { [weak self] id, gap, order in
+            self?.moveOverviewTab(id, toGap: gap, in: order, owner: owner) == true
         })
+        if let group = window.tabGroup {
+            overviewGroupObservers = [
+                group.observe(\.windows) { [weak self] _, _ in
+                    MainActor.assumeIsolated { self?.scheduleTabOverviewRefresh() }
+                },
+                group.observe(\.selectedWindow) { [weak self] _, _ in
+                    MainActor.assumeIsolated { self?.scheduleTabOverviewRefresh() }
+                },
+            ]
+        }
     }
 
     func tabOverview(in window: NSWindow) -> TabOverviewController? {
@@ -171,6 +196,7 @@ import StashKitUI
     private func dismissTabOverview(restoreFocus: Bool = true) {
         let owner = overviewOwner
         overviewOwner = nil
+        overviewGroupObservers.removeAll()
         stopObservingOverviewThumbnails()
         overview?.dismiss(restoreFocus: restoreFocus)
         if let owner { onTabOverviewVisibilityChange?(owner, false) }
@@ -214,19 +240,29 @@ import StashKitUI
     func tabOverviewContentChanged() { scheduleTabOverviewRefresh() }
 
     private func scheduleTabOverviewRefresh() {
-        guard overview?.window != nil, !overviewRefreshScheduled else { return }
+        guard overview?.window != nil, !overviewRefreshScheduled, !isReorderingOverviewTabs else { return }
         overviewRefreshScheduled = true
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             overviewRefreshScheduled = false
-            guard let overview, let window = overview.window else { return }
-            guard overview.stillOwnsGroup(of: window), !window.isMiniaturized,
-                  let anchor = entries.first(where: { $0.controller.window === window })?.controller else {
-                dismissTabOverview()
-                return
-            }
-            overview.update(cards: tabOverviewCards(in: window), current: Self.tabID(anchor))
+            refreshTabOverview()
         }
+    }
+
+    private func refreshTabOverview(moving pinnedTab: Int? = nil) {
+        guard let overview, let window = overview.window else { return }
+        guard overview.stillOwnsGroup(of: window), !window.isMiniaturized,
+              let anchor = overviewOwner, hasViewer(anchor) else {
+            dismissTabOverview()
+            return
+        }
+        let group = normalizedOverviewGroup(in: window, moving: pinnedTab)
+        guard overviewOwner === anchor else { return }
+        guard overview.stillOwnsGroup(of: window) else {
+            dismissTabOverview()
+            return
+        }
+        overview.update(cards: tabOverviewCards(for: group), current: Self.tabID(anchor))
     }
 
     private func chooseOverviewTab(_ id: Int, owner: Int) {
@@ -240,39 +276,133 @@ import StashKitUI
     }
 
     private func liveOverviewTab(_ id: Int, owner: Int) -> ViewerWindowController? {
-        guard let overview, let anchor = tabController(owner)?.window, overview.stillOwnsGroup(of: anchor),
-              let controller = tabController(id), let window = controller.window,
+        guard let overview, let anchor = tabController(owner)?.window, !anchor.isMiniaturized,
+              overview.stillOwnsGroup(of: anchor), let controller = tabController(id), let window = controller.window,
               (anchor.tabGroup?.windows ?? [anchor]).contains(where: { $0 === window }) else { return nil }
         return controller
     }
 
-    private func tabOverviewCards(in anchor: NSWindow) -> [TabOverviewCard] {
+    /// The File menu can keep its normal behavior for windows outside the overview.
+    func canCloseFocusedTabInOverview(in window: NSWindow) -> Bool? {
+        guard let overview = tabOverview(in: window) else { return nil }
+        guard let id = overview.focusedID, let owner = overviewOwner else { return false }
+        return overviewCloseTarget(id, owner: Self.tabID(owner)) != nil
+    }
+
+    /// The overview owns Close Tab even when the last tab is protected or there are no matches.
+    func closeFocusedTabInOverview(in window: NSWindow) -> Bool {
+        guard let overview = tabOverview(in: window) else { return false }
+        overview.closeFocusedTab()
+        return true
+    }
+
+    private func overviewCloseTarget(_ id: Int, owner: Int) -> NSWindow? {
+        guard let anchor = overviewOwner?.window, anchor.attachedSheet == nil, NSApp.modalWindow == nil,
+              (anchor.firstResponder as? NSTextView)?.hasMarkedText() != true,
+              let target = liveOverviewTab(id, owner: owner)?.window, target.attachedSheet == nil,
+              overviewGroupEntries(in: anchor).count > 1 else { return nil }
+        return target
+    }
+
+    private func toggleOverviewPin(_ id: Int, owner: Int) {
+        guard let tab = liveOverviewTab(id, owner: owner), let i = index(of: tab) else { return }
+        entries[i].pinnedInOverview.toggle()
+        refreshTabOverview(moving: id)
+    }
+
+    /// Reconcile native changes before publishing cards and reread the group's actual order afterwards.
+    private func normalizedOverviewGroup(in anchor: NSWindow, moving id: Int? = nil) -> [Entry] {
+        let group = overviewGroupEntries(in: anchor)
+        let pinned = Set(group.filter(\.pinnedInOverview).map { Self.tabID($0.controller) })
+        guard !pinned.isEmpty else { return group }
+        let order = group.map { Self.tabID($0.controller) }
+        let pinnedFirst = TabOverviewOrder.grouped(order, pinned: pinned)
+        guard pinnedFirst != order else { return group }
+        _ = reorderOverviewTabs(pinnedFirst, moving: id, in: anchor)
+        return overviewGroupEntries(in: anchor)
+    }
+
+    private func moveOverviewTab(_ id: Int, toGap gap: Int, in expectedOrder: [Int], owner: Int) -> Bool {
+        guard liveOverviewTab(id, owner: owner) != nil, let anchor = overviewOwner?.window else { return false }
+        let group = overviewGroupEntries(in: anchor)
+        let pinned = Set(group.filter(\.pinnedInOverview).map { Self.tabID($0.controller) })
+        let order = group.map { Self.tabID($0.controller) }
+        guard order == expectedOrder, let moved = TabOverviewOrder.moving(id, toGap: gap, in: order, pinned: pinned) else {
+            return false
+        }
+        let applied = reorderOverviewTabs(moved, moving: id, in: anchor)
+        refreshTabOverview()
+        return applied
+    }
+
+    private func reorderOverviewTabs(_ ids: [Int], moving id: Int?, in anchor: NSWindow) -> Bool {
+        guard let group = anchor.tabGroup else { return ids.count == 1 }
+        let original = group.windows
+        let byID = Dictionary(uniqueKeysWithValues: overviewGroupEntries(in: anchor).compactMap { entry in
+            entry.controller.window.map { (Self.tabID(entry.controller), $0) }
+        })
+        let desired = ids.compactMap { byID[$0] }
+        guard desired.count == original.count, desired.count == ids.count else { return false }
+        guard desired != original else { return true }
+        let wasKey = anchor.isKeyWindow
+        let responder = anchor.firstResponder
+        // AppKit can briefly select another tab while inserting into the native group. Keep that
+        // intermediate selection from opening a deferred tab or dismissing the overview.
+        isReorderingOverviewTabs = true
+        if let id, let moved = byID[id], let destination = desired.firstIndex(of: moved),
+           original.filter({ $0 !== moved }) == desired.filter({ $0 !== moved }) {
+            group.insertWindow(moved, at: destination)
+        } else {
+            for (index, window) in desired.enumerated() {
+                let live = group.windows
+                guard live.count == original.count, window.tabGroup === group else { break }
+                if live[index] !== window { group.insertWindow(window, at: index) }
+            }
+        }
+        if anchor.tabGroup === group, group.windows.contains(anchor) {
+            if group.selectedWindow !== anchor { group.selectedWindow = anchor }
+            if wasKey, !anchor.isKeyWindow { anchor.makeKey() }
+            if anchor.firstResponder !== responder, (responder as? NSView)?.window === anchor || responder === anchor {
+                anchor.makeFirstResponder(responder)
+            }
+        }
+        isReorderingOverviewTabs = false
+        refreshVisibility(refreshOverview: false)
+        scheduleLastSave()
+        return group.windows == desired
+    }
+
+    private func overviewGroupEntries(in anchor: NSWindow) -> [Entry] {
         let byWindow = Dictionary(uniqueKeysWithValues: entries.compactMap { entry in
             entry.controller.window.map { (ObjectIdentifier($0), entry) }
         })
-        return (anchor.tabGroup?.windows ?? [anchor]).enumerated().compactMap { index, window in
-            guard let entry = byWindow[ObjectIdentifier(window)] else { return nil }
-            return tabOverviewCard(for: entry.controller, rank: entry.rank, number: index + 1)
+        return (anchor.tabGroup?.windows ?? [anchor]).compactMap { byWindow[ObjectIdentifier($0)] }
+    }
+
+    private func tabOverviewCards(for entries: [Entry]) -> [TabOverviewCard] {
+        entries.enumerated().map { index, entry in
+            tabOverviewCard(for: entry.controller, rank: entry.rank, number: index + 1, pinned: entry.pinnedInOverview)
         }
     }
 
-    private func tabOverviewCard(for controller: ViewerWindowController, rank: Int, number: Int) -> TabOverviewCard {
+    private func tabOverviewCard(for controller: ViewerWindowController, rank: Int, number: Int,
+                                 pinned: Bool = false) -> TabOverviewCard {
         let source = tabOverviewSources?(controller, rank) ?? TabOverviewSources()
         let facts = source.facts ?? TabFacts(tab: Self.tabID(controller), window: 0,
             current: controller.isShowingHome ? nil : controller.pdfReader?.url ?? controller.session.playlist?.current,
             folder: nil, stashGallery: nil, lastActive: rank)
-        return Self.tabOverviewCard(for: controller, facts: facts, sources: source, number: number)
+        return Self.tabOverviewCard(for: controller, facts: facts, sources: source, number: number, pinned: pinned)
     }
 
     private static func tabOverviewCard(for controller: ViewerWindowController, facts: TabFacts,
-                                        sources: TabOverviewSources, number: Int) -> TabOverviewCard {
+                                        sources: TabOverviewSources, number: Int, pinned: Bool) -> TabOverviewCard {
         typealias Kind = TabOverviewCard.Kind
         typealias Preview = TabOverviewCard.Preview
         let session = controller.session
         let title = controller.window?.tab.title ?? "Loupe"
         func card(_ kind: Kind, name: String = title, folder: String = "", preview: Preview = .none) -> TabOverviewCard {
             TabOverviewCard(id: facts.tab, number: number, name: name.isEmpty ? "Loupe" : name, folder: folder,
-                            kind: kind, rank: facts.lastActive, preview: preview)
+                            kind: kind, rank: facts.lastActive, preview: preview, pinned: pinned)
         }
         func parent(_ url: URL) -> String {
             guard url.isFileURL else { return "" }
@@ -825,6 +955,7 @@ import StashKitUI
     // MARK: Activity
 
     private func becameKey(_ controller: ViewerWindowController) {
+        guard !isReorderingOverviewTabs else { return }
         controller.openPending()
         scheduleLastSave()
         if active !== controller {
@@ -862,7 +993,8 @@ import StashKitUI
     }
 
     /// Tells each session whose window's visibility changed.
-    private func refreshVisibility() {
+    private func refreshVisibility(refreshOverview: Bool = true) {
+        guard !isReorderingOverviewTabs else { return }
         for i in entries.indices {
             let controller = entries[i].controller
             let visible = Self.isVisible(controller)
@@ -873,7 +1005,7 @@ import StashKitUI
             controller.browserVisibilityChanged(visible)
             controller.photosVisibilityChanged(visible)
         }
-        scheduleTabOverviewRefresh()
+        if refreshOverview { scheduleTabOverviewRefresh() }
     }
 
     /// On screen, not miniaturized, and the selected tab of its group: the occlusion of a tab hidden behind another of
