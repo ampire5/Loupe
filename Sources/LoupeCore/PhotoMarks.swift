@@ -4,6 +4,23 @@ import Foundation
 /// and which are a page of a two-page pair (the ⧉ chip). Pure and O(n) in the folder's photos; nothing is read from
 /// files.
 public enum PhotoMarks {
+    /// Unknown history does not put an unviewed dot on a card. Modification can flag a file again
+    /// without removing its confirmed presentation from coverage.
+    public static func unseen(order: [URL], history: FileViewHistory.ReadResult?,
+                              modified: (URL) -> Date?) -> Set<URL> {
+        let dates = history?.completeDates
+        guard let coverage = ViewingCoverage.snapshot(order: order, dates: dates) else { return [] }
+        var result: Set<URL> = []
+        for (index, url) in order.enumerated() {
+            if !coverage.seen.contains(index) {
+                result.insert(url)
+            } else if let date = dates?[url], let revision = modified(url), revision > date {
+                result.insert(url)
+            }
+        }
+        return result
+    }
+
     /// Not viewed yet: the photos after the folder's remembered photo (`remembered`, a file name) in `order` (the
     /// browser's, which the viewer follows), and those modified after the visit. With no remembered photo, or one gone
     /// and no visit, all of them. `partner`, the other page of the remembered one's pair, was on screen with it.

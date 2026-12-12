@@ -87,12 +87,15 @@ struct PhotoComparisonTitle {
     private var visible: Bool
     private var stopped = false
     private var config: Config
+    private let history: FileViewHistory?
+    private let historyVisibility = FileViewVisibility()
 
-    init(files: [URL], config: Config, visible: Bool,
+    init(files: [URL], config: Config, visible: Bool, history: FileViewHistory? = nil,
          keys: @escaping @MainActor () -> KeyMap = { Settings.shared.inputMap.keys }) {
         self.files = files
         self.config = config
         self.visible = visible
+        self.history = history
         left = Pane(url: files[0], title: PhotoComparisonTitle(files[0], comparedWith: files[1]), config: config, keys: keys)
         right = Pane(url: files[1], title: PhotoComparisonTitle(files[1], comparedWith: files[0]), config: config, keys: keys)
         super.init(frame: .zero)
@@ -175,6 +178,28 @@ struct PhotoComparisonTitle {
         updateGeometry()
     }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        setHistoryVisible(false)
+        updateHistoryVisibility()
+        if window == nil { stopCanvases() }
+        else { draw() }
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        updateHistoryVisibility()
+        stopCanvases()
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        updateHistoryVisibility()
+        left.needsRedraw()
+        right.needsRedraw()
+        draw()
+    }
+
     override func updateLayer() { layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor }
     override var wantsUpdateLayer: Bool { true }
 
@@ -213,6 +238,7 @@ struct PhotoComparisonTitle {
     func setVisible(_ visible: Bool) {
         guard !stopped, visible != self.visible else { return }
         self.visible = visible
+        updateHistoryVisibility()
         if visible {
             left.needsRedraw()
             right.needsRedraw()
@@ -220,6 +246,7 @@ struct PhotoComparisonTitle {
         }
         else {
             releasePhotos()
+            stopCanvases()
         }
     }
 
@@ -227,11 +254,34 @@ struct PhotoComparisonTitle {
         guard !stopped else { return }
         stopped = true
         visible = false
+        updateHistoryVisibility()
         onRetry = nil
         onClose = nil
         releasePhotos()
+        stopCanvases()
+    }
+
+    private func stopCanvases() {
         left.canvas.stopRendering()
         right.canvas.stopRendering()
+    }
+
+    private func updateHistoryVisibility() {
+        setHistoryVisible(visible && window != nil && !isHiddenOrHasHiddenAncestor)
+    }
+
+    private func setHistoryVisible(_ showsHistory: Bool) {
+        guard let history else { return }
+        guard showsHistory != historyVisibility.isVisible else { return }
+        historyVisibility.setVisible(showsHistory)
+        for pane in [left, right] {
+            if !showsHistory {
+                history.cancelWait(for: pane.historyClient)
+                pane.historyReceipt = nil
+            } else {
+                pane.needsRedraw()
+            }
+        }
     }
 
     private func releasePhotos() {
@@ -295,8 +345,21 @@ struct PhotoComparisonTitle {
     }
 
     private func draw() {
-        guard visible, let comparison else { return }
-        for side in Side.allCases { pane(side).draw(comparison[side]) }
+        guard visible, window != nil, !isHiddenOrHasHiddenAncestor, let comparison else { return }
+        for side in Side.allCases {
+            let pane = pane(side)
+            if let history, historyVisibility.isVisible, pane.imageSize != nil,
+               !pane.historyVisit.isConfirmed, pane.historyReceipt == nil {
+                let file = files[side == .left ? 0 : 1]
+                guard let receipt = history.presentation(for: file, client: pane.historyClient,
+                    visibility: historyVisibility, visit: pane.historyVisit, retry: { [weak self] in
+                        DispatchQueue.main.async { [weak self] in self?.draw() }
+                    }) else { continue }
+                pane.historyReceipt = receipt
+                pane.needsRedraw()
+            }
+            pane.draw(comparison[side])
+        }
         updateControls()
     }
 
@@ -387,6 +450,9 @@ struct PhotoComparisonTitle {
         private var thumbnailPixelSize: PixelSize?
         private var lastTransform: ViewTransform?
         private(set) var imageSize: CGSize?
+        let historyClient = UUID()
+        let historyVisit = FileViewVisit()
+        var historyReceipt: FileViewReceipt?
 
         init(url: URL, title: PhotoComparisonTitle, config: Config, keys: @escaping @MainActor () -> KeyMap) {
             self.title = title
@@ -559,6 +625,7 @@ struct PhotoComparisonTitle {
         func needsRedraw() { lastTransform = nil }
 
         func releasePhoto() {
+            historyReceipt = nil
             image = nil
             imageSize = nil
             thumbnailPixelSize = nil
@@ -578,7 +645,7 @@ struct PhotoComparisonTitle {
                 setScaleLabel(scaleLabel(for: transform))
             }
             lastTransform = transform
-            canvas.drawPhoto(image, orientation: orientation, transform: transform)
+            canvas.drawPhoto(image, orientation: orientation, transform: transform, receipt: historyReceipt)
         }
 
         private func scaleLabel(for transform: ViewTransform) -> String? {
@@ -666,7 +733,8 @@ struct PhotoComparisonTitle {
             return size
         }
 
-        func drawPhoto(_ image: TiledImage?, orientation: ImageOrientation, transform: ViewTransform) {
+        func drawPhoto(_ image: TiledImage?, orientation: ImageOrientation, transform: ViewTransform,
+                       receipt: FileViewReceipt? = nil) {
             let loop: RenderLoop
             if let renderLoop {
                 loop = renderLoop
@@ -684,7 +752,7 @@ struct PhotoComparisonTitle {
             }
             let pages = image.map {
                 RenderPages(first: RenderPage(image: $0, orientation: orientation, color: nil,
-                                              rect: CGRect(origin: .zero, size: transform.imageSize)))
+                                              rect: CGRect(origin: .zero, size: transform.imageSize), viewReceipt: receipt))
             } ?? .none
             loop.update(pages: pages, transform: transform)
         }

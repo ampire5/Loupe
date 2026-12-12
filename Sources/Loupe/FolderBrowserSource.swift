@@ -47,6 +47,7 @@ extension Notification.Name {
 
     /// Which listing is still wanted: one of a place the user has left delivers nothing.
     private var gate = BrowserListingGate()
+    private var listingOwner = 0
     /// The last complete listings, newest last.
     private var memory: [(path: String, listing: BrowserListing)] = []
     private static let memoryLimit = 8
@@ -64,10 +65,19 @@ extension Notification.Name {
     /// The photos of the listing on screen in its sort, with their stamps (standardized): made once per listing and
     /// sort, off the main thread, as it costs ~44 ms for 10 000 photos in a debug build (a natural sort of URLs), and
     /// the marks are sent again on every return from the viewer.
-    private var markOrder: (sort: BrowserSort, files: [URL], stamps: [URL: FileStamp], ids: [URL: String])?
+    private var markOrder: (sort: BrowserSort, files: [URL], stamps: [URL: FileStamp], sourceURLs: [URL: URL])?
     /// The order being made (`markOrder`), and the listing it is for: a new listing drops it.
     private var markOrderTask: Task<Void, Never>?
-    private var markListing = 0
+    private let historyReader = UUID()
+    private var historyEpoch: UUID
+    private var pendingHistoryReload: BrowserLocation?
+    private var markRevision = 0
+    private var historyWindowVisible = true
+    private var marksTask: Task<Void, Never>?
+    private var historyTask: Task<Void, Never>?
+    private var markHistory = ViewingHistoryLookup()
+    // Live receipts can arrive while a history snapshot is in flight or Home is parked behind the viewer.
+    private var historyChanges: [URL: Date] = [:]
     private var stamps: [URL: FileStamp] = [:]
     private let watcher = FolderWatcher()
     /// The ancestors' probe after a failed relist of the open folder (`FolderRelistFailure`): one in flight at most.
@@ -159,6 +169,7 @@ extension Notification.Name {
         self.places = places
         self.settings = settings
         self.positions = positions
+        historyEpoch = positions.fileViews.currentEpoch
         self.recent = recent
         actions = BrowserFileActions(stores: stores)
         thumbnailWindow = Self.nextWindow
@@ -230,11 +241,12 @@ extension Notification.Name {
                     retryWhenShown = false
                     return retryNow()
                 }
-                // Back from the viewer: the visits and the two-page keys may have changed.
+                if reloadInvalidHistoryIfVisible() { fileListingChangedWhilePaused = false }
+                // Back from the viewer: file history and the two-page keys may have changed.
                 if fileListingChangedWhilePaused { refreshFileListing() }
                 if savedUpscalesChanged { refreshSavedUpscales() }
                 showSummaries()
-                sendPhotoMarks()
+                sendPhotoMarks(returning: oldValue)
                 progressMayHaveChanged()
                 // A parked grid keeps its cards and may not issue another viewport request on return.
                 let changed = changedWhilePaused
@@ -250,6 +262,7 @@ extension Notification.Name {
             }
             progressTask?.cancel()
             progressTask = nil
+            cancelMarkWork()
             // Nothing of the browser's goes on reading while the viewer shows what was clicked; its request stays,
             // made of nothing (`holdRequest`), so back on Home its folder needs no new sync.
             pictureTask?.cancel()
@@ -263,8 +276,6 @@ extension Notification.Name {
     /// The browser went to one of Home's own sources: no listing, watch or thumbnails of the folder left.
     func leave() {
         dropMarkAspects()
-        markOrderTask?.cancel()
-        markOrderTask = nil
         _ = begin(nil)
         stopWatching()
         showCovers(at: nil)
@@ -277,8 +288,6 @@ extension Notification.Name {
         sidebarSystemRefresh?.cancel()
         sidebarSystemRefresh = nil
         dropMarkAspects()
-        markOrderTask?.cancel()
-        markOrderTask = nil
         endOwnWalk()
         isStopped = true   // no held request: the window closes, its request goes
         isPaused = true
@@ -652,12 +661,14 @@ extension Notification.Name {
 
     /// A new place for the browser (`gate`): a retry of the last one's failed listing goes too.
     private func begin(_ path: String?) -> Int {
+        resetPhotoMarks()
         showsUnchecked = false
         fileListingChangedWhilePaused = false
         retryTask?.cancel()
         retryTask = nil
         retryWhenShown = false
-        return gate.begin(path)
+        listingOwner = gate.begin(path)
+        return listingOwner
     }
 
     /// The first listing of the folder on screen failed and nothing would list it again (no watcher is armed without
@@ -793,10 +804,7 @@ extension Notification.Name {
         shown = Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         shownCards = shown.values.reduce(0) { $0 + ($1.kind == .folder || $1.kind == .archive ? 1 : 0) }
         shownFiles = entries.filter { $0.kind == .file }.map(\.url)
-        markOrder = nil
-        markOrderTask?.cancel()
-        markOrderTask = nil
-        markListing += 1
+        resetPhotoMarks()
         stamps = [:]
         for e in entries where e.kind == .file {
             if let date = e.date, let size = e.size { stamps[e.url] = FileStamp(modified: date, size: Int(size)) }
@@ -902,6 +910,7 @@ extension Notification.Name {
         let wanted = ids.compactMap { shown[$0] }
         let inView = Set(ids.prefix(visible))
         let files = wanted.filter { $0.kind == .file }
+        showHistory(for: files.map(\.url))
         let visibleFiles = Set(files.lazy.filter { inView.contains($0.id) }.map(\.url))
         sendRequest(ThumbnailRequest.inViewFirst(files.map(\.url), inView: visibleFiles), inView: visibleFiles)
         let cardIDs = wanted.filter { !$0.isDimmed && ($0.kind == .folder || $0.kind == .archive) }.map(\.id)
@@ -1285,40 +1294,145 @@ extension Notification.Name {
         view?.setSummary(facts.cardSummary(visit: visit(of: entry.url), config: config), for: id)
     }
 
-    /// The dots and chips of the photos of the folder on screen (photo-cards spec §3), from its remembered photo, its
-    /// visit, its two-page keys and the store's aspects: all in memory, O(n) in its photos. After a complete listing,
-    /// back from the viewer (the position may have moved), when a setting changes and when aspects arrive. Nothing while
-    /// the viewer is in front (unpausing sends them), nor from a names-only listing (its order may change with the
-    /// dates). The order is made off the main thread; the marks follow when it is done.
-    private func sendPhotoMarks() {
-        guard !isPaused else { return }
+    func setHistoryWindowVisible(_ visible: Bool) {
+        guard historyWindowVisible != visible else { return }
+        historyWindowVisible = visible
+        if visible {
+            if reloadInvalidHistoryIfVisible() { return }
+            showCurrentHistory()
+            sendPhotoMarks(returning: true)
+        } else {
+            cancelMarkWork()
+        }
+    }
+
+    private func cancelMarkWork() {
+        markOrderTask?.cancel()
+        markOrderTask = nil
+        historyTask?.cancel()
+        historyTask = nil
+        markHistory.cancel()
+        marksTask?.cancel()
+        marksTask = nil
+    }
+
+    private func resetPhotoMarks() {
+        cancelMarkWork()
+        markOrder = nil
+        markHistory.invalidate()
+        historyChanges = [:]
+    }
+
+    func viewingHistoryInvalidated() {
+        let epoch = fileViewHistory.currentEpoch
+        guard historyEpoch != epoch else { return }
+        historyEpoch = epoch
+        resetPhotoMarks()
+        switch view?.location {
+        case .folder: pendingHistoryReload = view?.location
+        case .source(let id) where PhotosLocation.owns(id):
+            pendingHistoryReload = view?.location
+        default: pendingHistoryReload = nil
+        }
+        _ = reloadInvalidHistoryIfVisible()
+    }
+
+    private func reloadInvalidHistoryIfVisible() -> Bool {
+        guard !isPaused, historyWindowVisible, let location = pendingHistoryReload else { return false }
+        pendingHistoryReload = nil
+        // HomeScreenKit only advances dates in-place. A reload clears the old entries and keeps selection and filter.
+        guard let view, view.location == location else { return false }
+        view.reload()
+        return true
+    }
+
+    func viewingHistoryRepaired() { sendPhotoMarks(returning: true) }
+
+    func viewed(_ dates: [URL: Date]) {
+        guard let path = gate.path, case .folder(let folder) = view?.location,
+              folder.quicklyStandardized.path == path else { return }
+        var changed: [URL] = []
+        for (url, date) in dates where url.isFileURL {
+            let url = url.quicklyStandardized
+            guard let entry = shown[url.path], entry.isFile,
+                  historyChanges[url].map({ $0 < date }) ?? true,
+                  markHistory.result?.dates[entry.url].map({ $0 < date }) ?? true else { continue }
+            historyChanges[url] = date
+            changed.append(entry.url)
+        }
+        if !changed.isEmpty {
+            showHistory(for: changed)
+            sendPhotoMarks()
+        }
+    }
+
+    private func showHistory(for urls: [URL]) {
+        guard !isPaused, historyWindowVisible, historyEpoch == fileViewHistory.currentEpoch,
+              let path = gate.path, case .folder(let folder) = view?.location,
+              folder.quicklyStandardized.path == path else { return }
+        let history = markHistory.result?.dates
+        var dates: [URL: Date] = [:]
+        for url in urls {
+            let normalized = url.quicklyStandardized
+            let stored = history?[url] ?? history?[normalized]
+            let changed = historyChanges[normalized]
+            if let stored, let changed { dates[url] = max(stored, changed) }
+            else { dates[url] = stored ?? changed }
+        }
+        if !dates.isEmpty { view?.setLastViewed(dates) }
+    }
+
+    private func showCurrentHistory() {
+        let urls = view?.liveIDs.compactMap { shown[$0]?.url } ?? []
+        showHistory(for: urls + [view?.selectedEntry?.url].compactMap { $0 })
+    }
+
+    private func readPhotoHistory(in folder: URL, sort: BrowserSort, returning: Bool) {
+        guard !shownFiles.isEmpty, markHistory.begin(sort: sort, returning: returning) else { return }
+        let files = shownFiles, listing = markHistory.generation, history = fileViewHistory
+        let reader = historyReader
+        let known = markHistory.snapshot
+        historyTask = Task(priority: .utility) { [weak self] in
+            let result = await history.readSnapshot(files, preserving: known, reader: reader)
+            guard let self, !Task.isCancelled, self.view?.location == .folder(folder),
+                  self.historyEpoch == result.epoch,
+                  self.markHistory.finish(result, for: listing, currentEpoch: history.currentEpoch) else { return }
+            self.historyTask = nil
+            self.showCurrentHistory()
+            self.sendPhotoMarks()
+        }
+    }
+
+    /// A complete listing and confirmed file dates determine the dots. Pairing is independent of history.
+    private func sendPhotoMarks(returning: Bool = false) {
+        guard !isPaused, historyWindowVisible else { return }
         guard case .folder(let folder) = view?.location else { return dropMarkAspects() }
-        guard shownDated || showsUnchecked else { return }
+        guard folder.quicklyStandardized.path == gate.path, shownDated || showsUnchecked else { return }
         let sort = BrowserSort.forFolder(folder, settings: settings)
+        readPhotoHistory(in: folder, sort: sort, returning: returning)
         if markOrder?.sort != sort {
             guard markOrderTask == nil else { return }   // one at a time; it sends the marks when done
-            let files = shownFiles, stamps = stamps, listing = markListing
+            let files = shownFiles, stamps = stamps, listing = markHistory.generation
             markOrderTask = Task(priority: .utility) { [weak self] in
                 let preparation = Task.detached(priority: .utility) {
                     var images: [URL] = []
-                    var ids: [URL: String] = [:]
+                    var sourceURLs: [URL: URL] = [:]
                     for file in files {
                         try Task.checkCancellation()
                         guard Playlist.mediaExtensions.contains(file.pathExtension.lowercased()) else { continue }
                         images.append(file)
-                        // Folder entries use their paths as IDs. Use the same URL keys as the playlist.
                         let normalized = file.quicklyStandardized
-                        if ids[normalized] == nil { ids[normalized] = file.path }
+                        if sourceURLs[normalized] == nil { sourceURLs[normalized] = file }
                     }
                     let playlist = images.first.map { Playlist(files: images, current: $0, stamps: stamps).sorted(sort) }
-                    return (sort: sort, files: playlist?.files ?? [], stamps: playlist?.stamps ?? [:], ids: ids)
+                    return (sort: sort, files: playlist?.files ?? [], stamps: playlist?.stamps ?? [:], sourceURLs: sourceURLs)
                 }
                 let order = await withTaskCancellationHandler {
                     try? await preparation.value
                 } onCancel: {
                     preparation.cancel()
                 }
-                guard let self, !Task.isCancelled, self.markListing == listing else { return }
+                guard let self, !Task.isCancelled, self.markHistory.generation == listing else { return }
                 self.markOrderTask = nil
                 if let order {
                     self.markOrder = order
@@ -1329,27 +1443,61 @@ extension Notification.Name {
         }
         guard let markOrder, !markOrder.files.isEmpty else {
             dropMarkAspects()
-            return view?.setPhotoMarks(unseen: [], paired: []) ?? ()
+            view?.setPhotoMarks(unseen: [], paired: [])
+            return
         }
-        let order = markOrder.files, dates = markOrder.stamps
+        markRevision += 1
+        guard marksTask == nil else { return }
         let config = FolderCardFacts.config(for: folder, base: Settings.shared.config, settings: settings)
         let rules = SpreadRules(config: config)
-        var aspects: [Double?] = []
+        let aspects: [Double?]
         if rules.on, rules.options.landscapeAlone {
             let known = markAspects ?? makeMarkAspects()
             known.setAppliesOrientation(config.exifOrientation)
-            known.setPlaylist(order)
+            known.setPlaylist(markOrder.files)
             aspects = known.aspects
         } else {
             dropMarkAspects()
+            aspects = []
         }
-        let pairs = PhotoMarks.pairs(order: order, rules: rules, aspects: aspects)
-        let remembered = positions.fileName(in: folder)
-        let partner = remembered.flatMap { name in order.first { $0.lastPathComponent == name } }.flatMap { pairs[$0] }
-        let unseen = PhotoMarks.unseen(order: order, remembered: remembered, visit: visit(of: folder),
-                                       modified: { dates[$0]?.modified }, partner: partner)
-        view?.setPhotoMarks(unseen: Set(unseen.compactMap { markOrder.ids[$0] }),
-                            paired: Set(pairs.keys.compactMap { markOrder.ids[$0] }))
+        let dates = showsUnchecked ? nil : markHistory.result?.completeDates
+        let changes = historyChanges, listing = markHistory.generation, revision = markRevision
+        marksTask = Task(priority: .utility) { [weak self] in
+            let computation = Task.detached(priority: .utility) {
+                let paired = PhotoMarks.paired(order: markOrder.files, rules: rules, aspects: aspects)
+                try Task.checkCancellation()
+                var unseen: Set<URL> = []
+                if let dates {
+                    let photos = markOrder.files.filter { Playlist.imageExtensions.contains($0.pathExtension.lowercased()) }
+                    var current: [URL: Date] = [:]
+                    for url in photos {
+                        try Task.checkCancellation()
+                        let date = markOrder.sourceURLs[url].flatMap { dates[$0] }
+                        let changed = changes[url]
+                        if let date, let changed { current[url] = max(date, changed) }
+                        else { current[url] = date ?? changed }
+                    }
+                    unseen = PhotoMarks.unseen(order: photos, history: .complete(current),
+                                               modified: { markOrder.stamps[$0]?.modified })
+                }
+                return (unseen: Set(unseen.map(\.path)), paired: Set(paired.map(\.path)))
+            }
+            let marks = await withTaskCancellationHandler {
+                try? await computation.value
+            } onCancel: {
+                computation.cancel()
+            }
+            guard let self, !Task.isCancelled, self.markHistory.generation == listing,
+                  self.view?.location == .folder(folder) else { return }
+            self.marksTask = nil
+            guard self.markRevision == revision, BrowserSort.forFolder(folder, settings: self.settings) == sort else {
+                self.sendPhotoMarks()
+                return
+            }
+            if let marks, self.historyEpoch == self.fileViewHistory.currentEpoch {
+                self.view?.setPhotoMarks(unseen: marks.unseen, paired: marks.paired)
+            }
+        }
     }
 
     private func makeMarkAspects() -> StripAspects {
@@ -1897,19 +2045,15 @@ extension Notification.Name {
         Self.fileOperationInProgress = true
         defer { Self.fileOperationInProgress = false }
         let actions = self.actions, url = entry.url
+        let owner = (token: listingOwner, location: view?.location)
         let new = try await Task.detached { try actions.rename(url, to: name) }.value
         forget(url.deletingLastPathComponent())
-        var renamed = entry
+        let current = inlineEntry(entry, owner: owner)
+        var renamed = current ?? entry
         renamed.url = new
         renamed.name = new.lastPathComponent
         if renamed.isFile { renamed.key = BrowseTarget.fileCardKey(for: new) }
-        // The card asks for its picture under the new id at once (before the watcher's relist).
-        shown[entry.id] = nil
-        shown[renamed.id] = renamed
-        if let i = shownFiles.firstIndex(of: url) {
-            shownFiles[i] = new
-            stamps[new] = stamps.removeValue(forKey: url)
-        }
+        if let current { updateShownFile(current, replacingWith: renamed) }
         return renamed
     }
 
@@ -1918,6 +2062,7 @@ extension Notification.Name {
         Self.fileOperationInProgress = true
         defer { Self.fileOperationInProgress = false }
         let actions = self.actions, url = entry.url
+        let owner = (token: listingOwner, location: view?.location)
         do {
             try await Task.detached { try actions.trash(url, permanently: false) }.value
         } catch BrowserTrashError.noTrash {
@@ -1925,7 +2070,31 @@ extension Notification.Name {
             try await Task.detached { try actions.trash(url, permanently: true) }.value
         }
         forget(url.deletingLastPathComponent())
-        if view?.includesSubfolders == true { shown[entry.id] = nil }
+        if let current = inlineEntry(entry, owner: owner) { updateShownFile(current, replacingWith: nil) }
+    }
+
+    private func inlineEntry(_ entry: BrowserEntry, owner: (token: Int, location: BrowserLocation?)) -> BrowserEntry? {
+        guard view?.location == owner.location else { return nil }
+        return gate.entryForInlineChange(owner: owner.token, old: entry.url, shown: shown[entry.id])
+    }
+
+    /// The grid replaces this card inline. A recursive listing has no watcher to repair a stale history snapshot.
+    private func updateShownFile(_ entry: BrowserEntry, replacingWith replacement: BrowserEntry?) {
+        resetPhotoMarks()
+        shown[entry.id] = nil
+        if let replacement { shown[replacement.id] = replacement }
+        if let index = shownFiles.firstIndex(of: entry.url) {
+            let stamp = stamps.removeValue(forKey: entry.url)
+            if let replacement {
+                shownFiles[index] = replacement.url
+                stamps[replacement.url] = stamp
+            } else {
+                shownFiles.remove(at: index)
+            }
+        } else if replacement == nil, entry.kind == .folder || entry.kind == .archive {
+            shownCards -= 1
+        }
+        sendPhotoMarks()
     }
 
     private func askDelete(_ count: Int, _ name: String) async -> Bool {

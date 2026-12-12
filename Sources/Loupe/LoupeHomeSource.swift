@@ -41,6 +41,7 @@ import LoupeCore
     let collections: CollectionSource
     let photos: PhotosBrowserSource
     private var historyObserver: NSObjectProtocol?
+    private var historyListing = 0
     private func isPhotos(_ location: BrowserLocation?) -> Bool {
         if case .source(let id) = location { return PhotosLocation.owns(id) }
         return false
@@ -57,7 +58,20 @@ import LoupeCore
         historyObserver = NotificationCenter.default.addObserver(forName: FileViewHistory.didChange,
             object: folders.fileViewHistory, queue: .main) { [weak self] note in
                 guard let dates = note.userInfo?["dates"] as? [URL: Date] else { return }
-                MainActor.assumeIsolated { self?.view?.setLastViewed(dates) }
+                let invalidated = note.userInfo?["invalidated"] as? Bool == true
+                let repaired = note.userInfo?["repaired"] as? Bool == true
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    if invalidated {
+                        self.folders.viewingHistoryInvalidated()
+                        return
+                    }
+                    if repaired { self.folders.viewingHistoryRepaired() }
+                    self.folders.viewed(dates)
+                    if case .folder = self.view?.location { return } // FolderBrowserSource applies listing URL aliases.
+                    guard self.view?.isHiddenOrHasHiddenAncestor == false else { return }
+                    self.view?.setLastViewed(dates)
+                }
             }
     }
 
@@ -94,22 +108,30 @@ import LoupeCore
 
     private func withViewingHistory(_ stream: AsyncThrowingStream<BrowserListing, Error>,
                                     at location: BrowserLocation) -> AsyncThrowingStream<BrowserListing, Error> {
-        let history = folders.fileViewHistory
+        historyListing += 1
+        let listing = historyListing, history = folders.fileViewHistory
         return AsyncThrowingStream { continuation in
-            let task = Task {
+            let task = Task { [weak self] in
                 do {
                     for try await original in stream {
                         try Task.checkCancellation()
+                        guard let self, self.historyListing == listing else { break }
                         continuation.yield(original)
-                        if original.complete, self.view?.location == location, Self.isLocalFileView(location) {
+                        guard original.complete else { continue }
+                        if Self.isLocalFileView(location) {
+                            guard self.view?.location == location else { continue }
                             self.completedFileListing = location
                             self.onFileListingComplete?()
+                            continue // FolderBrowserSource uses the same lookup for the marks and the dates.
                         }
-                        let dates = await history.lastViewed(original.entries.filter(\.isFile).map(\.url))
+                        guard self.isPhotos(location) else { continue }
+                        let snapshot = await history.readSnapshot(original.entries.filter(\.isFile).map(\.url))
                         try Task.checkCancellation()
-                        // Optional history never holds back the already available listing or rebuilds its tree.
+                        // An optional date never holds back the listing or rebuilds its tree.
                         await Task.yield()
-                        if self.view?.location == location { self.view?.setLastViewed(dates) }
+                        if self.historyListing == listing, self.view?.location == location,
+                           snapshot.epoch == history.currentEpoch,
+                           self.view?.isHiddenOrHasHiddenAncestor == false { self.view?.setLastViewed(snapshot.result.dates) }
                     }
                     continuation.finish()
                 } catch { continuation.finish(throwing: error) }
