@@ -46,8 +46,6 @@ struct UnseenRouteTests {
         #expect(gap == .move(1) && reversed[1] == photos[98])
         #expect(fromStart.current(at: history.currentEpoch, cancelled: true) == nil)
         #expect(fromStart.current(at: UUID(), cancelled: false) == nil)
-        #expect(fromStart.current(at: history.currentEpoch, cancelled: false, shownSinceRead: [1]) == nil)
-        #expect(fromStart.current(at: history.currentEpoch, cancelled: false, shownSinceRead: [10]) == .move(1))
 
         let progress = try #require(PhotoProgress.snapshot(order: photos, history: snapshot.result))
         let position = FolderVisit(index: 99, count: 100, visited: viewed)

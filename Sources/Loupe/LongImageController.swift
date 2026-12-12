@@ -123,7 +123,16 @@ import Synchronization
         controller.showBenchStrip()
         window.contentView?.layoutSubtreeIfNeeded()
         _ = window.makeFirstResponder(view)
-        try await wait("viewer window is not visible") { window.occlusionState.contains(.visible) && window.isKeyWindow }
+        var nextFocusAttempt = ContinuousClock.now
+        try await wait("viewer window is not visible") {
+            if window.occlusionState.contains(.visible), window.isKeyWindow { return true }
+            if ContinuousClock.now >= nextFocusAttempt {
+                app.activate(ignoringOtherApps: true)
+                window.makeKeyAndOrderFront(nil)
+                nextFocusAttempt = ContinuousClock.now + .seconds(1)
+            }
+            return false
+        }
 
         let files = [scan, normal, panorama]
         func shown(_ url: URL) async throws {
@@ -176,15 +185,18 @@ import Synchronization
                   "reverse screen reading wrapped from the first photo")
         print("long image drawable backing=\(window.backingScaleFactor) unpinned=\(unpinned) pinned=\(pinned)")
 
+        try await wait("physical mouse buttons must be released before the trackpad probe") {
+            NSEvent.pressedMouseButtons == 0
+        }
         try checkPrecisePanTakeover(on: view)
         session.openSource(files, current: normal)
         try await shown(normal)
         session.openSource(files, current: scan)
         try await shown(scan)
 
+        _ = view.skipLongImage(forward: true)
+        try await shown(normal)
         for round in 1...3 {
-            _ = view.skipLongImage(forward: true)
-            try await shown(normal)
             _ = view.stepLongImage(forward: false)
             try await shown(scan)
             try check(near(session.transform.visibleRect.maxY, session.transform.imageSize.height), "reverse entry missed the bottom")
@@ -292,7 +304,9 @@ import Synchronization
 
         session.openSource(files, current: panorama)
         try await shown(panorama)
-        try check(session.isLongImageFramingActive, "spread probe did not start from automatic reading framing")
+        try await wait("spread probe did not settle on automatic reading framing") {
+            session.isLongImageFramingActive && session.transform.mode == .fitHeight
+        }
         let rules = session.spreadRules
         session.spreadRules = { url in
             var configured = rules(url)

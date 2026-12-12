@@ -34,6 +34,8 @@ import HomeScreenModel
         diskSource = source
         folders = FolderStripController(source: source, store: store)
         folders.visit = { positions.visit(in: $0) }
+        folders.fileViewHistory = positions.fileViews
+        folders.photoNamesForCoverage = { $0.problem == nil ? $0.photoNames : nil }
         area.frame = container.bounds
         container.addSubview(area, positioned: .above, relativeTo: above)
         let backing = NSView(frame: area.bounds); area.addSubview(backing)
@@ -173,6 +175,26 @@ import HomeScreenModel
         gallerySource = source; galleryID = id; galleryFolder = folder.standardizedFileURL
         folders.replaceSource(source, opened: .gallery(id))
     }
+    func refreshFolderCoverage(_ folder: URL) { folders.refreshCoverage(for: folder) }
+
+    #if DEBUG
+    func setBenchFoldersVisible(_ shown: Bool) {
+        let persist = host.onPersist
+        host.onPersist = nil
+        defer { host.onPersist = persist }
+        if shown {
+            var setting = host.configuration(.right)
+            setting.mode = .pinned
+            setting.shown = true
+            host.configure(setting, edge: .right)
+        } else {
+            host.configure(appliedSlots[.right] ?? SlotConfiguration(), edge: .right)
+        }
+    }
+
+    func benchFolderProgress(_ folder: URL) -> PhotoProgress? { folders.benchProgress(for: folder) }
+    #endif
+
     func synchronize(folder: URL?) {
         guard let folder else { setActive(false); return }
         if gallerySource != nil, let galleryID, galleryFolder == folder.standardizedFileURL {

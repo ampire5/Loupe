@@ -68,6 +68,8 @@ public struct FolderCard: Sendable {
     /// The photos' modification dates from this pass's listing with stat (a local volume); nil when the card came
     /// from the catalog, on a share and for a zip.
     public var photoDates: [Date]?
+    /// Photo names from a complete listing made for this card.
+    public var photoNames: [String]?
     /// The pictures came from the catalog (or a remembered pick) at once and the folder is still to be listed for its
     /// summary: the next `folderCard` for it does that (the cover queue keeps the card, its work "not done", and asks
     /// again at its pace). On an offline share it stays pending until a call may probe the share
@@ -81,11 +83,13 @@ public struct FolderCard: Sendable {
     public var summaryWritten: Bool
 
     public init(images: [CGImage], summary: FolderSummary? = nil, problem: CardProblem? = nil,
-                photoDates: [Date]? = nil, summaryPending: Bool = false, summaryWritten: Bool = false) {
+                photoDates: [Date]? = nil, photoNames: [String]? = nil,
+                summaryPending: Bool = false, summaryWritten: Bool = false) {
         self.images = images
         self.summary = summary
         self.problem = problem
         self.photoDates = photoDates
+        self.photoNames = photoNames
         self.summaryPending = summaryPending
         self.summaryWritten = summaryWritten
     }

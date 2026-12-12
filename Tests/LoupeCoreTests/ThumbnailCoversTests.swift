@@ -782,6 +782,25 @@ private final class FakeListing: @unchecked Sendable {
         #expect(await store.folderCover(folder, archive: false, in: loc("/p/fill"), maxPixel: 64, modified: after)?.count == 2)
     }
 
+    @Test func requestedPhotoNamesRefreshAnEmptyFolderWithoutAModificationDate() async {
+        let directory = tempDir()
+        defer { try? fm.removeItem(at: directory) }
+        let reader = ThumbReader(), listing = FakeListing()
+        let store = store(reader, dir: directory)
+        await store.setCoverListing(listing.lister)
+        let folder = URL(fileURLWithPath: "/p/first-photo")
+        let location = loc("/p/first-photo")
+        listing.set(folder.path, files: [])
+        #expect(await store.folderCard(folder, archive: false, in: location, maxPixel: 64)?.images.isEmpty == true)
+        photos(reader, in: folder.path, ["cat.jpg"])
+        listing.set(folder.path, files: ["cat.jpg"])
+        #expect(await store.folderCard(folder, archive: false, in: location, maxPixel: 64)?.images.isEmpty == true)
+        #expect(listing.calls == [folder.path])
+        let updated = await store.folderCard(folder, archive: false, in: location, maxPixel: 64, requirePhotoNames: true)
+        #expect(updated?.photoNames == ["cat.jpg"])
+        #expect(listing.calls == [folder.path, folder.path])
+    }
+
     /// A folder whose date changed (emptied or changed in the Finder) is looked at again: its pictures from the
     /// catalog at once (a small folder's as a bigger one's), its listing on the next call, for the summary.
     @Test func pickMemoFollowsTheFolderDate() async {

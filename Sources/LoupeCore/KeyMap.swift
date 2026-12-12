@@ -2,6 +2,8 @@
 /// and the `?` cheat sheet read the same table (`KeyMap.standard`).
 public enum KeyAction: String, CaseIterable, Sendable {
     case previous, next, previousFolder, nextFolder, first, last
+    case nextUnseen, previousUnseen, firstUnseen
+    case nextReadingScreen, previousReadingScreen, skipReadingFile, skipReadingFileBack
     case exitFullScreen
     case fit, actual100, actual200, actual400, fitWidth, fitHeight, fill, toggleFitActual, zoomIn, zoomOut
     case toggleKeepZoom, saveKeepZoom
@@ -274,6 +276,13 @@ public struct KeyMap: Sendable, Equatable {
         .next: ("Next photo", .navigation),
         .previousFolder: ("Previous folder", .navigation),
         .nextFolder: ("Next folder", .navigation),
+        .nextUnseen: ("Next unseen photo", .navigation),
+        .previousUnseen: ("Previous unseen photo", .navigation),
+        .firstUnseen: ("First unseen photo", .navigation),
+        .nextReadingScreen: ("Next reading screen", .navigation),
+        .previousReadingScreen: ("Previous reading screen", .navigation),
+        .skipReadingFile: ("Skip to next file", .navigation),
+        .skipReadingFileBack: ("Skip to previous file", .navigation),
         .first: ("First photo", .navigation),
         .last: ("Last photo", .navigation),
         .browse: ("Folder browser on this photo's folder", .navigation),

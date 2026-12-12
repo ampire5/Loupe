@@ -109,6 +109,8 @@ import UniformTypeIdentifiers
     /// The pan pills' top: below the toolbar in a window, the container's top in full screen.
     private let pillsAtTop: NSLayoutConstraint
     private let viewerAboveStrip: NSLayoutConstraint
+    private var readingAvoidsPinnedStrip = false
+    private var unseenNameFilter: (parent: URL, text: String)?
     private let viewerAtBottom: NSLayoutConstraint
     private let stripAtBottom: NSLayoutConstraint
     private let statsAtTop: NSLayoutConstraint
@@ -377,6 +379,12 @@ import UniformTypeIdentifiers
         windowToolbarController.toolbar.isVisible = toolbarWasWanted
 
         session.onChange = { [weak self] in self?.sessionDidChange() }
+        session.onFolderMembershipChange = { [weak self] folder in self?.folderSlots?.refreshFolderCoverage(folder) }
+        session.projectLongImageHeight = { [weak self] height in
+            guard let self, let window = self.window else { return height }
+            let inset = self.pendingPinnedStripInset * window.backingScaleFactor
+            return max(0, height - inset.rounded())
+        }
         viewerView.neuralUpscale.folderSettings = folderSettings
         viewerView.neuralUpscale.onChange = { [weak self] in
             guard let self, !isClosed else { return }
@@ -439,7 +447,21 @@ import UniformTypeIdentifiers
         }
         viewerView.subjectOverlayView.onSettled = { [weak self] url, transform in self?.lookAtCrop(url, transform) }
         viewerView.onTabAction = { [weak self] in self?.tabAction($0) }
+        viewerView.onUnseenNavigation = { [weak self] direction in
+            guard let self, canNavigateUnseen else { return false }
+            let filter = unseenNameFilter.flatMap { scope in
+                session.playlist?.current.deletingLastPathComponent().quicklyStandardized == scope.parent ? scope.text : nil
+            }
+            strip.navigateToUnseen(direction, nameFilter: filter) { [weak self] in self?.toast.show($0) }
+            return true
+        }
         viewerView.isCovered = { [weak self] in self?.isShowingHome ?? false }
+        viewerView.usesDefaultLongImageSpace = { Settings.shared.inputMap.usesDefaultSpace }
+        viewerView.isLongImageInputBlocked = { [weak self] in
+            guard let self else { return true }
+            return isTabOverviewVisible || replacingViewerContentForHistory || embeddedPlayback?.hasRemotePicture == true
+        }
+        viewerView.setLongImageReading(enabled: effectiveConfig.longImageReading, overlap: effectiveConfig.longImageOverlap / 100)
         viewerView.canRecordFileViews = { [weak self] in
             guard let self else { return false }
             return (registry == nil || playbackVisible)
@@ -1118,6 +1140,7 @@ import UniformTypeIdentifiers
         if visible {
             MouseButtons.shared.cancelAll()
             pdfReader?.cancelMotion()
+            viewerView.cancelLongImageInput()
         }
         isTabOverviewVisible = visible
         strip.setControlsCovered(visible || fileHistoryCoveredByHome)
@@ -1146,11 +1169,11 @@ import UniformTypeIdentifiers
     /// `stashPick` is the ⌘-click (or the Recent card) that asked for this tab, entered here as it would be from Stash
     /// (spec §2.3). `returnTo`: the Home tab ⌘W goes back to (a Recent card opened it here); nil: as from Stash.
     func open(_ target: OpenTarget, stashPick: StashGalleryPick? = nil, returnTo: HomeTab? = nil,
-              recursive: RecursivePhotoListing? = nil) {
+              recursive: RecursivePhotoListing? = nil, unseenNameFilter: String? = nil) {
         switch target {
         case .photos(let album, let asset):
             openPhotos(album: album, asset: asset)
-        case .file(let url): open(url, recursive: recursive)
+        case .file(let url): open(url, recursive: recursive, unseenNameFilter: unseenNameFilter)
         case .folder(let url): openFolder(url)
         case .stashGallery:
             guard let stashPick else { break }
@@ -1164,7 +1187,17 @@ import UniformTypeIdentifiers
         }
     }
 
-    func open(_ url: URL, recursive: RecursivePhotoListing? = nil) {
+    func setUnseenNameFilter(_ filter: String?, for url: URL) {
+        if let filter, !filter.isEmpty {
+            unseenNameFilter = (url.deletingLastPathComponent().quicklyStandardized, filter)
+        } else {
+            unseenNameFilter = nil
+        }
+        strip.cancelUnseenNavigation()
+    }
+
+    func open(_ url: URL, recursive: RecursivePhotoListing? = nil, unseenNameFilter: String? = nil) {
+        setUnseenNameFilter(unseenNameFilter, for: url)
         clearCustomViewer()
         if let album = PhotosLocation.album(in: url), let asset = PhotosLocation.asset(in: url) {
             openPhotos(album: album, asset: asset)
@@ -1189,6 +1222,8 @@ import UniformTypeIdentifiers
     /// without photos of its own (only subfolders) or that cannot be listed shows in Folders instead, where its
     /// subfolders or the reason are, rather than leaving an empty viewer.
     private func openFolder(_ url: URL) {
+        unseenNameFilter = nil
+        strip.cancelUnseenNavigation()
         clearCustomViewer()
         stopPhotos()
         if isShowingHome {
@@ -1378,6 +1413,10 @@ import UniformTypeIdentifiers
     #if DEBUG
     var benchStripCoverage: (bins: Int, seen: Int, complete: Bool, current: Int)? { strip.benchViewingCoverage }
     var isBenchStripPressed: Bool { strip.isPressed }
+    func benchFolderCardID(for folder: URL) -> String? { homeSources?.folders.benchFolderCardID(for: folder) }
+    func benchFolderCoverage(for folder: URL) -> PhotoProgress? { homeSources?.folders.benchFolderCoverage(for: folder) }
+    func benchFolderStripProgress(_ folder: URL) -> PhotoProgress? { folderSlots?.benchFolderProgress(folder) }
+    func showBenchFolderStrip(_ shown: Bool) { folderSlots?.setBenchFoldersVisible(shown) }
     func benchViewerReceivesKey(_ event: NSEvent) -> Bool {
         guard let window = window as? ViewerWindow else { return false }
         var delivered = false
@@ -1581,7 +1620,9 @@ import UniformTypeIdentifiers
     private func setViewerCoveredByHome(_ covered: Bool) {
         if fileHistoryCoveredByHome != covered {
             fileHistoryCoveredByHome = covered
+            if covered { viewerView.cancelLongImageInput() }
             viewerView.sessionDidChange()
+            updateLongImageStripClearance()
         }
         loadingIndicator.isViewerShown = !covered
         strip.setControlsCovered(covered || isTabOverviewVisible)
@@ -1862,7 +1903,9 @@ import UniformTypeIdentifiers
                               activating: WindowRegistry.canActivate(after: previousApp))
             }
         }
-        folders.onOpen = { [weak self] target, how, recursive in self?.openFromBrowser(target, how, recursive: recursive) }
+        folders.onOpen = { [weak self] target, how, recursive, unseenNameFilter in
+            self?.openFromBrowser(target, how, recursive: recursive, unseenNameFilter: unseenNameFilter)
+        }
         source.photos.onOpen = { [weak self] target, how in self?.openFromBrowser(target, how) }
         folders.onPlacesChanged = { [weak view] in view?.reloadSidebar() }
         folders.onSidebarAvailabilityChanged = { [weak view] in view?.reloadSidebar() }
@@ -2117,12 +2160,13 @@ import UniformTypeIdentifiers
     }
 
     /// A photo, folder or zip opened from the browser: here (unless another tab shows it), or in a new tab or window.
-    private func openFromBrowser(_ target: OpenTarget, _ how: HomeClick, recursive: RecursivePhotoListing? = nil) {
+    private func openFromBrowser(_ target: OpenTarget, _ how: HomeClick, recursive: RecursivePhotoListing? = nil,
+                                 unseenNameFilter: String? = nil) {
         DebugLog.measureTurn("open from browser")
         let force: OpenForce? = how == .openNewTab ? .tab : how == .openNewWindow ? .window : nil
         let returnTo: HomeTab = if case .photos = target { .recent } else { .folders }
         registry?.open(target, force: force, openIn: force == nil ? .replace : nil, from: self, returnTo: returnTo,
-                       recursive: recursive)
+                       recursive: recursive, unseenNameFilter: unseenNameFilter)
     }
 
     private func availableHomeTab(_ tab: HomeTab) -> HomeTab {
@@ -2962,6 +3006,7 @@ import UniformTypeIdentifiers
         folderSlots?.setActive(!isShowingHome && session.playlist?.current.isFileURL == true)
         updateFolder()
         viewerView.sessionDidChange()
+        updateLongImageStripClearance()
         updatePlayback()
         askSubjects()
         updateStatus()
@@ -3032,6 +3077,8 @@ import UniformTypeIdentifiers
         if keepZoomChanged, !changingFolder { session.rebaseManualZoom(keeping: config.keepZoomPosition) }
         updatePlayback()
         viewerView.zoomStopMode = config.zoomStopMode
+        viewerView.setLongImageReading(enabled: config.longImageReading, overlap: config.longImageOverlap / 100)
+        updateLongImageStripClearance()
         if modelChanged {
             viewerView.holdSmartZoomView(); subjectsAsked = nil; subjects.keepOnly([])
             viewerView.subjectOverlayView.analysisChanged()
@@ -3373,6 +3420,28 @@ import UniformTypeIdentifiers
         viewerView.performKeyAction(sender)
     }
 
+    private var canNavigateUnseen: Bool {
+        guard !isShowingHome, !isTabOverviewVisible, !hasCustomViewer, let current = session.playlist?.current else {
+            return false
+        }
+        return !WebImageLocation.owns(current)
+    }
+
+    @objc func performPhotoNavigation(_ sender: NSMenuItem) {
+        guard isPhotoNavigationAvailable(sender) else { return }
+        viewerView.performKeyAction(sender)
+    }
+
+    private func isPhotoNavigationAvailable(_ item: NSMenuItem) -> Bool {
+        guard let name = item.representedObject as? String, let action = KeyAction(rawValue: name) else { return false }
+        switch action {
+        case .nextUnseen, .previousUnseen, .firstUnseen: return canNavigateUnseen
+        case .nextReadingScreen, .previousReadingScreen, .skipReadingFile, .skipReadingFileBack:
+            return viewerView.canStepLongImage
+        default: return false
+        }
+    }
+
     func comparisonZoomMenuTitle(_ preset: PhotoComparison.ZoomPreset) -> String? {
         comparisonView?.zoomMenuTitle(preset)
     }
@@ -3430,6 +3499,7 @@ import UniformTypeIdentifiers
             let choices = comparisonChoices
             item.title = choices.first.map { "Compare with “\($0)”" } ?? "Compare with Selected Photo"
             return choices.canCompare
+        case #selector(performPhotoNavigation(_:)): return isPhotoNavigationAvailable(item)
         case #selector(performKeyAction(_:)):
             if pdfReader != nil {
                 guard let name = item.representedObject as? String, let action = KeyAction(rawValue: name) else { return false }
@@ -3560,15 +3630,42 @@ import UniformTypeIdentifiers
     @objc func toggleRightSlot(_ sender: Any?) { folderSlots?.toggle(.right) }
     @objc func toggleBottomSlot(_ sender: Any?) { folderSlots?.toggle(.bottom) }
 
+    private var canReservePinnedStripSpace: Bool {
+        strip.isPinned && !strip.reservesSpace && !fileHistoryCoveredByHome && embeddedPlayback?.hasRemotePicture != true
+    }
+
+    private var pendingPinnedStripInset: CGFloat {
+        guard canReservePinnedStripSpace, !viewerAboveStrip.isActive else { return 0 }
+        return max(0, strip.bandHeight - slotInsets.bottom)
+    }
+
+    private func longImageNeedsStripSpace() -> Bool {
+        guard canReservePinnedStripSpace else { return false }
+        // Keep the drawable of the visible photo until its replacement arrives. AppKit can otherwise
+        // coalesce removal and re-addition of the constraint, leaving a pending opening with no resize.
+        if readingAvoidsPinnedStrip, session.isLongImageReadingEnabled, session.image != nil,
+           let current = session.playlist?.current, session.entry?.url != current {
+            return true
+        }
+        return viewerView.longImageReadingUsesStripClearance(additionalBottomInset: pendingPinnedStripInset)
+    }
+
+    private func updateLongImageStripClearance() {
+        guard longImageNeedsStripSpace() != readingAvoidsPinnedStrip else { return }
+        applyStripLayout()
+    }
+
     private func applyStripLayout() {
-        let clearance = playbackStripLayout.stripClearance(reservesSpace: strip.reservesSpace, bottomInset: slotInsets.bottom)
+        readingAvoidsPinnedStrip = longImageNeedsStripSpace()
+        let reservesSpace = strip.reservesSpace || readingAvoidsPinnedStrip
+        let clearance = playbackStripLayout.stripClearance(reservesSpace: reservesSpace, bottomInset: slotInsets.bottom)
         stripAtBottom.constant = -clearance
         strip.setPlaybackClearance(clearance)
         viewerAtBottom.constant = slotInsets.bottom
         viewerAboveStrip.constant = max(0, slotInsets.bottom - strip.bandHeight)
 
         // Deactivate first: both bottom constraints are required and must never be active together.
-        if strip.reservesSpace {
+        if reservesSpace {
             viewerAtBottom.isActive = false
             viewerAboveStrip.isActive = true
         } else {
@@ -3868,7 +3965,7 @@ import UniformTypeIdentifiers
 
     private func updatePlayback() {
         // Reading the native tab group can synchronously lay out the window.
-        guard let current = session.playlist?.current, PlaybackMedia.candidate(current) != nil else {
+        guard let current = session.playlist?.current, let media = PlaybackMedia.candidate(current) else {
             if let embeddedPlayback {
                 embeddedPlayback.update(url: nil, mayPlay: false, active: false, autoplay: false)
                 updatePlaybackStripLayout()
@@ -3880,13 +3977,19 @@ import UniformTypeIdentifiers
         let showing = (window.isVisible || window.isKeyWindow) && selectedTab && !window.isMiniaturized
             && !isShowingHome && !isClosed && registry?.isQuitting != true && !session.isScrubbing
         let url = showing ? current : nil
+        if url != nil, media == .video { viewerView.cancelLongImageInput() }
         if url != nil, embeddedPlayback == nil,
            let container = viewerView.superview {
             DebugLog.log("playback: attaching viewer surface")
             let content = NSViewController()
             content.view = container
             let playback = EmbeddedPlayback()
-            playback.onTransportVisibilityChange = { [weak self] in self?.updatePlaybackStripLayout() }
+            playback.onTransportVisibilityChange = { [weak self, weak playback] in
+                guard let self else { return }
+                if playback?.hasRemotePicture == true { viewerView.cancelLongImageInput() }
+                updateLongImageStripClearance()
+                updatePlaybackStripLayout()
+            }
             playback.onTrackpadNavigation = { [weak viewerView] in viewerView?.trackPlaybackNavigation($0, at: $1) }
             playback.onCancelTrackpadNavigation = { [weak viewerView] in viewerView?.cancelPlaybackNavigation() }
             content.addChild(playback)

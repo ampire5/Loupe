@@ -57,9 +57,11 @@ import LoupeCore
         self.photos = photos ?? PhotosBrowserSource()
         historyObserver = NotificationCenter.default.addObserver(forName: FileViewHistory.didChange,
             object: folders.fileViewHistory, queue: .main) { [weak self] note in
-                guard let dates = note.userInfo?["dates"] as? [URL: Date] else { return }
+                let dates = note.userInfo?["dates"] as? [URL: Date] ?? [:]
                 let invalidated = note.userInfo?["invalidated"] as? Bool == true
                 let repaired = note.userInfo?["repaired"] as? Bool == true
+                let move = note.userInfo?["pathMove"] as? PathMove
+                let coalescedMoves = note.userInfo?["pathMovesCoalesced"] as? Bool == true
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     if invalidated {
@@ -67,6 +69,8 @@ import LoupeCore
                         return
                     }
                     if repaired { self.folders.viewingHistoryRepaired() }
+                    if move != nil || coalescedMoves { self.folders.viewingHistoryMoved(move, coalesced: coalescedMoves) }
+                    guard !dates.isEmpty else { return }
                     self.folders.viewed(dates)
                     if case .folder = self.view?.location { return } // FolderBrowserSource applies listing URL aliases.
                     guard self.view?.isHiddenOrHasHiddenAncestor == false else { return }

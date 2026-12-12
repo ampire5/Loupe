@@ -20,7 +20,7 @@ extension Notification.Name {
 @MainActor final class FolderBrowserSource {
     weak var view: HomeBrowserView?
     /// Opens a photo, a folder or a zip in the viewer, here or in a new tab or window.
-    var onOpen: ((OpenTarget, HomeClick, RecursivePhotoListing?) -> Void)?
+    var onOpen: ((OpenTarget, HomeClick, RecursivePhotoListing?, String?) -> Void)?
     /// The shared favorites list changed, including from another Home window.
     var onPlacesChanged: (() -> Void)?
     var onSidebarAvailabilityChanged: (() -> Void)?
@@ -123,6 +123,9 @@ extension Notification.Name {
     /// What the cover queue told about the folder's cards (folder cards spec): kept while the folder is on screen, so a
     /// card laid out again, or Home shown again after the viewer, gets its facts at once, with the visit as it is now.
     private var facts: [String: FolderCardFacts] = [:]
+    private var folderCoverage: [String: PhotoProgress.FolderRead] = [:]
+    // The last presentation that might change each card. A read already underway must ask again.
+    private var pendingCoverage: [String: UUID] = [:]
     /// Cards that have their picture but whose work is not done: the summary is still to be listed
     /// (`FolderCard.summaryPending`), the card is offline without pictures, or its share came back. They go to the cover
     /// queue with the browser's asks while they are in its live area (after the cards in view waiting for a picture),
@@ -803,7 +806,11 @@ extension Notification.Name {
     /// The entries on screen: what `wantImages` and the menus look up by id.
     private func remember(_ entries: [BrowserEntry]) {
         overviewListing = view.map { (listingOwner, $0.location) }
-        shown = Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let current = Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let changed = folderCoverage.keys.filter { shown[$0]?.date != current[$0]?.date }
+        shown = current
+        for id in changed where shown[id] == nil { folderCoverage[id] = nil }
+        invalidateFolderCoverage(changed.filter { shown[$0] != nil }, listChanged: true)
         shownCards = shown.values.reduce(0) { $0 + ($1.kind == .folder || $1.kind == .archive ? 1 : 0) }
         shownFiles = entries.filter { $0.kind == .file }.map(\.url)
         resetPhotoMarks()
@@ -1020,6 +1027,8 @@ extension Notification.Name {
         coverShare = nil
         cards.reset()
         facts = [:]
+        folderCoverage = [:]
+        pendingCoverage = [:]
         followUps = []
         subfolders = AheadSubfolders()
         subfoldersAsked = []
@@ -1075,11 +1084,13 @@ extension Notification.Name {
         case .notNow: return
         }
         let favorites = coverLocation == .source(HomeFavorites.sourceID)
+        let canReadMembership = shownDated || favorites
         let pending = cards.pending, visiblePending = cards.visiblePending
         let waiting = Set(pending)
         // The follow-ups of the last ask (the live area: a card scrolled away waits until it is asked for again), in
         // its order, those in view with the cards in view; none before the folders' dates have come.
-        let asked = shownDated ? lastAsked.filter { followUps.contains($0) && !waiting.contains($0) } : []
+        let asked = canReadMembership
+            ? lastAsked.filter { (followUps.contains($0) || pendingCoverage[$0] != nil) && !waiting.contains($0) } : []
         let inView = asked.filter(lastInView.contains)
         let ids = Array(pending.prefix(visiblePending)) + inView + pending.dropFirst(visiblePending)
             + asked.filter { !lastInView.contains($0) }
@@ -1091,21 +1102,32 @@ extension Notification.Name {
         let layout = shownCoverLayout, side = size.width, scale = size.scale
         let compact = view?.shownStyle == .cards   // board B: the layout kept at 76 pt
         let cellPixels = layout.cellPixels(width: side, scale: scale)
-        let thumbnails = self.thumbnails
+        let thumbnails = self.thumbnails, history = fileViewHistory
         /// The card as it is when its work starts (a want sent before the complete listing runs after it too): its
         /// entry (with its folder's date once the listing is complete), its remembered photo (a zip's entry name is
         /// one path component already), whether the entries are dated, whether it still wants its picture (a
         /// follow-up's is on screen, or kept), and since when its photos' dates may count as new (its visit now, else
         /// now: a visit recorded later is later). Nil: no longer this folder's.
-        typealias CardNow = (entry: BrowserEntry, lastViewed: String?, dated: Bool, picture: Bool, since: Date)
+        typealias CardNow = (entry: BrowserEntry, lastViewed: String?, dated: Bool, picture: Bool, since: Date,
+                             coverageRequest: UUID?)
         let lookup: @MainActor (String) -> CardNow? = { [weak self] id in
             guard let self, self.coverLocation == coverLocation, let entry = self.shown[id] else { return nil }
-            return (entry, self.positions.fileName(in: entry.url), self.shownDated, self.cards.pending.contains(id),
-                    self.visit(of: entry.url)?.visited ?? Date())
+            return (entry, self.positions.fileName(in: entry.url), self.shownDated || favorites, self.cards.pending.contains(id),
+                    self.visit(of: entry.url)?.visited ?? Date(), self.pendingCoverage[id])
         }
-        let deliver: @MainActor (String, CGImage?, FolderCardFacts, Bool, Bool) -> Void = {
-            [weak self] id, mosaic, facts, again, noCover in
-            guard let self, self.coverLocation == coverLocation, self.shown[id] != nil else { return }
+        let deliver: @MainActor (CardNow, CGImage?, FolderCardFacts, PhotoProgress.FolderRead?, Bool, Bool) -> Bool = {
+            [weak self] card, mosaic, facts, coverage, again, noCover in
+            let id = card.entry.id
+            guard !Task.isCancelled, let self, self.coverLocation == coverLocation,
+                  let entry = self.shown[id], entry.url == card.entry.url else { return true }
+            guard entry.date == card.entry.date else { return false }
+            guard self.pendingCoverage[id] == card.coverageRequest else { return false }
+            if let coverage {
+                self.folderCoverage[id] = coverage
+            } else if facts.problem != nil || self.facts[id]?.summary?.folderModified != facts.summary?.folderModified {
+                self.folderCoverage[id] = nil
+            }
+            if !again { self.pendingCoverage[id] = nil }
             self.keepFacts(facts, for: id, again: again)
             // Done without a picture (no photos, unreadable, none made): the card stops waiting for one.
             if noCover {
@@ -1114,22 +1136,25 @@ extension Notification.Name {
             }
             // A mosaic of another layout or size is not kept.
             guard self.shownCoverLayout == layout, self.coverSize?.width == side,
-                  self.coverSize?.scale == scale else { return }
+                  self.coverSize?.scale == scale else { return true }
             if let mosaic {
                 self.cards.delivered(id, mosaic)
                 self.view?.setImage(mosaic, for: id)
             } else if noCover {
                 self.view?.setImage(nil, for: id)
             }
+            return true
         }
         let mosaic: @Sendable ([CGImage]) -> CGImage? = { images in
             HomeMosaic.make(images, size: CGSize(width: side, height: side), layout: layout, scale: scale,
                             compact: compact)
         }
-        let showPreview: @MainActor (String, CGImage) -> Void = { [weak self] id, picture in
+        let showPreview: @MainActor (CardNow, CGImage) -> Void = { [weak self] card, picture in
+            let id = card.entry.id
             guard !Task.isCancelled, let self, self.coverLocation == coverLocation, self.cards.pending.contains(id),
-                  self.shownCoverLayout == layout, self.coverSize?.width == side,
-                  self.coverSize?.scale == scale else { return }
+                  self.shown[id]?.url == card.entry.url, self.shown[id]?.date == card.entry.date,
+                  self.pendingCoverage[id] == card.coverageRequest, self.shownCoverLayout == layout,
+                  self.coverSize?.width == side, self.coverSize?.scale == scale else { return }
             self.view?.setImage(picture, for: id)
         }
         let subfolderWork = aheadWork(network: network, coverLocation: coverLocation)
@@ -1153,11 +1178,13 @@ extension Notification.Name {
             guard !Task.isCancelled else { return true }
             let preview: @Sendable ([CGImage]) async -> Void = { images in
                 guard !Task.isCancelled, let picture = mosaic(images) else { return }
-                await showPreview(id, picture)
+                await showPreview(card, picture)
             }
             guard let made = await thumbnails.folderCard(entry.url, archive: entry.kind == .archive, in: location,
                                                          network: cardNetwork, maxPixel: cellPixels,
                                                          lastViewed: card.lastViewed, modified: entry.date,
+                                                         requirePhotoNames: card.dated
+                                                             && (card.lastViewed != nil || card.coverageRequest != nil),
                                                          onCachedPreview: card.picture ? preview : nil) else { return false }
             guard !Task.isCancelled else { return true }
             var inside: ChildSummaries?
@@ -1171,9 +1198,11 @@ extension Notification.Name {
             // No photos: the card keeps its symbol.
             let picture = card.picture ? mosaic(made.images) : nil
             let again = made.summaryPending || (made.problem == .offline && made.images.isEmpty)
+            let coverage = await PhotoProgress.forFolder(entry.url, photoNames: made.problem == nil ? made.photoNames : nil,
+                                                         history: history)
             guard !Task.isCancelled else { return true }
-            await deliver(id, picture, facts, again, card.picture && picture == nil && !again)
-            return !again
+            let matches = await deliver(card, picture, facts, coverage, again, card.picture && picture == nil && !again)
+            return matches && !again
         }
         let favoriteURLs = favorites ? Dictionary(ids.compactMap { id in
             shown[id].map { (id, $0.url) }
@@ -1293,8 +1322,17 @@ extension Notification.Name {
     private func showSummary(_ id: String) {
         guard let entry = shown[id], let facts = facts[id] else { return }
         let config = FolderCardFacts.config(for: entry.url, base: Settings.shared.config, settings: settings)
-        view?.setSummary(facts.cardSummary(visit: visit(of: entry.url), config: config), for: id)
+        view?.setSummary(facts.cardSummary(visit: visit(of: entry.url), config: config,
+                                         coverage: folderCoverage[id]?.current), for: id)
     }
+
+    #if DEBUG
+    func benchFolderCardID(for folder: URL) -> String? { folderCardID(at: folder.path) }
+
+    func benchFolderCoverage(for folder: URL) -> PhotoProgress? {
+        folderCardID(at: folder.path).flatMap { folderCoverage[$0]?.current }
+    }
+    #endif
 
     func setHistoryWindowVisible(_ visible: Bool) {
         guard historyWindowVisible != visible else { return }
@@ -1336,6 +1374,9 @@ extension Notification.Name {
             pendingHistoryReload = view?.location
         default: pendingHistoryReload = nil
         }
+        let cards = Array(folderCoverage.keys)
+        folderCoverage.removeAll()
+        invalidateFolderCoverage(cards)
         _ = reloadInvalidHistoryIfVisible()
     }
 
@@ -1348,9 +1389,64 @@ extension Notification.Name {
         return true
     }
 
-    func viewingHistoryRepaired() { sendPhotoMarks(returning: true) }
+    func viewingHistoryRepaired() {
+        let partial = folderCoverage.compactMap { id, read in read.current?.isComplete == false ? id : nil }
+        invalidateFolderCoverage(partial)
+        sendPhotoMarks(returning: true)
+    }
+
+    private func invalidateFolderCoverage(_ ids: [String], listChanged: Bool = false) {
+        guard !ids.isEmpty else { return }
+        let request = UUID()
+        var resume: [String] = []
+        for id in ids {
+            folderCoverage[id] = nil
+            pendingCoverage[id] = request
+            if listChanged {
+                cards.again(id, inView: lastInView.contains(id))
+                if noCover.remove(id) != nil { resume.append(id) }
+            }
+            if !isPaused { showSummary(id) }
+        }
+        if !resume.isEmpty { view?.resumeWaiting(for: resume) }
+        guard !isPaused else { return }
+        sendToQueue { queue, client in await queue.forget(ids, client: client) }
+        sendCovers()
+    }
+
+    private func isFolderCard(_ id: String) -> Bool {
+        guard let entry = shown[id] else { return false }
+        return entry.kind == .folder || entry.kind == .archive
+    }
+
+    /// The file history uses normalized paths. Directory cards keep the ID returned by the browser listing.
+    private func folderCardID(at path: String) -> String? {
+        if isFolderCard(path) { return path }
+        let publicPath = path.hasPrefix("/private/") ? String(path.dropFirst("/private".count)) : path
+        guard ["/var", "/tmp", "/etc"].contains(where: { publicPath == $0 || publicPath.hasPrefix($0 + "/") }) else {
+            return nil
+        }
+        let alternate = path == publicPath ? "/private" + path : publicPath
+        return isFolderCard(alternate) ? alternate : nil
+    }
+
+    func viewingHistoryMoved(_ move: PathMove?, coalesced: Bool) {
+        if coalesced {
+            invalidateFolderCoverage(Array(Set(folderCoverage.keys).union(pendingCoverage.keys)))
+        } else if let move {
+            let endpoints = [move.from, move.to]
+            let parents = endpoints.map { ($0 as NSString).deletingLastPathComponent }
+            invalidateFolderCoverage(Array(Set((endpoints + parents).compactMap(folderCardID(at:)))), listChanged: true)
+        }
+    }
 
     func viewed(_ dates: [URL: Date]) {
+        if coverLocation != nil {
+            let folders = Set(dates.keys.lazy.filter { $0.isFileURL && PhotoProgress.includes($0) }.map {
+                $0.deletingLastPathComponent().quicklyStandardized.path
+            })
+            invalidateFolderCoverage(Array(Set(folders.compactMap(folderCardID(at:)))))
+        }
         guard let path = gate.path, case .folder(let folder) = view?.location,
               folder.quicklyStandardized.path == path else { return }
         var changed: [URL] = []
@@ -1813,6 +1909,9 @@ extension Notification.Name {
     private func refreshCover(_ entry: BrowserEntry) {
         guard entry.kind == .folder || entry.kind == .archive, coverPlace != nil else { return }
         let id = entry.id, folder = entry.url, thumbnails = self.thumbnails
+        folderCoverage[id] = nil
+        pendingCoverage[id] = UUID()
+        showSummary(id)
         let location = shownLocation?.subfolder(entry.url.lastPathComponent)
         cards.again(id, inView: lastInView.contains(id))
         // Given up on before (no cover then): it waits again for the new one.
@@ -1873,20 +1972,23 @@ extension Notification.Name {
     }
 
     func open(_ entry: BrowserEntry, in location: BrowserLocation, sort: BrowserSort, how: HomeClick) {
-        let recursive: RecursivePhotoListing?
-        if entry.isFile, let view, view.location == location, view.includesSubfolders, case .folder(let root) = location {
-            recursive = RecursivePhotoListing(root: root, sort: sort, entries: shown,
-                                              filter: BrowserFilter(text: view.filterText))
-        } else {
-            recursive = nil
+        var recursive: RecursivePhotoListing?
+        var unseenNameFilter: String?
+        if entry.isFile, let view, view.location == location, case .folder(let root) = location {
+            let filter = BrowserFilter(text: view.filterText)
+            if view.includesSubfolders {
+                recursive = RecursivePhotoListing(root: root, sort: sort, entries: shown, filter: filter)
+            } else {
+                unseenNameFilter = filter.isActive ? filter.text : ""
+            }
         }
-        open(entry, how: how, recursive: recursive)
+        open(entry, how: how, recursive: recursive, unseenNameFilter: unseenNameFilter)
     }
 
     /// A photo opens on itself; a folder or a zip in the viewer on its remembered photo (`openFolder` recalls it).
     /// From a stored listing not checked yet (`showsUnchecked`), one gone since says so in a toast instead: asked of the
     /// share for a second at most, and opened as ever when it does not answer.
-    private func open(_ entry: BrowserEntry, how: HomeClick, recursive: RecursivePhotoListing?) {
+    private func open(_ entry: BrowserEntry, how: HomeClick, recursive: RecursivePhotoListing?, unseenNameFilter: String?) {
         if showsUnchecked, entry.kind != .collection, entry.kind != .place {
             let path = entry.url.path
             Task { @MainActor [weak self] in
@@ -1895,18 +1997,18 @@ extension Notification.Name {
                 if found[path] == .some(false) {
                     self.view?.showToast("“\(entry.name)” is not there any more")
                 } else {
-                    self.openNow(entry, how: how, recursive: recursive)
+                    self.openNow(entry, how: how, recursive: recursive, unseenNameFilter: unseenNameFilter)
                 }
             }
             return
         }
-        openNow(entry, how: how, recursive: recursive)
+        openNow(entry, how: how, recursive: recursive, unseenNameFilter: unseenNameFilter)
     }
 
-    private func openNow(_ entry: BrowserEntry, how: HomeClick, recursive: RecursivePhotoListing?) {
+    private func openNow(_ entry: BrowserEntry, how: HomeClick, recursive: RecursivePhotoListing?, unseenNameFilter: String?) {
         switch entry.kind {
-        case .file, .archive: onOpen?(.file(entry.url), how, recursive)
-        case .folder, .place: onOpen?(.folder(entry.url), how, nil)
+        case .file, .archive: onOpen?(.file(entry.url), how, recursive, unseenNameFilter)
+        case .folder, .place: onOpen?(.folder(entry.url), how, nil, nil)
         case .collection: break
         }
     }
@@ -2027,6 +2129,7 @@ extension Notification.Name {
 
     private func fileListingChanged(in folders: Set<String>) {
         memory.removeAll { folders.contains($0.path) }
+        invalidateFolderCoverage(Array(Set(folders.compactMap(folderCardID(at:)))), listChanged: true)
         guard let view, case .folder(let folder) = view.location else { return }
         let path = folder.standardizedFileURL.path
         let prefix = path == "/" ? path : path + "/"
@@ -2084,6 +2187,8 @@ extension Notification.Name {
     private func updateShownFile(_ entry: BrowserEntry, replacingWith replacement: BrowserEntry?) {
         resetPhotoMarks()
         shown[entry.id] = nil
+        folderCoverage[entry.id] = nil
+        pendingCoverage[entry.id] = nil
         if let replacement { shown[replacement.id] = replacement }
         if let index = shownFiles.firstIndex(of: entry.url) {
             let stamp = stamps.removeValue(forKey: entry.url)

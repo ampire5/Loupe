@@ -9,6 +9,14 @@ import Testing
         return InputMap(lines: parsed.lines)
     }
 
+    @Test func defaultSpaceCanBeDistinguishedFromTheSameCustomAction() {
+        #expect(InputMap.standard.usesDefaultSpace)
+        #expect(map("Shift+SPACE next").usesDefaultSpace)
+        #expect(!map("SPACE next").usesDefaultSpace)
+        #expect(!map("SPACE ignore").usesDefaultSpace)
+        #expect(lookup(map("SPACE next"), 49) == lookup(InputMap.standard, 49))
+    }
+
     private func lookup(_ m: InputMap, _ code: UInt16, _ character: String? = nil, _ modifiers: KeyModifiers = [],
                         repeat isRepeat: Bool = false) -> KeyMap.Lookup {
         m.keys.lookup(keyCode: code, character: character, modifiers: modifiers, isRepeat: isRepeat)

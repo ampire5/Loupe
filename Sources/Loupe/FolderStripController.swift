@@ -93,6 +93,10 @@ import LoupeCore
         sendCovers([])
         if visible { reload() }
     }
+    #if DEBUG
+    func benchProgress(for folder: URL) -> PhotoProgress? { metadata[.folder(folder)]?.coverage?.current }
+    #endif
+
     func setVisible(_ shown: Bool) {
         guard visible != shown else { return }
         visible = shown
@@ -278,6 +282,17 @@ import LoupeCore
         }
     }
 
+    func refreshCoverage(for folder: URL) {
+        guard visible, let request = coverWanted.first(where: { $0.folder.path == folder.path }) else { return }
+        let id = FolderStripID.folder(request.folder)
+        metadata[id]?.coverage = nil
+        if let i = coverRow(for: request) {
+            strip.setRow(i, title: title(rows[i]), detail: metadata[id]?.photoCount.map { "\($0) photos" } ?? "", progress: nil)
+        }
+        sendCovers(coverWanted.map(\.folder), refreshing: [request.folder])
+        place(animated: false)
+    }
+
     private func historyChanged(_ receipts: [URL: Date], repaired: Bool, invalidated: Bool,
                                 move: PathMove?, coalescedMoves: Bool) {
         guard visible, !coverWanted.isEmpty else { return }
@@ -348,7 +363,8 @@ import LoupeCore
                         }
                         guard !Task.isCancelled else { return true }
                         guard let made = await store.folderCard(folder, archive: ArchivePath.isArchive(folder), in: location,
-                                                               network: network, maxPixel: 320) else { return false }
+                                                               network: network, maxPixel: 320,
+                                                               requirePhotoNames: requiresMembership) else { return false }
                         guard !Task.isCancelled else { return true }
                         let cover = HomeMosaic.make(made.images, size: CGSize(width: 320, height: 320.0 / 1.5), layout: mosaicLayout)
                         let published = await MainActor.run { [weak self] in

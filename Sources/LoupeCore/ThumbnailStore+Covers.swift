@@ -360,14 +360,14 @@ extension ThumbnailStore {
     /// cancelling the task stops the listing and the reads.
     public func folderCard(_ folder: URL, archive: Bool, in location: ThumbnailLocation?, network: Bool? = nil,
                            maxPixel: Int, lastViewed: String? = nil, modified: Date? = nil,
-                           onCachedPreview: (@Sendable ([CGImage]) async -> Void)? = nil) async -> FolderCard? {
+                           requirePhotoNames: Bool = false, onCachedPreview: (@Sendable ([CGImage]) async -> Void)? = nil) async -> FolderCard? {
         // Without a location, a share as the mount table says (which never hangs).
         let network = network ?? location?.isNetwork ?? coverVolumeIsNetwork(folder)
         let key = Self.memoKey(folder, modified)
         let volume = network ? volumeKey(folder, location) : nil
         let stored = location.flatMap { storedSummary(at: $0) }
         let fresh = stored.map { $0.folderModified != nil && $0.folderModified == modified } ?? false
-        let wantsSummary = !fresh && !summaryTried.contains(key)
+        let wantsSummary = requirePhotoNames || (!fresh && !summaryTried.contains(key))
         let place = CardPlace(folder: folder, archive: archive, network: network, key: key, volume: volume,
                               modified: modified, maxPixel: maxPixel)
         // The catalog's four (or all of a smaller folder's): the pictures at once, whatever becomes of the summary's
@@ -388,7 +388,10 @@ extension ThumbnailStore {
             }
         }
         if emptyCovers.contains(key) {
-            return FolderCard(images: [], summary: stored, problem: isOffline(volume) ? .offline : coverProblems[key])
+            guard requirePhotoNames, !isOffline(volume) else {
+                return FolderCard(images: [], summary: stored, problem: isOffline(volume) ? .offline : coverProblems[key])
+            }
+            emptyCovers.remove(key)
         }
         // The pick of this session's complete listing: the pictures from the catalog, the summary as the catalog's
         // four have theirs (a listing of its own, which a share away does not spend).
@@ -545,7 +548,7 @@ extension ThumbnailStore {
             }
         }
         return FolderCard(images: images, summary: summary, problem: problem, photoDates: listing.photoDates,
-                          summaryWritten: written)
+                          photoNames: listing.names.files, summaryWritten: written)
     }
 
     /// Listings on a share in a row without a name in time (or with an I/O error) before the share is offline: every

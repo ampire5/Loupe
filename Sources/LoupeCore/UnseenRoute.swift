@@ -74,9 +74,8 @@ package enum UnseenRoute {
         }
 
         /// The owner validates its origin separately. A cancelled read never produces feedback or a move.
-        package func current(at epoch: UUID, cancelled: Bool, shownSinceRead: IndexSet = []) -> Decision? {
+        package func current(at epoch: UUID, cancelled: Bool) -> Decision? {
             guard !cancelled, self.epoch == epoch else { return nil }
-            if case .move(let target) = decision, shownSinceRead.contains(target) { return nil }
             return decision
         }
     }

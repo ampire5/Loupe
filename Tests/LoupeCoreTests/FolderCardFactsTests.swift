@@ -47,16 +47,16 @@ import Testing
         #expect(stale.insidePhotos == 1_300 && stale.insideIncomplete)
     }
 
-    /// B2: read to the end at 248, then 12 came: "248 / 260" (seen as counted at the visit, of the photos now), the
-    /// bar full as at the visit, not done, "+12".
-    @Test func seenKeepsTheVisitsCount() {
+    @Test func coverageCountsUniquePresentationsSeparatelyFromTheResumePosition() {
         let visit = FolderVisit(index: 247, count: 248, visited: t0 + 100)
-        var grown = FolderSummary(photos: 260, folders: 0)
-        grown.datesKnown = false
-        let card = FolderCardFacts(summary: grown).cardSummary(visit: visit, config: Config())
-        #expect(card.seen == 248 && card.viewed == 1)
-        #expect(CardSummaryText.viewed(card) == "248 / 260")
-        #expect(!card.done && card.new == 12)
+        let order = (0..<260).map { dir("/photos").appendingPathComponent("\($0).jpg") }
+        let dates = [order[0]: t0, order[259]: t0 + 100]
+        let coverage = PhotoProgress.snapshot(order: order, history: .complete(dates))
+        let facts = FolderCardFacts(summary: FolderSummary(photos: 260, folders: 0))
+        let card = facts.cardSummary(visit: visit, config: Config(), coverage: coverage)
+        #expect(card.seen == 2 && card.viewed == 2.0 / 260)
+        #expect(CardSummaryText.viewed(card) == "2 / 260")
+        #expect(!card.done && card.new == 12 && card.visited == visit.visited)
     }
 
     /// Recency: the visit's date goes to the card; a Recent stand-in brings its `opened`; no visit, no date.
@@ -71,8 +71,7 @@ import Testing
         #expect(facts.cardSummary(visit: nil, config: Config()).visited == nil)
     }
 
-    /// D5: the first run after the update has no visits yet, but Recent has where each recent folder was: its
-    /// progress comes from there (spec: from the one place it is in); a visit, once there, wins.
+    /// Recent supplies a saved position and date where the folder has no visit record.
     @Test func recentStandsInForAMissingVisit() {
         let entry = RecentEntry(path: "/p/a", kind: .folder, gallery: nil, title: nil, file: "x.jpg", index: 9,
                                 count: 40, opened: t0, hidden: false)
@@ -85,15 +84,15 @@ import Testing
         #expect(FolderCardFacts.visit(nil, recent: nil) == nil)
         let card = FolderCardFacts(summary: full).cardSummary(visit: FolderCardFacts.visit(nil, recent: entry),
                                                               config: Config())
-        #expect(card.seen == 10 && card.viewed == 0.25)
+        #expect(card.seen == nil && card.viewed == nil && card.visited == t0)
     }
 
-    /// The visit's progress and check mark; new photos by the listing's dates (local) or by the count (a share).
-    @Test func visitMapsToProgressAndNew() {
+    /// The visit supplies the reference date for new photos.
+    @Test func visitSuppliesNewPhotoReference() {
         let visit = FolderVisit(index: 136, count: 248, visited: t0 + 100)
         let dated = FolderCardFacts(summary: full, photoDates: NewPhotoDates([t0, t0 + 50, t0 + 150, t0 + 200], since: .distantPast))
             .cardSummary(visit: visit, config: Config())
-        #expect(dated.viewed == visit.progress() && !dated.done && dated.new == 2)
+        #expect(dated.viewed == nil && !dated.done && dated.new == 2)
         var grown = FolderSummary(photos: 260, folders: 0)
         grown.datesKnown = false
         let counted = FolderCardFacts(summary: grown).cardSummary(visit: visit, config: Config())
@@ -101,9 +100,8 @@ import Testing
         // No visit: no progress, nothing new.
         let unvisited = FolderCardFacts(summary: full, photoDates: NewPhotoDates([t0 + 500], since: .distantPast)).cardSummary(visit: nil, config: Config())
         #expect(unvisited.viewed == nil && !unvisited.done && unvisited.new == 0)
-        // A visit without a summary yet: the progress, nothing new.
         let early = FolderCardFacts().cardSummary(visit: visit, config: Config())
-        #expect(early.viewed == visit.progress() && early.new == 0)
+        #expect(early.visited == visit.visited && early.viewed == nil && early.new == 0)
     }
 
     /// Photos deleted since the visit are not "new", and the count never goes below zero.
@@ -116,13 +114,18 @@ import Testing
         #expect(none.new == 0)
     }
 
-    /// ✓ is the last photo reached, and only while nothing came since.
-    @Test func doneOnlyWithoutNew() {
-        let visit = FolderVisit(index: 247, count: 248, visited: t0 + 100)
-        let read = FolderCardFacts(summary: full, photoDates: NewPhotoDates([t0, t0 + 50], since: .distantPast)).cardSummary(visit: visit, config: Config())
-        #expect(read.done && read.viewed == 1 && read.new == 0)
-        let more = FolderCardFacts(summary: full, photoDates: NewPhotoDates([t0, t0 + 150], since: .distantPast)).cardSummary(visit: visit, config: Config())
-        #expect(!more.done && more.new == 1)
+    @Test func completionRequiresTheEntireConfirmedMembership() {
+        let visit = FolderVisit(index: 0, count: 2, visited: t0 + 100)
+        let order = [dir("/photos").appendingPathComponent("a.jpg"), dir("/photos").appendingPathComponent("b.jpg")]
+        let dates = [order[0]: t0, order[1]: t0 + 150]
+        let facts = FolderCardFacts(summary: FolderSummary(photos: 2, folders: 0),
+                                   photoDates: NewPhotoDates(Array(dates.values), since: .distantPast))
+        let confirmed = PhotoProgress.snapshot(order: order, history: .complete(dates))
+        let read = facts.cardSummary(visit: visit, config: Config(), coverage: confirmed)
+        #expect(read.done && read.viewed == 1 && read.new == 1)
+        let partial = PhotoProgress.snapshot(order: order, history: .partial(dates))
+        let unknown = facts.cardSummary(visit: visit, config: Config(), coverage: partial)
+        #expect(!unknown.done && unknown.viewed == nil && unknown.seen == nil)
     }
 
     /// ⧉ and RTL: the folder's effective `spread` and `spread-direction` (its own, inherited or loupe.conf's); RTL only

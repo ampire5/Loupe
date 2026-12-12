@@ -115,6 +115,7 @@ import UniformTypeIdentifiers
     /// `new-tab`, `new-window`, `close-tab`, `next-tab`, `previous-tab` (an input.conf key or a mouse button); the window
     /// controller does what its menu items do.
     var onTabAction: ((KeyAction) -> Void)?
+    var onUnseenNavigation: ((PhotoProgress.UnseenDirection) -> Bool)?
     /// Home is over the picture: no hand cursor from here (this view's tracking area hears moves under it too).
     var isCovered: () -> Bool = { false }
     /// An `add <key> <step>` binding fired (input.conf): the folder value `key` changes by `step` × `steps` (a key press
@@ -2167,6 +2168,13 @@ import UniformTypeIdentifiers
         case .panUp: panByKey(dx: 0, dy: -Self.keyPanFraction)
         case .previous: keyStep("previous", by: -1, now: timestamp, fresh: fresh)
         case .next: keyStep("next", by: 1, now: timestamp, fresh: fresh)
+        case .nextUnseen: return onUnseenNavigation?(.next) ?? false
+        case .previousUnseen: return onUnseenNavigation?(.previous) ?? false
+        case .firstUnseen: return onUnseenNavigation?(.first) ?? false
+        case .nextReadingScreen, .previousReadingScreen:
+            return stepLongImage(forward: action == .nextReadingScreen, repeatKey: fresh == false, at: timestamp)
+        case .skipReadingFile, .skipReadingFileBack:
+            return skipLongImage(forward: action == .skipReadingFile)
         case .previousFolder: goFolder(-1)
         case .nextFolder: goFolder(1)
         case .first: go("first") { session.goFirst() }
@@ -2454,6 +2462,7 @@ import UniformTypeIdentifiers
         guard !longImageHasActiveGesture else { return true }
         session.supersedeLongImageBoundary()
 
+        if session.isLongImageAwaitingStripLayout { return true }
         if session.longImageRoute != nil {
             invalidateSmartZoomRequest()
             session.subjectZoom = false

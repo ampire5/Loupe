@@ -37,6 +37,13 @@ if let index = CommandLine.arguments.firstIndex(of: "--pdf-bench"), CommandLine.
         NSApplication.shared.run()
     }
 }
+if let index = CommandLine.arguments.firstIndex(of: "--long-image-bench"), CommandLine.arguments.count > index + 3 {
+    let urls = CommandLine.arguments[(index + 1)...(index + 3)].map { URL(fileURLWithPath: $0).standardizedFileURL }
+    MainActor.assumeIsolated {
+        Task { @MainActor in await LongImageBench.run(scan: urls[0], normal: urls[1], panorama: urls[2]) }
+        NSApplication.shared.run()
+    }
+}
 if let index = CommandLine.arguments.firstIndex(of: "--photo-comparison-bench"),
    CommandLine.arguments.count > index + 2 {
     let first = URL(fileURLWithPath: CommandLine.arguments[index + 1])

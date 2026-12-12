@@ -511,6 +511,23 @@ starting position. A coverage press owns strip input until it ends, and opening 
 cancels the press before the overview receives input. See `CoverageBinsTests` and
 `--strip-coverage-bench`.
 
+The unseen-photo commands use `UnseenRoute` on a complete history snapshot of the active playlist.
+The strip owns the pending request and verifies the listing generation, selection and history epoch
+before committing one jump through the ordinary scrub path. Recent accepted presentations are checked
+under the history lock before commit, including receipts still waiting for storage. Folders and archives count confirmed unique
+presentations against their own immediate photo membership. File View and FolderStrip reuse complete
+cover listings. A cached count alone leaves coverage unknown. A confirmed presentation refreshes the
+affected folder card. The saved position supplies the resume target and visit date. File View passes
+the name filter to unseen navigation and keeps its ordinary playlist order. See `UnseenRouteTests` and `--strip-coverage-bench FIRST LAST --unseen-only`.
+
+## Reading long images
+
+`LongImageController` keeps the reading position in the oriented image. `ViewerView` supplies the
+drawable area after pinned panels, handles the reading gesture, and leaves presentation confirmation
+with `ViewerSession`. The built-in Space binding can advance a screen while reading is enabled. Explicit
+bindings can advance or skip in either direction. A held key stops at the edge until the next press.
+See `LongImageRouteTests` and the [AppKit and Metal benchmark](bench/2026-12-13-viewing-navigation.md).
+
 ## Tab overview
 
 `WindowRegistry` owns the overview for the current AppKit tab group, using its live tab IDs and order.
@@ -595,6 +612,10 @@ velocity tracker, coast, right-drag stops and thumb zoom. A display link runs on
 or to reopen the wheel gate on the next frame. Resigning key, losing visibility and closing stop motion.
 An unmodified press over a link stays pending until release over the same annotation. Crossing the drag
 threshold transfers the gesture to pan. Option-drag and non-link annotations pass through to PDFKit.
+`PDFLinkPreview` owns the temporary local preview or external URL detail. Its raster work uses a bounded
+independent document and verifies the reader and file revision before publishing. Closing, losing the
+window or opening the tab overview cancels it. Preview input leaves the reader's saved navigation
+unchanged until an explicit follow. See `PDFLinkPreviewTests` and `--pdf-bench FILE --link-preview`.
 The reader follows local destinations through PDFKit and observes its navigation history, page and scale
 to keep the controls current. The toolbar fits whole control groups to the available width, with a compact
 continuous scrolling toggle and a menu for hidden commands. A dedicated worker opens documents

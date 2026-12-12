@@ -23,6 +23,8 @@ public struct InputMap: Sendable, Equatable {
 
     /// The keyboard table, built-in keys and the file's.
     public let keys: KeyMap
+    /// Whether an unmodified Space still comes from the built-in layout.
+    public let usesDefaultSpace: Bool
     private let buttons: [MouseInput: InputAction]
 
     struct MouseInput: Hashable, Sendable {
@@ -41,6 +43,7 @@ public struct InputMap: Sendable, Equatable {
     /// before the built-in `f`.
     public init(lines: [InputLine]) {
         let merged = Self.merge(lines)
+        usesDefaultSpace = !merged.fileKeys.contains { $0.chord.modifiers.isEmpty && $0.chord.keyCode == 49 }
         if merged.fileKeys.isEmpty {
             keys = .standard
         } else {
@@ -106,7 +109,7 @@ public struct InputMap: Sendable, Equatable {
     /// `zoom-step`.
     private static func repeats(_ input: InputAction) -> Bool {
         switch input {
-        case .action(let a): repeatingActions.contains(a)
+        case .action(let a): repeatingActions.contains(a) || a == .nextReadingScreen || a == .previousReadingScreen
         case .add, .zoomStep: true
         case .ignore: false
         }

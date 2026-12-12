@@ -865,6 +865,18 @@ import PDFKit
         window.tabbingMode = .disallowed
         window.setContentSize(NSSize(width: 1000, height: 700))
         window.center()
+        // The benchmark sends hover locations directly. Leave the physical pointer outside its window.
+        if let screen = window.screen ?? NSScreen.main {
+            let frame = screen.visibleFrame, size = window.frame.size
+            let origins = [
+                CGPoint(x: frame.minX, y: frame.minY), CGPoint(x: frame.maxX - size.width, y: frame.minY),
+                CGPoint(x: frame.minX, y: frame.maxY - size.height),
+                CGPoint(x: frame.maxX - size.width, y: frame.maxY - size.height),
+            ]
+            if let origin = origins.first(where: { !CGRect(origin: $0, size: size).contains(NSEvent.mouseLocation) }) {
+                window.setFrameOrigin(origin)
+            }
+        }
         controller.showWindow(nil)
         NSApp.activate(ignoringOtherApps: true)
         controller.bringToFront()

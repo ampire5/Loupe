@@ -3,6 +3,76 @@ import Testing
 @testable import LoupeCore
 
 @Suite struct FileViewHistoryTests {
+    @Test func unseenRouteRejectsAConfirmedReceiptBeforeTheHistoryWorkerCanWrite() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let database = try StateDatabase(directory: directory)
+        let history = FileViewHistory(database: database, capacity: 128)
+        let target = URL(fileURLWithPath: "/Examples/cat.jpg")
+        let other = URL(fileURLWithPath: "/Examples/dog.jpg")
+        let workerEntered = DispatchSemaphore(value: 0)
+        let releaseWorker = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .utility).async {
+            database.perform { _ in
+                workerEntered.signal()
+                releaseWorker.wait()
+            }
+        }
+        defer {
+            releaseWorker.signal()
+            history.flush()
+        }
+        try #require(workerEntered.wait(timeout: .now() + 5) == .success)
+        let checkpoint = history.routeCheckpoint
+        let reservedCandidate = history.presentation(for: target, client: UUID(), retry: {})
+        let reserved = try #require(reservedCandidate)
+        #expect(history.mayUseUnseenResult(for: target, since: checkpoint))
+        let unrelatedCandidate = history.presentation(for: other, client: UUID(), retry: {})
+        let unrelated = try #require(unrelatedCandidate)
+        unrelated.presented(at: Date())
+        #expect(history.mayUseUnseenResult(for: target, since: checkpoint))
+        reserved.presented(at: Date())
+        #expect(!history.mayUseUnseenResult(for: target, since: checkpoint))
+
+        let afterAcceptance = history.routeCheckpoint
+        #expect(!history.mayUseUnseenResult(for: target, since: afterAcceptance))
+
+        let beforeOverflow = history.routeCheckpoint
+        for index in 0..<65 {
+            let url = URL(fileURLWithPath: "/Examples/bird-\(index).jpg")
+            let receiptCandidate = history.presentation(for: url, client: UUID(), retry: {})
+            let receipt = try #require(receiptCandidate)
+            receipt.presented(at: Date())
+        }
+        #expect(!history.mayUseUnseenResult(for: target, since: beforeOverflow))
+        #expect(!history.mayUseUnseenResult(since: beforeOverflow))
+    }
+
+    @Test func pendingMovesInvalidateUnseenResultsBeforeAndAfterTheCheckpoint() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let database = try StateDatabase(directory: directory)
+        let history = FileViewHistory(database: database)
+        let from = URL(fileURLWithPath: "/Examples/cat.jpg"), to = URL(fileURLWithPath: "/Examples/dog.jpg")
+        let workerEntered = DispatchSemaphore(value: 0), releaseWorker = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .utility).async {
+            database.perform { _ in
+                workerEntered.signal()
+                releaseWorker.wait()
+            }
+        }
+        defer {
+            releaseWorker.signal()
+            history.flush()
+        }
+        try #require(workerEntered.wait(timeout: .now() + 5) == .success)
+        let before = history.routeCheckpoint
+        #expect(history.mayUseUnseenResult(since: before))
+        history.movePaths(from: from, to: to)
+        #expect(!history.mayUseUnseenResult(since: before))
+        #expect(!history.mayUseUnseenResult(for: from, since: history.routeCheckpoint))
+    }
+
     @Test func onlySuccessfulPresentationPersistsAndSurvivesCacheRemoval() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }

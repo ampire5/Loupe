@@ -78,13 +78,14 @@ extension Notification.Name {
     private var coverageEnabled = true
     private let unseenReader = UUID()
     private var unseenTask: Task<Void, Never>?
-    private var shownDuringUnseenRead = IndexSet()
     private struct UnseenOrigin: Equatable {
         let current: URL
         let index: Int
         let sort: BrowserSort
+        let generation: Int
 
-        init(_ list: Playlist) {
+        init(_ list: Playlist, generation: Int) {
+            self.generation = generation
             current = list.current
             index = list.index
             sort = list.sort
@@ -359,13 +360,6 @@ extension Notification.Name {
                 let moved = self.containsFileURLs && (coalescedMoves || move.map(self.coverageMightContain) == true)
                 guard moved || repaired || invalidated || !dates.isEmpty else { return }
                 if moved || invalidated { self.cancelUnseenNavigation() }
-                if self.unseenTask != nil {
-                    for url in dates.keys {
-                        if let index = self.indices[url] ?? self.indices[url.quicklyStandardized] {
-                            self.shownDuringUnseenRead.insert(index)
-                        }
-                    }
-                }
                 self.coverage.historyChanged(dates, repaired: repaired, invalidated: invalidated, moved: moved) { url in
                     self.indices[url] ?? self.indices[url.quicklyStandardized]
                 }
@@ -472,8 +466,9 @@ extension Notification.Name {
             return
         }
         guard !WebImageLocation.owns(list.current) else { return }
-        let origin = UnseenOrigin(list)
+        let origin = UnseenOrigin(list, generation: session.viewingOrderGeneration)
         let order = list.files, history = session.fileViewHistory, reader = unseenReader
+        let checkpoint = history.routeCheckpoint
         unseenOrigin = origin
         unseenTask = Task(priority: .userInitiated) { [weak self] in
             let reply = await direction.read(order: order, current: origin.index, nameFilter: nameFilter,
@@ -481,16 +476,17 @@ extension Notification.Name {
             guard !Task.isCancelled, let self else { return }
             unseenTask = nil
             unseenOrigin = nil
-            defer { shownDuringUnseenRead.removeAll() }
             guard !closed, photosWorkVisible, !controlsCovered, session.coverageOrderIsKnown,
-                  let current = session.playlist, UnseenOrigin(current) == origin, current.files == order,
-                  let decision = reply?.current(at: history.currentEpoch, cancelled: Task.isCancelled,
-                                                shownSinceRead: shownDuringUnseenRead) else { return }
+                  let current = session.playlist, current.files == order,
+                  UnseenOrigin(current, generation: session.viewingOrderGeneration) == origin,
+                  let decision = reply?.current(at: history.currentEpoch, cancelled: Task.isCancelled) else { return }
             switch decision {
-            case .unavailable: feedback("Viewing history is unavailable")
-            case .boundary: feedback(direction.boundaryMessage)
+            case .unavailable:
+                if history.mayUseUnseenResult(since: checkpoint) { feedback("Viewing history is unavailable") }
+            case .boundary:
+                if history.mayUseUnseenResult(since: checkpoint) { feedback(direction.boundaryMessage) }
             case .move(let target):
-                if target != origin.index {
+                if target != origin.index, history.mayUseUnseenResult(for: order[target], since: checkpoint) {
                     scrub(to: target)
                     endSessionScrub()
                 }
@@ -502,7 +498,6 @@ extension Notification.Name {
         unseenTask?.cancel()
         unseenTask = nil
         unseenOrigin = nil
-        shownDuringUnseenRead.removeAll()
     }
 
     func setViewingCoverageEnabled(_ enabled: Bool) {
@@ -683,6 +678,7 @@ extension Notification.Name {
             gestureSuppressesReveal = suppress
             needsEdgeExitAfterHide = suppress && mouseNearBottom
             DebugLog.log("strip \(pinned ? "pinned" : "unpinned")")
+            onReservesSpaceChange?()
         case nil:
             return
         }
@@ -1098,7 +1094,8 @@ extension Notification.Name {
             update()
             return
         }
-        if let unseenOrigin, !session.coverageOrderIsKnown || unseenOrigin != UnseenOrigin(list) {
+        if let unseenOrigin, !session.coverageOrderIsKnown
+            || unseenOrigin != UnseenOrigin(list, generation: session.viewingOrderGeneration) {
             cancelUnseenNavigation()
         }
         coverage.setCurrent(list.index)

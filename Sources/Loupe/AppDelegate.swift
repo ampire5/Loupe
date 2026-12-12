@@ -1127,6 +1127,18 @@ import UniformTypeIdentifiers
         view.addItem(withTitle: "Landscape Pages Alone",
                      action: #selector(ViewerWindowController.toggleLandscapeAlone(_:)), keyEquivalent: "")
         view.addItem(.viewerKey("Save Two Pages as Default", .saveSpread))
+        let navigation = NSMenu(title: "Photo Navigation")
+        for (title, action) in [
+            ("Next Unseen Photo", KeyAction.nextUnseen), ("Previous Unseen Photo", .previousUnseen),
+            ("First Unseen Photo", .firstUnseen), ("Next Reading Screen", .nextReadingScreen),
+            ("Previous Reading Screen", .previousReadingScreen), ("Skip to Next File", .skipReadingFile),
+            ("Skip to Previous File", .skipReadingFileBack),
+        ] {
+            let item = NSMenuItem.viewerKey(title, action)
+            item.action = #selector(ViewerWindowController.performPhotoNavigation(_:))
+            navigation.addItem(item)
+        }
+        view.addItem(submenu: navigation, title: navigation.title)
         main.addItem(submenu: view, title: "View")
 
         main.addItem(submenu: Settings.shared.makeZoomMenu(), title: "Zoom")

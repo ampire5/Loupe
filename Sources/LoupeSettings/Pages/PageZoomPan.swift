@@ -28,6 +28,12 @@ extension SettingsPanel {
             .toggle("fit-upscale", "Enlarge small photos in Fit", symbol: "arrow.up.left.and.arrow.down.right",
                     description: "Fill more of the window when a photo is smaller than it. Turn this off to show it at 100%, centred."),
         ]),
+        SettingsSection("Long Images", rows: [
+            .toggle("long-image-reading", "Read long images one screen at a time", symbol: "rectangle.portrait",
+                    description: "Start at the edge of a long image. The default Space key advances one screen."),
+            .number("long-image-overlap", "Screen overlap", unit: "%", step: 5, symbol: "square.on.square.intersection.dashed",
+                    description: "How much of the previous screen stays visible after each step. Default 10%."),
+        ]),
         SettingsSection("Zoom Stops", rows: [
             .choice("zoom-stop-mode", "Zoom stop mode", [
                 (word: "fixed", title: "Fixed"), (word: "adaptive", title: "Adaptive"), (word: "off", title: "Off"),

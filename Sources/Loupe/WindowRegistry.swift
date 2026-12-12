@@ -543,7 +543,7 @@ import StashKitUI
     /// goes back to when it lands in `from` itself.
     func open(_ target: OpenTarget, force: OpenForce? = nil, openIn: OpenIn? = nil, from: ViewerWindowController? = nil,
               stashPick: StashGalleryPick? = nil, returnTo: HomeTab? = nil, recursive: RecursivePhotoListing? = nil,
-              activating: Bool = true) {
+              activating: Bool = true, unseenNameFilter: String? = nil) {
         guard !isQuitting else { return }
         if let from, !hasViewer(from) { return }
         let front = from ?? current ?? lastKey
@@ -558,25 +558,30 @@ import StashKitUI
         case .focus(let tab, let url):
             guard let controller = tabController(tab) else { return }
             activate(controller)
-            if let recursive { controller.open(target, recursive: recursive) }
-            else if let url { controller.open(url) }
+            if let recursive {
+                controller.open(target, recursive: recursive)
+            } else if let url {
+                controller.open(url, unseenNameFilter: unseenNameFilter)
+            } else if let unseenNameFilter, case .file(let picked) = target {
+                controller.setUnseenNameFilter(unseenNameFilter, for: picked)
+            }
             controller.bringToFront(activating: activating)
         case .newTab(let tab):
             guard let controller = makeTab(beside: tabController(tab) ?? front, key: activating) else { return }
             activate(controller)
-            controller.open(target, stashPick: stashPick, recursive: recursive)
+            controller.open(target, stashPick: stashPick, recursive: recursive, unseenNameFilter: unseenNameFilter)
             controller.bringToFront(activating: activating)
         case .newWindow:
             guard let (controller, fullScreen) = makeWindow(from: front, key: activating) else { return }
             activate(controller)
-            controller.open(target, stashPick: stashPick, recursive: recursive)
+            controller.open(target, stashPick: stashPick, recursive: recursive, unseenNameFilter: unseenNameFilter)
             controller.bringToFront(activating: activating)
             if fullScreen && activating { controller.enterFullScreen() }
         case .replace(let tab):
             guard let controller = tabController(tab) else { return }
             activate(controller)
             controller.open(target, stashPick: stashPick, returnTo: controller === from ? returnTo : nil,
-                            recursive: recursive)
+                            recursive: recursive, unseenNameFilter: unseenNameFilter)
             controller.bringToFront(activating: activating)
         }
     }

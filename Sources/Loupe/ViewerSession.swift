@@ -230,6 +230,7 @@ import LoupeRender
     }
 
     private var longImage = LongImageController()
+    var projectLongImageHeight: (CGFloat) -> CGFloat = { $0 }
     var isLongImageFramingActive: Bool { longImage.ordinaryView != nil }
     var isLongImageReadingEnabled: Bool { longImage.enabled }
 
@@ -243,14 +244,20 @@ import LoupeRender
               isLongImageReadingPhoto(owner), !isScrubbing else { return false }
         if longImage.activePhoto == owner { return true }
 
-        guard LongImageRoute.qualifies(transform, projectedHeight: transform.viewSize.height)
-            || LongImageRoute.qualifies(transform, projectedHeight: projectedHeight) else { return false }
+        guard LongImageRoute.qualifies(transform, projectedHeight: projectedHeight) else { return false }
         longImage.activePhoto = owner
         return true
+    }
+    var isLongImageAwaitingStripLayout: Bool {
+        guard canStepLongImage, let owner = entry?.url, owner == playlist?.current, image != nil else { return false }
+        let projectedHeight = projectLongImageHeight(transform.viewSize.height)
+        return projectedHeight != transform.viewSize.height
+            && (longImage.activePhoto == owner || LongImageRoute.qualifies(transform, projectedHeight: projectedHeight))
     }
     var longImageOverlap: Double { longImage.overlap }
     var longImageRoute: LongImageRoute? {
         guard canStepLongImage, let owner = entry?.url, owner == playlist?.current, image != nil else { return nil }
+        guard projectLongImageHeight(transform.viewSize.height) == transform.viewSize.height else { return nil }
         let route = LongImageRoute(transform, rightToLeft: folderSpread.options.rightToLeft,
                                    alreadyReading: longImage.activePhoto == owner)
         if route != nil { longImage.activePhoto = owner }
@@ -289,6 +296,8 @@ import LoupeRender
 
     private func longImageOpening(_ url: URL, over base: ViewTransform) -> ViewTransform? {
         guard !isScrubbing, isLongImageReadingPhoto(url), let arrival = longImage.arrival, arrival.url == url else { return nil }
+        // Wait for a pinned strip to establish the drawable used by the opening transform.
+        guard projectLongImageHeight(base.viewSize.height) == base.viewSize.height else { return nil }
         return LongImageRoute(base, rightToLeft: folderSpread.options.rightToLeft)?.opening(atEnd: arrival.edge == .end)
     }
 
@@ -518,6 +527,7 @@ import LoupeRender
 
     /// Called on the main actor after any state change above.
     var onChange: (() -> Void)?
+    var onFolderMembershipChange: ((URL) -> Void)?
     /// Returns true when a web page request will handle this boundary step.
     var onSourceStep: ((_ step: Int, _ reachedBoundary: Bool) -> Bool)?
 
@@ -1111,13 +1121,15 @@ import LoupeRender
     private func apply(_ listed: Playlist) -> Bool {
         guard let old = playlist else { return false }
         let new = old.replacing(with: listed)
-        guard new.files != old.files || new.stamps != old.stamps else {
+        let membershipChanged = new.files != old.files
+        guard membershipChanged || new.stamps != old.stamps else {
             if new.sort != old.sort { playlist = new }
             return false
         }
         DebugLog.log("folder changed: \(old.files.count) -> \(new.files.count) files, "
                      + "current \(new.current == old.current ? "kept" : "gone, now \(new.current.lastPathComponent)")")
         playlist = new
+        if membershipChanged, new.usesFolderListing { onFolderMembershipChange?(new.current.deletingLastPathComponent()) }
         let scrubEnded = endScrubOnReplace()
         if new.current != old.current {
             navigated(direction: direction, from: nil)

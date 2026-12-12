@@ -41,6 +41,9 @@ public enum InputConfTemplate {
     #                                                  next-folder down goes to the next folder, up to
     #                                                  the previous one (previous-folder the reverse);
     #                                                  at most once per folder-scroll-repeat (loupe.conf)
+    #   next-unseen, previous-unseen, first-unseen      go to an unseen photo in the current selection
+    #   next-reading-screen, previous-reading-screen  move one screen on a long image
+    #   skip-reading-file, skip-reading-file-back      move to the next or previous file while reading
     #   ignore                                         remove the binding
 
     # ── Navigation ────────────────────────────────────────────────────────────────────────────────────

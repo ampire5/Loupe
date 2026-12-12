@@ -64,19 +64,8 @@ public struct FolderCardFacts: Sendable {
         return FolderVisit(index: index, count: count, visited: recent.opened)
     }
 
-    /// Compatibility for callers that still render their saved position as a progress bar.
-    public func cardSummary(visit: FolderVisit?, config: Config) -> CardSummary {
-        var card = cardSummary(visit: visit, config: config, coverage: nil)
-        if let visit {
-            card.viewed = visit.progress()
-            card.seen = max(0, visit.index + 1)
-            card.done = visit.done && card.new == 0
-        }
-        return card
-    }
-
     /// Presentations supply the count and check mark. The saved position supplies the visit date and new-photo label.
-    public func cardSummary(visit: FolderVisit?, config: Config, coverage: PhotoProgress?) -> CardSummary {
+    public func cardSummary(visit: FolderVisit?, config: Config, coverage: PhotoProgress? = nil) -> CardSummary {
         var card = CardSummary(twoPages: config.spread, rightToLeft: config.spread && config.spreadRightToLeft)
         switch problem {
         case .broken: card.problem = .broken

@@ -55,10 +55,46 @@ public final class FileViewHistory: @unchecked Sendable, PathMoving {
     private var reserved = 0
     private var waiters: [UUID: @Sendable () -> Void] = [:]
     private var addresses: [UUID: FileViewAddress] = [:]
-    private typealias Presentation = (id: UUID, url: URL, date: Date)
+    private typealias Presentation = (id: UUID, url: URL, date: Date, sequence: UInt64)
     private var pending: [Presentation] = []
     private var scheduledWrite: UInt64?
     private var nextWrite: UInt64 = 0
+
+    // A view can be confirmed before its worker write or main-queue notice. Keep the last 64 accepted
+    // paths for late unseen-route decisions. If a reader is older than the ring, the owner can try again.
+    private var routePresentations = [String?](repeating: nil, count: 64)
+    private var routeSequence: UInt64 = 0
+    private var recordedRouteSequence: UInt64 = 0
+    private var routeMoves: UInt64 = 0
+    private var recordedRouteMoves: UInt64 = 0
+
+    package struct RouteCheckpoint: Sendable {
+        fileprivate let sequence: UInt64
+        fileprivate let moves: UInt64
+        fileprivate let epoch: UUID
+    }
+
+    package var routeCheckpoint: RouteCheckpoint {
+        lock.withLock {
+            RouteCheckpoint(sequence: recordedRouteSequence, moves: recordedRouteMoves, epoch: replacementEpoch ?? initialEpoch)
+        }
+    }
+
+    package func mayUseUnseenResult(for target: URL? = nil, since checkpoint: RouteCheckpoint) -> Bool {
+        let key = target.map(Self.key)
+        return lock.withLock {
+            let count = UInt64(routePresentations.count)
+            let accepted = routeSequence &- checkpoint.sequence
+            guard checkpoint.moves == routeMoves, checkpoint.epoch == (replacementEpoch ?? initialEpoch),
+                  accepted <= count else { return false }
+            guard let key else { return true }
+            for offset in 0..<accepted {
+                let index = Int((checkpoint.sequence &+ offset) % count)
+                if routePresentations[index] == key { return false }
+            }
+            return true
+        }
+    }
 
     private final class ReadRequest: Sendable {
         let owner: UUID
@@ -138,7 +174,10 @@ public final class FileViewHistory: @unchecked Sendable, PathMoving {
 
     fileprivate func submit(_ address: FileViewAddress, at date: Date) {
         lock.withLock {
-            pending.append((address.id, address.url, date))
+            let index = Int(routeSequence % UInt64(routePresentations.count))
+            routePresentations[index] = Self.key(address.url)
+            routeSequence &+= 1
+            pending.append((address.id, address.url, date, routeSequence))
             guard scheduledWrite == nil else { return }
             nextWrite &+= 1
             let token = nextWrite
@@ -173,7 +212,7 @@ public final class FileViewHistory: @unchecked Sendable, PathMoving {
     }
     private static func key(_ url: URL) -> String { url.isFileURL ? url.standardizedFileURL.path : url.absoluteString }
     private func record(_ batch: [Presentation]) {
-        guard !batch.isEmpty else { return }
+        guard let last = batch.last else { return }
         let requested = Dictionary(batch.map { (Self.key($0.url), $0.date) }, uniquingKeysWith: max)
         let confirmed = persist(.dates(requested))
         for (key, date) in requested {
@@ -185,7 +224,10 @@ public final class FileViewHistory: @unchecked Sendable, PathMoving {
         let dates = Dictionary(batch.map { ($0.url, memory[Self.key($0.url)] ?? $0.date) }, uniquingKeysWith: max)
         let epoch = currentEpoch
         // A date notification separates move batches so the main queue sees the original mutation order.
-        lock.withLock { pendingPathMoveNotice = nil }
+        lock.withLock {
+            recordedRouteSequence = last.sequence
+            pendingPathMoveNotice = nil
+        }
         release(batch.map(\.id))
         DispatchQueue.main.async { [self] in
             guard epoch == currentEpoch else { return }
@@ -616,6 +658,8 @@ public final class FileViewHistory: @unchecked Sendable, PathMoving {
         let move = PathMove(from: from, to: to)
         guard move.from != move.to else { return }
         lock.withLock {
+            routeMoves &+= 1
+            let moveSequence = routeMoves
             let earlier = takePending()
             for address in addresses.values where address.url.isFileURL {
                 if let path = move.moved(Self.key(address.url)) { address.url = URL(fileURLWithPath: path) }
@@ -624,6 +668,7 @@ public final class FileViewHistory: @unchecked Sendable, PathMoving {
                 record(earlier)
                 _ = persist(.move(from: move.from, to: move.to))
                 moveMemory(move)
+                lock.withLock { recordedRouteMoves = moveSequence }
                 schedulePathMoveNotice(move)
             }
         }

@@ -27,6 +27,8 @@ private func action(_ code: UInt16, _ character: String? = nil, _ modifiers: Key
 private let actionsWithoutDefaultKeys: Set<KeyAction> = [.toggleUpscaleOriginal, .toggleInfoPanel, .newTab, .newWindow, .closeTab, .nextTab, .previousTab,
                                                        .openInNewTab, .openInNewWindow, .home, .showTabOverview,
                                                        .back, .reopenTab, .closeWindow,
+                                                       .nextUnseen, .previousUnseen, .firstUnseen,
+                                                       .nextReadingScreen, .previousReadingScreen, .skipReadingFile, .skipReadingFileBack,
                                                        .screenShare, .manualZoom, .fillSubject,
                                                        .confirmDetail, .confirmOverview, .confirmDetailAndNext, .confirmOverviewAndNext,
                                                        .undoFramingFeedback, .showFramingFeedback, .compareFraming, .toggleFramingIntent]   // Explicit commands available to the toolbar and input.conf.

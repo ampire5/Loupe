@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import HomeScreenModel
 import LoupeCore
 import LoupeRender
 
@@ -38,8 +39,10 @@ import LoupeRender
             }
         }
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let positions = try await Task.detached(priority: .utility) {
-            FolderPositions(database: try StateDatabase(directory: scratch))
+        let exercisesUnseen = CommandLine.arguments.contains("--unseen-only")
+        let (positions, recent) = try await Task.detached(priority: .utility) {
+            let database = try StateDatabase(directory: scratch)
+            return (FolderPositions(database: database), exercisesUnseen ? RecentStore(database: database) : nil)
         }.value
         defer { try? FileManager.default.removeItem(at: scratch) }
 
@@ -47,7 +50,7 @@ import LoupeRender
         let cache = ImageCache(loader: MetalPyramidLoader(), reader: reader)
         let thumbs = ThumbnailStore(directory: nil, reader: reader, thumbSize: 320, limitBytes: 0)
         let controller = ViewerWindowController(cache: cache, thumbnails: thumbs, thumbnailsReady: nil,
-            positions: positions, folderSettings: FolderSettings(database: nil), recent: nil)
+            positions: positions, folderSettings: FolderSettings(database: nil), recent: recent)
         let session = controller.session
         let registry = WindowRegistry()
         registry.onTabOverviewVisibilityChange = { $0.setTabOverviewVisible($1) }
@@ -66,6 +69,13 @@ import LoupeRender
         controller.configureBenchStrip(mode: .over, coverage: true)
         controller.showBenchStrip()
         try check(controller.benchStripCoverage == nil, "empty list shows coverage")
+
+        if exercisesUnseen {
+            registry.positions = positions
+            try await checkUnseen(first: first, last: last, directory: scratch.appendingPathComponent("unseen", isDirectory: true),
+                                  controller: controller, positions: positions, thumbnails: thumbs)
+            return
+        }
 
         let denied = scratch.appendingPathComponent("unlistable", isDirectory: true)
         let readable = denied.appendingPathComponent("photo.png").standardizedFileURL
@@ -206,6 +216,166 @@ import LoupeRender
         }
         try await verifyPathReuse(first: first, last: last, in: scratch,
                                   controller: controller, history: positions.fileViews)
+    }
+
+    private static func checkUnseen(first: URL, last: URL, directory: URL, controller: ViewerWindowController,
+                                    positions: FolderPositions, thumbnails: ThumbnailStore) async throws {
+        let session = controller.session
+        let history = positions.fileViews
+        let files = try await Task.detached(priority: .utility) {
+            let manager = FileManager.default
+            try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+            return try (1...5).map { index in
+                let url = directory.appendingPathComponent("photo-\(index).png").standardizedFileURL
+                try manager.copyItem(at: index.isMultiple(of: 2) ? last : first, to: url)
+                return url
+            }
+        }.value
+        func presented(_ url: URL) async throws {
+            try await wait("\(url.lastPathComponent) was not presented") {
+                guard session.entry?.url == url, session.image != nil else { return false }
+                return await history.lastViewed([url])[url] != nil
+            }
+        }
+        func route(_ action: KeyAction, to url: URL) async throws {
+            let item = NSMenuItem.viewerKey(action.rawValue, action)
+            let start = ContinuousClock.now
+            let cpu = cpuTime()
+            controller.performPhotoNavigation(item)
+            let mainMS = (cpuTime() - cpu) * 1_000
+            try await presented(url)
+            print("\(action.rawValue)\t\(mainMS) ms main CPU\t\(start.duration(to: .now)) to presentation")
+            try check(mainMS < 50, "unseen route exceeded the action CPU budget")
+        }
+        controller.open(files[0])
+        try await presented(files[0])
+        try await wait("complete playlist for local folder") {
+            session.coverageOrderIsKnown && session.playlist?.files == files
+        }
+        session.goLast()
+        try await presented(files[4])
+        guard let listed = await thumbnails.folderCard(directory, archive: false, in: nil, network: false,
+                                                        maxPixel: 120, requirePhotoNames: true),
+              let names = listed.photoNames else { throw Failure(description: "cover did not share its full photo listing") }
+        let initial = await PhotoProgress.forFolder(directory, photoNames: names, history: history)?.current
+        try check(initial?.viewed == 2 && initial?.total == 5 && initial?.done == false,
+                  "first to last must leave exactly three gaps in directory coverage")
+        try await wait("filmstrip did not report two confirmed presentations") {
+            guard let counts = controller.benchStripCoverage else { return false }
+            return counts.complete && counts.seen == 2
+        }
+        let extra = directory.appendingPathComponent("photo-6.png").standardizedFileURL
+        do {
+            let cpu = cpuTime()
+            controller.showBenchFolderStrip(true)
+            controller.window?.contentView?.layoutSubtreeIfNeeded()
+            print("FolderStrip first show \((cpuTime() - cpu) * 1_000) ms main CPU")
+            defer { controller.showBenchFolderStrip(false) }
+            try await wait("FolderStrip did not show 2 of 5") { controller.benchFolderStripProgress(directory)?.viewed == 2 }
+            try await route(.firstUnseen, to: files[1])
+            try await wait("open FolderStrip did not update to 3 of 5") {
+                controller.benchFolderStripProgress(directory)?.viewed == 3
+            }
+            try await Task.detached(priority: .utility) { try FileManager.default.copyItem(at: first, to: extra) }.value
+            try await wait("viewer watcher did not add the sixth photo") { session.playlist?.files.contains(extra) == true }
+            try await wait("live FolderStrip did not show 3 of 6 after the watcher update") {
+                let progress = controller.benchFolderStripProgress(directory)
+                return progress?.viewed == 3 && progress?.total == 6
+            }
+            try await Task.detached(priority: .utility) { try FileManager.default.removeItem(at: extra) }.value
+            try await wait("viewer watcher did not remove the sixth photo") { session.playlist?.files.count == 5 }
+            try await wait("live FolderStrip did not restore 3 of 5 after the watcher update") {
+                let progress = controller.benchFolderStripProgress(directory)
+                return progress?.viewed == 3 && progress?.total == 5
+            }
+        }
+        try await route(.nextUnseen, to: files[2])
+        session.goLast()
+        try await presented(files[4])
+        try await route(.previousUnseen, to: files[3])
+        let complete = await PhotoProgress.forFolder(directory, photoNames: names, history: history)?.current
+        try check(complete?.done == true, "all five presentations did not complete coverage")
+
+        try await Task.detached(priority: .utility) {
+            try FileManager.default.copyItem(at: first, to: extra)
+            try FileManager.default.removeItem(at: files[0])
+        }.value
+        let changedNames = names.filter { $0 != files[0].lastPathComponent } + [extra.lastPathComponent]
+        let changed = await PhotoProgress.forFolder(directory, photoNames: changedNames, history: history)?.current
+        try check(changed?.viewed == 4 && changed?.total == 5 && changed?.done == false,
+                  "removed and new photos did not update exact progress")
+
+        let filteredDirectory = directory.appendingPathComponent("filtered", isDirectory: true)
+        let filtered = try await Task.detached(priority: .utility) {
+            let manager = FileManager.default
+            try manager.createDirectory(at: filteredDirectory, withIntermediateDirectories: false)
+            return try ["1-keep.png", "2-other.png", "3-keep.png"].map { name in
+                let url = filteredDirectory.appendingPathComponent(name).standardizedFileURL
+                try manager.copyItem(at: first, to: url)
+                return url
+            }
+        }.value
+        controller.showHome(tab: .folders)
+        guard let browser = controller.browserView, let window = controller.window else {
+            throw Failure(description: "missing File View or viewer window for the name filter")
+        }
+        let cardID = filtered[0].quicklyStandardized.path
+        browser.show(.folder(filteredDirectory), selecting: cardID)
+        try await wait("File View did not lay out the starting file") { browser.liveIDs.contains(cardID) }
+        browser.filterText = "keep"
+        try await wait("File View did not apply the name filter") {
+            browser.liveIDs.contains(cardID) && !browser.liveIDs.contains(filtered[1].quicklyStandardized.path)
+        }
+        browser.show(.folder(filteredDirectory), selecting: cardID)
+        try await wait("filtered File View did not select the starting file") {
+            browser.selectedEntry?.url.quicklyStandardized.path == cardID
+        }
+        window.makeKeyAndOrderFront(nil)
+        try check(window.makeFirstResponder(browser), "File View could not receive Return")
+        func fileViewKey(_ code: UInt16, _ characters: String) throws {
+            guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                               timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                               context: nil, characters: characters, charactersIgnoringModifiers: characters,
+                                               isARepeat: false, keyCode: code) else {
+                throw Failure(description: "could not construct File View key event")
+            }
+            window.sendEvent(event)
+        }
+        try fileViewKey(36, "\r")
+        try await presented(filtered[0])
+        try await wait("ordinary playlist for a scoped File View open") {
+            session.coverageOrderIsKnown && session.playlist?.files.count == 3
+        }
+        try await route(.nextUnseen, to: filtered[2])
+        let otherDate = await history.lastViewed([filtered[1]])[filtered[1]]
+        try check(otherDate == nil, "unseen navigation outside the File View filter presented a hidden photo")
+
+        try check(positions.visit(in: directory) != nil, "the native viewer did not record a folder visit")
+        controller.showHome(tab: .folders)
+        let parent = BrowserLocation.folder(directory.deletingLastPathComponent())
+        controller.browserView?.show(parent, selecting: nil)
+        do {
+            try await wait("File View did not lay out the folder card") {
+                guard let id = controller.benchFolderCardID(for: directory) else { return false }
+                return controller.browserView?.liveIDs.contains(id) == true
+            }
+            try await wait("File View folder card did not show 4 of 5") {
+                let progress = controller.benchFolderCoverage(for: directory)
+                return progress?.viewed == 4 && progress?.total == 5 && progress?.done == false
+            }
+        } catch {
+            print("File View folder coverage", String(describing: controller.benchFolderCoverage(for: directory)),
+                  "card ID", String(describing: controller.benchFolderCardID(for: directory)), "fixture path", directory.path,
+                  "location", String(describing: controller.browserView?.location), "filter", controller.browserView?.filterText ?? "",
+                  "live IDs", controller.browserView?.liveIDs ?? [])
+            throw error
+        }
+        let receipt = history.presentation(for: extra, client: UUID(), retry: {})
+        receipt?.presented(at: Date())
+        try await wait("open File View folder card did not update to 5 of 5") {
+            controller.benchFolderCoverage(for: directory)?.done == true
+        }
+        print("confirmed progress updated in the open FolderStrip and File View folder card")
     }
 
     private static func seedCoverage(_ files: ArraySlice<URL>, in scratch: URL) async throws {
