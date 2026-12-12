@@ -323,7 +323,7 @@ brew install cmake ninja pkgconf
 scripts/make-app.sh --install      # → ~/Applications/Loupe.app
 ```
 
-Loupe links its decoders statically: libjpeg-turbo, brotli, highway, libjxl (v0.13.0 with [Loupe's DC preview patch](third_party/libjxl/dc-preview.patch), pinned in `scripts/build-deps.sh`) and libheif (LoupeBench only), arm64. The first build downloads them prebuilt into `.deps/arm64` (`scripts/deps.sh`), or builds them from source (`scripts/build-deps.sh`, with the tools above) when the recipe has no prebuilt archive yet. The app links them in, and `make-app.sh` checks that nothing links outside the system, so it runs without Homebrew. Homebrew's own `jpeg-xl` lacks the preview functions, so a plain `swift build` fails on purpose — the scripts point it at the build.
+Loupe links its archive and image decoders statically. `scripts/build-deps.sh` pins libarchive, unarr, libjpeg-turbo, brotli, highway and libjxl with [Loupe's DC preview patch](third_party/libjxl/dc-preview.patch). The same recipe provides libde265 and libheif for LoupeBench. `scripts/deps.sh` downloads the prebuilt libraries into `.deps/<arch>` or builds them from source when the recipe has no prebuilt archive yet. `make-app.sh` checks the resulting binary's library paths, so the app runs without Homebrew. Use the build scripts to give SwiftPM the pinned headers and libraries.
 
 ### Uninstall
 

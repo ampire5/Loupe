@@ -21,7 +21,7 @@ let package = Package(
         .package(url: "https://github.com/ampire5/MouseService.git", from: "0.3.0"),
     ],
     targets: [
-        .systemLibrary(name: "CArchive"),
+        .systemLibrary(name: "CArchive", pkgConfig: "libarchive"),
         .systemLibrary(name: "CUnarr", pkgConfig: "libunarr"),
         .systemLibrary(name: "CTurboJPEG", pkgConfig: "libturbojpeg", providers: [.brew(["jpeg-turbo"])]),
         .systemLibrary(name: "CHeif", pkgConfig: "libheif", providers: [.brew(["libheif"])]),

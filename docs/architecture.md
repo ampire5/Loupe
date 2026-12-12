@@ -128,7 +128,8 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
    File View checks the filesystem type of ZIP, CBZ and CBR paths in its listing worker. `ArchivePath` shares the last
    known types with file readers and UI callers so a directory with that suffix can use ordinary file entries
    without synchronous filesystem checks during presentation. ZIP entries keep their existing URL and catalog keys.
-   `ArchiveReader` reads CBZ through the ZIP directory and streams CBR members through libarchive.
+   `ArchiveReader` reads CBZ through the ZIP directory and streams CBR members through the libarchive linked
+   statically by `CArchive` from the pinned recipe in `scripts/build-deps.sh`.
    Solid RAR4 members share a dictionary and are decoded in order with libunarr.
    `FolderBrowserSource` normalizes the URLs used by photo marks in the background task that orders them.
    A new listing cancels that preparation and only the current listing can publish its marks.

@@ -2,7 +2,7 @@
 # ($DEPS_TRIPLE): the Mac's own architecture unless set; `DEPS_ARCH=x86_64` on Apple Silicon is a cross build for Intel
 # Macs on macOS 26 (test.sh then runs the tests under Rosetta). It links its decoders statically, Loupe's own libjxl among them: scripts/deps.sh downloads the prebuilt
 # ones into .deps/<arch> (or $LOUPE_DEPS) the first time, or builds them (scripts/build-deps.sh). Their pkg-config
-# files come ahead of Homebrew's, so the CJXL, CTurboJPEG and CHeif modules (Package.swift, unchanged) find them;
+# files come ahead of Homebrew's, and the system-library targets use them to find the pinned headers and archives.
 # Homebrew's libjxl lacks JxlDecoderGetDCImage.
 DEPS_ARCH=${DEPS_ARCH:-$(uname -m)}
 DEPS_TRIPLE=$DEPS_ARCH-apple-macosx26.0

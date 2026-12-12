@@ -32,6 +32,8 @@ mkdir -p "$app/Contents/Resources/Licenses/libplacebo"
 cp third_party/libplacebo/LICENSE third_party/libplacebo/SOURCE "$app/Contents/Resources/Licenses/libplacebo/"
 mkdir -p "$app/Contents/Resources/Licenses/libjxl"
 cp third_party/libjxl/LICENSE third_party/libjxl/PATENTS "$app/Contents/Resources/Licenses/libjxl/"
+mkdir -p "$app/Contents/Resources/Licenses/libarchive"
+cp third_party/libarchive/COPYING "$app/Contents/Resources/Licenses/libarchive/"
 mkdir -p "$app/Contents/Resources/Licenses/unarr"
 cp third_party/unarr/{AUTHORS,COPYING,SOURCE} "$app/Contents/Resources/Licenses/unarr/"
 cp LICENSE "$app/Contents/Resources/Licenses/unarr/GPL-3.0"
@@ -52,6 +54,8 @@ check_links() {
         while IFS= read -r line; do
             [[ -n "$line" ]] || continue
             case "$line" in
+                */libarchive*.dylib)
+                    echo "error: $file links $line instead of static libarchive" >&2; bad=1 ;;
                 /usr/lib/* | /System/*) ;;
                 @rpath/*)
                     name=${line#@rpath/}
