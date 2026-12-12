@@ -76,6 +76,21 @@ extension Notification.Name {
     private var showsPositionTool = false
     private let coverage: StripCoverageView
     private var coverageEnabled = true
+    private let unseenReader = UUID()
+    private var unseenTask: Task<Void, Never>?
+    private var shownDuringUnseenRead = IndexSet()
+    private struct UnseenOrigin: Equatable {
+        let current: URL
+        let index: Int
+        let sort: BrowserSort
+
+        init(_ list: Playlist) {
+            current = list.current
+            index = list.index
+            sort = list.sort
+        }
+    }
+    private var unseenOrigin: UnseenOrigin?
     private var controlsCovered = false
     /// The chevron that brings a hidden `beside` strip back.
     private let reveal = FilmstripRevealView()
@@ -200,6 +215,7 @@ extension Notification.Name {
     func setPhotosWorkVisible(_ visible: Bool) {
         guard visible != photosWorkVisible else { return }
         photosWorkVisible = visible
+        if !visible { cancelUnseenNavigation() }
         updateCoverageVisibility()
         if !visible, let first = files.first,
            PhotosLocation.asset(in: first) != nil || WebImageLocation.owns(first) {
@@ -278,6 +294,7 @@ extension Notification.Name {
         view.addSubview(caption)
         coverage.onBegin = { [weak self] in
             guard let self, self.canScrubCoverage else { return false }
+            self.cancelUnseenNavigation()
             self.scroll.takeOver()   // momentum from a swipe cannot retake the strip after release
             self.dropHover()
             return true
@@ -341,6 +358,14 @@ extension Notification.Name {
                 guard let self else { return }
                 let moved = self.containsFileURLs && (coalescedMoves || move.map(self.coverageMightContain) == true)
                 guard moved || repaired || invalidated || !dates.isEmpty else { return }
+                if moved || invalidated { self.cancelUnseenNavigation() }
+                if self.unseenTask != nil {
+                    for url in dates.keys {
+                        if let index = self.indices[url] ?? self.indices[url.quicklyStandardized] {
+                            self.shownDuringUnseenRead.insert(index)
+                        }
+                    }
+                }
                 self.coverage.historyChanged(dates, repaired: repaired, invalidated: invalidated, moved: moved) { url in
                     self.indices[url] ?? self.indices[url.quicklyStandardized]
                 }
@@ -398,6 +423,7 @@ extension Notification.Name {
     /// These controls are siblings of the strip and would stay in the key loop behind Home.
     func setControlsCovered(_ covered: Bool) {
         controlsCovered = covered
+        if covered { cancelUnseenNavigation() }
         tools.isHidden = covered
         reveal.isHidden = covered
         updateCoverageVisibility()
@@ -406,6 +432,7 @@ extension Notification.Name {
     /// The window closes: no timers, no more notifications.
     func close() {
         closed = true
+        cancelUnseenNavigation()
         updateCoverageVisibility()
         updatePointerMonitors()
         view.layer?.removeAnimation(forKey: StripVisibilityMotion.key)
@@ -434,6 +461,49 @@ extension Notification.Name {
     }
 
     // MARK: Viewing coverage
+
+    func navigateToUnseen(_ direction: PhotoProgress.UnseenDirection, nameFilter: String? = nil,
+                          feedback: @escaping (String) -> Void) {
+        cancelUnseenNavigation()
+        guard !closed, photosWorkVisible, !controlsCovered else { return }
+        endMotion()
+        guard session.coverageOrderIsKnown, let list = session.playlist else {
+            feedback("Photo order is unavailable")
+            return
+        }
+        guard !WebImageLocation.owns(list.current) else { return }
+        let origin = UnseenOrigin(list)
+        let order = list.files, history = session.fileViewHistory, reader = unseenReader
+        unseenOrigin = origin
+        unseenTask = Task(priority: .userInitiated) { [weak self] in
+            let reply = await direction.read(order: order, current: origin.index, nameFilter: nameFilter,
+                                             history: history, reader: reader)
+            guard !Task.isCancelled, let self else { return }
+            unseenTask = nil
+            unseenOrigin = nil
+            defer { shownDuringUnseenRead.removeAll() }
+            guard !closed, photosWorkVisible, !controlsCovered, session.coverageOrderIsKnown,
+                  let current = session.playlist, UnseenOrigin(current) == origin, current.files == order,
+                  let decision = reply?.current(at: history.currentEpoch, cancelled: Task.isCancelled,
+                                                shownSinceRead: shownDuringUnseenRead) else { return }
+            switch decision {
+            case .unavailable: feedback("Viewing history is unavailable")
+            case .boundary: feedback(direction.boundaryMessage)
+            case .move(let target):
+                if target != origin.index {
+                    scrub(to: target)
+                    endSessionScrub()
+                }
+            }
+        }
+    }
+
+    func cancelUnseenNavigation() {
+        unseenTask?.cancel()
+        unseenTask = nil
+        unseenOrigin = nil
+        shownDuringUnseenRead.removeAll()
+    }
 
     func setViewingCoverageEnabled(_ enabled: Bool) {
         guard enabled != coverageEnabled else { return }
@@ -483,6 +553,7 @@ extension Notification.Name {
     /// The strip keys of `config` (pushed by `Settings` on every reload).
     func apply(_ config: Config) {
         guard !closed else { return }
+        cancelUnseenNavigation()
         let height = CGFloat(config.stripHeight)
         let reserved = reservesSpace
         mode = config.stripWindow
@@ -907,6 +978,7 @@ extension Notification.Name {
 
     /// The window is no longer key: mouse moves stop arriving, so what they said is stale.
     func windowDidResignKey() {
+        cancelUnseenNavigation()
         view.cancelResize()
         endMotion()
         dropHover()
@@ -1014,15 +1086,20 @@ extension Notification.Name {
     /// Called on every session change (every frame of a pan), so it only compares.
     func sessionDidChange() {
         guard let list = session.playlist else {
+            cancelUnseenNavigation()
             positionPopover?.close()
             updateCoverageVisibility()
             return
         }
         if list.files != files {
+            cancelUnseenNavigation()
             positionPopover?.close()
             playlistChanged(list.files)
             update()
             return
+        }
+        if let unseenOrigin, !session.coverageOrderIsKnown || unseenOrigin != UnseenOrigin(list) {
+            cancelUnseenNavigation()
         }
         coverage.setCurrent(list.index)
         updateCoverageVisibility()
@@ -1409,6 +1486,7 @@ extension Notification.Name {
     }
 
     private func beginMotion(from anchor: Double?) {
+        cancelUnseenNavigation()
         if let anchor, let pages = shownPages, !Chrome.Motion.reduced {
             let expansion = settle?.expansion ?? 1
             movingSelection = MovingSelection(pages: pages, anchor: anchor, initialExpansion: expansion,
@@ -1431,6 +1509,7 @@ extension Notification.Name {
     /// A click on a cell: that file opens, and the strip moves to it; a momentum or a settling under way stops.
     private func pressed(_ file: Int) {
         guard !closed, !isCoveragePressed, files.indices.contains(file) else { return }
+        cancelUnseenNavigation()
         scroll.takeOver()
         stopSettling()
         movingSelection = nil

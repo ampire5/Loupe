@@ -80,10 +80,19 @@ enum SessionCardAction {
             }
             self.reachability = reachability
             let listings = HomeCollections.recentListings(entries, now: Date()) { _ in await reachability.answers }
+            let recentEntries = shownRecent
             return AsyncThrowingStream { continuation in
                 let task = Task { @MainActor in
-                    for await listing in listings {
+                    for await var listing in listings {
                         guard !Task.isCancelled else { return }
+                        for i in listing.entries.indices {
+                            guard let recent = recentEntries[listing.entries[i].id], recent.gallery == nil,
+                                  recent.kind == .folder || recent.kind == .archive else { continue }
+                            listing.entries[i].progress = nil
+                            if recent.index != nil, let subtitle = listing.entries[i].subtitle {
+                                listing.entries[i].subtitle = "Last viewed: " + subtitle
+                            }
+                        }
                         continuation.yield(listing)
                     }
                     continuation.finish()
