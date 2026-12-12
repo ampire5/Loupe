@@ -37,6 +37,10 @@ import PDFKit
             guard let doc = reader.canvas.document else { fail("document") }
             let window = a.window!
             window.displayIfNeeded()
+            if round == 1, CommandLine.arguments.contains("--render-probe") {
+                await probe(reader)
+                exit(0)
+            }
             print(round, "pages", doc.pageCount, "open ms", (cpu() - start) * 1000)
             measure(round, "width") { reader.fitWidth(); window.displayIfNeeded() }
             measure(round, "middle") {
@@ -89,6 +93,27 @@ import PDFKit
                     guard reader.canvas.currentSelection?.string?.lowercased() == String(term).lowercased() else { fail("match") }
                     print("search passed")
                 }
+                reader.perform(.next)
+                reader.perform(.toggleSpread)
+                toggle.performClick(nil)
+                reader.toggleTrim()
+                reader.setScale(1.75)
+                let index = reader.pageIndex
+                a.open(url)
+                while a.pdfReader?.canvas.document == nil {
+                    guard ContinuousClock.now < deadline else { fail("reopen") }
+                    try? await Task.sleep(for: .milliseconds(10))
+                }
+                guard let reopened = a.pdfReader, reopened.pageIndex == index,
+                      reopened.canvas.displayMode == .twoUp, reopened.ignoresMargins,
+                      abs(reopened.canvas.scaleFactor - 1.75) < 0.001 else { fail("saved PDF settings") }
+                reopened.perform(.fitHeight)
+                let clip = reopened.canvas.documentView!.enclosingScrollView!.contentView
+                let y = clip.bounds.minY
+                reopened.pointer.pan(x: 0, y: 100)
+                reopened.pointer.pan(x: 0, y: -200)
+                guard abs(clip.bounds.minY - y) < 0.01 else { fail("vertical drift") }
+                print("file reopen and fit height passed")
                 a.showHome(tab: .folders)
                 guard a.pdfReader == nil else { fail("detach") }
                 let restored = registry.makeController!()
@@ -98,7 +123,7 @@ import PDFKit
                     guard ContinuousClock.now < deadline else { fail("restore") }
                     try? await Task.sleep(for: .milliseconds(10))
                 }
-                guard restored.pdfReader?.pageIndex == doc.pageCount / 2 else { fail("restored position") }
+                guard restored.pdfReader?.pageIndex == doc.pageCount / 2, restored.pdfReader?.fitMode == .fitWidth else { fail("restored position") }
                 restored.window?.close()
                 print("compact toolbar and restore passed")
             }
@@ -190,6 +215,47 @@ import PDFKit
                 return
             }
         }
+    }
+
+    private static func probe(_ reader: PDFReaderView) async {
+        let canvas = reader.canvas
+        try? await Task.sleep(for: .milliseconds(500))
+        let view = canvas.documentView!
+        let clip = view.enclosingScrollView!.contentView
+        for _ in 0..<2 {
+            reader.fitWidth()
+            canvas.layoutSubtreeIfNeeded()
+            let x = clip.bounds.minX
+            reader.pointer.pan(x: 90, y: 0)
+            reader.pointer.pan(x: -180, y: 0)
+            guard abs(clip.bounds.minX - x) < 0.01 else { fail("horizontal drift") }
+            print("fit width", reader.twoPages, clip.bounds.width, view.frame.width)
+            reader.perform(.toggleSpread)
+        }
+        var cost = 0.0, ready = 0, backing = 0, zoomed = 0
+        func hasBacking() -> Bool {
+            view.layer?.sublayers?.contains { host in
+                host.sublayers?.contains { $0.sublayers?.contains { $0.name == "Loupe page preview" } == true } == true && host.frame.intersects(clip.bounds)
+            } == true
+        }
+        for _ in 0..<18 {
+            if reader.hasPreview(reader.pageIndex + 1) { ready += 1 }
+            let start = cpu()
+            reader.fitPage()
+            reader.perform(.next)
+            canvas.window?.displayIfNeeded()
+            cost += (cpu() - start) * 1000
+            try? await Task.sleep(for: .milliseconds(5))
+            if hasBacking() { backing += 1 }
+            try? await Task.sleep(for: .milliseconds(140))
+            reader.setScale(2)
+            try? await Task.sleep(for: .milliseconds(110))
+            reader.setScale(3)
+            try? await Task.sleep(for: .milliseconds(5))
+            if hasBacking() { zoomed += 1 }
+            try? await Task.sleep(for: .milliseconds(95))
+        }
+        print("fit + next mean CPU ms", cost / 18, "prefetched", ready, "attached", backing, "zoomed", zoomed)
     }
 
     private static func checkInput(_ reader: PDFReaderView, window: NSWindow) async {

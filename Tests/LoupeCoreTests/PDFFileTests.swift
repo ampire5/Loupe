@@ -44,3 +44,37 @@ struct PDFFileTests {
         #expect(throws: DecodeError.self) { try PDFFile.cover(url, maxSide: 128, fileSize: 7) }
     }
 }
+
+@Test func pageContentInsetsUseInkAndLeaveBlankPaperAlone() throws {
+    let c = try #require(CGContext(data: nil, width: 400, height: 500, bitsPerComponent: 8, bytesPerRow: 0,
+                                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+    c.setFillColor(gray: 1, alpha: 1)
+    c.fill(CGRect(x: 0, y: 0, width: 400, height: 500))
+    let blank = try #require(c.makeImage())
+    #expect(PDFFile.contentBounds(blank) == CGRect(x: 0, y: 0, width: 1, height: 1))
+    c.setFillColor(gray: 0, alpha: 1)
+    c.fill(CGRect(x: 40, y: 50, width: 300, height: 375))
+    let image = try #require(c.makeImage())
+    let rect = PDFFile.contentBounds(image)
+    #expect(abs(rect.minX - 0.1) < 0.01)
+    #expect(abs(rect.minY - 0.15) < 0.01)
+    #expect(abs(rect.maxX - 0.85) < 0.01)
+    #expect(abs(rect.maxY - 0.9) < 0.01)
+}
+
+@Test func wholePageRasterEnlargesContentWithThePaper() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).pdf")
+    defer { try? FileManager.default.removeItem(at: url) }
+    var box = CGRect(x: 0, y: 0, width: 100, height: 150)
+    let context = try #require(CGContext(url as CFURL, mediaBox: &box, nil))
+    context.beginPDFPage(nil)
+    context.fill(box.insetBy(dx: 10, dy: 15))
+    context.endPDFPage()
+    context.closePDF()
+    let doc = try #require(CGPDFDocument(url as CFURL))
+    let page = try #require(doc.page(at: 1))
+    let image = try PDFFile.raster(page, maxSide: 600, display: CGColorSpaceCreateDeviceRGB())
+    let content = PDFFile.contentBounds(image)
+    #expect(abs(content.width - 0.8) < 0.025)
+    #expect(abs(content.height - 0.8) < 0.025)
+}

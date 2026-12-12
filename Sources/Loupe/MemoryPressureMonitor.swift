@@ -33,6 +33,7 @@ import LoupeRender
     private var chain: Task<Void, Never>?
 
     private func apply(_ level: MemoryPressure, simulated: Bool) {
+        PDFPreviews.pressure(level)
         let cache = cache, previous = chain
         chain = Task {
             await previous?.value

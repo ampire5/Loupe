@@ -526,11 +526,17 @@ session and stops both render loops. See `PhotoComparisonTests` and the real-win
 (`PDFFile.cover`). The database keeps the encoded cover with its revision.
 
 `ViewerWindowController` mounts `PDFReaderView` in the same window layout as photo comparison.
-It saves the zero-based page in the file snapshot's view string and restores it within the new page count.
+The reader publishes a PDF view string with the page, scale, fit mode, spread layout, direction,
+continuous scrolling and margin preference. A session snapshot takes precedence over the per-file record.
+Legacy page numbers still work. FolderPositions keeps an independent set of up to 1000 PDF paths in
+`pdf_views`, sharing the folder write queue, rename handling and quit flush. No passwords enter this state.
 PDFKit owns the live document, links, text selection and precise device scrolling.
 The window forwards input to the reader before PDFKit starts text tracking. Photos and PDFs share
 `KeyboardLayout.viewerBinding` and the effective input map. PDF menu items and bound mouse actions
-use the reader's action dispatcher. The reader derives page and spread scales from `ViewTransform`.
+use the reader's action dispatcher. The reader derives page and spread scales from `ViewTransform`,
+including page breaks in document units. The fitted axis stays centered during pan. Continuous mode
+keeps vertical scrolling available. Ignore Page Margins uses normalized bounds from `PDFFile.contentBounds`
+without changing the original page or its annotation coordinates.
 `PDFPointer` translates window-space drag deltas into the magnified clip view and uses the photo
 velocity tracker, coast, right-drag stops and thumb zoom. A display link runs only for a coast
 or to reopen the wheel gate on the next frame. Resigning key, losing visibility and closing stop motion.
@@ -541,5 +547,11 @@ to keep the controls current. The toolbar fits whole control groups to the avail
 continuous scrolling toggle and a menu for hidden commands. A serial worker opens documents
 and searches a separate document one page at a time, returning only a page index and text range.
 A new query, hiding the tab or leaving the reader cancels search. Closing also cancels loading and
-drops the PDFKit document. Passwords stay in the reader's secure field for its lifetime.
+drops the PDFKit document. Passwords are used only in memory.
+
+`PDFPreviews` renders whole crop boxes with an independent Core Graphics document on one serial worker.
+It prioritizes current pages, then adjacent spreads. At most one reader owns the cache. Hiding, closing,
+changing readers and memory pressure release its images. Moving cancels obsolete jobs between draws.
+The reader matches visible page geometry after layout to attach the backing below native tiles. On an
+unrecognized layer layout PDFKit draws normally.
 See `PDFFileTests` and the [real-window benchmark](bench/2026-12-12-pdf.md).

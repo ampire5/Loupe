@@ -18,6 +18,8 @@ public final class FolderPositions: @unchecked Sendable {
     private let queue = DispatchQueue(label: "loupe.folder-positions", qos: .utility)
     private let lock = NSLock()
     private var entries: [String: Entry] = [:]
+    private var pdfs: [String: (view: String, tick: Int)] = [:]
+    private var dirtyPDFs: Set<String> = []
     private var tick = 0
     /// Folders changed since the last write (their entry, or none when dropped, is what gets written).
     private var dirty: Set<String> = []
@@ -34,6 +36,11 @@ public final class FolderPositions: @unchecked Sendable {
         self.capacity = max(1, capacity)
         self.debounce = debounce
         try? database?.perform { db in
+            try db.query("SELECT path, view, touched FROM pdf_views ORDER BY touched DESC LIMIT ?",
+                         [.int(Int64(self.capacity))]) { r in
+                pdfs[r.text(0)] = (r.text(1), Int(r.int(2)))
+                tick = max(tick, Int(r.int(2)))
+            }
             try db.query("SELECT path, file, view, touched, idx, count, visited FROM folder_positions ORDER BY touched DESC LIMIT ?",
                          [.int(Int64(self.capacity))]) { r in
                 let view = r.isNull(2) ? nil : SavedView(text: r.text(2))
@@ -56,6 +63,32 @@ public final class FolderPositions: @unchecked Sendable {
     /// with the real one).
     public func record(folder: URL, file: String, keepingView: Bool = false) {
         record(folder: folder, file: file, view: keepingView ? view(in: folder) : view(in: folder, file: file))
+    }
+
+    /// PDF reading positions share the write batch but have their own eviction budget.
+    public func pdfView(for url: URL) -> String? {
+        lock.withLock { pdfs[url.standardizedFileURL.path]?.view }
+    }
+
+    public func recordPDF(_ view: String, for url: URL) {
+        let path = url.standardizedFileURL.path
+        let schedule = lock.withLock { () -> Bool in
+            tick += 1
+            pdfs[path] = (view, tick)
+            dirtyPDFs.insert(path)
+            if pdfs.count > capacity, let oldest = pdfs.min(by: { $0.value.tick < $1.value.tick }) {
+                pdfs[oldest.key] = nil
+                dirtyPDFs.insert(oldest.key)
+            }
+            guard database != nil, !writeScheduled else { return false }
+            writeScheduled = true
+            return true
+        }
+        guard schedule else { return }
+        queue.asyncAfter(deadline: .now() + debounce.seconds) { [self] in
+            lock.withLock { writeScheduled = false }
+            write()
+        }
     }
 
     /// `file` is the current photo of `folder`, looked at as `view` (nil: no saved view).
@@ -144,10 +177,22 @@ public final class FolderPositions: @unchecked Sendable {
             dirty = []
             return paths.map { ($0, entries[$0]) }
         }
-        guard !batch.isEmpty else { return }
+        let documents = lock.withLock {
+            defer { dirtyPDFs.removeAll() }
+            return dirtyPDFs.map { ($0, pdfs[$0]) }
+        }
+        guard !batch.isEmpty || !documents.isEmpty else { return }
         do {
             try database.perform { db in
                 try db.transaction {
+                    for (path, entry) in documents {
+                        if let entry {
+                            try db.run("INSERT OR REPLACE INTO pdf_views(path, view, touched) VALUES(?, ?, ?)",
+                                       [.text(path), .text(entry.view), .int(Int64(entry.tick))])
+                        } else {
+                            try db.run("DELETE FROM pdf_views WHERE path = ?", [.text(path)])
+                        }
+                    }
                     for (path, entry) in batch {
                         if let entry {
                             try db.run("""
@@ -175,7 +220,10 @@ public final class FolderPositions: @unchecked Sendable {
             failureLog.succeeded()
         } catch {
             failureLog.failed(error)
-            lock.withLock { dirty.formUnion(batch.map(\.path)) }
+            lock.withLock {
+                dirty.formUnion(batch.map(\.path))
+                dirtyPDFs.formUnion(documents.map { $0.0 })
+            }
         }
     }
 }
@@ -197,7 +245,14 @@ extension FolderPositions: PathMoving {
                     dirty.insert(key)
                 }
             }
-            guard !dirty.isEmpty, database != nil, !writeScheduled else { return false }
+            for (key, entry) in pdfs {
+                if let new = move.moved(key) {
+                    pdfs[key] = nil
+                    pdfs[new] = entry
+                    dirtyPDFs.formUnion([key, new])
+                }
+            }
+            guard !dirty.isEmpty || !dirtyPDFs.isEmpty, database != nil, !writeScheduled else { return false }
             writeScheduled = true
             return true
         }

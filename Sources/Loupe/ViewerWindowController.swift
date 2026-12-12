@@ -81,6 +81,7 @@ import UniformTypeIdentifiers
     /// Asked before a gallery clicked in this tab's Stash is opened: true when it was handled elsewhere (the registry
     /// switched to a tab showing it), and this tab stays on Stash.
     var onStashPick: ((StashGalleryPick) -> Bool)?
+    private let positions: FolderPositions
     /// The app's per-folder values, which `S` and `A` write for this window's folder.
     private let folderSettings: FolderSettings
     /// The folder of the photo on screen (standardized), whose values the window's scaling takes; nil before the
@@ -258,6 +259,7 @@ import UniformTypeIdentifiers
          photosLibrary: any PhotosLibraryAccess = PhotosLibrary.shared, photosSorts: PhotosSortStore? = nil) {
         self.photosLibrary = photosLibrary
         self.photosSorts = photosSorts ?? .shared
+        self.positions = positions
         self.folderSettings = folderSettings
         self.thumbnails = thumbnails
         session = ViewerSession(cache: cache, thumbnails: thumbnails, thumbnailsReady: thumbnailsReady,
@@ -683,6 +685,7 @@ import UniformTypeIdentifiers
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
+        pdfReader?.refreshPreviews()
         updatePlayback()
         folderSlots?.refreshObjectFeedbackBinding()
     }
@@ -977,11 +980,14 @@ import UniformTypeIdentifiers
         view.focus()
     }
 
-    private func showPDF(_ url: URL, page: Int = 0) {
+    private func showPDF(_ url: URL, view: String? = nil) {
         guard let window, let container = window.contentView else { return }
-        let reader = PDFReaderView(url: url, page: page)
+        let reader = PDFReaderView(url: url, view: view ?? positions.pdfView(for: url))
         reader.onTabAction = { [weak self] in self?.tabAction($0) }
-        reader.onPageChange = { [weak self] in self?.registry?.contentChanged() }
+        reader.onViewChange = { [weak self] state in
+            self?.positions.recordPDF(state, for: url)
+            self?.registry?.contentChanged()
+        }
         pdfReader = reader
         mountViewer(reader, in: window, container: container)
         updateTitle()
@@ -1128,7 +1134,7 @@ import UniformTypeIdentifiers
     /// This tab in a session snapshot: Home and its tab, a Stash gallery with its list and photo, a photo, or what it
     /// waits to open.
     func sessionTab() -> SessionSnapshot.Tab {
-        if let pdfReader { return .file(path: pdfReader.url.path, view: "pdf:\(pdfReader.pageIndex)") }
+        if let pdfReader { return .file(path: pdfReader.url.path, view: pdfReader.savedView) }
         if let pending { return pending }
         if let restoredTab { return restoredTab }
         if let homeView, isShowingHome {
@@ -1205,7 +1211,7 @@ import UniformTypeIdentifiers
         case .file(let path, let view):
             let url = URL(fileURLWithPath: path)
             if PDFFile.matches(url) {
-                showPDF(url, page: view.flatMap { $0.hasPrefix("pdf:") ? Int($0.dropFirst(4)) : nil } ?? 0)
+                showPDF(url, view: view)
                 return
             }
             session.open(url, view: view.flatMap(SavedView.init(text:)))
@@ -3207,7 +3213,7 @@ import UniformTypeIdentifiers
     @objc func toggleRightToLeft(_ sender: Any?) {
         if let pdfReader {
             pdfReader.cancelMotion()
-            pdfReader.canvas.displaysRTL.toggle()
+            pdfReader.toggleRTL()
             return
         }
         guard let folder else { return }
@@ -3722,7 +3728,8 @@ import UniformTypeIdentifiers
         let becameVisible = visible && !playbackVisible
         playbackVisible = visible
         playbackActive = active
-        if !visible { pdfReader?.cancelMotion(); pdfReader?.cancelSearch() }
+        if !visible { pdfReader?.cancelMotion(); pdfReader?.cancelSearch(); pdfReader?.suspendPreviews() }
+        else if becameVisible { pdfReader?.refreshPreviews() }
         comparisonView?.setVisible(visible)
         if becameVisible, isShowingComparison { session.refreshComparisonEntries() }
         viewerView.setUpscaleVisibility(visible, active: active)

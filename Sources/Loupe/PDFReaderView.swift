@@ -55,6 +55,17 @@ private struct PDFHit: Sendable {
     }
 }
 
+private struct ReadingState: Codable, Equatable {
+    var page: Int
+    var scale: Double
+    var fit: ZoomMode?
+    var paired: Bool
+    var continuous: Bool
+    var book: Bool
+    var rtl: Bool
+    var trim: Bool
+}
+
 @MainActor final class PDFReaderView: NSView, NSSearchFieldDelegate {
     private static let worker = PDFWorker()
     let url: URL
@@ -63,7 +74,13 @@ private struct PDFHit: Sendable {
     private let total = NSTextField(labelWithString: "")
     private let search = NSSearchField()
     private let resultLabel = NSTextField(labelWithString: "")
-    var onPageChange: (() -> Void)?
+    var onViewChange: ((String) -> Void)?
+    private var state: ReadingState
+    private(set) var savedView: String
+    private var restoring = true
+    private let previews = PDFPreviews()
+    private(set) var ignoresMargins: Bool
+    private var centering = false
     private let password = NSSecureTextField()
     private let status = NSTextField(labelWithString: "Opening PDF…")
     private let bar = NSStackView()
@@ -79,8 +96,7 @@ private struct PDFHit: Sendable {
     private var lookup: Task<Void, Never>?
     private var hit: PDFHit?
     private var query = ""
-    private var initialPage: Int
-    private var fitMode: ZoomMode?
+    private(set) var fitMode: ZoomMode?
     private(set) lazy var pointer = PDFPointer(reader: self)
     private var selectsText = false
     var onTabAction: ((KeyAction) -> Void)?
@@ -88,20 +104,32 @@ private struct PDFHit: Sendable {
     private var scrolling: Bool { canvas.displayMode == .singlePageContinuous || canvas.displayMode == .twoUpContinuous }
     private var fitting = false
     var pageIndex: Int {
-        guard let page = canvas.currentPage, let doc = canvas.document else { return initialPage }
+        guard let page = canvas.currentPage, let doc = canvas.document else { return state.page }
         let index = doc.index(for: page)
-        return index == NSNotFound ? initialPage : index
+        return index == NSNotFound ? state.page : index
     }
 
-    init(url: URL, page: Int) {
+    init(url: URL, view: String?) {
         self.url = url
-        initialPage = (0..<Int.max).contains(page) ? page : 0
+        let config = Settings.shared.config
+        let data = view.flatMap { $0.hasPrefix("pdf:") ? String($0.dropFirst(4)) : nil } ?? ""
+        let decoded = try? JSONDecoder().decode(ReadingState.self, from: Data(data.utf8))
+        state = decoded ?? ReadingState(page: Int(data) ?? 0, scale: 1, fit: .fit, paired: config.spread,
+                                        continuous: true, book: config.spreadShift, rtl: config.spreadRightToLeft, trim: false)
+        savedView = view ?? "pdf:0"
+        ignoresMargins = state.trim
         super.init(frame: .zero)
         wantsLayer = true
         layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
-        canvas.displayMode = Settings.shared.config.spread ? .twoUpContinuous : .singlePageContinuous
-        canvas.displaysAsBook = Settings.shared.config.spreadShift
-        canvas.displaysRTL = Settings.shared.config.spreadRightToLeft
+        canvas.displayMode = state.paired ? (state.continuous ? .twoUpContinuous : .twoUp)
+                                          : (state.continuous ? .singlePageContinuous : .singlePage)
+        canvas.displaysAsBook = state.book
+        canvas.displaysRTL = state.rtl
+        previews.onReady = { [weak self] in
+            guard let self else { return }
+            previews.attach(to: canvas)
+            if ignoresMargins { updateFit() }
+        }
         canvas.displayBox = .cropBox
         canvas.displaysPageBreaks = true
         canvas.isHidden = true
@@ -318,12 +346,19 @@ private struct PDFHit: Sendable {
             bar.isHidden = false
             canvas.isHidden = false
             layoutSubtreeIfNeeded()
-            let target = min(max(0, initialPage), doc.pageCount - 1)
+            let target = min(max(0, state.page), doc.pageCount - 1)
             canvas.document = doc
             total.stringValue = "/ \(doc.pageCount)"
             fitToolbar()
-            fitPage()
+            let saved = state
+            if let mode = saved.fit { fit(mode) } else { setScale(saved.scale > 0 ? saved.scale : 1) }
             if target > 0, let page = doc.page(at: target) { canvas.go(to: page) }
+            restoring = false
+            if let clip = canvas.documentView?.enclosingScrollView?.contentView {
+                clip.postsBoundsChangedNotifications = true
+                NotificationCenter.default.addObserver(self, selector: #selector(alignFit),
+                    name: NSView.boundsDidChangeNotification, object: clip)
+            }
             changed()
             focus()
         }
@@ -331,7 +366,8 @@ private struct PDFHit: Sendable {
 
     func close() {
         cancelMotion()
-        initialPage = pageIndex
+        restoring = true
+        previews.clear()
         load?.cancel()
         lookup?.cancel()
         NotificationCenter.default.removeObserver(self)
@@ -354,16 +390,65 @@ private struct PDFHit: Sendable {
         }
     }
 
+    private func remember() {
+        guard !restoring, !fitting, canvas.document != nil else { return }
+        let current = ReadingState(page: pageIndex, scale: canvas.scaleFactor, fit: fitMode,
+                                   paired: twoPages, continuous: scrolling, book: canvas.displaysAsBook,
+                                   rtl: canvas.displaysRTL, trim: ignoresMargins)
+        guard current != state || !savedView.hasPrefix("pdf:{"),
+              let data = try? JSONEncoder().encode(current) else { return }
+        state = current
+        savedView = "pdf:" + String(decoding: data, as: UTF8.self)
+        onViewChange?(savedView)
+    }
+
+    func toggleRTL() {
+        canvas.displaysRTL.toggle()
+        updateFit()
+        remember()
+    }
+
+    func refreshPreviews() {
+        guard !restoring, let window, window.isVisible, window.isKeyWindow || NSApp.keyWindow == nil,
+              let doc = canvas.document else { return }
+        previews.prepare(spreadIndices, count: doc.pageCount, url: url, password: password.stringValue,
+                         display: window.screen?.colorSpace?.cgColorSpace)
+        previews.attach(to: canvas)
+        scheduleBacking()
+    }
+
+    #if DEBUG
+    func hasPreview(_ index: Int) -> Bool { previews.bounds(index) != nil }
+    #endif
+
+    func suspendPreviews() { previews.clear() }
+
     @objc private func scaleChanged() {
-        if !fitting { fitMode = nil }
+        if !fitting { fitMode = nil; updateElasticity() }
         updateZoom()
+        scheduleBacking()
+        remember()
     }
 
     @objc private func changed() {
         if number.currentEditor() == nil { number.stringValue = String(max(0, pageIndex) + 1) }
         updateFit()
         updateControls()
-        onPageChange?()
+        refreshPreviews()
+        remember()
+    }
+
+    private var attachmentPending = false
+
+    // PDFKit may replace the page layers after its page and zoom notifications.
+    private func scheduleBacking() {
+        guard !attachmentPending, !restoring else { return }
+        attachmentPending = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            attachmentPending = false
+            previews.attach(to: canvas)
+        }
     }
 
     override func layout() {
@@ -371,53 +456,97 @@ private struct PDFHit: Sendable {
         updateFit()
     }
 
-    /// The same zoom math as photos, expressed in PDF points and AppKit points.
+    private var spreadIndices: [Int] {
+        let i = pageIndex
+        guard twoPages, let doc = canvas.document else { return [i] }
+        let other = (i % 2 == 0) != canvas.displaysAsBook ? i + 1 : i - 1
+        return (0..<doc.pageCount).contains(other) ? [min(i, other), max(i, other)] : [i]
+    }
+
+    /// The document and its margins are both magnified by the clip view.
+    private var readingRect: CGRect? {
+        guard let doc = canvas.document, let view = canvas.documentView, canvas.currentPage != nil else { return nil }
+        var result = CGRect.null
+        for index in spreadIndices {
+            guard let page = doc.page(at: index) else { return nil }
+            var rect = view.convert(canvas.convert(page.bounds(for: .cropBox), from: page), from: canvas)
+            if ignoresMargins, let content = previews.bounds(index) {
+                let y = view.isFlipped ? content.minY : 1 - content.maxY
+                rect = CGRect(x: rect.minX + content.minX * rect.width, y: rect.minY + y * rect.height,
+                              width: content.width * rect.width, height: content.height * rect.height)
+            }
+            result = result.union(rect)
+        }
+        return result.isEmpty ? nil : result
+    }
+
     var pageTransform: ViewTransform? {
-        guard let doc = canvas.document, let page = canvas.currentPage, canvas.scaleFactor > 0 else { return nil }
-        func size(_ page: PDFPage) -> CGSize {
-            let rect = canvas.convert(page.bounds(for: .cropBox), from: page)
-            return CGSize(width: rect.width / canvas.scaleFactor, height: rect.height / canvas.scaleFactor)
-        }
-        var extent = size(page)
-        if twoPages {
-            let i = pageIndex
-            let partner = (i % 2 == 0) != canvas.displaysAsBook ? i + 1 : i - 1
-            if (0..<doc.pageCount).contains(partner), let other = doc.page(at: partner) {
-                let second = size(other)
-                extent.width += second.width
-                extent.height = max(extent.height, second.height)
-            } else if scrolling { extent.width *= 2 }
-        }
+        guard let rect = readingRect, let clip = canvas.documentView?.enclosingScrollView?.contentView else { return nil }
         let margins = canvas.pageBreakMargins
-        let box = canvas.bounds.size
-        let available = CGSize(width: box.width - (margins.left + margins.right) * (twoPages ? 2 : 1),
-                               height: box.height - margins.top - margins.bottom)
-        guard extent.width > 0, extent.height > 0, available.width > 0, available.height > 0 else { return nil }
-        return ViewTransform(imageSize: extent, viewSize: available, mode: .actual(canvas.scaleFactor))
+        let box = clip.frame.size
+        var width = rect.width + margins.left + margins.right
+        if twoPages && scrolling && spreadIndices.count == 1 { width *= 2 }
+        let extent = CGSize(width: ceil(width), height: ceil(rect.height + margins.top + margins.bottom))
+        guard box.width > 0, box.height > 0 else { return nil }
+        return ViewTransform(imageSize: extent, viewSize: box, mode: .actual(canvas.scaleFactor))
+    }
+
+    @objc private func alignFit() {
+        scheduleBacking()
+        centerFit(explicit: false)
+    }
+
+    private func centerFit(explicit: Bool) {
+        guard !centering, !fitting, let fitMode, fitMode != .fill,
+              let view = canvas.documentView, let scroll = view.enclosingScrollView,
+              let rect = readingRect else { return }
+        let clip = scroll.contentView
+        let center = clip.convert(rect, from: view)
+        var target = clip.bounds
+        if fitMode != .fitHeight { target.origin.x = center.midX - target.width / 2 }
+        // Continuous reading must still allow movement along the sequence of pages.
+        if (!scrolling || explicit) && fitMode != .fitWidth { target.origin.y = center.midY - target.height / 2 }
+        let point = clip.constrainBoundsRect(target).origin
+        guard abs(point.x - clip.bounds.minX) > 0.01 || abs(point.y - clip.bounds.minY) > 0.01 else { return }
+        centering = true
+        clip.scroll(to: point)
+        scroll.reflectScrolledClipView(clip)
+        centering = false
+    }
+
+    private func updateElasticity() {
+        guard let scroll = canvas.documentView?.enclosingScrollView else { return }
+        scroll.horizontalScrollElasticity = fitMode == .fitWidth || fitMode == .fit ? .none : .automatic
+        scroll.verticalScrollElasticity = !scrolling && (fitMode == .fitHeight || fitMode == .fit) ? .none : .automatic
     }
 
     private func updateFit() {
         guard !fitting, let fitMode, let transform = pageTransform else { return }
         let scale = transform.withMode(fitMode).scale
-        guard abs(scale - canvas.scaleFactor) > 0.0001 else { return }
         fitting = true
-        canvas.scaleFactor = scale
+        if abs(scale - canvas.scaleFactor) > 0.0001 { canvas.scaleFactor = scale }
         fitting = false
+        alignFit()
+        remember()
     }
 
     private func fit(_ mode: ZoomMode) {
         cancelMotion()
         canvas.autoScales = false
         fitMode = mode
+        updateElasticity()
         updateFit()
+        centerFit(explicit: true)
         updateControls()
     }
 
     func setScale(_ value: CGFloat) {
         fitMode = nil
+        updateElasticity()
         canvas.autoScales = false
         canvas.scaleFactor = value
         updateZoom()
+        remember()
     }
 
     @objc private func options(_ sender: NSButton) {
@@ -445,6 +574,7 @@ private struct PDFHit: Sendable {
         add("Single Page", #selector(single), checked: !twoPages)
         add("Two Pages", #selector(spread), checked: twoPages)
         menu.addItem(.separator())
+        add("Ignore Page Margins", #selector(toggleTrim), checked: ignoresMargins)
         add("Fit Page", #selector(fitPage), checked: fitMode == .fit)
         add("Fit Width", #selector(fitWidth), checked: fitMode == .fitWidth)
         add("Fit Height", #selector(fitHeight), checked: fitMode == .fitHeight)
@@ -453,6 +583,11 @@ private struct PDFHit: Sendable {
         add("Zoom In", #selector(larger))
         add("Zoom Out", #selector(smaller))
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.maxY), in: sender)
+    }
+
+    @objc func toggleTrim() {
+        ignoresMargins.toggle()
+        fit(fitMode ?? .fit)
     }
 
     @objc private func hand() { cancelMotion(); selectsText = false; focus() }
@@ -465,6 +600,8 @@ private struct PDFHit: Sendable {
                                   : (continuous ? .singlePageContinuous : .singlePage)
         if let page { canvas.go(to: page) }
         if let mode { fit(mode) } else { setScale(scale); updateControls() }
+        refreshPreviews()
+        remember()
     }
 
     @objc private func continuous() { display(pair: twoPages, continuous: !scrolling) }
@@ -499,6 +636,8 @@ private struct PDFHit: Sendable {
             canvas.displaysAsBook.toggle()
             if let page { canvas.go(to: page) }
             updateFit()
+            refreshPreviews()
+            remember()
         case .fit: fitPage()
         case .fitWidth: fitWidth()
         case .fitHeight: fitHeight()
