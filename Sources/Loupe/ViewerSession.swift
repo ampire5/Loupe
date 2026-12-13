@@ -3,6 +3,7 @@ import Foundation
 import HomeScreenModel
 import LoupeCore
 import LoupeRender
+import UniformTypeIdentifiers
 
 /// What one viewer shows: the folder's playlist, the cache entry on screen and the view transform.
 /// Loading belongs to the process-wide `ImageCache` (M2 spec §4.5): the session tells it where the viewer is
@@ -322,6 +323,7 @@ import LoupeRender
 
     func resizeViewport(to size: CGSize) {
         let carry = resizeCarry
+        if let ordinary = cinematicOrdinary { cinematicOrdinary?.view = ordinary.view.withViewSize(size, carry: carry) }
         var resized = transform.withViewSize(size, carry: carry)
         if let ordinary = longImage.ordinaryView {
             longImage.ordinaryView = ordinary.withViewSize(size, carry: carry)
@@ -375,6 +377,7 @@ import LoupeRender
         guard judgedTransform.fitUpscale != on || transform.fitUpscale != on else { return }
         settleZoom()
         longImage.ordinaryView = longImage.ordinaryView?.withFitUpscale(on)
+        if let ordinary = cinematicOrdinary { cinematicOrdinary?.view = ordinary.view.withFitUpscale(on) }
         transform = transform.withFitUpscale(on)   // didSet notifies; the window redraws
     }
 
@@ -406,13 +409,17 @@ import LoupeRender
     func noteManualZoom() {
         longImage.cancelArrival()
         longImage.ordinaryView = nil
-        if smartZoom.mode != .off, let url = entry?.url { recordFramingOrigin(url, input: zoomTarget ?? transform) }
+        if smartZoom.mode != .off, let url = entry?.url {
+            recordFramingOrigin(url, input: cinematicOrdinary?.view ?? zoomTarget ?? transform)
+        }
+        cinematicOrdinary = nil
         manualZoomPhoto = entry?.url
         if smartZoom.mode != .frame { noteAspectFramingEdit() }
     }
 
     func noteManualPan() {
         longImage.cancelArrival()
+        cinematicOrdinary = nil
         if smartZoom.mode == .off, !isLongImageFramingActive { noteAspectFramingEdit() }
     }
 
@@ -446,7 +453,7 @@ import LoupeRender
         var memory = aspectMemory
         if let url = manualCarryPhoto, url == laidOut, entry?.url == url, entry?.failure == nil,
            !shownLayoutProvisional {
-            memory.remember(judgedTransform)
+            memory.remember(cinematicOrdinary?.view ?? judgedTransform)
         }
         return memory
     }
@@ -482,7 +489,9 @@ import LoupeRender
         guard browseStep.map({ $0 != (from, to) }) ?? true else { return }
         browseStep = (from, to)
         browse.useProfile(zoomRules(from).detector?.name ?? "vision")
-        browse.leave(from, view: view, boxes: subjectBoxes(from), chain: zoomRules(from).chain, options: zoomRules(from).composition, manualZoom: false)
+        let basis = cinematicOrdinary.flatMap { $0.url == from ? $0.view : nil } ?? view
+        browse.leave(from, view: basis, boxes: subjectBoxes(from), chain: zoomRules(from).chain,
+                     options: zoomRules(from).composition, manualZoom: false)
     }
 
     /// Framing while browsing's view of `url` from `shown` (nil: nothing of the chain found), remembered as framed.
@@ -592,6 +601,35 @@ import LoupeRender
     /// The last step's sign (+1 / -1) and whether the current photo has been dwelt on.
     private var direction = 1
     private var photoNavigationGeneration: UInt64 = 0
+    private var cinematicPending = false
+    private var cinematicOrdinary: (url: URL, view: ViewTransform)?
+    var onCinematicArrival: ((CinematicController.Visit, ViewTransform, SubjectBoxes?) -> Bool)?
+    var hasCinematicFraming: Bool { cinematicOrdinary?.url == entry?.url && cinematicOrdinary != nil }
+
+    var cinematicVisit: CinematicController.Visit? {
+        guard !closed, comparisonFiles == nil, !folderSpread.on, !isScrubbing, standIn == nil,
+              let entry, entry.url == playlist?.current, entry.failure == nil, !entry.pyramidIsSeeded,
+              let image = entry.pyramid, image.finestResidentLevel != nil,
+              entry.url.pathExtension.lowercased() != "pdf", PlaybackMedia.candidate(entry.url) != .video,
+              entry.info?.typeIdentifier != UTType.movie.identifier else { return nil }
+        return .init(navigation: photoNavigationGeneration, url: entry.url, source: entry.sourceStamp,
+                     image: ObjectIdentifier(image), revision: smartZoomRevision, appliesOrientation: appliesOrientation)
+    }
+
+    func abandonCinematicArrival() { cinematicPending = false }
+
+    func useCinematicFraming(for visit: CinematicController.Visit, over ordinary: ViewTransform) {
+        if cinematicOrdinary?.url != visit.url { cinematicOrdinary = (visit.url, ordinary) }
+    }
+
+    func acceptOrdinaryFraming() { cinematicOrdinary = nil }
+
+    private func leaveCinematicPhotoWithoutImage() {
+        cinematicPending = false
+        guard let ordinary = cinematicOrdinary?.view else { return }
+        cinematicOrdinary = nil
+        transform = ordinary
+    }
     private enum TransitionPhase { case waiting, ready, handedOff }
     private var photoTransition: (intent: PhotoTransitionIntent, phase: TransitionPhase)?
     var hasPhotoTransition: Bool { photoTransition != nil }
@@ -777,7 +815,7 @@ import LoupeRender
     /// How the photo on screen is looked at (`SavedView.text`), for a session snapshot; nil while none is shown.
     var currentViewText: String? {
         guard let entry, entry.failure == nil, entry.info != nil, entry.url == playlist?.current else { return nil }
-        return SavedView(judgedTransform).text
+        return SavedView(cinematicOrdinary?.view ?? judgedTransform).text
     }
 
     func open(_ url: URL, recursive: RecursivePhotoListing? = nil, preservesSavedView: Bool = false) {
@@ -961,7 +999,7 @@ import LoupeRender
     /// nil for other steps.
     @discardableResult
     func go(by step: Int, wait: StepWait? = nil, longImageStep: LongImageController.FileStep? = nil,
-            transition: PhotoTransitionIntent.Step? = nil) -> Bool {
+            transition: PhotoTransitionIntent.Step? = nil, cinematic: Bool = false) -> Bool {
         cancelPhotoTransition()
         guard var list = playlist, longImageStep == nil || canStepLongImage else { return false }
         longImage.supersedeBoundary()
@@ -977,7 +1015,7 @@ import LoupeRender
         if web { _ = onSourceStep?(step, false) }
         playlist = list
         navigated(direction: step.signum(), from: before, wait: wait, readingEdge: longImageStep?.edge ?? .start,
-                  transition: transition)
+                  transition: transition, cinematic: cinematic && longImageStep == nil && target == wanted)
         return true
     }
 
@@ -1370,10 +1408,11 @@ import LoupeRender
     private func navigated(direction: Int, from previous: Int?, fromStrip: Bool = false, wait: StepWait? = nil,
                            fresh: Bool = false, opened: Bool = false,
                            readingEdge: LongImageController.Edge? = .start,
-                           transition: PhotoTransitionIntent.Step? = nil) {
+                           transition: PhotoTransitionIntent.Step? = nil, cinematic: Bool = false) {
         guard let current = playlist?.current else { return }
         cancelPhotoTransition()
         photoNavigationGeneration &+= 1
+        cinematicPending = cinematic
         if let transition, let outgoing = entry?.url, outgoing != current, standIn == nil,
            image?.finestResidentLevel != nil, comparisonFiles == nil, !isScrubbing,
            current.pathExtension.lowercased() != "pdf", PlaybackMedia.candidate(current) != .video {
@@ -1423,6 +1462,7 @@ import LoupeRender
             colorCorrector.pinned = nil
             adoptCompanion()
         }
+        if enteringVideo || PDFFile.matches(current) { leaveCinematicPhotoWithoutImage() }
         DebugLog.log("navigate -> \(current.lastPathComponent)")
         let folder = current.deletingLastPathComponent(), name = current.lastPathComponent
         // The folder's view and the file it was saved with, read before recording this photo as the folder's file.
@@ -1609,6 +1649,7 @@ import LoupeRender
            layoutSize(info) != transform.imageSize || drawOrientation != before {
             let size = layoutSize(info)
             let reoriented = transform.reoriented(to: size)
+            if let ordinary = cinematicOrdinary { cinematicOrdinary?.view = ordinary.view.reoriented(to: size) }
             if let ordinary = longImage.ordinaryView, isLongImageReadingPhoto(entry.url) {
                 let fallback = ordinary.reoriented(to: size).withViewSize(reoriented.viewSize, carry: resizeCarry)
                 let opening = LongImageRoute(reoriented, rightToLeft: folderSpread.options.rightToLeft)?.opening(atEnd: false)
@@ -1634,7 +1675,7 @@ import LoupeRender
 
     private func ordinaryTransform(showing url: URL, size: CGSize, over base: ViewTransform? = nil) -> ViewTransform {
         let current = base ?? judgedTransform
-        let arrivalBase = if url != laidOut, let ordinary = longImage.ordinaryView {
+        let arrivalBase = if url != laidOut, let ordinary = longImage.ordinaryView ?? cinematicOrdinary?.view {
             ordinary.withViewSize(current.viewSize, carry: resizeCarry)
         } else { current }
         var rules = zoomRules(url)
@@ -1924,14 +1965,27 @@ import LoupeRender
             }
         }
         if let info = e.info, e.failure == nil {
+            // Both the cache plan and the accepted layout carry the outgoing photo's ordinary framing.
             let ordinary = ordinaryTransform(showing: e.url, size: layoutSize(info))
+            if !samePhoto { cinematicOrdinary = nil }
             if laidOut != e.url {
                 manualCarryPhoto = nil
                 longImage.ordinaryView = nil
                 longImage.activePhoto = nil
             }
             laidOut = e.url   // before the transform changes: what its observers ask of this photo keeps this view
-            let next = applyLongImageArrival(ofShownPhotoOver: ordinary) ?? ordinary
+            let longOpening = applyLongImageArrival(ofShownPhotoOver: ordinary)
+            var next = longOpening ?? ordinary
+            if cinematicPending, let visit = cinematicVisit {
+                cinematicPending = false
+                let fit = CinematicController.fullFrame(over: ordinary)
+                if longOpening == nil, !isLongImageFramingActive, manualZoomPhoto != e.url,
+                   smartZoom.mode != .off, ordinary.viewSize.width > 0, ordinary.viewSize.height > 0,
+                   onCinematicArrival?(visit, fit, subjectBoxes(e.url)) == true {
+                    useCinematicFraming(for: visit, over: ordinary)
+                    next = fit
+                }
+            }
             if freshOpen == e.url { freshOpen = nil }
             if collapseView?.page == e.url { collapseView = nil }
             if let restore, restore.file == e.url {
@@ -1966,6 +2020,7 @@ import LoupeRender
         } else if e.failure != nil {
             if longImage.arrival?.url == e.url { longImage.arrival = nil }
             if restore?.file == e.url { restore = nil }
+            leaveCinematicPhotoWithoutImage()
             // A failed page in a pair: laid out at its stand-in beside the good page, which draws (`ownSize`).
             if shownLayout != nil {
                 relayout(from: nil)
@@ -2394,7 +2449,7 @@ import LoupeRender
         guard photo.isFileURL, let entry, entry.url == photo, entry.failure == nil, entry.info != nil else { return }
         let folder = photo.deletingLastPathComponent(), name = photo.lastPathComponent
         guard positions.fileName(in: folder) == name else { return }
-        positions.record(folder: folder, file: name, view: SavedView(longImage.ordinaryView ?? judgedTransform))
+        positions.record(folder: folder, file: name, view: SavedView(longImage.ordinaryView ?? cinematicOrdinary?.view ?? judgedTransform))
     }
 
     /// The current photo's view, saved before the app quits (and flushes the positions).
@@ -2407,6 +2462,7 @@ import LoupeRender
     /// but go first when memory runs short).
     func close() {
         cancelPhotoTransition()
+        cinematicPending = false
         recordView()
         watcher.stop()
         stripAspects.close()
