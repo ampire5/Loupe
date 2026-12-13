@@ -573,6 +573,7 @@ import LoupeRender
     var entersFromOutside = false
     /// The folder Recent was last told was entered.
     private var recentFolder: URL?
+    private(set) var recentMembershipVisit: (folder: URL, token: UUID)?
     /// A folder step entered a target with a label (a Stash gallery's title and place): the window shows it.
     var onFolderLabel: ((String) -> Void)?
     /// A pair gave way to one page for a reason the screen does not show (a page's header proved it wide, the view
@@ -2375,10 +2376,11 @@ import LoupeRender
     /// containing it.
     private func recordRecent(folder: URL, file: String) {
         guard folder.isFileURL, recordsRecent, let recent, let playlist else { return }
-        if folder != recentFolder {
+        if folder != recentFolder || entersFromOutside {
             recentFolder = folder
             recent.entered(folder, kind: ArchivePath.isArchive(folder) ? .archive : .folder, gallery: nil, title: nil,
                            clearsGallery: entersFromOutside)
+            recentMembershipVisit = recent.visitToken(for: folder).map { (folder.standardizedFileURL, $0) }
             entersFromOutside = false
         }
         recent.viewed(folder, file: file, index: playlist.index, count: playlist.files.count)

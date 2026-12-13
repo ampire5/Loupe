@@ -12,6 +12,47 @@ struct ResumeSummaryTests {
         #expect(ResumeSummary.remaining(total: 0, viewed: 0, complete: true) == 0)
     }
 
+    @Test func authoritativePositionPersistsOnlyForItsVisitAndPhoto() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let database = try StateDatabase(directory: directory)
+        let store = RecentStore(database: database)
+        enter(store)
+        let visit = try #require(store.visitToken(for: folder))
+        store.viewed(folder, file: "002.jpg", index: 0, count: 1)
+        let initial = try #require(store.entry(for: folder))
+        store.refreshPosition(folder, file: "002.jpg", index: 100, count: 100, for: visit)
+        #expect(store.entry(for: folder) == initial)
+
+        store.refreshPosition(folder, file: "002.jpg", index: 1, count: 100, for: visit)
+        store.flush()
+        let restored = RecentStore(database: database)
+        let saved = try #require(restored.entry(for: folder))
+        #expect(saved.file == initial.file)
+        #expect(saved.opened == initial.opened)
+        let stale = ResumeSummary(saved, stale: true)
+        #expect(stale.current == 2)
+        #expect(stale.positionTotal == 100)
+        let unchanged = try #require(store.resumeState(for: saved))
+        store.refreshPosition(folder, file: "002.jpg", index: 1, count: 100, for: visit)
+        #expect(store.isCurrent(unchanged))
+
+        enter(store)
+        let next = try #require(store.visitToken(for: folder))
+        let entered = try #require(store.entry(for: folder))
+        store.refreshPosition(folder, file: "002.jpg", index: 4, count: 100, for: visit)
+        #expect(store.entry(for: folder) == entered)
+        store.viewed(folder, file: "003.jpg", index: 2, count: 100)
+        let moved = try #require(store.entry(for: folder))
+        store.refreshPosition(folder, file: "002.jpg", index: 3, count: 100, for: next)
+        #expect(store.entry(for: folder) == moved)
+        store.hide(moved.path)
+        let hidden = try #require(store.entry(for: folder))
+        store.refreshPosition(folder, file: "003.jpg", index: 5, count: 100, for: next)
+        #expect(store.entry(for: folder) == hidden)
+        store.flush()
+    }
+
     @Test func currentCoverageAndUnseenUseDifferentFacts() async throws {
         let store = RecentStore(database: nil)
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -21,7 +62,7 @@ struct ResumeSummaryTests {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         let photos = (1...100).map { folder.appendingPathComponent(String(format: "%03d.jpg", $0)) }
         let removed = photos[49]
-        try Data().write(to: removed)
+        for photo in photos { try Data().write(to: photo) }
         enter(store, in: folder)
         let first = try #require(store.visitToken(for: folder))
         store.recordMembership(photos, in: folder, for: first, visited: true)
@@ -53,7 +94,15 @@ struct ResumeSummaryTests {
         try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 100)],
                                               ofItemAtPath: newPhoto.path)
         let document = folder.appendingPathComponent("report.pdf")
-        store.recordMembership([document, newPhoto] + Array(photos.reversed()), in: folder, for: first, visited: false)
+        try Data().write(to: document)
+        let listed = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).map {
+            URL(fileURLWithPath: $0.lastPathComponent, isDirectory: false, relativeTo: folder)
+        }
+        let relative = try #require(listed.first { $0.lastPathComponent == photos[0].lastPathComponent })
+        #expect(relative.baseURL != nil)
+        #expect(relative != photos[0])
+        #expect(relative.standardizedFileURL.path == photos[0].standardizedFileURL.path)
+        store.recordMembership(listed, in: folder, for: first, visited: false)
         let relisted = try #require(store.resumeState(for: initialEntry))
         let afterRelist = await ResumeSummary.photos(relisted, history: history, reader: UUID())
         #expect(afterRelist?.summary.current == 100)
@@ -64,7 +113,7 @@ struct ResumeSummaryTests {
 
         try FileManager.default.removeItem(at: removed)
         let remainingPhotos = photos.filter { $0 != removed }
-        store.recordMembership([newPhoto] + remainingPhotos, in: folder, for: first, visited: false)
+        store.recordMembership(listed.filter { $0.lastPathComponent != removed.lastPathComponent }, in: folder, for: first, visited: false)
         let replaced = try #require(store.resumeState(for: initialEntry))
         let afterReplacement = await ResumeSummary.photos(replaced, history: history, reader: UUID())
         #expect(afterReplacement?.summary.current == 100)
@@ -75,6 +124,7 @@ struct ResumeSummaryTests {
         #expect(afterReplacement?.summary.remaining == 98)
 
         enter(store, in: folder)
+        enter(store, in: folder) // The intermediate visit ended before an authoritative viewer listing arrived.
         let second = try #require(store.visitToken(for: folder))
         let changedOrder = [video, newPhoto] + Array(remainingPhotos.reversed())
         store.recordMembership(changedOrder, in: folder, for: second, visited: true)

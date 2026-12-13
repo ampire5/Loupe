@@ -295,6 +295,7 @@ extension Notification.Name {
         view.addSubview(caption)
         coverage.onBegin = { [weak self] in
             guard let self, self.canScrubCoverage else { return false }
+            self.session.cancelPhotoTransition()
             self.cancelUnseenNavigation()
             self.scroll.takeOver()   // momentum from a swipe cannot retake the strip after release
             self.dropHover()
@@ -313,7 +314,11 @@ extension Notification.Name {
         view.alphaValue = 0
         view.isHidden = true
         view.onHover = { [weak self] in self?.hover($0) }
-        view.onPress = { [weak self] in self?.pressed($0) }
+        view.onPress = { [weak self] file in
+            guard let self else { return }
+            session.cancelPhotoTransition()
+            pressed(file)
+        }
         view.onDrag = { [weak self] in self?.dragged(by: $0) }
         view.onDragEnd = { [weak self] in self?.dragEnded() }
         view.onVisibleChange = { [weak self] in self?.visibleChanged() }

@@ -99,25 +99,26 @@ private actor MembershipAnalysis {
 
     func prepare(_ state: RecentStore.ResumeState) -> Membership? {
         guard let files = state.files, !Task.isCancelled else { return nil }
-        let photos = photoIDs(in: files)
+        let (photos, paths) = photoMembership(in: files)
         guard !Task.isCancelled else { return nil }
-        let saved = state.entry.coverURL?.quicklyStandardized
-        let current = state.isViewerOrder ? saved.flatMap { files.firstIndex(of: $0) } : nil
-        let baseline = state.previousVisit.map { Set(photoIDs(in: $0)) }
-        let ids = Set(photos)
+        let saved = state.entry.coverURL
+        let savedPath = saved.map(fileIdentity)
+        let current = state.isViewerOrder ? savedPath.flatMap { path in files.firstIndex { fileIdentity($0) == path } } : nil
+        let baseline = state.previousVisit.map { photoMembership(in: $0).paths }
         if !state.isViewerOrder {
             // A known hidden photo can belong to the viewer scope while File View excludes it. Missing ordinary
             // photos are consistent with an authoritative relist after deletion.
-            let omittedHidden = baseline?.contains { hasHiddenName($0) && !ids.contains($0) } == true
-            let savedHiddenIsMissing = saved.map { PhotoProgress.includes($0) && hasHiddenName($0) && !ids.contains($0) } == true
+            let omittedHidden = baseline?.contains { hasHiddenName($0) && !paths.contains($0) } == true
+            let savedHiddenIsMissing = savedPath.map { hasHiddenName($0) && !paths.contains($0) }
+                == true && saved.map(PhotoProgress.includes) == true
             if omittedHidden || savedHiddenIsMissing {
                 return Membership(photos: nil, index: nil, count: nil, arrivals: nil, savedFileMissing: false)
             }
         }
         // A changed set of explicitly opened hidden extras cannot establish arrivals across listing scopes.
         let arrivals = baseline.flatMap { old -> Int? in
-            guard ids.filter(hasHiddenName) == old.filter(hasHiddenName) else { return nil }
-            return ids.subtracting(old).count
+            guard paths.filter(hasHiddenName) == old.filter(hasHiddenName) else { return nil }
+            return paths.subtracting(old).count
         }
         return Membership(photos: photos, index: current, count: current == nil ? nil : files.count,
                           arrivals: arrivals, savedFileMissing: state.isViewerOrder && saved != nil && current == nil)
@@ -128,12 +129,17 @@ private actor MembershipAnalysis {
         return photos.lazy.filter { dates[$0] != nil }.count
     }
 
-    private func photoIDs(in files: [URL]) -> [URL] {
-        var seen = Set<URL>()
-        return files.filter { $0.isFileURL && PhotoProgress.includes($0) && seen.insert($0).inserted }
+    private func photoMembership(in files: [URL]) -> (photos: [URL], paths: Set<String>) {
+        var paths = Set<String>()
+        let photos = files.filter { $0.isFileURL && PhotoProgress.includes($0) && paths.insert(fileIdentity($0)).inserted }
+        return (photos, paths)
     }
 
-    private func hasHiddenName(_ url: URL) -> Bool {
-        url.lastPathComponent.hasPrefix(".")
+    /// File View can return a relative Foundation URL, while the viewer keeps an absolute one. Match the
+    /// standardized path used by FileViewHistory and retain the original URL for its addressed read.
+    private func fileIdentity(_ url: URL) -> String { url.quicklyStandardized.path }
+
+    private func hasHiddenName(_ path: String) -> Bool {
+        (path as NSString).lastPathComponent.hasPrefix(".")
     }
 }

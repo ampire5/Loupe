@@ -37,6 +37,9 @@ import LoupeCore
         }
     }
     private var source: DispatchSourceFileSystemObject?
+    #if DEBUG
+    var isWatchingDirectoryEvents: Bool { source != nil && !isPaused }
+    #endif
     /// Opens the folder off the main thread (the path lookup can go to a share's server).
     private let opener = FolderOpener()
     private var debounceTask: Task<Void, Never>?

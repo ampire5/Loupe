@@ -530,6 +530,30 @@ cover listings. A cached count alone leaves coverage unknown. A confirmed presen
 affected folder card. The saved position supplies the resume target and visit date. File View passes
 the name filter to unseen navigation and keeps its ordinary playlist order. See `UnseenRouteTests` and `--strip-coverage-bench FIRST LAST --unseen-only`.
 
+## Recent viewing progress
+
+The viewer and active File View pass complete nonrecursive membership to `RecentStore`. A visit token rejects
+older callbacks after Remove, Clear or a fresh entry. `ResumeSummary` compares bounded memberships off the
+main actor and reads distinct photo presentations from `FileViewHistory`. Snapshot availability controls which
+counts appear after a restart. A complete viewer order also corrects the durable position of the same photo
+for that visit. The current position, viewed count, remaining count and new arrivals remain
+separate. PDFs pair their existing current page with revision-scoped coverage from `FolderPositions`.
+
+`CollectionSource` publishes the compact card fields in their existing order. The selected Recent item also
+shows its detailed counts in a Loupe-owned strip. Closing or leaving Recent cancels in-flight enrichment.
+Ordinary activation uses `RecentOpen` to resume the saved position. Continue from First Unseen reads a
+bounded listing through Home's shared I/O pool and validates the current sort, active visit and history
+checkpoint before switching photos. See
+`ResumeSummaryTests` and `--recent-resume-bench FIRST LAST PDF`.
+
+## Photo transition intent
+
+`ViewerView` records step input before StepGate and shares the existing wheel pause as the cadence boundary.
+`ViewerSession` owns one generation from input to the first renderable replacement. A newer intent or scrub
+retires the prior effect immediately. Renderer handoff occurs once, with the generation carried through cache
+publication and replacement. The style is instant by default. See `PhotoTransitionPolicyTests` and the
+`LOUPE_PHOTO_TRANSITION_TRACE` diagnostic on a debug viewing session.
+
 ## Reading long images
 
 `LongImageController` keeps the reading position in the oriented image. `ViewerView` supplies the
@@ -631,7 +655,12 @@ The window forwards input to the reader before PDFKit starts text tracking. Phot
 use the reader's action dispatcher. The reader derives page and spread scales from `ViewTransform`,
 including page breaks in document units. The fitted axis stays centered during pan. Continuous mode
 keeps vertical scrolling available. Ignore Page Margins uses normalized bounds from `PDFFile.contentBounds`
-without changing the original page or its annotation coordinates.
+without changing the original page or its annotation coordinates. `PDFMarginGuide` combines comparable
+nearby scans after checking their margins at the original pixel grid. Oversized or uncertain scans use
+the full page. Ordinary vector pages keep their existing per-page fit. The bounded sample cache survives
+discarded preview rasters, with document
+revision and page rotation as owners. A page or spread visit freezes the resulting fit and explicit Fit can
+refresh it. `--pdf-bench FILE --scan-margin-fit` exercises fitted reading, late analysis and return.
 `PDFPointer` translates window-space drag deltas into the magnified clip view and uses the photo
 velocity tracker, coast, right-drag stops and thumb zoom. A display link runs only for a coast
 or to reopen the wheel gate on the next frame. Resigning key, losing visibility and closing stop motion.

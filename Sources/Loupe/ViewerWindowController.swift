@@ -243,6 +243,7 @@ import UniformTypeIdentifiers
     /// timer or the frame recording.
     private var isClosed = false
     private let recentOpen = RecentCardOpens()
+    private var recentViewerMembership: (visit: UUID, generation: Int)?
     private var dropOpen: Task<Void, Never>?
     /// Observers of this window's notifications, removed when it closes.
     private var windowObservers: [NSObjectProtocol] = []
@@ -379,7 +380,11 @@ import UniformTypeIdentifiers
         windowToolbarController.toolbar.isVisible = toolbarWasWanted
 
         session.onChange = { [weak self] in self?.sessionDidChange() }
-        session.onFolderMembershipChange = { [weak self] folder in self?.folderSlots?.refreshFolderCoverage(folder) }
+        session.onFolderMembershipChange = { [weak self] folder in
+            guard let self else { return }
+            recentViewerMembership = nil
+            folderSlots?.refreshFolderCoverage(folder)
+        }
         session.projectLongImageHeight = { [weak self] height in
             guard let self, let window = self.window else { return height }
             let inset = self.pendingPinnedStripInset * window.backingScaleFactor
@@ -449,6 +454,7 @@ import UniformTypeIdentifiers
         viewerView.onTabAction = { [weak self] in self?.tabAction($0) }
         viewerView.onUnseenNavigation = { [weak self] direction in
             guard let self, canNavigateUnseen else { return false }
+            viewerView.cancelPhotoTransition()
             let filter = unseenNameFilter.flatMap { scope in
                 session.playlist?.current.deletingLastPathComponent().quicklyStandardized == scope.parent ? scope.text : nil
             }
@@ -704,6 +710,7 @@ import UniformTypeIdentifiers
     }
 
     func stopPresentationsForWindowClose() {
+        viewerView.cancelPhotoTransition()
         viewerView.stopFileViewHistory()
         comparisonView?.stopRendering()
     }
@@ -719,6 +726,7 @@ import UniformTypeIdentifiers
         dropStash()
         homeView?.browser.stop()
         homeSources?.folders.stop()
+        homeSources?.collections.stopRecent()
         homeObservers.forEach(NSWorkspace.shared.notificationCenter.removeObserver)
         homeObservers = []
         // First: closing in full screen (⌘W, the red button) exits full screen on the way out, and that exit must
@@ -1420,6 +1428,9 @@ import UniformTypeIdentifiers
     /// The Home tab on screen, by the browser's location (a place or a folder is Folders).
     var shownTab: HomeTab { homeView.map { HomeCollections.tab(of: $0.browser.location) } ?? .recent }
     var isShowingRecent: Bool { isShowingHome && shownTab == .recent }
+    private var isShowingRecentCards: Bool {
+        isShowingHome && homeView?.browser.location == .source(HomeCollections.recent)
+    }
     var isShowingStash: Bool { isShowingHome && shownTab == .stash }
     var isShowingFolders: Bool { isShowingHome && shownTab == .folders }
 
@@ -1597,6 +1608,7 @@ import UniformTypeIdentifiers
         if shown != .stash, shown != .everything, shown != .webImages { window.makeFirstResponder(browser) }
         scheduleBrowserRecovery()
         DebugLog.log("home shown: \(shown)")
+        updateRecentResumeDetails()
         updateTitle()
         updateBackButton()
     }
@@ -1606,7 +1618,9 @@ import UniformTypeIdentifiers
         folderSlots?.setActive(session.playlist?.current.isFileURL == true)
         guard let homeView, !homeView.isHidden else { return }
         if let window { registry?.dismissTabOverview(in: window, restoreFocus: false) }
+        homeSources?.collections.stopRecent()
         homeView.isHidden = true
+        updateRecentResumeDetails()
         setViewerCoveredByHome(false)
         updatePlayback()
         strip.setPhotosWorkVisible(photosIsVisible)
@@ -1759,16 +1773,23 @@ import UniformTypeIdentifiers
     private func attachHome(_ view: HomeView) {
         guard view.superview == nil, let container = window?.contentView else { return }
         container.addSubview(view, positioned: .below, relativeTo: cheatSheet)
+        let details = RecentResumeDetails()
+        recentResumeDetails = details
+        container.addSubview(details, positioned: .below, relativeTo: cheatSheet)
         NSLayoutConstraint.activate([
             view.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             view.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             view.topAnchor.constraint(equalTo: container.topAnchor),
-            view.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            view.bottomAnchor.constraint(equalTo: details.topAnchor),
+            details.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            details.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            details.bottomAnchor.constraint(equalTo: container.bottomAnchor),
         ])
     }
 
     /// Home: the sidebar and the browser, made on first show; nil until then.
     private var homeView: HomeView?
+    private var recentResumeDetails: RecentResumeDetails?
     private var browserRecoveryPending = false
     private var noFilterMatches: BrowserActionPrompt?
     private var photoHiddenByFilter: BrowserActionPrompt?
@@ -1795,7 +1816,7 @@ import UniformTypeIdentifiers
             self?.session.recent?.shown(limit: Settings.shared.config.recentCount) ?? []
         }, sessions: { [weak self] in await self?.registry?.sessions?.all() ?? [] }, stashPage: { [weak self] in
             self?.attachedStash()?.container
-        })
+        }, resumeStore: session.recent, positions: positions)
         let source = LoupeHomeSource(folders: folders, collections: collections,
                                      hasStash: { StashLibrary.Source.current != nil },
                                      photos: PhotosBrowserSource(library: photosLibrary, sorts: photosSorts))
@@ -1840,6 +1861,7 @@ import UniformTypeIdentifiers
         view.isInspectorVisible = UserDefaults.standard.bool(forKey: "browserInspector.visible")
         view.browser.onSelectionChange = { [weak self] entry in
             self?.browserInspector?.loader.select(entry)
+            self?.updateRecentResumeDetails()
             self?.scheduleBrowserRecovery()
             self?.registry?.tabOverviewContentChanged()
         }
@@ -1858,7 +1880,7 @@ import UniformTypeIdentifiers
             if self.isShowingHome { self.updateTitle() }
             self.scheduleBrowserRecovery()
         }
-        browser.onLocation = { [weak self, weak browser] location in
+        browser.onLocation = { [weak self, weak browser, weak collections] location in
             guard let self else { return }
             if let browser { self.applyFileViewSelection(to: browser) }
             if self.photosTask != nil, let album = self.photosAlbum,
@@ -1866,7 +1888,11 @@ import UniformTypeIdentifiers
             // A write to Loupe.db: off the main thread, in the order of the moves.
             if case .folder(let url) = location { Self.placesWriter.async { places.lastFolder = url } }
             let tab = HomeCollections.tab(of: location)
-            if tab != .recent { self.recentOpen.cancel() }
+            if location != .source(HomeCollections.recent) {
+                self.recentOpen.cancel()
+                collections?.stopRecent()
+            }
+            self.updateRecentResumeDetails()
             if tab == .folders { self.hasBrowsed = true }
             if tab == .stash { self.stash?.page.focusPage() }
             self.registry?.tabOverviewContentChanged()
@@ -1949,6 +1975,8 @@ import UniformTypeIdentifiers
             alert.beginSheetModal(for: window) { answer($0 == .alertSecondButtonReturn) }
         }
         collections.onRecent = { [weak self] entry, action in self?.recentChosen(entry, action) }
+        collections.onRecentFirstUnseen = { [weak self] entry in self?.openFirstUnseenFromRecent(entry) }
+        collections.onResumeSummaryChanged = { [weak self] in self?.updateRecentResumeDetails() }
         collections.onSession = { [weak self] saved, action in self?.sessionChosen(saved, action) }
         collections.onStashFilter = { [weak self] i in
             let paths = ["/scenes", "/images", "/galleries"]
@@ -2557,6 +2585,7 @@ import UniformTypeIdentifiers
             NSWorkspace.shared.activateFileViewerSelecting([file.flatMap { ArchivePath.split($0)?.archive } ?? file ?? entry.url])
             return
         }
+        guard let recent = session.recent, let visit = recent.visitToken(for: entry.url) else { return }
         // A share that does not answer within a second is tried as if it were there.
         recentOpen.submit(inCurrentTab: force == nil) {
             let file = entry.file.map { entry.url.appendingPathComponent($0) }
@@ -2567,8 +2596,92 @@ import UniformTypeIdentifiers
             let fileExists = inArchive ? folderExists : (file.flatMap { found[$0.path].flatMap { $0 } } ?? true)
             return RecentOpen.plan(entry, folderExists: folderExists, fileExists: fileExists && file != nil)
         } deliver: { [weak self] plan in
-            guard let self, !isClosed, force != nil || isShowingRecent else { return }
+            guard let self, !isClosed, recent.visitToken(for: entry.url) == visit,
+                  force != nil || (isShowingRecentCards && browserWindowIsVisible) else { return }
             openRecent(plan, force: force)
+        }
+    }
+
+    #if DEBUG
+    func selectRecentItemForBench(_ url: URL) {
+        homeView?.browser.show(.source(HomeCollections.recent), selecting: "recent:" + url.standardizedFileURL.path)
+    }
+
+    func recentSummaryForBench(_ url: URL) -> ResumeSummary? {
+        homeSources?.collections.resumeSummary(for: "recent:" + url.standardizedFileURL.path)
+    }
+
+    var recentDetailForBench: String? { recentResumeDetails?.benchLine }
+
+    func recentFileViewCountForBench(_ folder: URL) -> Int? {
+        guard isShowingHome, homeView?.browser.location == .folder(folder.standardizedFileURL) else { return nil }
+        return homeSources?.folders.lastListing(for: .folder(folder.standardizedFileURL))?.entries.count
+    }
+
+    func recentFileViewWatchReadyForBench(_ folder: URL) -> Bool {
+        homeSources?.folders.isWatchingForBench(folder.standardizedFileURL) == true
+    }
+
+    func openRecentItemForBench() {
+        guard let entry = homeView?.browser.selectedEntry else { return }
+        homeSources?.collections.open(entry, how: .open)
+    }
+
+    func continueRecentItemForBench() -> Bool {
+        guard let entry = homeView?.browser.selectedEntry, let source = homeSources?.collections,
+              source.menu(for: entry).contains(where: { $0.id == "first-unseen" }) else { return false }
+        source.perform("first-unseen", on: entry)
+        return true
+    }
+    #endif
+
+    private func updateRecentResumeDetails() {
+        let selected = isShowingRecentCards && browserWindowIsVisible ? homeView?.browser.selectedEntry : nil
+        let summary = selected.flatMap { homeSources?.collections.resumeSummary(for: $0.id) }
+        recentResumeDetails?.show(summary?.detailLine)
+    }
+
+    private func openFirstUnseenFromRecent(_ entry: RecentEntry) {
+        guard isShowingRecentCards, browserWindowIsVisible, let recent = session.recent,
+              let visit = recent.visitToken(for: entry.url) else { return }
+        let history = session.fileViewHistory
+        let settings = folderSettings
+        recentOpen.submit(inCurrentTab: true, coalescing: visit) {
+            () async -> (RecentOpen.FirstUnseen, BrowserSort, FileViewHistory.RouteCheckpoint) in
+            let startSort = BrowserSort.forFolder(entry.url, settings: settings)
+            let checkpoint = history.routeCheckpoint
+            guard let target = await FolderNavigator.recentContents(of: entry.url), !Task.isCancelled,
+                  recent.visitToken(for: entry.url) == visit,
+                  var list = try? await FolderPlaylistPreparation.shared.prepare(target, sort: startSort,
+                                                                                 remembered: { _, _ in nil }) else {
+                return (.unavailable, startSort, checkpoint)
+            }
+            while !Task.isCancelled, recent.visitToken(for: entry.url) == visit {
+                let sort = BrowserSort.forFolder(entry.url, settings: settings)
+                if list.sort != sort {
+                    guard let reordered = try? await FolderPlaylistPreparation.shared.reorder(list, sort: sort) else { break }
+                    list = reordered
+                }
+                let checkpoint = history.routeCheckpoint
+                let result = await RecentOpen.firstUnseen(entry, ordered: list.files, history: history)
+                if sort == BrowserSort.forFolder(entry.url, settings: settings) { return (result, sort, checkpoint) }
+            }
+            return (.unavailable, startSort, checkpoint)
+        } deliver: { [weak self] result in
+            guard let self, !isClosed, isShowingRecentCards, browserWindowIsVisible,
+                  recent.visitToken(for: entry.url) == visit else { return }
+            let (destination, sort, checkpoint) = result
+            if destination != .unavailable, sort != BrowserSort.forFolder(entry.url, settings: settings) {
+                openFirstUnseenFromRecent(entry)
+                return
+            }
+            switch destination {
+            case .file(let url):
+                if history.mayUseUnseenResult(for: url, since: checkpoint) { openRecent(.file(url), force: nil) }
+            case .allViewed:
+                if history.mayUseUnseenResult(since: checkpoint) { toast.show("All Photos Viewed") }
+            case .unavailable: toast.show("Viewing progress is unavailable")
+            }
         }
     }
 
@@ -3055,6 +3168,7 @@ import UniformTypeIdentifiers
         folderSlots?.synchronize(folder: session.playlist?.current.isFileURL == true ? session.playlist?.current.deletingLastPathComponent() : nil)
         folderSlots?.setActive(!isShowingHome && session.playlist?.current.isFileURL == true)
         updateFolder()
+        recordRecentViewerMembership()
         viewerView.sessionDidChange()
         updateLongImageStripClearance()
         updatePlayback()
@@ -3088,6 +3202,18 @@ import UniformTypeIdentifiers
 
     /// The folder of the photo on screen, nil before the first photo: the settings window's folder notes.
     var currentFolder: URL? { folder }
+
+    private func recordRecentViewerMembership() {
+        guard !isShowingHome, !hasCustomViewer, (registry == nil || playbackVisible), let folder,
+              let recent = session.recent, let list = session.playlist, list.usesFolderListing,
+              session.coverageOrderIsKnown, let visit = session.recentMembershipVisit, visit.folder == folder else { return }
+        let generation = session.viewingOrderGeneration
+        if let latest = recentViewerMembership, latest.visit == visit.token, latest.generation == generation { return }
+        recentViewerMembership = (visit.token, generation)
+        recent.refreshPosition(folder, file: list.current.lastPathComponent, index: list.index,
+                               count: list.files.count, for: visit.token)
+        recent.recordMembership(list.files, in: folder, for: visit.token, visited: true)
+    }
 
     /// The folder of the photo on screen; a step into another folder recomputes the effective config.
     private func updateFolder() {
@@ -4018,7 +4144,16 @@ import UniformTypeIdentifiers
     /// miniaturized or fully occluded): M4a spec §3.5.
     /// WindowRegistry includes native tab selection, whose occlusion notifications alone are unreliable.
     func browserVisibilityChanged(_ visible: Bool) {
+        let changed = browserWindowIsVisible != visible
         browserWindowIsVisible = visible
+        if changed && isShowingRecentCards {
+            if visible { homeView?.browser.reload() }
+            else {
+                recentOpen.cancel()
+                homeSources?.collections.stopRecent()
+            }
+            updateRecentResumeDetails()
+        }
         homeSources?.home.webImagesTabVisible = visible
         homeSources?.folders.setHistoryWindowVisible(visible)
         if !visible { webImageViewer?.pause() }
@@ -4030,7 +4165,10 @@ import UniformTypeIdentifiers
         let visibilityChanged = visible != playbackVisible
         let becameVisible = visible && visibilityChanged
         playbackVisible = visible
-        if visibilityChanged { viewerView.sessionDidChange() }
+        if visibilityChanged {
+            viewerView.sessionDidChange()
+            if visible { recordRecentViewerMembership() }
+        }
         playbackActive = active
         if !visible { pdfReader?.cancelMotion(); pdfReader?.cancelSearch(); pdfReader?.suspendPreviews() }
         else if becameVisible { pdfReader?.resumePreviews() }
@@ -4883,24 +5021,35 @@ private final class ViewerContainerView: NSView {
 /// Only ordinary clicks compete for the current viewer. Explicit tab and window opens finish independently.
 @MainActor final class RecentCardOpens {
     private var current: Task<Void, Never>?
+    private var currentKey: UUID?
 
     func cancel() {
         current?.cancel()
         current = nil
+        currentKey = nil
     }
 
     @discardableResult
-    func submit(inCurrentTab: Bool, resolve: @escaping @MainActor () async -> RecentOpen.Plan,
-                deliver: @escaping @MainActor (RecentOpen.Plan) -> Void) -> Task<Void, Never> {
-        if inCurrentTab { cancel() }
+    func submit<Plan>(inCurrentTab: Bool, coalescing key: UUID? = nil, resolve: @escaping @MainActor () async -> Plan,
+                      deliver: @escaping @MainActor (Plan) -> Void) -> Task<Void, Never> {
+        if inCurrentTab {
+            if let key, currentKey == key, let current { return current }
+            cancel()
+        }
         let task = Task {
             guard !Task.isCancelled else { return }
             let plan = await resolve()
             guard !Task.isCancelled else { return }
-            if inCurrentTab { current = nil }
+            if inCurrentTab {
+                current = nil
+                currentKey = nil
+            }
             deliver(plan)
         }
-        if inCurrentTab { current = task }
+        if inCurrentTab {
+            current = task
+            currentKey = key
+        }
         return task
     }
 }

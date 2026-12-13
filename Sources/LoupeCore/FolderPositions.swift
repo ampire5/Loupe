@@ -151,19 +151,22 @@ public final class FolderPositions: @unchecked Sendable {
                                       count: Int) -> (owner: PDFPageCoverage.Owner, saved: PDFPageCoverage?) {
         let path = url.standardizedFileURL.path
         let owner = PDFPageCoverage.Owner()
-        let (saved, schedule) = lock.withLock { () -> (PDFPageCoverage?, Bool) in
+        let (saved, schedule, changedRevision) = lock.withLock { () -> (PDFPageCoverage?, Bool, Bool) in
+            var superseded = false
             for (key, entry) in pdfCoverageOwners where entry.path == path
                 && (entry.revision != revision || entry.count != count) {
                 pdfCoverageOwners[key] = nil
+                superseded = true
             }
             pdfCoverageOwners[owner] = PDFCoverageOwner(path: path, revision: revision, count: count)
-            guard let saved = pdfCoverage[path]?.coverage else { return (nil, false) }
-            if saved.revision == revision && saved.count == count { return (saved, false) }
+            guard let saved = pdfCoverage[path]?.coverage else { return (nil, false, superseded) }
+            if saved.revision == revision && saved.count == count { return (saved, false, superseded) }
             pdfCoverage[path] = nil
             markPDFCoverageDirty(path)
-            return (nil, requestWrite())
+            return (nil, requestWrite(), true)
         }
         scheduleWrite(if: schedule)
+        if changedRevision { publishPDFCoverageChange(path: path, revision: revision) }
         return (owner, saved)
     }
 
@@ -173,14 +176,15 @@ public final class FolderPositions: @unchecked Sendable {
 
     @discardableResult
     package func recordPDFPages(_ visible: IndexSet, for owner: PDFPageCoverage.Owner) -> PDFPageCoverage? {
-        let (coverage, schedule) = lock.withLock { () -> (PDFPageCoverage?, Bool) in
-            guard let owner = pdfCoverageOwners[owner], !visible.isEmpty else { return (nil, false) }
+        let (coverage, schedule, changedPath, evicted) = lock.withLock {
+            () -> (PDFPageCoverage?, Bool, String?, (path: String, revision: PDFPageCoverage.Revision)?) in
+            guard let owner = pdfCoverageOwners[owner], !visible.isEmpty else { return (nil, false, nil, nil) }
             let path = owner.path
             let saved = pdfCoverage[path]?.coverage
             let matching = saved?.revision == owner.revision && saved?.count == owner.count ? saved : nil
             let previous = matching?.pages ?? IndexSet()
             let pages = PDFPageCoverage.merging(previous, visible: visible, count: owner.count)
-            guard pages != previous else { return (matching, false) }
+            guard pages != previous else { return (matching, false, nil, nil) }
             let coverage = PDFPageCoverage(revision: owner.revision, count: owner.count, pages: pages)
             tick += 1
             pdfCoverage[path] = (coverage, tick)
@@ -188,11 +192,19 @@ public final class FolderPositions: @unchecked Sendable {
             if pdfCoverage.count > capacity, let oldest = pdfCoverage.min(by: { $0.value.tick < $1.value.tick }) {
                 pdfCoverage[oldest.key] = nil
                 markPDFCoverageDirty(oldest.key)
+                return (coverage, requestWrite(), path, (oldest.key, oldest.value.coverage.revision))
             }
-            return (coverage, requestWrite())
+            return (coverage, requestWrite(), path, nil)
         }
         scheduleWrite(if: schedule)
+        if let changedPath, let coverage { publishPDFCoverageChange(path: changedPath, revision: coverage.revision) }
+        if let evicted { publishPDFCoverageChange(path: evicted.path, revision: evicted.revision) }
         return coverage
+    }
+
+    private func publishPDFCoverageChange(path: String, revision: PDFPageCoverage.Revision) {
+        NotificationCenter.default.post(name: Self.pdfPageCoverageDidChange, object: self,
+                                        userInfo: ["path": path, "revision": revision])
     }
 
     /// `file` is the current photo of `folder`, looked at as `view` (nil: no saved view).

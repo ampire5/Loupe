@@ -148,7 +148,8 @@ public final class RecentStore: @unchecked Sendable {
             entry.hidden = false
             let previous = e?.kind == kind && e?.gallery == nil && gallery == nil ? visits[path] : nil
             let card = e?.hidden == false && e?.kind == kind ? visits[path]?.cardToken : nil
-            visits[path] = Visit(cardToken: card ?? UUID(), files: previous?.files, previousVisit: previous?.visitedFiles)
+            visits[path] = Visit(cardToken: card ?? UUID(), files: previous?.files,
+                                 previousVisit: previous?.visitedFiles ?? previous?.previousVisit)
             if let gallery {
                 entry.gallery = gallery
                 entry.title = title
@@ -185,6 +186,21 @@ public final class RecentStore: @unchecked Sendable {
             entry.file = file
             entry.index = index
             if let count { entry.count = count }
+            return entry
+        }
+    }
+
+    /// An authoritative viewer list can finish after the saved photo first appeared in a provisional playlist.
+    /// Refine that photo's position only while its original visit still owns the visible card.
+    package func refreshPosition(_ folder: URL, file: String, index: Int, count: Int, for visit: UUID) {
+        guard index >= 0, index < count else { return }
+        let path = Self.key(folder)
+        change(path) { previous in
+            guard var entry = previous, !entry.hidden, visits[path]?.token == visit,
+                  entry.gallery == nil, entry.kind == .folder || entry.kind == .archive,
+                  entry.file == file, entry.index != index || entry.count != count else { return nil }
+            entry.index = index
+            entry.count = count
             return entry
         }
     }

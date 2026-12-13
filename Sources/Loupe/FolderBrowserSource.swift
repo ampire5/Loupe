@@ -547,6 +547,7 @@ extension Notification.Name {
         let remembered = memory.last { $0.path == path }?.listing
         let archives = Settings.shared.config.archiveFolders
         let token = begin(path)
+        let recentVisit = recent?.visitToken(for: folder)
         stopWatching()
         listingFailed = false
         listingAnswered(false, reset: true)
@@ -583,6 +584,7 @@ extension Notification.Name {
                             Task.detached(priority: .utility) { await thumbnails.storeListing(entries, of: folder, namesOnly: true) }
                         }
                         if listing.complete {
+                            self.recordRecentMembership(at: folder, visit: recentVisit)
                             self.keep(listing, for: path)
                             self.keepSummary(of: folder, listing.entries)
                             took = ContinuousClock.now - started
@@ -612,10 +614,12 @@ extension Notification.Name {
                         guard wanted() else { return }
                         let started = ContinuousClock.now
                         do {
+                            let recentVisit = self.recent?.visitToken(for: folder)
                             let entries = try await Task.detached { try BrowserListingSource.full(folder, archives: archives) }.value
                             guard wanted() else { return }
                             let listing = BrowserListing(entries: entries, complete: true)
                             deliver(listing)
+                            self.recordRecentMembership(at: folder, visit: recentVisit)
                             self.keep(listing, for: path)
                             self.keepSummary(of: folder, entries)
                             if watchesDirectory { self.watcher.listed(in: ContinuousClock.now - started, succeeded: true) }
@@ -731,6 +735,11 @@ extension Notification.Name {
             view.reload()
         }
         // A folder or archive can still be finishing its first listing. Its watcher picks up the pending refresh.
+    }
+
+    private func recordRecentMembership(at folder: URL, visit: UUID?) {
+        guard !isPaused, historyWindowVisible, let visit else { return }
+        recent?.recordMembership(shownFiles, in: folder, for: visit, visited: false)
     }
 
     /// The gate rejects names-only updates that would drop stamps from an already complete listing.
@@ -1327,6 +1336,10 @@ extension Notification.Name {
     }
 
     #if DEBUG
+    func isWatchingForBench(_ folder: URL) -> Bool {
+        watcher.folder == folder && watcher.isWatchingDirectoryEvents
+    }
+
     func benchFolderCardID(for folder: URL) -> String? { folderCardID(at: folder.path) }
 
     func benchFolderCoverage(for folder: URL) -> PhotoProgress? {

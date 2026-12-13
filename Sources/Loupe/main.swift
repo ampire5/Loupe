@@ -46,6 +46,13 @@ if let index = CommandLine.arguments.firstIndex(of: "--pdf-page-visibility-bench
         NSApplication.shared.run()
     }
 }
+if let index = CommandLine.arguments.firstIndex(of: "--recent-resume-bench"), CommandLine.arguments.count > index + 3 {
+    let urls = CommandLine.arguments[(index + 1)...(index + 3)].map { URL(fileURLWithPath: $0).standardizedFileURL }
+    MainActor.assumeIsolated {
+        Task { @MainActor in await RecentResumeBench.run(first: urls[0], last: urls[1], pdf: urls[2]) }
+        NSApplication.shared.run()
+    }
+}
 if let index = CommandLine.arguments.firstIndex(of: "--subject-pan-bench"), CommandLine.arguments.count > index + 1 {
     let photo = URL(fileURLWithPath: CommandLine.arguments[index + 1]).standardizedFileURL
     MainActor.assumeIsolated {
@@ -56,7 +63,13 @@ if let index = CommandLine.arguments.firstIndex(of: "--subject-pan-bench"), Comm
 if let index = CommandLine.arguments.firstIndex(of: "--long-image-bench"), CommandLine.arguments.count > index + 3 {
     let urls = CommandLine.arguments[(index + 1)...(index + 3)].map { URL(fileURLWithPath: $0).standardizedFileURL }
     MainActor.assumeIsolated {
-        Task { @MainActor in await LongImageBench.run(scan: urls[0], normal: urls[1], panorama: urls[2]) }
+        Task { @MainActor in
+            if ProcessInfo.processInfo.environment["LOUPE_PHOTO_TRANSITION_TRACE"] == "1" {
+                Settings.shared.reloadInBackground()
+                await Settings.shared.waitForFileWork()
+            }
+            await LongImageBench.run(scan: urls[0], normal: urls[1], panorama: urls[2])
+        }
         NSApplication.shared.run()
     }
 }
