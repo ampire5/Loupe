@@ -294,26 +294,30 @@ public final class TileRenderer {
         lastHasAlpha = frame.hasAlpha
         lastCurveTable = frame.inverseCurve != nil
         lastColorLUT = frame.color != nil
+        let drewPhoto: Bool
         switch mode {
         case .kernel(let kernel, let upscale):
             // At exactly one view pixel per level texel the kernel has its native support,
             // even when a fractional pan requires interpolation. The wider reduction taps are zero.
-            encodeResample(frame, kernel: kernel, upscale: upscale || frame.levelToView == 1,
-                           commandBuffer: commandBuffer, target: target, region: region)
+            drewPhoto = encodeResample(frame, kernel: kernel, upscale: upscale || frame.levelToView == 1,
+                                       commandBuffer: commandBuffer, target: target, region: region)
         case .ewaLanczos:
-            encodeResample(frame, kernel: nil, upscale: true, commandBuffer: commandBuffer, target: target, region: region)
+            drewPhoto = encodeResample(frame, kernel: nil, upscale: true, commandBuffer: commandBuffer, target: target, region: region)
         case .bilinear:
-            encodeTiles(frame, nearest: false, commandBuffer: commandBuffer, target: target, region: region)
+            drewPhoto = encodeTiles(frame, nearest: false, commandBuffer: commandBuffer, target: target, region: region)
         case .nearest:
-            encodeTiles(frame, nearest: true, commandBuffer: commandBuffer, target: target, region: region)
+            drewPhoto = encodeTiles(frame, nearest: true, commandBuffer: commandBuffer, target: target, region: region)
         case .metalfx:
-            if !encodeMetalFX(frame, commandBuffer: commandBuffer, target: target, region: region) {
+            if encodeMetalFX(frame, commandBuffer: commandBuffer, target: target, region: region) {
+                drewPhoto = true
+            } else {
                 let size = "\(target.width)x\(target.height)"
-                lastMode = metalFXFallback(because: "no MetalFX spatial scaler or textures could be made for \(size)")
-                encodeResample(frame, kernel: .lanczos3, upscale: true, commandBuffer: commandBuffer, target: target,
-                               region: region)
+                lastMode = metalFXFallback(because: "the \(size) frame could not be encoded")
+                drewPhoto = encodeResample(frame, kernel: .lanczos3, upscale: true, commandBuffer: commandBuffer,
+                                           target: target, region: region)
             }
         }
+        if !drewPhoto { lastMode = nil }
     }
 
     /// Where one `encode` call writes and where its picture ends.
@@ -412,8 +416,8 @@ public final class TileRenderer {
     /// writes every pixel of `target` (of the region's cut, when it does not clear), background included, so there is no
     /// render pass and no clear. Needs no tile instances: each threadgroup finds its texels' slots itself.
     private func encodeResample(_ frame: LevelFrame, kernel: ResampleKernel?, upscale: Bool,
-                                commandBuffer: MTLCommandBuffer, target: MTLTexture, region: Region = .whole) {
-        guard target.width > 0, target.height > 0 else { return }
+                                commandBuffer: MTLCommandBuffer, target: MTLTexture, region: Region = .whole) -> Bool {
+        guard target.width > 0, target.height > 0 else { return false }
         let clip = region.writes(target)
         // The dispatch covers view px x0 ..< x0 + w, y0 ..< y0 + h: the whole target, or the clip. The kernels work in
         // the dispatch's own px, so the view geometry is given less (x0, y0) (whole px, exact in Float for offsets under
@@ -430,7 +434,7 @@ public final class TileRenderer {
             target = view
             encodeSRGB = true
         }
-        guard let encoder = commandBuffer.makeComputeCommandEncoder() else { return }
+        guard let encoder = commandBuffer.makeComputeCommandEncoder() else { return false }
         encoder.label = kernel == nil ? "resampleEWA" : "resample"
         let size = frame.grid.levelSize(frame.level)
         // lanczos-antiring is a Lanczos option (spec §5), EWA Lanczos included; the separable shader applies it only
@@ -481,6 +485,7 @@ public final class TileRenderer {
         encoder.dispatchThreadgroups(MTLSize(width: (w + group - 1) / group, height: (h + group - 1) / group, depth: 1),
                                      threadsPerThreadgroup: MTLSize(width: group, height: group, depth: 1))
         encoder.endEncoding()
+        return true
     }
 
     /// The tile fragment pass: clears `target` and draws `frame`'s visible tiles, if any, bilinear or (`nearest`,
@@ -488,26 +493,28 @@ public final class TileRenderer {
     /// turns their corners into the view. With a cut (a page of a spread, `encode`) the pass scissors to it and pushes
     /// the image's edge corners outwards (`tileBleed`), so the cut alone ends the picture; a region that does not clear
     /// loads `target` instead of clearing it.
+    @discardableResult
     func encodeTiles(_ frame: LevelFrame?, nearest: Bool, commandBuffer: MTLCommandBuffer, target: MTLTexture,
-                     region: Region = .whole) {
+                     region: Region = .whole) -> Bool {
         let attachment = pass.colorAttachments[0]!
         attachment.texture = target
         attachment.loadAction = region.clears ? .clear : .load
         attachment.clearColor = clearColor(for: target)
         let made = commandBuffer.makeRenderCommandEncoder(descriptor: pass)
         attachment.texture = nil   // the encoder has its copy; do not keep the drawable alive until the next frame
-        guard let encoder = made else { return }
+        guard let encoder = made else { return false }
         encoder.label = "tiles"
         if let cut = region.cut { encoder.setScissorRect(cut) }
-        if let frame {
+        let drewPhoto = frame.map { frame in
             drawTiles(frame, nearest: nearest, bleeds: region.cut != nil, encoder: encoder, commandBuffer: commandBuffer,
                       target: target)
-        }
+        } ?? false
         encoder.endEncoding()
+        return drewPhoto
     }
 
     private func drawTiles(_ frame: LevelFrame, nearest: Bool, bleeds: Bool, encoder: MTLRenderCommandEncoder,
-                           commandBuffer: MTLCommandBuffer, target: MTLTexture) {
+                           commandBuffer: MTLCommandBuffer, target: MTLTexture) -> Bool {
         let grid = frame.grid, level = frame.level, factor = frame.factor
         let extentX = frame.extent.x, extentY = frame.extent.y
         let storedSize = CGSize(width: grid.imageSize.width, height: grid.imageSize.height)
@@ -524,7 +531,7 @@ public final class TileRenderer {
                                           slotOrigin: SIMD2(Float(slot.x), Float(slot.y)),
                                           slice: UInt32(tile.row*frame.columns+tile.column)-frame.sliceOffset))
         }
-        guard !instances.isEmpty else { return }
+        guard !instances.isEmpty else { return false }
 
         let levelSize = grid.levelSize(level)
         var uniforms = TileUniforms(levelToViewScale: SIMD2(frame.levelToView, frame.levelToView),
@@ -564,7 +571,7 @@ public final class TileRenderer {
             bufferedFrameCount += 1
             return true
         }
-        guard bound else { return }
+        guard bound else { return false }
         encoder.setVertexBytes(&uniforms, length: MemoryLayout<TileUniforms>.stride, index: 1)
         if nearest { encoder.setFragmentBytes(&uniforms, length: MemoryLayout<TileUniforms>.stride, index: 0) }
         encoder.setFragmentTexture(frame.view, index: 0)
@@ -572,6 +579,7 @@ public final class TileRenderer {
         encoder.setFragmentBytes(&grain, length: MemoryLayout<GrainParams>.stride, index: 3)
         encoder.setFragmentTexture(grainTexture, index: 6)
         encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: instances.count)
+        return true
     }
 
     /// Binds a frame's colour cube for a `COLOR_LUT` fragment function: `lut` at texture 4, `from` at 5, `ColorLUTParams`

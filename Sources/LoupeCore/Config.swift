@@ -23,6 +23,10 @@ public enum StripWindowMode: String, Sendable {
     case over, beside, hidden
 }
 
+public enum PhotoTransitionStyle: String, Sendable {
+    case off, dissolve, slide
+}
+
 /// `strip-scroll-direction`: which way a two-finger swipe over the strip moves the selection (the kit's
 /// `FilmstripScrollDirection`: `natural`, fingers left go to the next files, the default, or `reversed`).
 public typealias StripScrollDirection = FilmstripScrollDirection
@@ -332,6 +336,12 @@ public struct Config: Equatable, Sendable {
     /// `pan-indicators-on-switch`: a switch to another photo shows the pills like a pan (`auto`); `no` (the default):
     /// only panning and zooming the photo on screen do (M4b spec §5.2).
     public var panIndicatorsOnSwitch = false
+
+    /// `photo-transition`: the effect on a deliberate change between photos.
+    public var photoTransition = PhotoTransitionStyle.off
+    /// `photo-transition-duration`: milliseconds for the selected effect. Zero makes the change immediate.
+    public var photoTransitionDurationMilliseconds = 90
+    public static let photoTransitionDurationRange = 0...180
 
     /// `spread`: two pages side by side (folder key; spec 2026-10-23-spread).
     public var spread = false
@@ -709,7 +719,7 @@ public struct Config: Equatable, Sendable {
                               "rmb-zoom-speed", "rmb-zoom-inertia",
                               "rubber-band", "drag-inertia", "inertia-deceleration", "rmb-zoom-invert",
                               "pan-indicators", "pan-indicators-hide", "pan-indicators-fade",
-                              "pan-indicators-on-switch",
+                              "pan-indicators-on-switch", "photo-transition", "photo-transition-duration",
                               "spread", "spread-shift", "spread-direction", "spread-landscape", "spread-wide-ratio",
                               "thumb-wheel-zoom", "thumb-zoom-speed", "thumb-zoom-stops", "thumb-zoom-invert",
                               "cache-full", "cache-previews", "cache-far-previews", "cache-files", "cache-memory", "keep-share", "cache-idle-trim", "cache-idle-keep",
@@ -828,6 +838,8 @@ public struct Config: Equatable, Sendable {
         case "pan-indicators-hide": return String(panIndicatorsHideMilliseconds)
         case "pan-indicators-fade": return String(panIndicatorsFadeMilliseconds)
         case "pan-indicators-on-switch": return panIndicatorsOnSwitch ? "yes" : "no"
+        case "photo-transition": return photoTransition.rawValue
+        case "photo-transition-duration": return String(photoTransitionDurationMilliseconds)
         case "spread": return spread ? "yes" : "no"
         case "spread-shift": return spreadShift ? "yes" : "no"
         case "spread-direction": return spreadRightToLeft ? "rtl" : "ltr"
@@ -1096,6 +1108,12 @@ public struct Config: Equatable, Sendable {
             if let v = Int(value), (0...2000).contains(v) { panIndicatorsFadeMilliseconds = v } else { return .badValue }
         case "pan-indicators-on-switch":
             if let v = Self.bool(value) { panIndicatorsOnSwitch = v } else { return .badValue }
+        case "photo-transition":
+            guard let style = PhotoTransitionStyle(rawValue: value.lowercased()) else { return .badValue }
+            photoTransition = style
+        case "photo-transition-duration":
+            guard let duration = Int(value), Self.photoTransitionDurationRange.contains(duration) else { return .badValue }
+            photoTransitionDurationMilliseconds = duration
         case "spread":
             if let v = Self.bool(value) { spread = v } else { return .badValue }
         case "spread-shift":

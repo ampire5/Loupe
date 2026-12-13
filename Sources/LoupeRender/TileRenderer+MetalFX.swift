@@ -218,10 +218,7 @@ extension TileRenderer {
         draw.loadAction = clip == nil ? .dontCare : .load   // the full-view triangle writes every pixel, or the clip's
         let made = commandBuffer.makeRenderCommandEncoder(descriptor: stage.drawPass)
         draw.texture = nil   // do not keep the drawable alive until the next frame
-        guard let encoder = made else {   // the scaler ran, nothing drew its output: at least clear the drawable
-            if clip == nil { encodeTiles(nil, nearest: false, commandBuffer: commandBuffer, target: target) }
-            return true
-        }
+        guard let encoder = made else { return false }   // let the resampler draw the drawable
         encoder.label = "metalfx draw"
         if let clip { encoder.setScissorRect(clip) }
         encoder.setRenderPipelineState(context.metalFXPipeline(pixelFormat: target.pixelFormat, alpha: frame.hasAlpha,

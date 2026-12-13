@@ -546,13 +546,17 @@ bounded listing through Home's shared I/O pool and validates the current sort, a
 checkpoint before switching photos. See
 `ResumeSummaryTests` and `--recent-resume-bench FIRST LAST PDF`.
 
-## Photo transition intent
+## Photo transitions
 
 `ViewerView` records step input before StepGate and shares the existing wheel pause as the cadence boundary.
 `ViewerSession` owns one generation from input to the first renderable replacement. A newer intent or scrub
-retires the prior effect immediately. Renderer handoff occurs once, with the generation carried through cache
-publication and replacement. The style is instant by default. See `PhotoTransitionPolicyTests` and the
-`LOUPE_PHOTO_TRANSITION_TRACE` diagnostic on a debug viewing session.
+retires the prior effect immediately. Renderer handoff occurs once with the replaced photo and the new
+snapshot. `RenderLoop` uses one bounded GPU copy of an earlier positively presented photo in compatible
+output geometry and color. The layer composites the next photo in linear light for Dissolve, or moves
+both photo frames for Short Slide. The current photo can register a presentation once its pixels appear.
+The saved style and duration are in Interface. Off and Reduce Motion keep the direct rendering path.
+See `PhotoTransitionPolicyTests`, `PhotoTransitionCompositeTests`, `--photo-transition-bench` and
+`--file-view-history-bench --during-photo-transition`.
 
 ## Reading long images
 

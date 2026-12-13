@@ -1220,6 +1220,7 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
     "spread": ("yes", "maybe"), "spread-shift": ("yes", "maybe"), "spread-direction": ("rtl", "up"), "spread-landscape": ("pair", "both"),
     "spread-wide-ratio": ("1.25", "2.1"),
     "pan-indicators": ("always", "sometimes"), "pan-indicators-hide": ("800", "5001"), "pan-indicators-on-switch": ("yes", "maybe"),
+    "photo-transition": ("slide", "zoom"), "photo-transition-duration": ("120", "181"),
     "launch-reveal": ("immediate", "later"),
     "open-in": ("window", "new"), "new-window-fullscreen": ("no", "yes"), "playback-autoplay": ("yes", "maybe"), "appearance": ("dark", "sepia"),
     "home-tab": ("stash", "grid"), "home-start": ("folders", "home"), "home-sidebar": ("no", "maybe"), "home-path-bar": ("no", "maybe"), "home-sidebar-width": ("180", "1601"), "home-sidebar-compact": ("no", "maybe"), "home-sidebar-indent": ("even", "wide"), "home-sidebar-folders-first": ("no", "maybe"), "home-sidebar-reroot": ("3", "2"), "browser-card-size": ("60", "59"), "grid-style": ("aspect", "round"), "grid-names": ("photo", "above"), "folder-cover": ("stack", "mosaic"), "folder-cards": ("list", "huge"), "grid-style-memory": ("folder", "window"), "recent-count": ("12", "201"), "session-restore": ("last", "always"),
@@ -1437,6 +1438,26 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
     #expect(Config.parse("pan-indicators-on-switch=yes\npan-indicators-on-switch=no").0.panIndicatorsOnSwitch == false)
     let (bad, warnings) = Config.parse("pan-indicators-on-switch=maybe")
     #expect(bad == Config() && warnings.count == 1)
+}
+
+@Test func photoTransitionSettingsRoundTripWithIndependentDuration() {
+    let defaults = Config()
+    #expect(defaults.photoTransition == .off)
+    #expect(defaults.photoTransitionDurationMilliseconds == 90)
+    for (word, duration) in [("off", 180), ("dissolve", 90), ("slide", 0)] {
+        let text = "photo-transition=\(word)\nphoto-transition-duration=\(duration)"
+        let (config, warnings) = Config.parse(text)
+        #expect(warnings.isEmpty)
+        #expect(config.photoTransition.rawValue == word)
+        #expect(config.photoTransitionDurationMilliseconds == duration)
+        #expect(config.text(forKey: "photo-transition") == word)
+        #expect(config.text(forKey: "photo-transition-duration") == String(duration))
+    }
+    for line in ["photo-transition=zoom", "photo-transition-duration=-1", "photo-transition-duration=181"] {
+        let (config, warnings) = Config.parse(line)
+        #expect(config == defaults)
+        #expect(warnings.count == 1)
+    }
 }
 
 @Test func launchRevealKey() throws {

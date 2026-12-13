@@ -469,6 +469,7 @@ import UniformTypeIdentifiers
         }
         viewerView.setLongImageReading(enabled: effectiveConfig.longImageReading, overlap: effectiveConfig.longImageOverlap / 100)
         viewerView.subjectPanEnabled = effectiveConfig.subjectPanDetents
+        applyPhotoTransition(effectiveConfig)
         viewerView.canRecordFileViews = { [weak self] in
             guard let self else { return false }
             return (registry == nil || playbackVisible)
@@ -3249,6 +3250,8 @@ import UniformTypeIdentifiers
         }
         let modelChanged = effectiveConfig.detectorSetup.analysisID != config.detectorSetup.analysisID
         let keepZoomChanged = effectiveConfig.keepZoomPosition != config.keepZoomPosition
+        let photoTransitionChanged = config.photoTransition != effectiveConfig.photoTransition
+            || config.photoTransitionDurationMilliseconds != effectiveConfig.photoTransitionDurationMilliseconds
         let requestedPanAnalysis = requestsSubjectPanAnalysis
         effectiveConfig = config
         if keepZoomChanged, !changingFolder { session.rebaseManualZoom(keeping: config.keepZoomPosition) }
@@ -3256,6 +3259,7 @@ import UniformTypeIdentifiers
         viewerView.zoomStopMode = config.zoomStopMode
         viewerView.setLongImageReading(enabled: config.longImageReading, overlap: config.longImageOverlap / 100)
         viewerView.subjectPanEnabled = config.subjectPanDetents
+        if photoTransitionChanged { applyPhotoTransition(config) }
         updateLongImageStripClearance()
         if modelChanged {
             viewerView.holdSmartZoomView(); subjectsAsked = nil; subjects.keepOnly([])
@@ -3272,6 +3276,16 @@ import UniformTypeIdentifiers
         if changed { updateInfoPanel() }
         if smartZoomEffect == .reframe || modelChanged && session.smartZoom.mode != .off { viewerView.frameSubjectNow() }
         if requestsSubjectPanAnalysis && (requestedPanAnalysis != requestsSubjectPanAnalysis || modelChanged) { askSubjects() }
+    }
+
+    private func applyPhotoTransition(_ config: Config) {
+        let style: PhotoTransitionIntent.Style = switch config.photoTransition {
+        case .off: .instant
+        case .dissolve: .dissolve
+        case .slide: .slide
+        }
+        let duration = style == .instant ? 0 : config.photoTransitionDurationMilliseconds
+        viewerView.photoTransitionConfiguration = .init(style: style, durationMS: duration)
     }
 
     /// loupe.conf with `folder`'s values on top (folder settings spec §7), the values and the entries `Config.applying`

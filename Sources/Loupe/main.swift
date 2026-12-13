@@ -17,6 +17,12 @@ if let i = CommandLine.arguments.firstIndex(of: "--framing-learning-bench"), Com
 }
 
 #if DEBUG
+if PhotoTransitionBench.wantsRun {
+    MainActor.assumeIsolated {
+        Task { @MainActor in await PhotoTransitionBench.run() }
+        NSApplication.shared.run()
+    }
+}
 if let index = CommandLine.arguments.firstIndex(of: "--tab-overview-bench"),
    CommandLine.arguments.count > index + 4 {
     let urls = CommandLine.arguments[(index + 1)...(index + 4)].map { URL(fileURLWithPath: $0) }
@@ -93,7 +99,13 @@ if let index = CommandLine.arguments.firstIndex(of: "--strip-coverage-bench"),
 }
 if CommandLine.arguments.contains("--file-view-history-bench") {
     MainActor.assumeIsolated {
-        Task { @MainActor in await FileViewHistoryBench.run() }
+        Task { @MainActor in
+            if CommandLine.arguments.contains("--during-photo-transition") {
+                Settings.shared.reloadInBackground()
+                await Settings.shared.waitForFileWork()
+            }
+            await FileViewHistoryBench.run()
+        }
         NSApplication.shared.run()
     }
 }

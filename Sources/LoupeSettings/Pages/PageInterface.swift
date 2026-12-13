@@ -62,6 +62,14 @@ extension SettingsPanel {
             .choice("toast-position", "Position", Self.toastPositions, symbol: "align.horizontal.center",
                     description: "Where shortcut feedback appears in the viewer. Default Bottom."),
         ]),
+        SettingsSection("Photo Transitions", rows: [
+            .choice("photo-transition", "Effect", [
+                (word: "off", title: "Off"), (word: "dissolve", title: "Dissolve"), (word: "slide", title: "Short Slide"),
+            ], symbol: "square.on.square", description: "Applies to deliberate steps between photos.", nested: [
+                .number("photo-transition-duration", "Duration", unit: "ms", step: 10,
+                        description: "0–180 ms, default 90. Set to 0 for an immediate change."),
+            ], off: ["off"]),
+        ]),
         SettingsSection("Two Pages", rows: [
             .toggle("spread", "Two pages", symbol: "book.pages",
                     description: "Photos in pairs side by side, as a book or a magazine spread: scans, comics, two "

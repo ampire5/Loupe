@@ -35,6 +35,7 @@ import LoupeRender
     private func apply(_ level: MemoryPressure, simulated: Bool) {
         PDFPreviews.pressure(level)
         TabOverviewController.applyMemoryPressure(level)
+        RenderLoop.setPhotoTransitionPressure(level)
         let cache = cache, previous = chain
         chain = Task {
             await previous?.value
