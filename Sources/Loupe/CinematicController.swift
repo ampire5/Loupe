@@ -25,6 +25,9 @@ import QuartzCore
         case settled
         case staticFrame
         case cancelled
+
+        /// Route completion describes the applied transform. A slideshow still needs its display receipt.
+        var needsTerminalPresentation: Bool { self != .cancelled }
     }
 
     final class AppearanceRequest: Sendable {

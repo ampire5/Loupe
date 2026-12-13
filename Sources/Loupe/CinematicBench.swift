@@ -6,17 +6,44 @@ import LoupeRender
 import os
 import QuartzCore
 
+@MainActor struct PhotoShowBenchAdapter {
+    let controller: PhotoShowController
+    let play: () -> Void
+    let pause: () -> Void
+    let stop: () -> Void
+}
+
 @MainActor enum CinematicBench {
     private static let flag = "--cinematic-bench"
-    static var wantsRun: Bool { CommandLine.arguments.contains(flag) }
+    private static let slideshow = "--slideshow-bench"
+    private static let soak = "--slideshow-soak"
+    private static let clock = "--slideshow-clock-bench"
+    private static let flags = [flag, slideshow, soak, clock]
+    static var wantsRun: Bool { CommandLine.arguments.contains(where: flags.contains) }
+    static var makePhotoShowAdapter: ((ViewerWindowController) -> PhotoShowBenchAdapter)?
 
     static func run() async -> Never {
         do {
-            let arguments = CommandLine.arguments.drop(while: { $0 != flag }).dropFirst()
+            let arguments = CommandLine.arguments.drop(while: { !flags.contains($0) })
+            let command = arguments.first
             let files = arguments.filter { !$0.hasPrefix("--") }.map { URL(fileURLWithPath: $0).standardizedFileURL }
-            try require(files.count == 2, "pass two still photos")
-            try await exercise(files, useRendererReceipt: arguments.contains("--use-renderer-receipt"))
-            print("cinematic bench passed")
+            switch command ?? flag {
+            case slideshow:
+                try require((3...4).contains(files.count), "pass three still photos and optionally one PDF")
+                try await exerciseShow(files)
+                print("slideshow bench passed")
+            case soak:
+                try require(files.count == 1, "pass one directory containing 61 still photos")
+                try await exerciseSoak(files[0])
+                print("slideshow soak passed")
+            case clock:
+                try await exerciseShowClock()
+                print("slideshow clock bench passed")
+            default:
+                try require(files.count == 2, "pass two still photos")
+                try await exercise(files, useRendererReceipt: arguments.contains("--use-renderer-receipt"))
+                print("cinematic bench passed")
+            }
             exit(0)
         } catch {
             fputs("cinematic bench failed: \(error)\n", stderr)
@@ -36,6 +63,363 @@ import QuartzCore
             try require(ContinuousClock.now < deadline, message)
             try await Task.sleep(for: .milliseconds(5))
         }
+    }
+
+    private struct ShowWindow {
+        let owner: ViewerWindowController
+        let window: NSWindow
+        let player: PhotoShowBenchAdapter
+        var view: ViewerView { owner.viewerView }
+        var session: ViewerSession { owner.session }
+    }
+
+    private static func makeShowWindow() async throws -> ShowWindow {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+        Settings.shared.reloadInBackground()
+        await Settings.shared.waitForFileWork()
+        let reader = FileReader(threads: 1)
+        let cache = ImageCache(loader: MetalPyramidLoader(), reader: reader)
+        let thumbs = ThumbnailStore(directory: nil, reader: reader, thumbSize: 320, limitBytes: 0)
+        let owner = ViewerWindowController(cache: cache, thumbnails: thumbs, thumbnailsReady: nil,
+            positions: FolderPositions(database: nil), folderSettings: FolderSettings(database: nil), recent: nil)
+        guard let window = owner.window, let player = makePhotoShowAdapter?(owner) else {
+            throw Failure(description: "slideshow benchmark requires the integrated menu and render adapter")
+        }
+        window.setContentSize(NSSize(width: 940, height: 660))
+        window.level = .floating
+        window.collectionBehavior.insert(.canJoinAllSpaces)
+        window.center()
+        owner.session.setActivity(active: true, visible: true, lastActive: 1)
+        try await bringShowWindowForward(window, view: owner.viewerView)
+        return ShowWindow(owner: owner, window: window, player: player)
+    }
+
+    private static func bringShowWindowForward(_ window: NSWindow, view: ViewerView) async throws {
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        _ = window.makeFirstResponder(view)
+        window.contentView?.layoutSubtreeIfNeeded()
+        CATransaction.flush()
+        try await wait("slideshow window did not become visible and key") {
+            window.isKeyWindow && window.occlusionState.contains(.visible)
+        }
+    }
+
+    private static func chooseSmartZoom(_ mode: SmartZoomMode, on owner: ViewerWindowController) {
+        if owner.session.smartZoom.mode == mode { return }
+        let item = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        item.identifier = .init("smart-zoom|smart-zoom|\(mode.rawValue)")
+        owner.chooseSmartZoom(item)
+    }
+
+    private static func openShow(_ files: [URL], in run: ShowWindow) async throws {
+        guard let first = files.first else { throw Failure(description: "show fixture is empty") }
+        run.session.openSource(files, current: first)
+        try await wait("first photo was not ready") { run.session.cinematicVisit?.url == first }
+    }
+
+    private static func waitForShowIdle(_ run: ShowWindow) async throws {
+        try await wait("slideshow did not become idle") {
+            !run.player.controller.hasPendingWait && !run.view.isCinematicRouteInProgress
+                && run.view.isCinematicDisplayDriverIdle && run.view.isPausedForPhotoTransitionBench
+        }
+    }
+
+    private static func exerciseShow(_ fixtures: [URL]) async throws {
+        try await exerciseShowClock()
+        let files = Array(fixtures.prefix(3))
+        let run = try await makeShowWindow()
+        defer { run.player.stop(); run.window.close() }
+        let player = run.player, view = run.view, session = run.session
+        let originalRules = session.zoomRules
+        session.zoomRules = { url in
+            var rules = originalRules(url)
+            rules.chain = [.face, .object]
+            rules.subjectSize = 0.7
+            rules.composition = CompositionOptions()
+            rules.composition.maxZoom = 4
+            rules.composition.protectionScope = .selected
+            return rules
+        }
+        let boxes = SubjectBoxes(faces: [CGRect(x: 0.17, y: 0.36, width: 0.16, height: 0.24)], people: [],
+                                objects: [CGRect(x: 0.68, y: 0.52, width: 0.18, height: 0.18)], saliency: [])
+        session.subjectBoxes = { _ in boxes }
+        view.onSubjectZoom = { _ in }
+        var first: [(URL, CFTimeInterval)] = []
+        var final: [URL: CFTimeInterval] = [:]
+        var transitions = 0
+        player.controller.onAcceptedPresentation = { receipt, time in
+            if receipt.kind == .first { first.append((receipt.visit.url, time)) }
+            else { final[receipt.visit.url] = time }
+        }
+        view.onPhotoTransitionResolved = { _, positive in if positive { transitions += 1 } }
+
+        for (camera, effect, reduced, longCamera) in [(false, false, false, false), (false, true, false, false),
+                                                     (true, false, false, false), (true, true, false, true),
+                                                     (true, true, true, false)] {
+            player.stop()
+            chooseSmartZoom(camera ? .frame : .off, on: run.owner)
+            view.cinematicConfiguration = .init(enabled: camera, movementMS: longCamera ? 750 : 185,
+                                                pauseMS: 70, maximumFitScale: 2, intensity: 1)
+            view.photoTransitionConfiguration = .init(style: effect ? .dissolve : .instant, durationMS: 90)
+            view.photoTransitionReduceMotionForBench = reduced
+            try await openShow(files, in: run)
+            first.removeAll(keepingCapacity: true)
+            final.removeAll(keepingCapacity: true)
+            transitions = 0
+            player.controller.minimumDwell = 1
+            let began = ThreadCPU.milliseconds()
+            player.play()
+            let playCPU = ThreadCPU.milliseconds() - began
+            try require(player.controller.state == .playing, "the menu Play command did not start")
+            try await wait("ordered slideshow did not stop at the last photo") { player.controller.state != .playing }
+            try require(player.controller.state == .stopped && session.playlist?.current == files[2],
+                        "slideshow interrupted or wrapped at the final photo")
+            try require(first.map(\.0) == files &&
+                        zip(first, first.dropFirst()).allSatisfy { $0.1.1 - $0.0.1 >= 1 },
+                        "one photo was missing, repeated, or advanced before its own dwell")
+            try require(final.count == (camera ? files.count : 0), "camera terminal receipts did not match the admitted visits")
+            if longCamera {
+                for (earlier, next) in zip(first, first.dropFirst()) {
+                    guard let end = final[earlier.0] else { throw Failure(description: "terminal receipt missing") }
+                    try require(end - earlier.1 > 1 && next.1 >= end, "long camera advanced before its final display")
+                }
+            }
+            if effect && !reduced { try require(transitions == 2, "each enabled transition needs a positive completion") }
+            else { try require(transitions == 0, "Off or Reduce Motion used decorative transitions") }
+            try await waitForShowIdle(run)
+            print(String(format: "camera \(camera), effect \(effect), reduced \(reduced), long \(longCamera), Play %.3f ms CPU",
+                         playCPU))
+        }
+
+        view.photoTransitionReduceMotionForBench = false
+        view.photoTransitionConfiguration = .init()
+        view.cinematicConfiguration = .init(enabled: true, movementMS: 300, pauseMS: 50, maximumFitScale: 2, intensity: 1)
+        try await openShow(files, in: run)
+        first.removeAll(keepingCapacity: true)
+        final.removeAll(keepingCapacity: true)
+        try require(view.previewCinematicRoute(), "single-photo preview did not start")
+        try await wait("preview was not in motion before Play") {
+            view.isCinematicRouteInProgress && session.transform.scale > session.transform.fitScale * 1.05
+        }
+        let movingBeforePlay = session.transform
+        player.play()
+        try require(player.controller.state == .playing && view.isCinematicRouteInProgress
+                    && session.transform == movingBeforePlay, "Play restarted or canceled the current camera preview")
+        try await wait("Play did not receive the adopted route's positively displayed endpoint") { final[files[0]] != nil }
+        try require(player.controller.state == .playing, "the adopted camera paused the new show attempt")
+        player.stop()
+
+        chooseSmartZoom(.off, on: run.owner)
+        view.cinematicConfiguration.enabled = false
+        view.photoTransitionConfiguration = .init()
+        view.photoTransitionReduceMotionForBench = false
+        try await openShow(files, in: run)
+        player.play()
+        try await wait("manual interruption had no pending interval") { player.controller.hasScheduledAdvance }
+        let glyph = "\u{F703}"
+        guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: run.window.windowNumber, context: nil,
+                    characters: glyph, charactersIgnoringModifiers: glyph, isARepeat: false, keyCode: 124) else {
+            throw Failure(description: "cannot create next photo key")
+        }
+        let inputStart = ThreadCPU.milliseconds()
+        run.window.sendEvent(event)
+        let inputCPU = ThreadCPU.milliseconds() - inputStart
+        try await wait("first manual key was swallowed") { session.cinematicVisit?.url == files[1] }
+        try require(player.controller.state == .paused && !player.controller.hasScheduledAdvance,
+                    "the manual key did not pause playback")
+        try await Task.sleep(for: .milliseconds(1120))
+        try require(session.playlist?.current == files[1], "the first manual key advanced twice")
+
+        player.play()
+        try await wait("explicit resume had no pending interval") { player.controller.hasScheduledAdvance }
+        run.window.orderOut(nil)
+        try await wait("hidden window did not pause") { player.controller.state == .paused }
+        try await bringShowWindowForward(run.window, view: view)
+        try require(player.controller.state == .paused && !player.controller.hasScheduledAdvance,
+                    "a visible window resumed without Play")
+        player.play()
+        try await wait("explicit Play after hiding had no scheduled advance") { player.controller.hasScheduledAdvance }
+        player.pause()
+        try require(player.controller.state == .paused && !player.controller.hasScheduledAdvance,
+                    "menu Pause left a scheduled advance")
+        player.stop()
+        try require(player.controller.state == .stopped, "menu Stop did not clear playback")
+        try await waitForShowIdle(run)
+
+        if fixtures.count == 4 {
+            try await openShow([files[0], fixtures[3], files[2]], in: run)
+            player.play()
+            try await wait("excluded file did not pause the show") { player.controller.state == .paused }
+            try require(session.playlist?.current == files[0], "the slide show selected or skipped an excluded PDF")
+            player.stop()
+        }
+        let invalid = FileManager.default.temporaryDirectory.appendingPathComponent("Loupe-\(UUID()).jpg")
+        defer { try? FileManager.default.removeItem(at: invalid) }
+        try await Task.detached(priority: .utility) { try Data([0, 1, 2]).write(to: invalid) }.value
+        run.owner.hideBenchStrip()
+        try await openShow([files[0], invalid, files[2]], in: run)
+        player.play()
+        try await wait("a newly failing photo did not pause the show") { player.controller.state == .paused }
+        let pausedOnError = session.playlist?.current
+        try require((pausedOnError == invalid || pausedOnError == files[0]) && !player.controller.hasPendingWait,
+                    "the show skipped the failing adjacent photo")
+        print(pausedOnError == invalid ? "adjacent error paused after decoding" : "known adjacent error paused before selection")
+        player.stop()
+        try await waitForShowIdle(run)
+        print(String(format: "manual step + pause %.3f ms CPU, one step, explicit resume, hidden window, last photo, error and Stop", inputCPU))
+    }
+
+    private static func exerciseSoak(_ directory: URL) async throws {
+        let files = try await Task.detached(priority: .utility) {
+            try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles]).filter { ["jpg", "jpeg", "png", "jxl"].contains($0.pathExtension.lowercased()) }
+                .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        }.value
+        try require(files.count == 61 && Set(files).count == 61, "soak requires 61 distinct still photo paths")
+        let run = try await makeShowWindow()
+        defer { run.player.stop(); run.window.close() }
+        let player = run.player
+        chooseSmartZoom(.off, on: run.owner)
+        run.view.cinematicConfiguration.enabled = false
+        run.view.photoTransitionConfiguration = .init()
+        player.controller.minimumDwell = 30
+        try await openShow(files, in: run)
+        var count = 0, invalidReceipt = false
+        var first: CFTimeInterval?, last: CFTimeInterval?
+        var shortest = CFTimeInterval.infinity
+        player.controller.onAcceptedPresentation = { receipt, time in
+            guard receipt.kind == .first, files.indices.contains(count), files[count] == receipt.visit.url else {
+                invalidReceipt = true
+                return
+            }
+            if first == nil { first = time }
+            if let last { shortest = min(shortest, time - last) }
+            last = time
+            count += 1
+            if count == 1 || count.isMultiple(of: 2) || count == files.count {
+                print(String(format: "soak positive photo %d / %d at %.3f s", count, files.count, time - (first ?? time)))
+                fflush(nil)
+            }
+        }
+        let deadline = ContinuousClock.now + .seconds(1_950)
+        player.play()
+        try require(player.controller.state == .playing, "soak did not start")
+        while player.controller.state == .playing && !invalidReceipt {
+            try require(ContinuousClock.now < deadline, "soak did not naturally reach the end")
+            try await Task.sleep(for: .seconds(1))
+        }
+        try require(player.controller.state == .stopped && !invalidReceipt && count == files.count &&
+                    run.session.playlist?.current == files.last, "soak paused, skipped, or wrapped")
+        guard let first, let last else { throw Failure(description: "soak has no actual presentation timestamps") }
+        try require(last - first >= 1_800 && shortest >= 30, "soak shortened a real dwell or elapsed less than 30 minutes")
+        try await waitForShowIdle(run)
+        try await Task.sleep(for: .seconds(1))
+        try require(count == files.count && player.controller.state == .stopped &&
+                    run.view.isPausedForPhotoTransitionBench && !player.controller.hasPendingWait, "activity returned after Stop")
+        print(String(format: "soak elapsed %.3f s, shortest actual photo interval %.3f s, natural stop idle", last - first, shortest))
+    }
+
+    @MainActor private final class ManualShowClock {
+        var now: CFTimeInterval = 100
+        private(set) var sleeps: [(CFTimeInterval, CheckedContinuation<Void, Never>)] = []
+
+        var adapter: PhotoShowController.Clock {
+            .init(now: { self.now }, sleep: { deadline in
+                if self.now >= deadline { return }
+                // Deliberately ignore task cancellation until the test advances time, like a queued wake.
+                await withCheckedContinuation { self.sleeps.append((deadline, $0)) }
+            })
+        }
+
+        func advance(to next: CFTimeInterval) {
+            now = next
+            let ready = sleeps.filter { $0.0 <= next }
+            sleeps.removeAll { $0.0 <= next }
+            for (_, wake) in ready { wake.resume() }
+        }
+    }
+
+    private static func exerciseShowClock() async throws {
+        let clock = ManualShowClock()
+        let player = PhotoShowController(clock: clock.adapter)
+        defer { player.stop(); clock.advance(to: .greatestFiniteMagnitude) }
+        let image = NSObject()
+        let a = CinematicController.Visit(navigation: 10, url: URL(fileURLWithPath: "/one.jpg"), source: nil,
+                                         image: ObjectIdentifier(image), revision: 1, appliesOrientation: true)
+        let b = CinematicController.Visit(navigation: 11, url: URL(fileURLWithPath: "/two.jpg"), source: nil,
+                                         image: ObjectIdentifier(image), revision: 1, appliesOrientation: true)
+        let view = ViewTransform(imageSize: CGSize(width: 40, height: 40), viewSize: CGSize(width: 20, height: 20))
+        var camera = false
+        var steps = 0
+        var receipts: [PhotoShowController.Receipt] = []
+        player.onRequestPresentation = { receipts.append($0) }
+        player.onStartCurrentCamera = { _ in camera }
+        player.onAdvance = {
+            steps += 1
+            if steps == 2 { return .end }
+            player.update(.init(navigation: b.navigation, visit: nil, eligible: true, cameraExpected: false))
+            return .advanced
+        }
+        player.update(.init(navigation: a.navigation, visit: nil, eligible: true, cameraExpected: false))
+        player.play()
+        clock.advance(to: 102)
+        try require(player.state == .playing && receipts.isEmpty && !player.hasScheduledAdvance,
+                    "the timer started during decode")
+        player.update(.init(navigation: a.navigation, visit: a, eligible: true, cameraExpected: false))
+        guard let old = receipts.last else { throw Failure(description: "missing initial receipt") }
+        player.presented(102, for: old)
+        try await wait("fake clock did not receive the first deadline") { clock.sleeps.contains { $0.0 == 105 } }
+        clock.advance(to: 104.999)
+        player.pause()
+        clock.advance(to: 105)
+        await Task.yield()
+        try require(steps == 0 && player.state == .paused && !player.hasScheduledAdvance,
+                    "a canceled same-tick wake advanced the photo")
+
+        camera = true
+        player.play()
+        guard let restarted = receipts.last else { throw Failure(description: "missing renewed first receipt") }
+        try require(old.attempt != restarted.attempt && old.visit == restarted.visit, "Play reused the earlier attempt")
+        player.presented(102, for: old)
+        try require(!player.hasScheduledAdvance, "an old attempt started a timer")
+        player.presented(105, for: restarted)
+        clock.advance(to: 110)
+        try require(!player.hasScheduledAdvance && steps == 0, "a camera awaiting completion advanced")
+        player.cameraResolved(a, outcome: .settled, transform: view)
+        guard let final = receipts.last else { throw Failure(description: "missing terminal receipt") }
+        try require(final.kind == .final && final.expectedTransform == view && steps == 0,
+                    "camera completion substituted for actually displaying its endpoint")
+        player.presented(110, for: final)
+        try await wait("positive final drawable did not release an expired dwell") { steps == 1 }
+        try require(!player.hasScheduledAdvance, "an automatic selection started the next dwell before decode")
+        player.update(.init(navigation: b.navigation, visit: b, eligible: true, cameraExpected: false))
+        guard let next = receipts.last else { throw Failure(description: "missing adjacent photo receipt") }
+        player.presented(110, for: restarted)
+        try require(!player.hasScheduledAdvance, "the previous visit started the next timer")
+        clock.advance(to: 112)
+        player.presented(112, for: next)
+        try await wait("second deadline missing") { clock.sleeps.contains { $0.0 == 115 } }
+        clock.advance(to: 115)
+        try await wait("show did not stop at the end of the deterministic sequence") { player.state == .stopped }
+        try require(steps == 2 && !player.hasPendingWait, "deterministic Stop left a wait")
+
+        player.play()
+        try await wait("first receipt watchdog did not arm") { clock.sleeps.contains { $0.0 == 135 } }
+        clock.advance(to: 135)
+        try await wait("missing actual presentation did not pause playback") { player.state == .paused }
+        try require(!player.hasPendingWait && steps == 2, "receipt timeout advanced or left a wake")
+
+        player.play()
+        guard let lastStart = receipts.last else { throw Failure(description: "missing initial drawable after timeout") }
+        player.presented(135, for: lastStart)
+        player.cameraResolved(b, outcome: .settled, transform: view)
+        try await wait("terminal receipt watchdog did not arm") { clock.sleeps.contains { $0.0 == 155 } }
+        clock.advance(to: 155)
+        try await wait("missing terminal drawable did not pause playback") { player.state == .paused }
+        try require(!player.hasPendingWait && steps == 2, "terminal timeout advanced or left a wake")
     }
 
     private struct PresentedTransform: Sendable {
