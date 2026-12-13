@@ -244,8 +244,18 @@ import UniformTypeIdentifiers
     /// from the wheel's gate, so neither holds the other.
     private var keyGate = StepGate(oncePerFrame: false)
     private var photoTransitionCadence = PhotoTransitionPolicy.Cadence()
+    private var pendingPhotoReplacement: PhotoTransitionIntent?
+    #if DEBUG
+    var photoTransitionReduceMotionForBench: Bool? { didSet { photoAccessibilityChanged() } }
+    #endif
+    /// The matching generation and whether its unblended incoming photo actually presented.
+    var onPhotoTransitionResolved: ((UInt64, Bool) -> Void)?
     var photoTransitionConfiguration = PhotoTransitionIntent.Configuration.initial {
-        didSet { if photoTransitionConfiguration != oldValue { cancelPhotoTransition() } }
+        didSet {
+            guard photoTransitionConfiguration != oldValue else { return }
+            cancelPhotoTransition()
+            refreshPhotoTransitionCapture()
+        }
     }
     /// `haptic-end`: one bump per push against an end of the folder, for previous / next by a wheel notch, a key or a
     /// mouse button (`folderEnd`); trackpad swipes and menu clicks do not vibrate the mouse.
@@ -281,6 +291,22 @@ import UniformTypeIdentifiers
         addSubview(subjectOverlayView)
         renderLoop = RenderLoop(layer: metalLayer)
         renderLoop.onEffectWarning = { [weak self] in self?.onRendererWarning?($0) }
+        renderLoop.onPhotoTransitionResolved = { [weak self] generation, presented in
+            guard let self, session.hasPhotoTransition else { return }
+            session.finishPhotoTransition(generation: generation)
+            if !session.hasPhotoTransition { onPhotoTransitionResolved?(generation, presented) }
+        }
+        renderLoop.onPhotoTransitionPressure = { [weak self] in self?.session.cancelPhotoTransition() }
+        session.onPhotoTransition = { [weak self] event in
+            guard let self else { return }
+            switch event {
+            case .replace(let intent): pendingPhotoReplacement = intent
+            case .cancel(let generation):
+                if pendingPhotoReplacement?.generation == generation { pendingPhotoReplacement = nil }
+                renderLoop.cancelPhotoTransition(generation: generation)
+                onPhotoTransitionResolved?(generation, false)
+            }
+        }
         setBackground(Settings.shared.config.background)
         setResampling(resampling)
         setTransparency(TransparencySettings(config: Settings.shared.config))
@@ -320,6 +346,7 @@ import UniformTypeIdentifiers
     func sessionDidChange() {
         guard !didTearDown else { return }
         if session.hasPhotoTransition, !canRoutePhotoTransition { cancelPhotoTransition() }
+        refreshPhotoTransitionCapture()
         validateSubjectPanOwner()
         stepGatesPhotoShown()
         if let url = session.entry?.url, url == session.playlist?.current, smartZoomArrival.observe(url) {
@@ -434,6 +461,8 @@ import UniformTypeIdentifiers
             page.prefersNeuralUpscale = prefersUpscale
             page.showsUpscaleAtFit = showsUpscaleAtFit
             session.handOffPhotoTransition(replacing: outgoingPhoto)
+            let transition = pendingPhotoReplacement
+            pendingPhotoReplacement = nil
             if let layout, layout.rects.count == 2 {
                 // Two pages, left to right on screen, each in its rect of the virtual picture the transform shows.
                 var other = RenderPage(image: companion, orientation: companionOrientation, color: companionColor,
@@ -447,13 +476,13 @@ import UniformTypeIdentifiers
                 left.rect = layout.rects[0]
                 right.rect = layout.rects[1]
                 let pages = RenderPages(first: left, second: right)
-                renderLoop.update(pages: pages, transform: transform)
+                renderLoop.update(pages: pages, transform: transform, photoOwner: primaryURL, replacing: transition)
                 panIndicatorsView.show(pages, transform: transform)
                 subjectOverlayView.show(session.entry?.url, transform: transform)   // two pages: the source says so
             } else {
                 // One page, the whole of the transform's image: drawn as a single photo always was.
                 let pages = RenderPages(first: page)
-                renderLoop.update(pages: pages, transform: transform)
+                renderLoop.update(pages: pages, transform: transform, photoOwner: primaryURL, replacing: transition)
                 panIndicatorsView.show(pages, transform: transform)
                 subjectOverlayView.show(image == nil ? nil : session.entry?.url, transform: transform)
             }
@@ -748,19 +777,22 @@ import UniformTypeIdentifiers
         let rapid = photoTransitionCadence.record(at: timestamp)
         let allowed = PhotoTransitionPolicy.allows(durationMS: config.durationMS, repeated: repeated,
             scrubbing: session.isScrubbing,
-            reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, rapid: rapid)
-            && canRoutePhotoTransition
+            reduceMotion: reducePhotoMotion, rapid: rapid)
+            && RenderLoop.allowsPhotoTransitions && canRoutePhotoTransition
         DebugLog.log("photo transition input \(source.rawValue) at \(timestamp) repeat \(repeated) rapid \(rapid)"
                      + " -> \(allowed ? "eligible" : "cut")")
         guard allowed else { return nil }
+        renderLoop.setPhotoTransitionStyle(config.style)
         return .init(source: source, configuration: config, timestamp: timestamp)
     }
 
     private var canRoutePhotoTransition: Bool {
-        guard !didTearDown, let window, window.isKeyWindow, window.isVisible,
+        guard !didTearDown, permitsUpscale, let window, window.isKeyWindow, window.isVisible,
               window.occlusionState.contains(.visible), !window.isMiniaturized, !isHiddenOrHasHiddenAncestor,
               !isCovered(), !isCheatSheetOpen(), !isLongImageInputBlocked(),
-              !session.isScrubbing, !isStripPressed() else { return false }
+              !session.isScrubbing, !isStripPressed(),
+              session.entry?.info?.typeIdentifier != UTType.movie.identifier else { return false }
+        if let source = session.entry?.url, PlaybackMedia.candidate(source) == .video { return false }
         return window.attachedSheet == nil && NSApp.modalWindow == nil && !(window.firstResponder is NSTextInputClient)
     }
 
@@ -769,8 +801,22 @@ import UniformTypeIdentifiers
         photoTransitionCadence = .init()
     }
 
+    private func refreshPhotoTransitionCapture() {
+        let config = photoTransitionConfiguration
+        let eligible = config.style != .instant && config.durationMS > 0 && canRoutePhotoTransition && !reducePhotoMotion
+        renderLoop.setPhotoTransitionStyle(eligible ? config.style : .instant)
+    }
+
+    private var reducePhotoMotion: Bool {
+        #if DEBUG
+        if let photoTransitionReduceMotionForBench { return photoTransitionReduceMotionForBench }
+        #endif
+        return NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
     @objc private func photoAccessibilityChanged() {
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { cancelPhotoTransition() }
+        if reducePhotoMotion { cancelPhotoTransition() }
+        refreshPhotoTransitionCapture()
     }
 
     /// Tells both step gates what the screen shows of the current photo, while a step waits for it.
@@ -1042,6 +1088,10 @@ import UniformTypeIdentifiers
         renderLoop.setBenchPresentation(observe)
     }
     func frameStats() -> FrameStats { renderLoop.frameStats() }
+    func setPhotoTransitionBenchPresentation(_ observe: RenderLoop.PhotoBenchPresentation?) {
+        renderLoop.setPhotoTransitionBenchPresentation(observe)
+    }
+    var isPausedForPhotoTransitionBench: Bool { renderLoop.isPausedForPhotoTransitionBench }
 
     /// Stops every display link the view owns, the render thread last, and lets the images shown go (their levels are
     /// graphics memory, which the cache frees with the window's session); the window controller calls it when the
@@ -1057,6 +1107,8 @@ import UniformTypeIdentifiers
     func setUpscaleCovered(_ covered: Bool) {
         guard permitsUpscale == covered else { return }
         permitsUpscale = !covered
+        if covered { cancelPhotoTransition() }
+        refreshPhotoTransitionCapture()
         neuralUpscale.onChange?()
     }
 
@@ -1073,6 +1125,8 @@ import UniformTypeIdentifiers
         guard !didTearDown else { return }
         didTearDown = true
         cancelPhotoTransition()
+        renderLoop.setPhotoTransitionStyle(.instant)
+        session.onPhotoTransition = nil
         stopFileViewHistory()
         neuralUpscale.close()
         feedbackMenuTask?.cancel()
@@ -1107,6 +1161,7 @@ import UniformTypeIdentifiers
             if let previous, previous.last == session.transform, previous.stops.stretch != 1 { springBackZoom() }
             return
         }
+        if !ended || event.magnification != 0 { session.cancelPhotoTransition() }
         session.noteManualZoom()
         invalidateSmartZoomRequest()
         stopInertia()
@@ -1230,6 +1285,7 @@ import UniformTypeIdentifiers
         viewReceipts.removeAll(keepingCapacity: true)
         center.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
         center.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
+        center.removeObserver(self, name: NSWindow.didChangeScreenNotification, object: nil)
         center.removeObserver(self, name: NSWindow.willEnterFullScreenNotification, object: nil)
         center.removeObserver(self, name: NSWindow.willExitFullScreenNotification, object: nil)
         resetTouches()
@@ -1237,6 +1293,7 @@ import UniformTypeIdentifiers
         stopInertiaAtZoomTarget()   // the display link belongs to the window it was made for
         stopWheelLink()
         cursorAutohide.stop()
+        refreshPhotoTransitionCapture()
         guard let window else { return }
         center.addObserver(self, selector: #selector(historyVisibilityChanged(_:)),
                            name: NSWindow.didChangeOcclusionStateNotification, object: window)
@@ -1244,6 +1301,8 @@ import UniformTypeIdentifiers
                            name: NSWindow.didResignKeyNotification, object: window)
         center.addObserver(self, selector: #selector(windowDidBecomeKey(_:)),
                            name: NSWindow.didBecomeKeyNotification, object: window)
+        center.addObserver(self, selector: #selector(windowDidChangePhotoScreen(_:)),
+                           name: NSWindow.didChangeScreenNotification, object: window)
         if window.isKeyWindow { cursorAutohide.activity() }
         for name in [NSWindow.willEnterFullScreenNotification, NSWindow.willExitFullScreenNotification] {
             center.addObserver(self, selector: #selector(windowWillChangeFullScreen(_:)), name: name, object: window)
@@ -1252,6 +1311,8 @@ import UniformTypeIdentifiers
 
     @objc private func windowDidResignKey(_ notification: Notification) {
         guard !isReorderingOverviewTabs() else { return }
+        cancelPhotoTransition()
+        refreshPhotoTransitionCapture()
         cancelLongImageInput()
         resetTouches()
         resetContinuousZoom()
@@ -1262,7 +1323,15 @@ import UniformTypeIdentifiers
 
     /// A freshly opened or re-focused window hides a resting cursor too, without waiting for a move.
     @objc private func windowDidBecomeKey(_ notification: Notification) {
-        if !isReorderingOverviewTabs() { cursorAutohide.activity() }
+        if !isReorderingOverviewTabs() {
+            refreshPhotoTransitionCapture()
+            cursorAutohide.activity()
+        }
+    }
+
+    @objc private func windowDidChangePhotoScreen(_ notification: Notification) {
+        cancelPhotoTransition()
+        renderLoop.invalidatePhotoTransitionOutput()
     }
 
     @objc private func windowWillChangeFullScreen(_ notification: Notification) {
@@ -1441,6 +1510,7 @@ import UniformTypeIdentifiers
         DebugLog.log("drag \(p.x - last.x), \(p.y - last.y)")
         guard p != last else { return }
         // viewPoint is already physical pixels, y down: a cursor moving down moves the content down (+dy).
+        session.cancelPhotoTransition()
         session.noteManualPan()
         panPhoto(by: CGVector(dx: p.x - last.x, dy: p.y - last.y), input: .mouse, at: event.timestamp, elastic: true)
     }
@@ -1987,6 +2057,7 @@ import UniformTypeIdentifiers
             invalidateSmartZoomRequest()
             session.subjectZoom = false
         }
+        session.cancelPhotoTransition()
         let dy = (p.y - press.y) / k
         let doublings = zoom.doublings(dyPoints: dy)
         let r = stops.constrain(zoom.scale(doublings: doublings), at: event.timestamp)
@@ -2865,12 +2936,14 @@ import UniformTypeIdentifiers
         if metalLayer.contentsScale != scale { metalLayer.contentsScale = scale }
         if backingScaleSent != scale {   // checker cells are points, so their pixel size follows the screen
             cancelSubjectPan()
+            cancelPhotoTransition()
             backingScaleSent = scale
             renderLoop.setBackingScale(Double(scale))
         }
         if size.width >= 1, size.height >= 1, metalLayer.drawableSize != size { metalLayer.drawableSize = size }
         if session.transform.viewSize != size {
             cancelSubjectPan()
+            cancelPhotoTransition()
             session.settleZoom()   // a resize starts from the target of a zoom animation (M4b spec §2.3)
             rubber.reset()   // the new size zeroes the offset; a spring would only find it gone
             session.resizeViewport(to: size)   // notifies -> sessionDidChange

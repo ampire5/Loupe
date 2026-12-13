@@ -81,6 +81,27 @@ struct RenderPages: @unchecked Sendable {
 /// `stop` ends that thread when the window closes.
 final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendable {
     @MainActor var onEffectWarning: ((String) -> Void)?
+    @MainActor var onPhotoTransitionResolved: ((UInt64, Bool) -> Void)?
+    @MainActor var onPhotoTransitionPressure: (() -> Void)?
+
+    struct PhotoBenchFrame: Sendable {
+        let owner: URL?
+        let encodedAt: CFTimeInterval
+        let size: CGSize
+        let captured: Bool
+        let fraction: Double?
+        let shift: Int
+        let visible: Bool
+        let sharp: Bool
+    }
+
+    typealias PhotoBenchPresentation = @Sendable (PhotoBenchFrame, PhotoTransitionPresentation.Outcome) -> Void
+
+    // Only the active photo view can own a transition surface, including when several viewer windows are open.
+    @MainActor private static weak var capturingPhotoTransition: RenderLoop?
+    @MainActor private static var photoTransitionPressure = false
+    @MainActor static var allowsPhotoTransitions: Bool { !photoTransitionPressure }
+    @MainActor private var requestedTransitionStyle = PhotoTransitionIntent.Style.instant
     /// What the main thread wants on screen, swapped atomically. `generation` counts updates, so the
     /// render thread can tell "changed since my last frame" without comparing images or transforms.
     private struct Snapshot: @unchecked Sendable {   // TiledImage is Sendable; CFRunLoop is safe to pass
@@ -101,6 +122,13 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         /// The photo is held back (`hold`): frames draw only the background, the layer already tagged for `image`.
         var held = false
         var generation = 0
+        var photoOwner: URL?
+        var transitionStyle = PhotoTransitionIntent.Style.instant
+        var transitionEpoch: UInt64 = 0
+        var transition: PhotoTransitionIntent?
+        var transitionRetries = 0
+        var transitionReleaseQueued = false
+        var photoBench: PhotoBenchPresentation?
         var benchPresentation: (@Sendable (ViewTransform, CFTimeInterval, CFTimeInterval) -> Void)?
         /// When the newest `update` arrived, for the input→present measurement (`LOUPE_DEBUG`).
         var inputTime: CFTimeInterval = 0
@@ -141,6 +169,8 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
     /// The last drawn frame was in the middle of a colour fade (`mix` < 1): the next callback draws again, whatever
     /// the generation, so the frame at the fade's end (`mix` 1) is drawn too and the link idles only after it.
     private var drawnColorRunning = false
+    private var drawnPhotoTransitionRunning = false
+    private var photoTransitions: PhotoTransitionRenderer?
     private var idlePolicy = IdlePolicy()
     /// `pairColorSpace`'s last answer and the two spaces it was for.
     private var pairSpaces: (first: CGColorSpace, second: CGColorSpace, pair: PairColorSpace)?
@@ -174,7 +204,8 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
     /// photo with another photo's cube. `transform.viewSize` must be the layer's `drawableSize` (set both together); a
     /// frame whose drawable still has the old size is skipped rather than drawn misregistered. Cheap and non-blocking: a
     /// lock-protected store plus, when the link is paused, one block queued on the render thread's run loop to resume it.
-    func update(pages: RenderPages, transform: ViewTransform) {
+    func update(pages: RenderPages, transform: ViewTransform, photoOwner: URL? = nil,
+                replacing transition: PhotoTransitionIntent? = nil) {
         let now = CACurrentMediaTime()
         // Only the retained run-loop handle leaves the lock. CFRunLoopPerformBlock/WakeUp support cross-thread
         // control; rendering remains on its own thread. Use checked locking when CFRunLoop gains Sendable in the SDK.
@@ -182,7 +213,15 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
             guard !s.stopped else { return nil }
             s.inputPhase.recordInput(at: now)
             s.pages = pages
+            if s.transform.viewSize != transform.viewSize { s.transitionEpoch &+= 1 }
             s.transform = transform
+            if let transition {
+                s.transition = transition
+                s.transitionRetries = 0
+            } else if s.photoOwner != photoOwner {
+                s.transition = nil
+            }
+            s.photoOwner = photoOwner
             s.generation += 1
             s.inputTime = now
             guard s.paused, !s.wakeQueued, let runLoop = s.runLoop else { return nil }
@@ -195,6 +234,81 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         CFRunLoopWakeUp(wake)
     }
 
+    @MainActor func setPhotoTransitionStyle(_ style: PhotoTransitionIntent.Style) {
+        guard requestedTransitionStyle != style else { return }
+        requestedTransitionStyle = style
+        if style == .instant {
+            if Self.capturingPhotoTransition === self { Self.capturingPhotoTransition = nil }
+        } else if Self.capturingPhotoTransition !== self {
+            Self.capturingPhotoTransition?.setPhotoTransitionStyle(.instant)
+            Self.capturingPhotoTransition = self
+        }
+        publishPhotoTransitionStyle()
+    }
+
+    @MainActor static func setPhotoTransitionPressure(_ level: MemoryPressure) {
+        let constrained = level != .normal
+        guard photoTransitionPressure != constrained else { return }
+        photoTransitionPressure = constrained
+        if constrained { capturingPhotoTransition?.onPhotoTransitionPressure?() }
+        capturingPhotoTransition?.publishPhotoTransitionStyle()
+    }
+
+    @MainActor private func publishPhotoTransitionStyle() {
+        let style: PhotoTransitionIntent.Style = Self.photoTransitionPressure ? .instant : requestedTransitionStyle
+        if style == .dissolve { PhotoTransitionRenderer.prepareDissolve(context) }
+        var newEpoch: UInt64?
+        changeIfNeeded { s in
+            guard s.transitionStyle != style else { return false }
+            s.transitionStyle = style
+            s.transitionEpoch &+= 1
+            newEpoch = s.transitionEpoch
+            return true
+        }
+        if let newEpoch { DebugLog.log("photo transition renderer style \(style), epoch \(newEpoch)") }
+        if style == .instant { releasePhotoTransitionSurface() }
+    }
+
+    func cancelPhotoTransition(generation: UInt64) {
+        changeIfNeeded { s in
+            guard s.transition?.generation == generation else { return false }
+            s.transition = nil
+            return true
+        }
+    }
+
+    func invalidatePhotoTransitionOutput() {
+        changeIfNeeded { s in
+            guard s.transitionStyle != .instant else { return false }
+            s.transitionEpoch &+= 1
+            return true
+        }
+    }
+
+    func setPhotoTransitionBenchPresentation(_ observe: PhotoBenchPresentation?) {
+        state.withLock { $0.photoBench = observe }
+    }
+
+    var isPausedForPhotoTransitionBench: Bool { state.withLock { $0.paused } }
+
+    /// A hidden layer can stop lending drawables before the next callback. Free its transition surface on
+    /// the render thread even in that case, with a single queued block per loss of eligibility.
+    private func releasePhotoTransitionSurface() {
+        let wake: CFRunLoop? = state.withLockUnchecked { s in
+            guard !s.transitionReleaseQueued, let runLoop = s.runLoop else { return nil }
+            s.transitionReleaseQueued = true
+            return runLoop
+        }
+        guard let wake else { return }
+        CFRunLoopPerformBlock(wake, CFRunLoopMode.defaultMode.rawValue) { [self] in
+            let release = state.withLock { s in
+                s.transitionReleaseQueued = false
+                return s.transitionStyle == .instant
+            }
+            if release { photoTransitions = nil; drawnPhotoTransitionRunning = false }
+        }
+        CFRunLoopWakeUp(wake)
+    }
 
     /// Draws only the background while `on`, the image kept for when it is let go (`launch-reveal`: a launch into
     /// full screen shows the photo once the window has settled, not during the system's animation). Any thread.
@@ -202,6 +316,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         changeIfNeeded { s in
             guard s.held != on else { return false }
             s.held = on
+            s.transitionEpoch &+= 1
             return true
         }
     }
@@ -245,7 +360,10 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
 
     /// The window's backing scale (drawable px per point), for the checkerboard's cell size. Any thread.
     func setBackingScale(_ scale: Double) {
-        change { $0.backingScale = scale }
+        change {
+            $0.backingScale = scale
+            $0.transitionEpoch &+= 1
+        }
     }
 
     /// Applies `body` to the snapshot as a new generation and wakes the paused link to draw it.
@@ -380,6 +498,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         link?.invalidate()
         link = nil
         renderer = nil
+        photoTransitions = nil
         state.withLock { s in
             s.pages = .none
             s.runLoop = nil
@@ -425,7 +544,10 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
             guard !s.stopped else { return (nil, .skip) }   // stopped during the latch: the stop block comes next
             let retry = !s.held && (s.pages.first.viewReceipt?.requestPresentationRetry() == true
                 || s.pages.second?.viewReceipt?.requestPresentationRetry() == true)
-            let action = idlePolicy.frame(changed: s.generation != drawnGeneration || drawnColorRunning || retry, at: target)
+            let retryCapture = s.transitionStyle != .instant && !s.held
+                && photoTransitions?.requestCaptureRetry(generation: s.generation) == true
+            let action = idlePolicy.frame(changed: s.generation != drawnGeneration || drawnColorRunning
+                || drawnPhotoTransitionRunning || retry || retryCapture, at: target)
             if action == .pause { s.paused = true }
             return (action == .draw ? s : nil, action)
         }
@@ -446,7 +568,8 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
                 // Drawn now, the latched one next callback (`drawnGeneration` stays behind it).
                 DebugLog.log("resized during latch: drawing pre-latch gen \(early.generation), not gen \(snapshot.generation)")
             }
-            draw(choice == .early ? early : snapshot, drawable: drawable, timing: timing)
+            draw(choice == .early ? early : snapshot, drawable: drawable, timing: timing,
+                 photoTime: update.targetPresentationTimestamp, allowTransition: choice == .latched)
         case .skip:
             break   // stay awake: a change within the grace period is drawn by the next callback
         case .pause:
@@ -475,26 +598,41 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
     }()
 
     private func draw(_ snapshot: Snapshot, drawable: CAMetalDrawable,
-                      timing: (callback: CFTimeInterval, drawable: CFTimeInterval)?) {
+                      timing: (callback: CFTimeInterval, drawable: CFTimeInterval)?, photoTime: CFTimeInterval,
+                      allowTransition: Bool) {
         let viewSize = snapshot.transform.viewSize
         guard viewSize.width >= 1, viewSize.height >= 1 else {
             drawnGeneration = snapshot.generation   // no view yet (before the first layout): nothing to draw
             drawnColorRunning = false
+            drawnPhotoTransitionRunning = false
+            photoTransitions = nil
             return
         }
         // Before anything else: a retag defers this callback (see `retagIfNeeded`).
         // One tag per layer: a pair in two spaces is shown in the one `PairColorSpace` picks, the other page converted.
         let pair = pairColorSpace(snapshot.pages)
-        guard retagIfNeeded(for: pair.layer ?? snapshot.pages.leadImage?.colorSpace ?? snapshot.expected
-                                 ?? Self.noImageColorSpace) else { return }
+        let outputSpace = pair.layer ?? snapshot.pages.leadImage?.colorSpace ?? snapshot.expected ?? Self.noImageColorSpace
+        guard retagIfNeeded(for: outputSpace) else {
+            photoTransitions?.discard()
+            return
+        }
         let target = drawable.texture
         guard target.width == Int(viewSize.width), target.height == Int(viewSize.height) else {
             // A resize is in flight: this drawable predates the new drawableSize. Stay dirty; the next
             // callback gets a drawable of the right size.
+            photoTransitions?.discard()
             DebugLog.log("skip: drawable \(target.width)x\(target.height) != view \(viewSize)")
             return
         }
-        guard let renderer, let commands = context.queue.makeCommandBuffer() else { return }
+        guard let renderer, let commands = context.queue.makeCommandBuffer() else {
+            if let intent = snapshot.transition {
+                photoTransitions?.discard()
+                drawnPhotoTransitionRunning = false
+                photoTransitionOutcome(.failed, generation: intent.generation, terminal: false,
+                                       retries: snapshot.transitionRetries)
+            }
+            return
+        }
         commands.label = "frame \(snapshot.generation)"
         context.frames.track(commands)   // uploads yield to it
         renderer.background = snapshot.background
@@ -504,33 +642,118 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         let drawTime = CACurrentMediaTime()
         // Held: tagged for the image above all the same, so no retag on reveal; only the background is drawn.
         let shown = snapshot.held ? nil : snapshot.pages.leadImage
-        drawPages(snapshot, pair: pair, at: drawTime, into: commands, target: target)
+        let intent = allowTransition ? snapshot.transition : nil
+        let output = allowTransition ? transitionOutput(snapshot, space: outputSpace, target: target) : nil
+        if output != nil, photoTransitions == nil { photoTransitions = PhotoTransitionRenderer(device: context.device) }
+        if output == nil { photoTransitions = nil }
+        let clock = photoTime.isFinite && photoTime > 0 ? photoTime : drawTime
+        let shouldAnimate = snapshot.transitionRetries == 0 && intent?.style == snapshot.transitionStyle
+        var motion = photoTransitions?.frame(through: shouldAnimate ? intent : nil,
+                                            owner: snapshot.photoOwner, output: output, at: clock)
+        if motion != nil, !hasCurrentTransition(snapshot) {
+            photoTransitions?.interrupt()
+            motion = nil
+        }
+        let transform = motion?.transform(snapshot.transform) ?? snapshot.transform
+        let pictures = drawPages(snapshot, transform: transform, pair: pair, at: drawTime, into: commands, target: target)
+        if let frame = motion, let intent {
+            let clip = frame.transitionClip
+            let expectedFirst = frame.fraction > 0 && photoPixelsVisible(snapshot.pages.first, pictureDrawn: true,
+                                                                        transform: transform, within: clip)
+            let expectedSecond = frame.fraction > 0 && photoPixelsVisible(snapshot.pages.second, pictureDrawn: true,
+                                                                         transform: transform, within: clip)
+            let lostPictures = (expectedFirst && !pictures.first) || (expectedSecond && !pictures.second)
+            if lostPictures {
+                retryWithoutComposite(commands, generation: intent.generation, retries: snapshot.transitionRetries)
+                return
+            }
+            if !hasCurrentTransition(snapshot) || !frame.encode(target: target, commands: commands) {
+                motion = nil
+                if frame.shift != 0 {
+                    retryWithoutComposite(commands, generation: intent.generation, retries: snapshot.transitionRetries)
+                    return
+                }
+                photoTransitions?.interrupt()
+            }
+        }
+        let captured: Bool
+        if motion == nil, let output, let owner = snapshot.photoOwner,
+           photoPixelsVisible(snapshot.pages.first, pictureDrawn: pictures.first, transform: transform, within: nil)
+            || photoPixelsVisible(snapshot.pages.second, pictureDrawn: pictures.second, transform: transform, within: nil) {
+            captured = photoTransitions?.record(owner: owner, output: output, generation: snapshot.generation,
+                                                target: target, commands: commands, drawable: drawable) == true
+        } else {
+            captured = false
+            if motion == nil { photoTransitions?.interrupt() }
+        }
+        if snapshot.transitionStyle != .instant {
+            DebugLog.log("photo transition frame \(snapshot.generation) style \(snapshot.transitionStyle)"
+                         + " output \(output != nil) captured \(captured) fraction \(String(describing: motion?.fraction))"
+                         + " drawn \(pictures.first)/\(pictures.second)")
+        }
         let encodedAt = timing.map { _ in CACurrentMediaTime() }
-        if shown != nil, let observe = snapshot.benchPresentation {
+        let incoming = motion.map { $0.fraction > 0 && !$0.transitionClip.isEmpty } ?? true
+        if shown != nil, incoming, let observe = snapshot.benchPresentation {
             let transform = snapshot.transform, input = snapshot.inputTime
             drawable.addPresentedHandler { presented in
                 observe(transform, input, presented.presentedTime)
             }
         }
-        if !snapshot.held {
-            func observe(_ page: RenderPage) {
-                guard let image = page.image, let receipt = page.viewReceipt, receipt.isPending else { return }
-                let visible = Self.placement(page, image, snapshot.transform)?.viewport.isEmpty == false
-                    || (Self.placement(page, image, snapshot.transform) == nil
-                        && CGRect(origin: .zero, size: snapshot.transform.imageSize).intersects(snapshot.transform.visibleRect))
-                guard visible else { return }
-                drawable.addPresentedHandler { presented in
-                    guard presented.presentedTime > 0 else { return }
-                    receipt.presented(at: Date(timeIntervalSinceNow: presented.presentedTime - CACurrentMediaTime()))
+        let painted: Bool
+        if let intent = intent, !snapshot.held {
+            let clip = motion?.transitionClip
+            let first = incoming && photoPixelsVisible(snapshot.pages.first, pictureDrawn: pictures.first,
+                                                        transform: transform, within: clip)
+            let second = incoming && photoPixelsVisible(snapshot.pages.second, pictureDrawn: pictures.second,
+                                                         transform: transform, within: clip)
+            let firstReceipt = first ? snapshot.pages.first.viewReceipt : nil
+            let secondReceipt = second ? snapshot.pages.second?.viewReceipt : nil
+            painted = first || second
+            let terminal = motion == nil
+            let retries = snapshot.transitionRetries
+            let generation = intent.generation
+            _ = PhotoTransitionPresentation(commands: commands, drawable: drawable) { [weak self] outcome in
+                if case .presented(let at) = outcome {
+                    guard painted else {
+                        // Presentation of backdrop alone neither confirms a visit nor releases a successful
+                        // completion to the next owner. The ordinary draw has a bounded chance to show pixels.
+                        self?.photoTransitionOutcome(.skipped, generation: generation, terminal: terminal, retries: retries)
+                        return
+                    }
+                    let date = Date(timeIntervalSinceNow: at - CACurrentMediaTime())
+                    firstReceipt?.presented(at: date)
+                    secondReceipt?.presented(at: date)
                 }
+                self?.photoTransitionOutcome(outcome, generation: generation, terminal: terminal, retries: retries)
             }
-            observe(snapshot.pages.first)
-            if let second = snapshot.pages.second { observe(second) }
+        } else {
+            painted = shown != nil
+            if !snapshot.held {
+                func observe(_ page: RenderPage) {
+                    guard let image = page.image, let receipt = page.viewReceipt, receipt.isPending else { return }
+                    let visible = Self.placement(page, image, snapshot.transform)?.viewport.isEmpty == false
+                        || (Self.placement(page, image, snapshot.transform) == nil
+                            && CGRect(origin: .zero, size: snapshot.transform.imageSize).intersects(snapshot.transform.visibleRect))
+                    guard visible else { return }
+                    drawable.addPresentedHandler { presented in
+                        guard presented.presentedTime > 0 else { return }
+                        receipt.presented(at: Date(timeIntervalSinceNow: presented.presentedTime - CACurrentMediaTime()))
+                    }
+                }
+                observe(snapshot.pages.first)
+                if let second = snapshot.pages.second { observe(second) }
+            }
+        }
+        if let observe = snapshot.photoBench {
+            let frame = PhotoBenchFrame(owner: snapshot.photoOwner, encodedAt: drawTime, size: viewSize, captured: captured,
+                fraction: motion?.fraction, shift: motion?.shift ?? 0, visible: painted,
+                sharp: painted && Self.isSharp(snapshot.pages, snapshot.transform))
+            _ = PhotoTransitionPresentation(commands: commands, drawable: drawable) { observe(frame, $0) }
         }
         if DebugLog.isEnabled {
             // The first frame at the level the zoom wants after an activation (`watchSharp`).
             let generation = snapshot.generation
-            let sharp = shown != nil && Self.isSharp(snapshot.pages, snapshot.transform)
+            let sharp = painted && Self.isSharp(snapshot.pages, snapshot.transform)
             // The watch as it is now, under the same lock: one set since this snapshot was taken is not missed.
             let watch = state.withLock { s in
                 s.sharpGeneration = sharp ? generation : nil
@@ -606,37 +829,102 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         }
         drawnGeneration = snapshot.generation
         drawnColorRunning = snapshot.pages.colorRunning(at: drawTime)
+        drawnPhotoTransitionRunning = motion != nil
         let t = snapshot.transform
         DebugLog.log("frame \(snapshot.generation): \(target.width)x\(target.height) scale \(t.scale) mode \(t.mode) "
                      + String(format: "center %.4f,%.4f", t.center.x, t.center.y)
                      + " image \(Int(t.imageSize.width))x\(Int(t.imageSize.height))" + (snapshot.held ? " held" : ""))
     }
 
+    private func transitionOutput(_ snapshot: Snapshot, space: CGColorSpace,
+                                  target: MTLTexture) -> PhotoTransitionRenderer.Output? {
+        guard snapshot.transitionStyle != .instant, snapshot.photoOwner != nil, !snapshot.held,
+              PhotoTransitionRenderer.canCapture(target) else { return nil }
+        if snapshot.transitionStyle == .dissolve {
+            // The tile renderer writes other transfer curves through an unorm alias. An sRGB blend
+            // on those stored numbers would use the wrong linearization. Unequal tags also cut.
+            guard let name = space.name, name == CGColorSpace.sRGB || name == CGColorSpace.displayP3 else { return nil }
+        }
+        return .init(epoch: snapshot.transitionEpoch, width: target.width, height: target.height, space: space)
+    }
+
+    private func hasCurrentTransition(_ snapshot: Snapshot) -> Bool {
+        state.withLock { s in
+            !s.stopped && s.transitionEpoch == snapshot.transitionEpoch && s.transitionRetries == 0
+                && s.transition?.generation == snapshot.transition?.generation
+        }
+    }
+
+    private func retryWithoutComposite(_ commands: MTLCommandBuffer, generation: UInt64, retries: Int) {
+        photoTransitions?.interrupt()
+        drawnPhotoTransitionRunning = false
+        // Finish already encoded work to release the tile ring slots, without presenting this incomplete frame.
+        commands.commit()
+        photoTransitionOutcome(.failed, generation: generation, terminal: false, retries: retries)
+    }
+
+    private func photoTransitionOutcome(_ outcome: PhotoTransitionPresentation.Outcome, generation: UInt64,
+                                        terminal: Bool, retries: Int) {
+        guard terminal || outcome == .failed else { return }
+        var finished: Bool?
+        changeIfNeeded { s in
+            guard s.transition?.generation == generation else { return false }
+            switch outcome {
+            case .presented:
+                finished = true
+            case .skipped, .failed:
+                guard s.transitionRetries == retries else { return false }
+                let retryLimit = outcome == .skipped ? PhotoTransitionRenderer.presentationRetryLimit : 1
+                if retries < retryLimit {
+                    s.transitionRetries += 1
+                    if retries == 0 { s.transitionEpoch &+= 1 }
+                    return true
+                }
+                finished = false
+            }
+            s.transition = nil
+            return false
+        }
+        if let finished {
+            DispatchQueue.main.async { [weak self] in self?.onPhotoTransitionResolved?(generation, finished) }
+        }
+    }
+
+    /// A visible sliver of the incoming drawable can be all backdrop. Only its actual photo pixels count.
+    private func photoPixelsVisible(_ page: RenderPage?, pictureDrawn: Bool, transform: ViewTransform,
+                                    within clip: CGRect?) -> Bool {
+        guard pictureDrawn, let page, page.image != nil else { return false }
+        let viewport = PagePlacement(rect: page.rect, pageSize: page.rect.size, shared: transform).viewport
+        return !(clip.map { viewport.intersection($0) } ?? viewport).isEmpty
+    }
+
     /// The pages into `target`, each through its own colour cube: the first clears it to the background; a page of a
     /// spread is cut to its viewport (`PagePlacement`), and one after the first draws only there, the target loaded, so a
     /// page off screen or without an image leaves its part to the background (the first page off screen only clears).
     /// A single page draws as it always has. No pages, or held: just the background.
-    private func drawPages(_ snapshot: Snapshot, pair: PairColorSpace, at now: Double, into commands: MTLCommandBuffer,
-                           target: MTLTexture) {
-        guard let renderer else { return }
+    private func drawPages(_ snapshot: Snapshot, transform: ViewTransform, pair: PairColorSpace,
+                           at now: Double, into commands: MTLCommandBuffer,
+                           target: MTLTexture) -> (first: Bool, second: Bool) {
+        guard let renderer else { return (false, false) }
         guard !snapshot.held else {
             renderer.color = nil
             renderer.conversion = nil
-            renderer.encode(image: nil, transform: snapshot.transform, into: commands, target: target)
-            return
+            renderer.encode(image: nil, transform: transform, into: commands, target: target)
+            return (false, false)
         }
-        drawPage(snapshot.pages.first, first: true, conversion: pair.first, snapshot, at: now, into: commands,
-                 target: target)
-        if let second = snapshot.pages.second {
-            drawPage(second, first: false, conversion: pair.second, snapshot, at: now, into: commands, target: target)
+        let first = drawPage(snapshot.pages.first, first: true, conversion: pair.first, shared: transform,
+                             at: now, into: commands, target: target)
+        let second = snapshot.pages.second.map {
+            drawPage($0, first: false, conversion: pair.second, shared: transform, at: now, into: commands, target: target)
         }
+        return (first, second ?? false)
     }
 
     /// One page of `drawPages`.
-    private func drawPage(_ page: RenderPage, first: Bool, conversion: simd_float3x3?, _ snapshot: Snapshot,
-                          at now: Double, into commands: MTLCommandBuffer, target: MTLTexture) {
-        guard let renderer else { return }
-        var transform = snapshot.transform, viewport: CGRect?
+    private func drawPage(_ page: RenderPage, first: Bool, conversion: simd_float3x3?, shared: ViewTransform,
+                          at now: Double, into commands: MTLCommandBuffer, target: MTLTexture) -> Bool {
+        guard let renderer else { return false }
+        var transform = shared, viewport: CGRect?
         let neural = page.prefersNeuralUpscale
         let enhanced = neural || page.showsUpscaleAtFit ? page.upscaleImage : nil
         let image = enhanced ?? page.image
@@ -647,13 +935,13 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
                                       shared: transform)
             transform = place.transform
             viewport = place.viewport
-            if !first, place.viewport.isEmpty { return }
+            if !first, place.viewport.isEmpty { return false }
         } else if let image, let place = Self.placement(page, image, transform) {
             transform = place.transform
             viewport = place.viewport
-            if !first, place.viewport.isEmpty { return }
+            if !first, place.viewport.isEmpty { return false }
         } else if !first, image == nil {
-            return
+            return false
         }
         let saved = renderer.resample
         if let enhanced, let original = page.image {
@@ -674,6 +962,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         renderer.conversion = conversion
         renderer.encode(image: image, transform: transform, orientation: orientation, into: commands,
                         target: target, viewport: viewport, clears: first)
+        return renderer.drawnMode != nil
     }
 
     /// The pair's colour space (`PairColorSpace`), kept while the two pages' spaces are the same objects: worked out
