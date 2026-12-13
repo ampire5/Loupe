@@ -242,8 +242,14 @@ final class Locked<T>: @unchecked Sendable {
         await store.setRequest(window: 1, visible, stamps: reader.stamps)
         #expect(reader.reads.isEmpty)
 
+        // Hold the visible read so scheduling can be checked independently of decode latency.
+        let gate = reader.hold(files[2])
+        defer { gate.open() }
         await store.setViewerActivity(.neighbours)
-        #expect(await eventually(.milliseconds(300)) { await store.status(files[2]) == .ready })
+        #expect(await store.jobs.values.map(\.url) == [files[2]])
+        #expect(await store.idleWake != nil)
+        gate.open()
+        #expect(await eventually { await store.status(files[2]) == .ready })
         #expect(reader.reads == [files[2]])
         await store.setViewerActivity(.current)
     }

@@ -652,21 +652,16 @@ struct PhotoComparisonTitle {
                 setScaleLabel(scaleLabel(for: transform))
             }
             lastTransform = transform
-            canvas.drawPhoto(image, orientation: orientation, transform: transform, receipt: historyReceipt)
+            canvas.drawPhoto(image, orientation: orientation, transform: transform, receipt: historyReceipt,
+                             orientedThumbnail: thumbnailPixelSize)
         }
 
         private func scaleLabel(for transform: ViewTransform) -> String? {
             guard let image, let finest = image.finestResidentLevel else { return nil }
-            let drawnScale = transform.drawnScale // Drawable pixels per image pixel, as in TileRenderer.
-            let needed = TileGrid.level(forScale: drawnScale, levelCount: image.grid.levelCount)
-            // A thumbnail can have been enlarged to fill the coarsest level before upload.
-            let sourceScale = min(drawnScale, 1)
-            let thumbnailIsTooSmall = thumbnailPixelSize.map {
-                transform.imageSize.width * sourceScale > Double($0.width)
-                    || transform.imageSize.height * sourceScale > Double($0.height)
-            } ?? false
+            let sharp = transform.hasPhotoDetail(finest: finest, levels: image.grid.levelCount,
+                                                 orientedThumbnail: thumbnailPixelSize)
             let percent = transform.scale.formatted(.percent.precision(.fractionLength(0...2)))
-            return finest > needed || thumbnailIsTooSmall ? "Preview · \(percent)" : percent
+            return !sharp ? "Preview · \(percent)" : percent
         }
 
         private func setScaleLabel(_ value: String?) {
@@ -741,7 +736,7 @@ struct PhotoComparisonTitle {
         }
 
         func drawPhoto(_ image: TiledImage?, orientation: ImageOrientation, transform: ViewTransform,
-                       receipt: FileViewReceipt? = nil) {
+                       receipt: FileViewReceipt? = nil, orientedThumbnail: PixelSize? = nil) {
             let loop: RenderLoop
             if let renderLoop {
                 loop = renderLoop
@@ -759,7 +754,8 @@ struct PhotoComparisonTitle {
             }
             let pages = image.map {
                 RenderPages(first: RenderPage(image: $0, orientation: orientation, color: nil,
-                                              rect: CGRect(origin: .zero, size: transform.imageSize), viewReceipt: receipt))
+                                              rect: CGRect(origin: .zero, size: transform.imageSize), viewReceipt: receipt,
+                                              orientedThumbnail: orientedThumbnail))
             } ?? .none
             loop.update(pages: pages, transform: transform)
         }

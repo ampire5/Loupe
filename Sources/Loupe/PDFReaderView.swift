@@ -133,6 +133,7 @@ private struct ReadingState: Codable, Equatable {
     private var canPinSidebar: Bool { paneWidth >= 540 }
     private var leading: NSLayoutConstraint!
     private var region: PDFRegion?
+    private var comparisonPicker: NSOpenPanel?
     private(set) var comparison: PDFReaderView?
     private weak var primary: PDFReaderView?
     private var sharesPrimaryBookmarks = false
@@ -177,8 +178,12 @@ private struct ReadingState: Codable, Equatable {
     private var previewEscapeHeld = false
     private var linkPreviewsEnabled: Bool { !UserDefaults.standard.bool(forKey: "PDFDisableLinkPreviews") }
     private var isEditingText: Bool { window?.firstResponder is NSTextView }
+    private var isPresented: Bool {
+        !suspended && !pageCoverageCovered && !isHiddenOrHasHiddenAncestor
+            && window?.isVisible == true && window?.isMiniaturized == false
+    }
     var canPreviewLinks: Bool {
-        !restoring && !suspended && window?.isKeyWindow == true && window?.isVisible == true
+        !restoring && isPresented && window?.isKeyWindow == true
             && !isEditingBookmark && window?.attachedSheet == nil && !canvas.isHiddenOrHasHiddenAncestor
             && !isEditingText && linkPreviewsEnabled
     }
@@ -522,13 +527,12 @@ private struct ReadingState: Codable, Equatable {
                 if result?.locked == true {
                     status.stringValue = key.isEmpty ? "Enter the document password" : "Incorrect password. Try again."
                     password.isHidden = false
-                    password.selectText(nil)
+                    restoreLoadFocus(includePasswordEditor: true)
                 } else { status.stringValue = "Couldn’t open this PDF." }
                 return
             }
             searchRevision = result?.revision
             status.isHidden = true
-            password.isHidden = true
             bar.isHidden = false
             canvas.isHidden = false
             layoutSubtreeIfNeeded()
@@ -571,7 +575,8 @@ private struct ReadingState: Codable, Equatable {
                 refreshPageCoveragePresentation()
             }
             changed()
-            focus()
+            restoreLoadFocus(includePasswordEditor: true)
+            password.isHidden = true
         }
     }
 
@@ -581,6 +586,7 @@ private struct ReadingState: Codable, Equatable {
         remember()
         restoring = true
         cancelBookmarkEditing()
+        cancelComparisonPicker()
         bookmarkReturn = nil
         documentBookmarks.detach(self, in: positions)
         stopComparison()
@@ -604,7 +610,26 @@ private struct ReadingState: Codable, Equatable {
         password.stringValue = ""
     }
 
-    func focus() { window?.makeFirstResponder(password.isHidden ? canvas : password) }
+    override var acceptsFirstResponder: Bool { true }
+    override var canBecomeKeyView: Bool { false }
+
+    func focus() {
+        guard let window else { return }
+        if !canvas.isHidden { window.makeFirstResponder(canvas) }
+        else if !password.isHidden { window.makeFirstResponder(password) }
+        else { window.makeFirstResponder(self) }
+    }
+
+    // The reader itself stands in for its canvas during opening. If the user has left it,
+    // a late result must not replace the first responder they chose.
+    func restoreLoadFocus(includePasswordEditor: Bool = false) {
+        guard isPresented, let window, window.isKeyWindow, window.attachedSheet == nil,
+              let responder = window.firstResponder,
+              responder === self || (includePasswordEditor
+                && (responder === password || responder === password.currentEditor())) else { return }
+        if canvas.document != nil { window.makeFirstResponder(canvas) }
+        else if !password.isHidden { password.selectText(nil) }
+    }
 
     func cancelMotion() { pointer.cancel(); comparison?.pointer.cancel() }
 
@@ -629,7 +654,7 @@ private struct ReadingState: Codable, Equatable {
         let previous = pageIndex
         move()
         let current = pageIndex
-        if current != previous, !restoring {
+        if current != previous, !restoring, isPresented {
             scrub.integerValue = current
             scrub.showAfterNavigation()
         }
@@ -714,6 +739,7 @@ private struct ReadingState: Codable, Equatable {
         suspended = true
         pageVisibility.setPresented(false)
         cancelBookmarkEditing()
+        cancelComparisonPicker()
         pointer.cancelLinkInteraction()
         previews.clear()
         nightProtection?.suspend()
@@ -796,6 +822,7 @@ private struct ReadingState: Codable, Equatable {
         pageVisibility.setPresented(false)
         nightProtection?.suspend()
         cancelBookmarkEditing()
+        cancelComparisonPicker()
         pointer.cancelLinkInteraction()
     }
 
@@ -811,6 +838,7 @@ private struct ReadingState: Codable, Equatable {
 
     func setPageCoverageCovered(_ covered: Bool) {
         pageCoverageCovered = covered
+        if covered { cancelComparisonPicker() }
         refreshPageCoveragePresentation()
         comparison?.setPageCoverageCovered(covered)
     }
@@ -1252,7 +1280,7 @@ private struct ReadingState: Codable, Equatable {
     private func find(backwards: Bool) {
         let term = search.stringValue
         guard !term.isEmpty else { resetSearch(); return }
-        guard !suspended, !restoring, let doc = canvas.document, let searchRevision else { return }
+        guard isPresented, !restoring, let doc = canvas.document, let searchRevision else { return }
         captureSearchOrigin()
         recentSearches = PDFSearchReturn.record(term, recent: recentSearches, limit: 12)
         matches.isEnabled = true
@@ -1274,6 +1302,7 @@ private struct ReadingState: Codable, Equatable {
     }
 
     private func showMatch(_ result: PDFSearchResponse) {
+        guard isPresented, !restoring else { return }
         switch result {
         case let .match(hit):
             guard let page = canvas.document?.page(at: hit.page), let selection = page.selection(for: hit.range) else {
@@ -1971,16 +2000,25 @@ extension PDFReaderView {
     @objc private func compare() {
         if let primary { primary.stopComparison(); return }
         if comparison != nil { stopComparison(); return }
-        guard let window else { return }
+        guard isPresented, let window, window.attachedSheet == nil, comparisonPicker == nil else { return }
         let panel = NSOpenPanel()
+        comparisonPicker = panel
         panel.allowedContentTypes = [.pdf]
-        panel.beginSheetModal(for: window) { [weak self] response in
-            guard response == .OK, let url = panel.url else { return }
-            self?.compareWith(url)
+        panel.beginSheetModal(for: window) { [weak self, weak panel] response in
+            guard let self, let panel, comparisonPicker === panel else { return }
+            comparisonPicker = nil
+            if response == .OK, let url = panel.url { compareWith(url) }
         }
     }
 
+    private func cancelComparisonPicker() {
+        guard let panel = comparisonPicker else { return }
+        comparisonPicker = nil
+        panel.sheetParent?.endSheet(panel, returnCode: .cancel)
+    }
+
     func compareWith(_ other: URL) {
+        guard isPresented, !restoring, comparison == nil else { return }
         let sameFile = other.standardizedFileURL == url.standardizedFileURL
         let companion = sameFile ? nil : makeCompanion?(other)
         let reader = companion ?? PDFReaderView(url: other, view: "pdf:\(pageIndex)", positions: positions,

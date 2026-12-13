@@ -124,6 +124,51 @@ import Testing
         #expect(throws: BrowserTrashError.noTrash) { try actions.trash(URL(fileURLWithPath: "/x/a.jpg"), permanently: false) }
     }
 
+    @Test(arguments: [CocoaError.Code.fileWriteVolumeReadOnly, .fileWriteNoPermission])
+    func writeFailuresRemainErrors(_ code: CocoaError.Code) {
+        let actions = BrowserFileActions(stores: [], trasher: { _ in throw CocoaError(code) })
+        #expect(throws: CocoaError(code)) {
+            try actions.trash(URL(fileURLWithPath: "/x/a.jpg"), permanently: false)
+        }
+    }
+
+    @Test func mixedTrashResultsOnlyOfferUnsupportedItemForPermanentDeletion() throws {
+        let root = try folder()
+        defer { try? fm.removeItem(at: root) }
+        let removed = root.appendingPathComponent("removed.jpg")
+        let unsupported = root.appendingPathComponent("unsupported.jpg")
+        let readOnly = root.appendingPathComponent("read-only.jpg")
+        let selection = [removed, unsupported, readOnly]
+        for url in selection { try Data().write(to: url) }
+
+        let actions = BrowserFileActions(stores: [], trasher: { url in
+            if url == unsupported { throw CocoaError(.featureUnsupported) }
+            if url == readOnly { throw CocoaError(.fileWriteVolumeReadOnly) }
+            try FileManager.default.removeItem(at: url)
+        })
+        var completed: [URL] = []
+        var needsConfirmation: [URL] = []
+        var failures: [URL: CocoaError.Code] = [:]
+        for url in selection {
+            do {
+                try actions.trash(url, permanently: false)
+                completed.append(url)
+            } catch BrowserTrashError.noTrash {
+                needsConfirmation.append(url)
+            } catch let error as CocoaError {
+                failures[url] = error.code
+            }
+        }
+
+        // Declining the confirmation leaves only the completed operation applied.
+        #expect(completed == [removed])
+        #expect(needsConfirmation == [unsupported])
+        #expect(failures == [readOnly: .fileWriteVolumeReadOnly])
+        #expect(!fm.fileExists(atPath: removed.path))
+        #expect(fm.fileExists(atPath: unsupported.path))
+        #expect(fm.fileExists(atPath: readOnly.path))
+    }
+
     @Test func permanentDeleteRemoves() throws {
         let root = try folder()
         defer { try? fm.removeItem(at: root) }

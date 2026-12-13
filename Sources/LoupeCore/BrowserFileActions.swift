@@ -140,7 +140,7 @@ public struct BrowserFileActions: Sendable {
         }
         do {
             try trasher(url)
-        } catch let error as CocoaError where error.code == .featureUnsupported || error.code == .fileWriteVolumeReadOnly {
+        } catch let error as CocoaError where error.code == .featureUnsupported {
             throw BrowserTrashError.noTrash
         }
     }

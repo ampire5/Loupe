@@ -15,13 +15,15 @@ struct RenderPage: @unchecked Sendable {   // TiledImage is Sendable, ShownColor
     var orientation: ImageOrientation
     var color: ShownColor<ColorLUT>?
     var rect: CGRect
+    var orientedThumbnail: PixelSize?
     var viewReceipt: FileViewReceipt?
     weak var upscaleImage: TiledImage?
     var prefersNeuralUpscale = false
     var showsUpscaleAtFit = false
 
     init(image: TiledImage?, orientation: ImageOrientation, color: ShownColor<ColorLUT>?, rect: CGRect,
-         viewReceipt: FileViewReceipt? = nil) {
+         viewReceipt: FileViewReceipt? = nil, orientedThumbnail: PixelSize? = nil) {
+        self.orientedThumbnail = orientedThumbnail
         self.viewReceipt = viewReceipt
         self.image = image
         self.orientation = orientation
@@ -460,19 +462,13 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         if onScreen { DebugLog.log("sharp \(session) +0 ms (on screen)") }
     }
 
-    /// Whether `image` has the level `transform`'s zoom wants resident (`TileGrid.level(forScale:)`): drawn now, not
-    /// stretched from a coarser one.
-    private static func isSharp(_ image: TiledImage, _ transform: ViewTransform) -> Bool {
-        image.finestResidentLevel.map {
-            $0 <= TileGrid.level(forScale: transform.drawnScale, levelCount: image.grid.levelCount)
-        } ?? false
-    }
-
     /// `isSharp` of every page with an image, each at its own scale.
     private static func isSharp(_ pages: RenderPages, _ transform: ViewTransform) -> Bool {
         func sharp(_ page: RenderPage) -> Bool {
             guard let image = page.image else { return true }
-            return isSharp(image, placement(page, image, transform)?.transform ?? transform)
+            let local = placement(page, image, transform)?.transform ?? transform
+            return local.hasPhotoDetail(finest: image.finestResidentLevel, levels: image.grid.levelCount,
+                                        orientedThumbnail: page.orientedThumbnail)
         }
         return sharp(pages.first) && (pages.second.map(sharp) ?? true)
     }

@@ -30,6 +30,17 @@ struct SurfaceColourPreviewTests {
         #expect(preview.token.isEmpty)
     }
 
+    @Test func expiredTokenCannotRenewBeforeTimerRuns() {
+        var renders: [Bool] = []
+        let preview = SurfaceColourPreview(lifetime: .zero) { renders.append($0) }
+        preview.receive("state", current: photo)
+        let request = "colourBefore:" + preview.token
+        preview.receive(request, current: photo)
+        preview.receive(request, current: photo)
+        #expect(!preview.active)
+        #expect(renders == [true, false])
+    }
+
     @Test func lostReleaseExpiresAndCannotBeRenewed() async throws {
         var renders: [Bool] = []
         let preview = SurfaceColourPreview(lifetime: .milliseconds(10)) { renders.append($0) }

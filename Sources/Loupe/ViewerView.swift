@@ -501,6 +501,7 @@ import UniformTypeIdentifiers
             var page = RenderPage(image: image, orientation: orientation, color: color,
                                   rect: CGRect(origin: .zero, size: transform.imageSize),
                                   viewReceipt: primaryURL.flatMap { viewReceipts[$0] })
+            page.orientedThumbnail = session.entry?.thumbnailPixelSize.map { orientation.orientedSize($0) }
             page.upscaleImage = enhanced
             page.prefersNeuralUpscale = prefersUpscale
             page.showsUpscaleAtFit = showsUpscaleAtFit
@@ -511,6 +512,7 @@ import UniformTypeIdentifiers
                 // Two pages, left to right on screen, each in its rect of the virtual picture the transform shows.
                 var other = RenderPage(image: companion, orientation: companionOrientation, color: companionColor,
                                        rect: .zero, viewReceipt: companionURL.flatMap { viewReceipts[$0] })
+                other.orientedThumbnail = session.shownCompanion?.thumbnailPixelSize.map { companionOrientation.orientedSize($0) }
                 other.upscaleImage = otherEnhanced
                 other.prefersNeuralUpscale = otherPrefers
                 other.showsUpscaleAtFit = otherAtFit

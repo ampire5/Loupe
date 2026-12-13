@@ -178,7 +178,11 @@ public enum BrowserListingSource {
     public static func places(pins: [URL], home: URL, volumes: [URL]) async -> [BrowserEntry] {
         let all = [home] + volumes + pins
         let reachable = await HomeGrid.availability(of: all.map(\.path), timeout: .seconds(1))
-        return all.map { url in
+        return placeEntries(all, reachable: reachable)
+    }
+
+    static func placeEntries(_ all: [URL], reachable: [String: Bool?]) -> [BrowserEntry] {
+        all.map { url in
             BrowserEntry(url: url, name: url.path == "/" ? FileManager.default.displayName(atPath: "/") : url.lastPathComponent,
                          kind: .place, isDimmed: reachable[url.path] == .some(false))
         }

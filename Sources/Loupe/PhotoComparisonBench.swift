@@ -59,6 +59,11 @@ import LoupeRender
             else { fail("comparison controls") }
             if ProcessInfo.processInfo.environment["LOUPE_BENCH_OCCLUDED"] == "1",
                !window.occlusionState.contains(.visible) {
+                // WindowRegistry.openComparison posts a deferred activation that reapplies real
+                // occlusion. Let it finish before supplying the synthetic visibility for this run.
+                await withCheckedContinuation { continuation in
+                    DispatchQueue.main.async { continuation.resume() }
+                }
                 print("comparison window occluded; requesting visible-tab cache and rendering for benchmark")
                 comparison.session.setActivity(active: true, visible: true, lastActive: round)
                 comparison.playbackVisibilityChanged(true, active: true)

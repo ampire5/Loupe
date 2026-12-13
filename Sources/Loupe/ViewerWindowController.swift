@@ -22,10 +22,11 @@ import UniformTypeIdentifiers
     private lazy var surfaceColour = SurfaceColourPreview { [weak self] on in
         self?.viewerView.setColourBypass(on)
     }
-    private(set) var pdfReader: PDFReaderView?
-    private var hasCustomViewer: Bool { isShowingComparison || pdfReader != nil }
-    private var comparisonView: PhotoComparisonView?
-    var isShowingComparison: Bool { comparisonView != nil }
+    private let activeViewerContent = ActiveViewerContent()
+    var pdfReader: PDFReaderView? { activeViewerContent.pdfReader }
+    private var hasCustomViewer: Bool { comparisonView != nil || pdfReader != nil }
+    private var comparisonView: PhotoComparisonView? { activeViewerContent.comparisonView }
+    var isShowingComparison: Bool { activeViewerContent.isComparison }
     /// The app's viewer windows; set when added. The one whose `active` this is remembers full screen.
     weak var registry: WindowRegistry?
     private let statsBar = StatsBar()
@@ -608,6 +609,7 @@ import UniformTypeIdentifiers
             $0.updateDiagnosticsTimer()
             $0.layoutFolderSlots()
             $0.loadingIndicator.refreshAnimation()
+            $0.refreshStandaloneCustomViewerVisibility()
             $0.pdfReader?.refreshPageCoverageWindowVisibility()
             $0.refreshPhotoShowContext()
             if $0.requestsSubjectPanAnalysis { $0.askSubjects() }
@@ -629,9 +631,7 @@ import UniformTypeIdentifiers
             $0.pausePhotoShowForInput()
             // A press whose release goes to another window must not fire later; a tab step's press goes on (`tabAction`).
             if !MouseButtons.shared.keepsPresses { MouseButtons.shared.cancelAll() }
-            $0.pdfReader?.cancelMotion()
-            $0.pdfReader?.cancelNightInspection()
-            $0.pdfReader?.dismissNavigationProgress()
+            $0.activeViewerContent.windowResignedKey()
             $0.embeddedPlayback?.cancelRightClick()
             $0.session.isKeyWindow = false
             $0.stopExactSubjectAnalysis()
@@ -741,14 +741,14 @@ import UniformTypeIdentifiers
         photoShow.stop()
         viewerView.cancelPhotoTransition()
         viewerView.stopFileViewHistory()
-        comparisonView?.stopRendering()
+        activeViewerContent.prepareToClose()
     }
 
     /// The window goes away: nothing it does from here on is the user's choice of full screen or not.
     func windowWillClose(_ notification: Notification) {
         stopPresentationsForWindowClose()
         surfaceColour.cancel()
-        pdfReader?.close()
+        activeViewerContent.close()?.removeFromSuperview()
         webImageViewer?.pause()
         framingLearning?.close()
         stopPhotos()
@@ -781,7 +781,8 @@ import UniformTypeIdentifiers
 
     func windowDidBecomeKey(_ notification: Notification) {
         guard registry?.isReorderingOverviewTabs != true else { return }
-        pdfReader?.refreshPreviews()
+        refreshStandaloneCustomViewerVisibility()
+        activeViewerContent.windowBecameKey()
         updatePlayback()
         folderSlots?.refreshObjectFeedbackBinding()
     }
@@ -892,6 +893,7 @@ import UniformTypeIdentifiers
 
     override func showWindow(_ sender: Any?) {
         super.showWindow(sender)
+        refreshStandaloneCustomViewerVisibility()
         if let pdfReader { pdfReader.focus() }
         else if let comparisonView { comparisonView.focus() }
         else { window?.makeFirstResponder(viewerView) }
@@ -1068,60 +1070,35 @@ import UniformTypeIdentifiers
 
     func showComparison(_ files: [URL]) {
         pausePhotoShowForInput()
-        guard let window, let container = window.contentView else { return }
-        let view = PhotoComparisonView(files: files, config: Settings.shared.config, visible: playbackVisible,
-                                       history: positions.fileViews)
-        view.setTabOverviewVisible(isTabOverviewVisible)
-        view.onClose = { [weak self] in self?.window?.performClose(nil) }
-        view.onRetry = { [weak self, weak view] url in
-            self?.session.retryComparisonPhoto(url) { [weak view] entry in view?.finishRetry(entry, for: url) }
+        guard !isClosed, files.count == 2, files[0] != files[1],
+              let window, let container = window.contentView else { return }
+        activeViewerContent.remove()?.removeFromSuperview()
+        if isShowingHome { hideHome() }
+        refreshStandaloneCustomViewerVisibility()
+        activeViewerContent.installComparison(files, session: session, history: positions.fileViews,
+                                              onClose: { [weak self] in self?.window?.performClose(nil) }) { view in
+            mountViewer(view, in: window, container: container)
         }
-        comparisonView = view
-        mountViewer(view, in: window, container: container)
-        session.showComparison(files) { [weak view] entry, url in view?.receive(entry, for: url) }
         updateTitle()
-        view.focus()
+        comparisonView?.focus()
     }
 
     private func showPDF(_ url: URL, view: String? = nil, restoring: Bool = false) {
         pausePhotoShowForInput()
-        guard let window, let container = window.contentView else { return }
-        let reader = makePDFReader(url, view: view, restoring: restoring)
-        reader.makeCompanion = { [weak self] in self?.makePDFReader($0, view: nil, restoring: false) }
-        pdfReader = reader
-        mountViewer(reader, in: window, container: container)
+        guard !isClosed, let window, let container = window.contentView else { return }
+        activeViewerContent.remove()?.removeFromSuperview()
+        if isShowingHome { hideHome() }
+        refreshStandaloneCustomViewerVisibility()
+        activeViewerContent.installPDF(url, view: view, restoring: restoring, positions: positions,
+                                       recent: session.recent,
+                                       onTabAction: { [weak self] in self?.tabAction($0) },
+                                       onViewChange: { [weak self] in self?.registry?.contentChanged() },
+                                       onPreviewChange: { [weak self] in self?.registry?.tabOverviewContentChanged() }) { reader in
+            mountViewer(reader, in: window, container: container)
+        }
         updateTitle()
         registry?.contentChanged()
-        reader.focus()
-    }
-
-    private func makePDFReader(_ url: URL, view: String?, restoring: Bool) -> PDFReaderView {
-        let positions = self.positions
-        let store = positions.pdfBookmarks
-        let bookmarks = PDFBookmarkPersistence { url in
-            let route = store.open(url)
-            return .init(load: { try await store.load(route) }, replace: { store.replace($0, on: route) },
-                         isCurrent: { store.isCurrent(route) }, recordReading: { view in
-                             store.whileCurrent(route) { positions.recordPDF(view, for: url) }
-                         }, close: { store.close(route) })
-        }
-        let reader = PDFReaderView(url: url, view: view ?? positions.pdfView(for: url), positions: positions,
-                                   bookmarkPersistence: bookmarks)
-        reader.onTabAction = { [weak self] in self?.tabAction($0) }
-        reader.onTabOverviewPreviewChange = { [weak self] in self?.registry?.tabOverviewContentChanged() }
-        // A restored tab enters Recent only when the reader moves to a different page.
-        var lastPage: Int?
-        var opening = true
-        reader.onReadingPage = { [weak self] page, count in
-            guard lastPage != page else { return }
-            let initial = lastPage == nil
-            lastPage = page
-            guard !restoring || !initial else { return }
-            self?.session.recent?.readPDF(url, page: page, count: count, opening: opening)
-            opening = false
-        }
-        reader.onViewChange = { [weak self] _ in self?.registry?.contentChanged() }
-        return reader
+        pdfReader?.focus()
     }
 
     private func mountViewer(_ view: NSView, in window: NSWindow, container: NSView) {
@@ -1144,16 +1121,8 @@ import UniformTypeIdentifiers
 
     private func clearCustomViewer() {
         guard hasCustomViewer else { return }
-        comparisonView?.stopRendering()
+        activeViewerContent.remove()?.removeFromSuperview()
         if let window { registry?.dismissTabOverview(in: window, restoreFocus: false) }
-        pdfReader?.close()
-        pdfReader?.removeFromSuperview()
-        pdfReader = nil
-        if let comparisonView {
-            comparisonView.removeFromSuperview()
-            self.comparisonView = nil
-            session.clearComparison()
-        }
         viewerView.isHidden = false
         setViewerCoveredByHome(false)
         window?.makeFirstResponder(viewerView)
@@ -1195,16 +1164,14 @@ import UniformTypeIdentifiers
         if visible {
             pausePhotoShowForInput()
             MouseButtons.shared.cancelAll()
-            pdfReader?.cancelMotion()
             viewerView.cancelLongImageInput()
         }
         isTabOverviewVisible = visible
-        pdfReader?.setPageCoverageCovered(visible)
+        activeViewerContent.setOverviewVisible(visible)
         if visible { stopExactSubjectAnalysis() }
         else if requestsSubjectPanAnalysis { askSubjects() }
         strip.setControlsCovered(visible || fileHistoryCoveredByHome)
         viewerView.sessionDidChange()
-        comparisonView?.setTabOverviewVisible(visible)
     }
 
     /// What `OpenRouter` knows of this tab: nothing open while Stash is on screen (no file, folder or gallery). The tab
@@ -1259,7 +1226,8 @@ import UniformTypeIdentifiers
     func open(_ url: URL, recursive: RecursivePhotoListing? = nil, unseenNameFilter: String? = nil) {
         pausePhotoShowForInput()
         setUnseenNameFilter(unseenNameFilter, for: url)
-        clearCustomViewer()
+        let isPDF = PDFFile.matches(url)
+        if !isPDF { clearCustomViewer() }
         if let album = PhotosLocation.album(in: url), let asset = PhotosLocation.asset(in: url) {
             openPhotos(album: album, asset: asset)
             return
@@ -1275,7 +1243,7 @@ import UniformTypeIdentifiers
         stashPicks.cancel()
         restoredTab = nil
         session.entersFromOutside = true
-        if PDFFile.matches(url) { showPDF(url); return }
+        if isPDF { showPDF(url); return }
         session.open(url, recursive: recursive)
     }
 
@@ -1312,7 +1280,7 @@ import UniformTypeIdentifiers
     /// This tab in a session snapshot: Home and its tab, a Stash gallery with its list and photo, a photo, or what it
     /// waits to open.
     func sessionTab() -> SessionSnapshot.Tab {
-        if let pdfReader { return .file(path: pdfReader.url.path, view: pdfReader.savedView) }
+        if let pdfTab = activeViewerContent.pdfTab { return pdfTab }
         if let pending { return pending }
         if let restoredTab { return restoredTab }
         if let homeView, isShowingHome {
@@ -1392,6 +1360,7 @@ import UniformTypeIdentifiers
                 showPDF(url, view: view, restoring: true)
                 return
             }
+            clearCustomViewer()
             session.open(url, view: view.flatMap(SavedView.init(text:)))
             window?.title = URL(fileURLWithPath: path).lastPathComponent
         case .gallery(let id, let list, let index, let count, _, _):
@@ -4357,7 +4326,6 @@ import UniformTypeIdentifiers
 
     func playbackVisibilityChanged(_ visible: Bool, active: Bool) {
         let visibilityChanged = visible != playbackVisible
-        let becameVisible = visible && visibilityChanged
         playbackVisible = visible
         if !visible || !active { pausePhotoShowForInput() }
         if visibilityChanged {
@@ -4365,12 +4333,14 @@ import UniformTypeIdentifiers
             if visible { recordRecentViewerMembership() }
         }
         playbackActive = active
-        if !visible { pdfReader?.cancelMotion(); pdfReader?.cancelSearch(); pdfReader?.suspendPreviews() }
-        else if becameVisible { pdfReader?.resumePreviews() }
-        comparisonView?.setVisible(visible)
-        if becameVisible, isShowingComparison { session.refreshComparisonEntries() }
+        activeViewerContent.setWindowVisible(visible)
         viewerView.setUpscaleVisibility(visible, active: active)
         updatePlayback()
+    }
+
+    private func refreshStandaloneCustomViewerVisibility() {
+        guard registry == nil, let window else { return }
+        activeViewerContent.setWindowVisible(window.isVisible && !window.isMiniaturized)
     }
 
     private func updatePlayback() {

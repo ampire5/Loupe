@@ -6,6 +6,7 @@ import Foundation
     private let render: (Bool) -> Void
     private let lifetime: Duration
     private var expiry: Task<Void, Never>?
+    private var deadline: ContinuousClock.Instant?
     private var photo: URL?
     private(set) var token = ""
     var active: Bool { expiry != nil }
@@ -20,6 +21,7 @@ import Foundation
     }
 
     func cancel() {
+        deadline = nil
         photo = nil
         token = ""
         if let expiry {
@@ -30,6 +32,8 @@ import Foundation
     }
 
     func receive(_ request: String, current: URL?) {
+        // Input can reach the main actor before a delayed expiry task.
+        if let deadline, ContinuousClock.now >= deadline { cancel() }
         invalidateIfChanged(current)
         guard let current else { return }
         if request == "colourAfter:" + token, !token.isEmpty { cancel() }
@@ -40,9 +44,11 @@ import Foundation
         guard request == "colourBefore:" + token else { return }
         let starting = !active
         expiry?.cancel()
-        let lifetime = lifetime
+        let end = ContinuousClock.now + lifetime
+        deadline = end
         expiry = Task { [weak self] in
-            do { try await Task.sleep(for: lifetime) } catch { return }
+            do { try await Task.sleep(until: end, clock: .continuous) } catch { return }
+            guard !Task.isCancelled, self?.deadline == end else { return }
             self?.cancel()
         }
         if starting { render(true) }

@@ -26,10 +26,16 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
   active session. A native tab is a separate window/controller/session.
 - `ViewerWindowController` owns the AppKit view hierarchy, source adapters, panel presentation and one
   `ViewerSession`. `ViewerView` handles input/visual motion; `RenderLoop` owns the render thread.
+  `ActiveViewerContent` owns the mounted PDF reader or photo comparison and their visibility,
+  replacement and teardown. The window mounts the view, coordinates focus and retains the underlying
+  browser and viewer. Hiding suspends work without replacing the view. Overview suppresses PDF search
+  and reading updates. Callbacks must still belong to the live reader or comparison. Closing preserves
+  the final PDF tab snapshot or transient comparison flag for registry observers. The comparison pair
+  remains registered until session teardown. See `ActiveViewerContentTests`.
   `SurfaceColourPreview` leases the visible photo to local control-surface clients via the opaque
   `colourToken` in the reply. A matching `colourBefore:<token>` bypasses both pages’ final correction
   cubes in the render snapshot. Release with `colourAfter:<token>`. The lease also ends on focus or photo
-  change, Home, window closure, or 1.2 seconds without renewal. Folder settings and the live cubes stay
+  change, Home, window closure, or 1.2 seconds without renewal. An absolute deadline rejects late renewals even when expiry is still queued. Folder settings and the live cubes stay
   intact. `SurfaceColourPreviewTests` covers expiration, repeated input and stale tokens.
   Raw trackpad contacts distinguish held folder and toolbar swipes from unpressed photo and filmstrip swipes.
   Primary click handling pairs light contacts for the status bar and plain presses for the browser. Force
@@ -124,6 +130,7 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
    File cards use the same standardized path as `BrowseTarget`, including for aliases such as `/tmp` and
    `/private/tmp`. Returning from a photo in an already-open folder keeps the browser instance and its filter
    and selects the viewed frame. Loupe presents an action to clear a name filter when it hides the frame or all matches.
+   Read-only volumes and permission errors remain ordinary failures in single and batch removal.
    Trash failures on volumes without a Trash share one permanent-delete confirmation. Changed folders
    refresh through the current listing stream, or through a single reload for recursive views.
    Local File View folders send one stamped filesystem listing. Shares can still send names ahead of stamps.
@@ -648,6 +655,9 @@ individual scales for the linked pair, or change just the active pane when unlin
 desired centre. A failed pane can retry its URL through the current cache session. Only the focused pages of
 a visible session can reset, and sessions displaying the same URL share the retry. Cache notifications refresh
 the failed pane while the healthy one keeps its transform.
+`PhotoDetail.swift` evaluates a page at its drawable scale for both comparison labels and render
+presentation measurements. Each render page carries the original oriented thumbnail size when seeded.
+The step gate can still advance on failure without treating that as a sharp rendered frame.
 A pane marks its zoom percentage as Preview while its resident levels
 are too coarse for the renderer’s drawable-pixel scale. Seeded entries carry the thumbnail’s native dimensions
 so that stretching it into a pyramid level cannot count as detail. Cache updates refresh the label and its
