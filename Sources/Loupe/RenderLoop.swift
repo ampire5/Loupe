@@ -97,6 +97,38 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
 
     typealias PhotoBenchPresentation = @Sendable (PhotoBenchFrame, PhotoTransitionPresentation.Outcome) -> Void
 
+    /// The caller binds this request to a visit. Only an unblended photo on a presented drawable satisfies it.
+    final class PhotoPresentationRequest: Sendable {
+        let requiresFit: Bool
+        let resolved: @MainActor @Sendable (CFTimeInterval?) -> Void
+
+        init(requiresFit: Bool, resolved: @escaping @MainActor @Sendable (CFTimeInterval?) -> Void) {
+            self.requiresFit = requiresFit
+            self.resolved = resolved
+        }
+    }
+
+    private struct RequestedPhotoPresentation: Sendable {
+        let request: PhotoPresentationRequest
+        let registration: Int
+        var attempts = 0
+        var inFlight = false
+        var finished = false
+    }
+
+    private struct PhotoPresentationFrame: Sendable {
+        let registration: Int
+        let owner: URL
+        let image: ObjectIdentifier
+        let transform: ViewTransform
+        let epoch: UInt64
+
+        func matches(_ snapshot: Snapshot) -> Bool {
+            snapshot.photoOwner == owner && snapshot.pages.first.image.map(ObjectIdentifier.init) == image
+                && snapshot.transform == transform && snapshot.transitionEpoch == epoch
+        }
+    }
+
     // Only the active photo view can own a transition surface, including when several viewer windows are open.
     @MainActor private static weak var capturingPhotoTransition: RenderLoop?
     @MainActor private static var photoTransitionPressure = false
@@ -123,6 +155,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         var held = false
         var generation = 0
         var photoOwner: URL?
+        var requestedPhotoPresentation: RequestedPhotoPresentation?
         var transitionStyle = PhotoTransitionIntent.Style.instant
         var transitionEpoch: UInt64 = 0
         var transition: PhotoTransitionIntent?
@@ -205,7 +238,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
     /// frame whose drawable still has the old size is skipped rather than drawn misregistered. Cheap and non-blocking: a
     /// lock-protected store plus, when the link is paused, one block queued on the render thread's run loop to resume it.
     func update(pages: RenderPages, transform: ViewTransform, photoOwner: URL? = nil,
-                replacing transition: PhotoTransitionIntent? = nil) {
+                replacing transition: PhotoTransitionIntent? = nil, photoPresentation: PhotoPresentationRequest? = nil) {
         let now = CACurrentMediaTime()
         // Only the retained run-loop handle leaves the lock. CFRunLoopPerformBlock/WakeUp support cross-thread
         // control; rendering remains on its own thread. Use checked locking when CFRunLoop gains Sendable in the SDK.
@@ -222,6 +255,11 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
                 s.transition = nil
             }
             s.photoOwner = photoOwner
+            if s.requestedPhotoPresentation?.request !== photoPresentation {
+                s.requestedPhotoPresentation = photoPresentation.map {
+                    RequestedPhotoPresentation(request: $0, registration: s.generation)
+                }
+            }
             s.generation += 1
             s.inputTime = now
             guard s.paused, !s.wakeQueued, let runLoop = s.runLoop else { return nil }
@@ -274,6 +312,12 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
             guard s.transition?.generation == generation else { return false }
             s.transition = nil
             return true
+        }
+    }
+
+    func cancelPhotoPresentation(_ request: PhotoPresentationRequest) {
+        state.withLock { s in
+            if s.requestedPhotoPresentation?.request === request { s.requestedPhotoPresentation = nil }
         }
     }
 
@@ -456,6 +500,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
             guard !s.stopped else { return nil }
             s.stopped = true
             s.pages = .none
+            s.requestedPhotoPresentation = nil
             return s.runLoop   // nil: the thread has not reached its loop yet and sees `stopped` there
         }
         guard let runLoop else { return }
@@ -750,6 +795,15 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
                 sharp: painted && Self.isSharp(snapshot.pages, snapshot.transform))
             _ = PhotoTransitionPresentation(commands: commands, drawable: drawable) { observe(frame, $0) }
         }
+        if allowTransition, motion == nil, transform == snapshot.transform,
+           let presentation = snapshot.requestedPhotoPresentation, !presentation.finished, !presentation.inFlight,
+           !snapshot.held, let owner = snapshot.photoOwner, let image = snapshot.pages.first.image,
+           snapshot.pages.second == nil, photoPixelsVisible(snapshot.pages.first, pictureDrawn: pictures.first,
+                                                           transform: transform, within: nil) {
+            let frame = PhotoPresentationFrame(registration: presentation.registration, owner: owner,
+                image: ObjectIdentifier(image), transform: transform, epoch: snapshot.transitionEpoch)
+            observePhotoPresentation(presentation.request, frame: frame, commands: commands, drawable: drawable)
+        }
         if DebugLog.isEnabled {
             // The first frame at the level the zoom wants after an activation (`watchSharp`).
             let generation = snapshot.generation
@@ -852,6 +906,54 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         state.withLock { s in
             !s.stopped && s.transitionEpoch == snapshot.transitionEpoch && s.transitionRetries == 0
                 && s.transition?.generation == snapshot.transition?.generation
+        }
+    }
+
+    private func observePhotoPresentation(_ request: PhotoPresentationRequest, frame: PhotoPresentationFrame,
+                                          commands: MTLCommandBuffer, drawable: CAMetalDrawable) {
+        let transform = frame.transform
+        if request.requiresFit {
+            guard transform.mode == .fit, transform.center == CGPoint(x: 0.5, y: 0.5),
+                  transform.offset == .zero, transform.stretch == nil else { return }
+        }
+        let observing = state.withLock { s in
+            guard !s.stopped, !s.held, var pending = s.requestedPhotoPresentation,
+                  pending.registration == frame.registration, pending.request === request, frame.matches(s),
+                  !pending.inFlight, !pending.finished else { return false }
+            pending.inFlight = true
+            pending.attempts += 1
+            s.requestedPhotoPresentation = pending
+            return true
+        }
+        guard observing else { return }
+        _ = PhotoTransitionPresentation(commands: commands, drawable: drawable) { [weak self] outcome in
+            self?.finishPhotoPresentation(request, frame: frame, outcome: outcome)
+        }
+    }
+
+    private func finishPhotoPresentation(_ request: PhotoPresentationRequest, frame: PhotoPresentationFrame,
+                                         outcome: PhotoTransitionPresentation.Outcome) {
+        let time: CFTimeInterval?
+        if case .presented(let at) = outcome { time = at } else { time = nil }
+        var notify = false
+        changeIfNeeded { s in
+            guard var pending = s.requestedPhotoPresentation, pending.registration == frame.registration,
+                  pending.request === request, pending.inFlight else { return false }
+            pending.inFlight = false
+            pending.finished = time != nil || !frame.matches(s) || pending.attempts > PhotoTransitionRenderer.presentationRetryLimit
+            s.requestedPhotoPresentation = pending
+            notify = pending.finished
+            return !pending.finished && !s.held
+        }
+        if notify {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                let eligibility = state.withLock { s in
+                    (current: !s.stopped && !s.held && s.requestedPhotoPresentation?.registration == frame.registration
+                        && s.requestedPhotoPresentation?.request === request, geometry: frame.matches(s))
+                }
+                if eligibility.current { request.resolved(eligibility.geometry ? time : nil) }
+            }
         }
     }
 

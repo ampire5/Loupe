@@ -1201,6 +1201,9 @@ import Foundation
 
 /// One valid and one invalid sample value per key (nil: the key has no invalid value).
 private let keySamples: [String: (valid: String, invalid: String?)] = [
+    "cinematic-motion": ("yes", "maybe"), "cinematic-move-duration": ("0", "6001"),
+    "cinematic-pause-duration": ("800", "-1"), "cinematic-max-zoom": ("2.5", "0.9"),
+    "cinematic-intensity": ("0.4", "1.1"),
     // Unknown tokens are warned about by `parse`, not refused: the list always takes (spec §8.4).
     "zoom-stops": ("fit-height, 200%", nil), "zoom-stop-mode": ("fixed", "maybe"),
     "long-image-reading": ("yes", "maybe"), "long-image-overlap": ("15", "91"),
@@ -1458,6 +1461,28 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
         #expect(config == defaults)
         #expect(warnings.count == 1)
     }
+}
+
+@Test func cinematicMotionSettingsAreIndependentOfPhotoTransitions() {
+    let defaults = Config()
+    #expect(!defaults.cinematicMotion)
+    #expect(defaults.cinematicMoveMilliseconds == 1400)
+    #expect(defaults.cinematicPauseMilliseconds == 300)
+    #expect(defaults.cinematicMaxZoom == 2)
+    #expect(defaults.cinematicIntensity == 0.8)
+    let (config, warnings) = Config.parse("""
+        cinematic-motion=yes
+        cinematic-move-duration=0
+        cinematic-pause-duration=700
+        cinematic-max-zoom=1.5
+        cinematic-intensity=0.25
+        """)
+    #expect(warnings.isEmpty)
+    #expect(config.cinematicMotion && config.photoTransition == .off)
+    #expect(config.cinematicMoveMilliseconds == 0)
+    #expect(config.cinematicPauseMilliseconds == 700)
+    #expect(config.cinematicMaxZoom == 1.5)
+    #expect(config.cinematicIntensity == 0.25)
 }
 
 @Test func launchRevealKey() throws {

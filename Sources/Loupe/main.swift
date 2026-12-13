@@ -17,6 +17,12 @@ if let i = CommandLine.arguments.firstIndex(of: "--framing-learning-bench"), Com
 }
 
 #if DEBUG
+if CinematicBench.wantsRun {
+    MainActor.assumeIsolated {
+        Task { @MainActor in await CinematicBench.run() }
+        NSApplication.shared.run()
+    }
+}
 if PhotoTransitionBench.wantsRun {
     MainActor.assumeIsolated {
         Task { @MainActor in await PhotoTransitionBench.run() }

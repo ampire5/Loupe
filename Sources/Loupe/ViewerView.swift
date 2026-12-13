@@ -246,6 +246,8 @@ import UniformTypeIdentifiers
     private var photoTransitionCadence = PhotoTransitionPolicy.Cadence()
     private var pendingPhotoReplacement: PhotoTransitionIntent?
     private let cinematic = CinematicController()
+    private var cinematicRenderReceipt: (appearance: CinematicController.AppearanceRequest,
+                                         receipt: RenderLoop.PhotoPresentationRequest)?
     private var cinematicNeedsSubjects = false
     private weak var cinematicObservedAppearance: CinematicController.AppearanceRequest?
     var onCinematicAppearanceRequested: ((CinematicController.AppearanceRequest) -> Void)?
@@ -336,7 +338,9 @@ import UniformTypeIdentifiers
             else if coast == nil, zoomCoast == nil, zoomAnimation == nil, !rubber.isAnimating { stopInertiaLink() }
         }
         cinematic.onResolved = { [weak self] visit, outcome in
-            self?.onCinematicRouteResolved?(visit, outcome)
+            guard let self else { return }
+            releaseCinematicAppearance()
+            onCinematicRouteResolved?(visit, outcome)
         }
         setBackground(Settings.shared.config.background)
         setResampling(resampling)
@@ -509,6 +513,7 @@ import UniformTypeIdentifiers
                 left.rect = layout.rects[0]
                 right.rect = layout.rects[1]
                 let pages = RenderPages(first: left, second: right)
+                releaseCinematicAppearance()
                 renderLoop.update(pages: pages, transform: transform, photoOwner: primaryURL, replacing: transition)
                 panIndicatorsView.show(pages, transform: transform)
                 subjectOverlayView.show(session.entry?.url, transform: transform)   // two pages: the source says so
@@ -516,7 +521,15 @@ import UniformTypeIdentifiers
                 // One page, the whole of the transform's image: drawn as a single photo always was.
                 let pages = RenderPages(first: page)
                 let appearance = cinematicAppearanceForSnapshot(transition)
-                renderLoop.update(pages: pages, transform: transform, photoOwner: primaryURL, replacing: transition)
+                if let appearance {
+                    if cinematicRenderReceipt?.appearance !== appearance {
+                        cinematicRenderReceipt = (appearance, .init(requiresFit: true, resolved: appearance.presented))
+                    }
+                } else {
+                    releaseCinematicAppearance()
+                }
+                renderLoop.update(pages: pages, transform: transform, photoOwner: primaryURL, replacing: transition,
+                                  photoPresentation: cinematicRenderReceipt?.receipt)
                 if let appearance, cinematicObservedAppearance !== appearance {
                     cinematicObservedAppearance = appearance
                     onCinematicAppearanceRequested?(appearance)
@@ -885,7 +898,14 @@ import UniformTypeIdentifiers
         return true
     }
 
+    private func releaseCinematicAppearance() {
+        guard let receipt = cinematicRenderReceipt?.receipt else { return }
+        cinematicRenderReceipt = nil
+        renderLoop.cancelPhotoPresentation(receipt)
+    }
+
     func cancelCinematicRoute() {
+        releaseCinematicAppearance()
         session.abandonCinematicArrival()
         cinematicNeedsSubjects = false
         cinematic.cancel()

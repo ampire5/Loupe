@@ -70,6 +70,19 @@ extension SettingsPanel {
                         description: "0–180 ms, default 90. Set to 0 for an immediate change."),
             ], off: ["off"]),
         ]),
+        SettingsSection("Cinematic Motion", rows: [
+            .toggle("cinematic-motion", "Move the camera with SmartZoom", symbol: "movieclapper",
+                    description: "Start with the whole photo, then move toward its subject.", nested: [
+                .number("cinematic-move-duration", "Movement", unit: "ms", step: 100,
+                        description: "0–6000 ms. Set to 0 for static framing."),
+                .number("cinematic-pause-duration", "Pause between subjects", unit: "ms", step: 100,
+                        description: "0–3000 ms."),
+                .number("cinematic-max-zoom", "Maximum magnification", unit: "× Fit", step: 0.1,
+                        description: "1–4 times the size of the whole fitted photo."),
+                .number("cinematic-intensity", "Movement strength", step: 0.1,
+                        description: "0–1. Lower values keep more of the photo in view."),
+            ]),
+        ]),
         SettingsSection("Two Pages", rows: [
             .toggle("spread", "Two pages", symbol: "book.pages",
                     description: "Photos in pairs side by side, as a book or a magazine spread: scans, comics, two "

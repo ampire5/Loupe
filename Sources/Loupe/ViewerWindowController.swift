@@ -470,6 +470,7 @@ import UniformTypeIdentifiers
         viewerView.setLongImageReading(enabled: effectiveConfig.longImageReading, overlap: effectiveConfig.longImageOverlap / 100)
         viewerView.subjectPanEnabled = effectiveConfig.subjectPanDetents
         applyPhotoTransition(effectiveConfig)
+        viewerView.cinematicConfiguration = Self.cinematicConfiguration(effectiveConfig)
         viewerView.canRecordFileViews = { [weak self] in
             guard let self else { return false }
             return (registry == nil || playbackVisible)
@@ -479,6 +480,9 @@ import UniformTypeIdentifiers
         viewerView.onToast = { [weak self] text in self?.toast.show(text) }
         viewerView.onSmartZoomChanged = { [weak self] in self?.folderSlots?.refreshSmartZoom() }
         viewerView.onSubjectZoom = { [weak self] url in self?.askSubjectZoom(url) }
+        viewerView.onCinematicSubjectsRequested = { [weak self] visit, urgent in
+            self?.askCinematicSubjects(visit, urgent: urgent)
+        }
         // The folder of the photo asked about, not the window's: a folder step takes the new folder's rules.
         session.zoomRules = { [weak self] url in
             let config = self?.folderConfig(url.deletingLastPathComponent()).config ?? Settings.shared.config
@@ -615,6 +619,7 @@ import UniformTypeIdentifiers
             // A press whose release goes to another window must not fire later; a tab step's press goes on (`tabAction`).
             if !MouseButtons.shared.keepsPresses { MouseButtons.shared.cancelAll() }
             $0.pdfReader?.cancelMotion()
+            $0.pdfReader?.cancelNightInspection()
             $0.embeddedPlayback?.cancelRightClick()
             $0.session.isKeyWindow = false
             $0.stopExactSubjectAnalysis()
@@ -2989,6 +2994,7 @@ import UniformTypeIdentifiers
     /// The crop check (`SubjectCrop`): Vision on the visible part of the photo on screen, once the view rested; a
     /// view that is (most of) the whole photo clears it.
     private func lookAtCrop(_ url: URL, _ transform: ViewTransform) {
+        guard !viewerView.isCinematicRouteInProgress else { return }
         let overlay = viewerView.subjectOverlayView
         let chain = session.zoomRules(url).chain
         guard Settings.shared.config.subjectRecheck, session.entry?.url == url, let image = session.image,
@@ -2999,7 +3005,8 @@ import UniformTypeIdentifiers
         }
         let analysisID = effectiveConfig.detectorSetup.analysisID
         subjects.requestCrop(image: image, orientation: session.drawOrientation, region: region, setup: effectiveConfig.detectorSetup) { [weak self, weak overlay] boxes in
-            guard self?.effectiveConfig.detectorSetup.analysisID == analysisID else { return }
+            guard let self, !viewerView.isCinematicRouteInProgress,
+                  effectiveConfig.detectorSetup.analysisID == analysisID else { return }
             overlay?.setCrop(url, boxes: boxes, chain: chain)
         }
     }
@@ -3152,6 +3159,20 @@ import UniformTypeIdentifiers
         }
     }
 
+    private func askCinematicSubjects(_ visit: CinematicController.Visit, urgent: Bool) {
+        guard session.cinematicVisit == visit, let image = session.image else { return }
+        guard urgent || subjectAnalysis != .off else {
+            viewerView.cinematicSubjectsArrived(for: visit, boxes: nil)
+            return
+        }
+        subjects.request(visit.url, image: image, orientation: session.drawOrientation,
+                         applied: session.appliesOrientation, setup: effectiveConfig.detectorSetup,
+                         ahead: false, urgent: urgent) { [weak self] boxes in
+            guard let self, session.cinematicVisit == visit else { return }
+            viewerView.cinematicSubjectsArrived(for: visit, boxes: boxes)
+        }
+    }
+
     /// The finder of this window's photos' subjects, over the catalog.
     private lazy var subjects: SubjectFinder = {
         let store = thumbnails
@@ -3252,6 +3273,8 @@ import UniformTypeIdentifiers
         let keepZoomChanged = effectiveConfig.keepZoomPosition != config.keepZoomPosition
         let photoTransitionChanged = config.photoTransition != effectiveConfig.photoTransition
             || config.photoTransitionDurationMilliseconds != effectiveConfig.photoTransitionDurationMilliseconds
+        let camera = Self.cinematicConfiguration(config)
+        let cameraChanged = camera != Self.cinematicConfiguration(effectiveConfig)
         let requestedPanAnalysis = requestsSubjectPanAnalysis
         effectiveConfig = config
         if keepZoomChanged, !changingFolder { session.rebaseManualZoom(keeping: config.keepZoomPosition) }
@@ -3260,6 +3283,7 @@ import UniformTypeIdentifiers
         viewerView.setLongImageReading(enabled: config.longImageReading, overlap: config.longImageOverlap / 100)
         viewerView.subjectPanEnabled = config.subjectPanDetents
         if photoTransitionChanged { applyPhotoTransition(config) }
+        if cameraChanged { viewerView.cinematicConfiguration = camera }
         updateLongImageStripClearance()
         if modelChanged {
             viewerView.holdSmartZoomView(); subjectsAsked = nil; subjects.keepOnly([])
@@ -3286,6 +3310,22 @@ import UniformTypeIdentifiers
         }
         let duration = style == .instant ? 0 : config.photoTransitionDurationMilliseconds
         viewerView.photoTransitionConfiguration = .init(style: style, durationMS: duration)
+    }
+
+    private static func cinematicConfiguration(_ config: Config) -> CinematicController.Configuration {
+        .init(enabled: config.cinematicMotion,
+            movementMS: config.cinematicMoveMilliseconds, pauseMS: config.cinematicPauseMilliseconds,
+            maximumFitScale: config.cinematicMaxZoom, intensity: config.cinematicIntensity)
+    }
+
+    private var canPreviewCinematicMotion: Bool {
+        !isShowingHome && !isTabOverviewVisible && pdfReader == nil && comparisonView == nil
+            && viewerView.canPreviewCinematicRoute
+    }
+
+    @objc func previewCinematicMotion(_ sender: Any?) {
+        guard canPreviewCinematicMotion else { return }
+        viewerView.previewCinematicRoute()
     }
 
     /// loupe.conf with `folder`'s values on top (folder settings spec §7), the values and the entries `Config.applying`
@@ -3717,6 +3757,7 @@ import UniformTypeIdentifiers
             let step = Self.finePanDirections[item.tag]
             return viewerView.canPanSubjectFine(dx: step.dx, dy: step.dy)
         case #selector(performPhotoNavigation(_:)): return isPhotoNavigationAvailable(item)
+        case #selector(previewCinematicMotion(_:)): return canPreviewCinematicMotion
         case #selector(performKeyAction(_:)):
             if pdfReader != nil {
                 guard let name = item.representedObject as? String, let action = KeyAction(rawValue: name) else { return false }

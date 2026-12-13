@@ -343,6 +343,16 @@ public struct Config: Equatable, Sendable {
     public var photoTransitionDurationMilliseconds = 90
     public static let photoTransitionDurationRange = 0...180
 
+    public var cinematicMotion = false
+    public var cinematicMoveMilliseconds = 1400
+    public var cinematicPauseMilliseconds = 300
+    public var cinematicMaxZoom = 2.0
+    public var cinematicIntensity = 0.8
+    public static let cinematicMoveRange = 0...6000
+    public static let cinematicPauseRange = 0...3000
+    public static let cinematicZoomRange = 1.0...4.0
+    public static let cinematicIntensityRange = 0.0...1.0
+
     /// `spread`: two pages side by side (folder key; spec 2026-10-23-spread).
     public var spread = false
     /// `spread-shift`: the first page stands alone, pairs start from the second (folder key).
@@ -720,6 +730,8 @@ public struct Config: Equatable, Sendable {
                               "rubber-band", "drag-inertia", "inertia-deceleration", "rmb-zoom-invert",
                               "pan-indicators", "pan-indicators-hide", "pan-indicators-fade",
                               "pan-indicators-on-switch", "photo-transition", "photo-transition-duration",
+                              "cinematic-motion", "cinematic-move-duration", "cinematic-pause-duration",
+                              "cinematic-max-zoom", "cinematic-intensity",
                               "spread", "spread-shift", "spread-direction", "spread-landscape", "spread-wide-ratio",
                               "thumb-wheel-zoom", "thumb-zoom-speed", "thumb-zoom-stops", "thumb-zoom-invert",
                               "cache-full", "cache-previews", "cache-far-previews", "cache-files", "cache-memory", "keep-share", "cache-idle-trim", "cache-idle-keep",
@@ -840,6 +852,11 @@ public struct Config: Equatable, Sendable {
         case "pan-indicators-on-switch": return panIndicatorsOnSwitch ? "yes" : "no"
         case "photo-transition": return photoTransition.rawValue
         case "photo-transition-duration": return String(photoTransitionDurationMilliseconds)
+        case "cinematic-motion": return cinematicMotion ? "yes" : "no"
+        case "cinematic-move-duration": return String(cinematicMoveMilliseconds)
+        case "cinematic-pause-duration": return String(cinematicPauseMilliseconds)
+        case "cinematic-max-zoom": return formatNumber(cinematicMaxZoom)
+        case "cinematic-intensity": return formatNumber(cinematicIntensity)
         case "spread": return spread ? "yes" : "no"
         case "spread-shift": return spreadShift ? "yes" : "no"
         case "spread-direction": return spreadRightToLeft ? "rtl" : "ltr"
@@ -1114,6 +1131,21 @@ public struct Config: Equatable, Sendable {
         case "photo-transition-duration":
             guard let duration = Int(value), Self.photoTransitionDurationRange.contains(duration) else { return .badValue }
             photoTransitionDurationMilliseconds = duration
+        case "cinematic-motion":
+            guard let enabled = Self.bool(value) else { return .badValue }
+            cinematicMotion = enabled
+        case "cinematic-move-duration":
+            guard let duration = Int(value), Self.cinematicMoveRange.contains(duration) else { return .badValue }
+            cinematicMoveMilliseconds = duration
+        case "cinematic-pause-duration":
+            guard let duration = Int(value), Self.cinematicPauseRange.contains(duration) else { return .badValue }
+            cinematicPauseMilliseconds = duration
+        case "cinematic-max-zoom":
+            guard let zoom = Double(value), Self.cinematicZoomRange.contains(zoom) else { return .badValue }
+            cinematicMaxZoom = zoom
+        case "cinematic-intensity":
+            guard let strength = Double(value), Self.cinematicIntensityRange.contains(strength) else { return .badValue }
+            cinematicIntensity = strength
         case "spread":
             if let v = Self.bool(value) { spread = v } else { return .badValue }
         case "spread-shift":

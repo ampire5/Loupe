@@ -1105,6 +1105,8 @@ import UniformTypeIdentifiers
         let subjects = view.addItem(withTitle: "Show Subjects", action: #selector(ViewerWindowController.toggleSubjects(_:)),
                                     keyEquivalent: "")
         subjects.showKey(of: .toggleSubjects)
+        view.addItem(withTitle: "Preview Cinematic Motion",
+                     action: #selector(ViewerWindowController.previewCinematicMotion(_:)), keyEquivalent: "")
         // The Dock icon picker (Settings), the same choices as the settings window's `app-icon` pop-up.
         let icon = view.addItem(withTitle: "App Icon…", action: #selector(Settings.showIconPicker(_:)), keyEquivalent: "i")
         icon.keyEquivalentModifierMask = [.control, .option, .command]

@@ -558,6 +558,22 @@ The saved style and duration are in Interface. Off and Reduce Motion keep the di
 See `PhotoTransitionPolicyTests`, `PhotoTransitionCompositeTests`, `--photo-transition-bench` and
 `--file-view-history-bench --during-photo-transition`.
 
+## Cinematic motion
+
+`ViewerSession` ties the fitted starting frame and profile targets to the current photo visit. A visit
+includes the photo source revision, decoded image identity and SmartZoom settings revision. Cached and
+late subject results pass the same visit check before `CinematicController` can use them. The viewer
+binds a one-shot appearance request to the fitted single-photo render snapshot. `RenderLoop` resolves
+the request after unblended photo pixels are encoded successfully and positively presented. Movement
+also waits for any photo transition that owns the visit.
+
+`CinematicPath` interpolates the center and scale within the selected profile and movement limits.
+`ViewerView` gives the camera temporary ownership of the visible transform, keeps the tab's framing
+memory separate and relinquishes ownership before processing a manual gesture. Hidden and superseded
+visits cancel their route. The camera settles on a static view when motion is disabled by accessibility.
+The Interface settings control movement independently of the photo-transition style. View › Preview
+Cinematic Motion runs one route for the current photo. See `CinematicPathTests` and `--cinematic-bench`.
+
 ## Reading long images
 
 `LongImageController` keeps the reading position in the oriented image. `ViewerView` supplies the
@@ -699,6 +715,15 @@ Margin fitting includes neighboring pages of similar proportions. At most one re
 changing readers and memory pressure release its images. Moving cancels obsolete jobs between draws.
 The reader matches visible page geometry after layout to attach the backing below native tiles. On an
 unrecognized layer layout PDFKit draws normally.
+
+`PDFNightProtection` keeps a bounded page-classification cache for each reader and submits one
+eligible page at a time through the serial preview worker. It checks the source revision and
+inspects drawing operators within capped local PDF streams. Original paper stays visible while
+classification is pending. An image or uncertain page keeps the whole visible spread in its
+original colors. Verified plain pages share one Dark Paper filter across the preview backing
+and native tiles in that reader's clip. The choice is saved with the reading state. See
+`NightPagePolicyTests` and `--pdf-bench FILE --night-protection`.
+
 `PDFNavigation` reuses vertical table cells for pages, contents, bookmarks and search results.
 Pinned navigation takes space and a left-edge hover shows an overlay. A serial worker renders
 visible thumbnails and scrubber previews and reads outline destinations. Reuse cancels thumbnail
