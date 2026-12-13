@@ -68,6 +68,8 @@ import UniformTypeIdentifiers
     private var replacingViewerContentForHistory = false
     private(set) var isTabOverviewVisible = false
     private var playbackActive = false
+    private let photoShow = PhotoShowController()
+    private var observesPhotoShowMenus = false
     private var embeddedPlayback: EmbeddedPlayback?
     private var playbackStripLayout = PlaybackTransportLayout(height: 0)
     private var photosNeedsRefresh = false
@@ -471,6 +473,7 @@ import UniformTypeIdentifiers
         viewerView.subjectPanEnabled = effectiveConfig.subjectPanDetents
         applyPhotoTransition(effectiveConfig)
         viewerView.cinematicConfiguration = Self.cinematicConfiguration(effectiveConfig)
+        configurePhotoShow()
         viewerView.canRecordFileViews = { [weak self] in
             guard let self else { return false }
             return (registry == nil || playbackVisible)
@@ -570,6 +573,7 @@ import UniformTypeIdentifiers
         window.onKeyDown = { [weak self] in self?.windowKey($0) ?? false }
         window.onCancelCoverageDrag = { [weak strip] in strip?.cancelCoverageDrag() ?? false }
         window.onFileViewTrashKey = { [weak self] in self?.fileViewTrashKey($0) ?? false }
+        window.onPhotoShowInput = { [weak self] in self?.pausePhotoShowForInput() }
         window.onViewerInput = { [weak self] event in
             if event.type == .scrollWheel, self?.strip.isCoveragePressed == true { return true }
             if let reader = self?.pdfReader { return reader.handle(event) }
@@ -585,10 +589,12 @@ import UniformTypeIdentifiers
             })
         }
         observe(NSWindow.willEnterFullScreenNotification) {
+            $0.pausePhotoShowForInput()
             $0.isEnteringFullScreen = true
             $0.setFullScreen(true)
         }
         observe(NSWindow.willExitFullScreenNotification) {
+            $0.pausePhotoShowForInput()
             $0.isExitingFullScreen = true
             $0.applyStatsLayout()
         }
@@ -600,6 +606,7 @@ import UniformTypeIdentifiers
             $0.layoutFolderSlots()
             $0.loadingIndicator.refreshAnimation()
             $0.pdfReader?.refreshPageCoverageWindowVisibility()
+            $0.refreshPhotoShowContext()
             if $0.requestsSubjectPanAnalysis { $0.askSubjects() }
         }
         observe(NSWindow.didMiniaturizeNotification, updateVisibility)
@@ -616,6 +623,7 @@ import UniformTypeIdentifiers
         }
         observe(NSWindow.didResignKeyNotification) {
             guard $0.registry?.isReorderingOverviewTabs != true else { return }
+            $0.pausePhotoShowForInput()
             // A press whose release goes to another window must not fire later; a tab step's press goes on (`tabAction`).
             if !MouseButtons.shared.keepsPresses { MouseButtons.shared.cancelAll() }
             $0.pdfReader?.cancelMotion()
@@ -625,6 +633,15 @@ import UniformTypeIdentifiers
             $0.stopExactSubjectAnalysis()
             $0.strip.windowDidResignKey()
         }
+        observe(NSWindow.willBeginSheetNotification) { $0.pausePhotoShowForInput() }
+        observe(NSWindow.willStartLiveResizeNotification) { $0.pausePhotoShowForInput() }
+        windowObservers.append(center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.pausePhotoShowForInput() }
+        })
+        homeObservers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification,
+            object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.pausePhotoShowForInput() }
+        })
         // A reload that turns `strip-loading-indicator` on or off while a thumbnail is on screen, or changes
         // `background`, the transparency keys, `rubber-band`, the stats bar keys or `exif-orientation`.
         let settings = center.addObserver(forName: .settingsChanged, object: nil, queue: .main) { [weak self] _ in
@@ -716,6 +733,7 @@ import UniformTypeIdentifiers
     }
 
     func stopPresentationsForWindowClose() {
+        photoShow.stop()
         viewerView.cancelPhotoTransition()
         viewerView.stopFileViewHistory()
         comparisonView?.stopRendering()
@@ -1045,6 +1063,7 @@ import UniformTypeIdentifiers
     }
 
     func showComparison(_ files: [URL]) {
+        pausePhotoShowForInput()
         guard let window, let container = window.contentView else { return }
         let view = PhotoComparisonView(files: files, config: Settings.shared.config, visible: playbackVisible,
                                        history: positions.fileViews)
@@ -1061,6 +1080,7 @@ import UniformTypeIdentifiers
     }
 
     private func showPDF(_ url: URL, view: String? = nil, restoring: Bool = false) {
+        pausePhotoShowForInput()
         guard let window, let container = window.contentView else { return }
         let reader = makePDFReader(url, view: view, restoring: restoring)
         reader.makeCompanion = { [weak self] in self?.makePDFReader($0, view: nil, restoring: false) }
@@ -1169,6 +1189,7 @@ import UniformTypeIdentifiers
     func setTabOverviewVisible(_ visible: Bool) {
         guard visible != isTabOverviewVisible else { return }
         if visible {
+            pausePhotoShowForInput()
             MouseButtons.shared.cancelAll()
             pdfReader?.cancelMotion()
             viewerView.cancelLongImageInput()
@@ -1204,6 +1225,7 @@ import UniformTypeIdentifiers
     /// (spec §2.3). `returnTo`: the Home tab ⌘W goes back to (a Recent card opened it here); nil: as from Stash.
     func open(_ target: OpenTarget, stashPick: StashGalleryPick? = nil, returnTo: HomeTab? = nil,
               recursive: RecursivePhotoListing? = nil, unseenNameFilter: String? = nil) {
+        pausePhotoShowForInput()
         switch target {
         case .photos(let album, let asset):
             openPhotos(album: album, asset: asset)
@@ -1231,6 +1253,7 @@ import UniformTypeIdentifiers
     }
 
     func open(_ url: URL, recursive: RecursivePhotoListing? = nil, unseenNameFilter: String? = nil) {
+        pausePhotoShowForInput()
         setUnseenNameFilter(unseenNameFilter, for: url)
         clearCustomViewer()
         if let album = PhotosLocation.album(in: url), let asset = PhotosLocation.asset(in: url) {
@@ -1661,6 +1684,7 @@ import UniformTypeIdentifiers
         if fileHistoryCoveredByHome != covered {
             fileHistoryCoveredByHome = covered
             if covered {
+                pausePhotoShowForInput()
                 viewerView.cancelLongImageInput()
                 stopExactSubjectAnalysis()
             } else if requestsSubjectPanAnalysis { askSubjects() }
@@ -2982,6 +3006,7 @@ import UniformTypeIdentifiers
     /// Show Subjects (`⇧G`, View › Show Subjects) for this window: on, it asks for the subjects of the photo on screen
     /// as smart zoom would.
     @objc func toggleSubjects(_ sender: Any?) {
+        pausePhotoShowForInput()
         let overlay = viewerView.subjectOverlayView
         overlay.isOn.toggle()
         toast.show(overlay.isOn ? "Show subjects: on" : "Show subjects: off")
@@ -3032,6 +3057,7 @@ import UniformTypeIdentifiers
     /// (`subject-analysis`) into loupe.conf.
     @objc func chooseSmartZoom(_ sender: NSMenuItem) {
         guard let id = sender.identifier?.rawValue, id.hasPrefix("smart-zoom|") else { return }
+        pausePhotoShowForInput()
         let parts = id.split(separator: "|", maxSplits: 2).map(String.init)
         let key = parts[1], value = parts[2]
         if key == "smart-zoom", let mode = SmartZoomMode(rawValue: value) { setSmartZoomMode(mode); return }
@@ -3057,11 +3083,13 @@ import UniformTypeIdentifiers
     /// size back).
     @objc func chooseDetectorMode(_ sender: NSMenuItem) {
         guard let id = sender.identifier?.rawValue, id.hasPrefix("detector-mode|") else { return }
+        pausePhotoShowForInput()
         setDetector(String(id.dropFirst("detector-mode|".count)))
     }
 
     /// Zoom › Custom Detector › Off, as `0`.
     @objc func turnDetectorOff(_ sender: Any?) {
+        pausePhotoShowForInput()
         setDetector(nil)
     }
 
@@ -3194,6 +3222,7 @@ import UniformTypeIdentifiers
         viewerView.sessionDidChange()
         updateLongImageStripClearance()
         updatePlayback()
+        refreshPhotoShowContext()
         askSubjects()
         updateStatus()
         strip.sessionDidChange()
@@ -3275,6 +3304,7 @@ import UniformTypeIdentifiers
             || config.photoTransitionDurationMilliseconds != effectiveConfig.photoTransitionDurationMilliseconds
         let camera = Self.cinematicConfiguration(config)
         let cameraChanged = camera != Self.cinematicConfiguration(effectiveConfig)
+        let photoShowDwellChanged = config.photoShowDwellSeconds != effectiveConfig.photoShowDwellSeconds
         let requestedPanAnalysis = requestsSubjectPanAnalysis
         effectiveConfig = config
         if keepZoomChanged, !changingFolder { session.rebaseManualZoom(keeping: config.keepZoomPosition) }
@@ -3284,6 +3314,9 @@ import UniformTypeIdentifiers
         viewerView.subjectPanEnabled = config.subjectPanDetents
         if photoTransitionChanged { applyPhotoTransition(config) }
         if cameraChanged { viewerView.cinematicConfiguration = camera }
+        if photoShowDwellChanged {
+            photoShow.minimumDwell = Double(config.photoShowDwellSeconds)
+        }
         updateLongImageStripClearance()
         if modelChanged {
             viewerView.holdSmartZoomView(); subjectsAsked = nil; subjects.keepOnly([])
@@ -3325,8 +3358,89 @@ import UniformTypeIdentifiers
 
     @objc func previewCinematicMotion(_ sender: Any?) {
         guard canPreviewCinematicMotion else { return }
+        pausePhotoShowForInput()
         viewerView.previewCinematicRoute()
     }
+
+    private var photoShowContext: PhotoShowController.Context {
+        let position = session.photoShowPosition
+        let eligible = position != nil && session.error == nil && !isClosed && !hasCustomViewer
+            && !isShowingHome && !isTabOverviewVisible && (registry == nil || playbackVisible && playbackActive)
+            && viewerView.canPresentPhotoShow
+        return .init(navigation: position?.navigation ?? 0, visit: session.cinematicVisit, eligible: eligible,
+                     cameraExpected: session.expectsCinematicArrival || viewerView.isCinematicRouteInProgress)
+    }
+
+    private func configurePhotoShow() {
+        photoShow.minimumDwell = Double(effectiveConfig.photoShowDwellSeconds)
+        photoShow.onAdvance = { [weak self] in
+            guard let self, photoShowContext.eligible, let position = session.photoShowPosition else { return .blocked }
+            switch viewerView.advancePhotoShow(from: position) {
+            case .advanced: return .advanced
+            case .end: return .end
+            case .blocked: return .blocked
+            }
+        }
+        photoShow.onStartCurrentCamera = { [weak self] visit in
+            guard let self, session.cinematicVisit == visit else { return false }
+            if viewerView.hasCinematicRoute(for: visit) { return true }
+            guard viewerView.cinematicConfiguration.enabled else { return false }
+            return viewerView.previewCinematicRoute()
+        }
+        photoShow.onRequestPresentation = { [weak self] in self?.viewerView.requestPhotoShowPresentation($0) }
+        photoShow.onBecameInactive = { [weak self] in
+            guard let self else { return }
+            if observesPhotoShowMenus {
+                NotificationCenter.default.removeObserver(self, name: NSMenu.willSendActionNotification, object: nil)
+                observesPhotoShowMenus = false
+            }
+            viewerView.cancelPhotoShowPresentation()
+            viewerView.cancelCinematicRoute()
+            session.cancelPhotoShowTransition()
+        }
+        viewerView.onPhotoShowPresentation = { [weak self] time, receipt in
+            self?.photoShow.presented(time, for: receipt)
+        }
+        viewerView.onCinematicRouteResolved = { [weak self] visit, outcome in
+            guard let self else { return }
+            photoShow.cameraResolved(visit, outcome: outcome, transform: session.transform)
+        }
+        viewerView.onPhotoShowInput = { [weak self] in self?.pausePhotoShowForInput() }
+    }
+
+    private func refreshPhotoShowContext() {
+        if photoShow.state == .playing { photoShow.update(photoShowContext) }
+    }
+
+    private func pausePhotoShowForInput() {
+        if photoShow.state == .playing { photoShow.pause() }
+    }
+
+    @objc func playPhotoShow(_ sender: Any?) {
+        photoShow.update(photoShowContext)
+        photoShow.play()
+        guard photoShow.state == .playing, !observesPhotoShowMenus else { return }
+        NotificationCenter.default.addObserver(self, selector: #selector(photoShowMenuWillSend(_:)),
+            name: NSMenu.willSendActionNotification, object: nil)
+        observesPhotoShowMenus = true
+    }
+
+    @objc private func photoShowMenuWillSend(_ note: Notification) {
+        guard window?.isKeyWindow == true, let action = (note.userInfo?["MenuItem"] as? NSMenuItem)?.action,
+              action != #selector(playPhotoShow(_:)), action != #selector(pausePhotoShow(_:)),
+              action != #selector(stopPhotoShow(_:)) else { return }
+        pausePhotoShowForInput()
+    }
+
+    @objc func pausePhotoShow(_ sender: Any?) { photoShow.pause() }
+    @objc func stopPhotoShow(_ sender: Any?) { photoShow.stop() }
+
+    #if DEBUG
+    func photoShowBenchAdapter() -> PhotoShowBenchAdapter {
+        .init(controller: photoShow, play: { [weak self] in self?.playPhotoShow(nil) },
+              pause: { [weak self] in self?.pausePhotoShow(nil) }, stop: { [weak self] in self?.stopPhotoShow(nil) })
+    }
+    #endif
 
     /// loupe.conf with `folder`'s values on top (folder settings spec §7), the values and the entries `Config.applying`
     /// refused: this window's `effectiveConfig`, and for any other folder the session's zoom rules.
@@ -3577,7 +3691,10 @@ import UniformTypeIdentifiers
     }
 
     /// `?`: opens or closes the cheat sheet.
-    func toggleCheatSheet() { setCheatSheet(open: !cheatSheet.isOpen) }
+    func toggleCheatSheet() {
+        pausePhotoShowForInput()
+        setCheatSheet(open: !cheatSheet.isOpen)
+    }
 
     /// While the sheet is open a strip on screen stays, and the viewer's cursor is re-chosen on both edges (the sheet
     /// shows the arrow; the viewer's remembered hand would otherwise not be set again).
@@ -3595,16 +3712,23 @@ import UniformTypeIdentifiers
     }
 
     /// View › Thumbnail Strip: the same pin as `T`.
-    @objc func toggleThumbnailStrip(_ sender: Any?) { strip.togglePin() }
+    @objc func toggleThumbnailStrip(_ sender: Any?) {
+        pausePhotoShowForInput()
+        strip.togglePin()
+    }
 
     /// View › Strip Beside the Photo: the same as `⇧T`.
-    @objc func toggleStripPlacement(_ sender: Any?) { strip.togglePlacement() }
+    @objc func toggleStripPlacement(_ sender: Any?) {
+        pausePhotoShowForInput()
+        strip.togglePlacement()
+    }
 
     /// View › Image Status: the same as `I`.
     @objc func toggleStatsBar(_ sender: Any?) { toggleStats() }
 
     /// View › Two Pages: the same as `D`.
     @objc func toggleTwoPages(_ sender: Any?) {
+        pausePhotoShowForInput()
         if let pdfReader { pdfReader.perform(.toggleSpread) }
         else { spreadKey(.toggleSpread) }
     }
@@ -3680,6 +3804,7 @@ import UniformTypeIdentifiers
 
     @objc func performPhotoNavigation(_ sender: NSMenuItem) {
         guard isPhotoNavigationAvailable(sender) else { return }
+        pausePhotoShowForInput()
         viewerView.performKeyAction(sender)
     }
 
@@ -3758,6 +3883,9 @@ import UniformTypeIdentifiers
             return viewerView.canPanSubjectFine(dx: step.dx, dy: step.dy)
         case #selector(performPhotoNavigation(_:)): return isPhotoNavigationAvailable(item)
         case #selector(previewCinematicMotion(_:)): return canPreviewCinematicMotion
+        case #selector(playPhotoShow(_:)): return photoShow.state != .playing && photoShowContext.eligible
+        case #selector(pausePhotoShow(_:)): return photoShow.state == .playing
+        case #selector(stopPhotoShow(_:)): return photoShow.state != .stopped
         case #selector(performKeyAction(_:)):
             if pdfReader != nil {
                 guard let name = item.representedObject as? String, let action = KeyAction(rawValue: name) else { return false }
@@ -4067,6 +4195,7 @@ import UniformTypeIdentifiers
 
     /// View › Show Info / Hide Info (`⌘I`): the panel opens or closes in every window.
     @objc func toggleInfoPanel(_ sender: Any?) {
+        pausePhotoShowForInput()
         if isShowingHome, let homeView {
             homeView.isInspectorVisible.toggle()
             return
@@ -4220,6 +4349,7 @@ import UniformTypeIdentifiers
         let visibilityChanged = visible != playbackVisible
         let becameVisible = visible && visibilityChanged
         playbackVisible = visible
+        if !visible || !active { pausePhotoShowForInput() }
         if visibilityChanged {
             viewerView.sessionDidChange()
             if visible { recordRecentViewerMembership() }
@@ -4256,7 +4386,10 @@ import UniformTypeIdentifiers
             let playback = EmbeddedPlayback()
             playback.onTransportVisibilityChange = { [weak self, weak playback] in
                 guard let self else { return }
-                if playback?.hasRemotePicture == true { viewerView.cancelLongImageInput() }
+                if playback?.hasRemotePicture == true {
+                    pausePhotoShowForInput()
+                    viewerView.cancelLongImageInput()
+                }
                 updateLongImageStripClearance()
                 updatePlaybackStripLayout()
             }
@@ -5003,6 +5136,7 @@ private final class ViewerWindow: NSWindow {
     var onCancelCoverageDrag: (() -> Bool)?
     var onKeyDown: ((NSEvent) -> Bool)?
     var onViewerInput: ((NSEvent) -> Bool)?
+    var onPhotoShowInput: (() -> Void)?
     var onFileViewTrashKey: ((NSEvent) -> Bool)?
 
     override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
@@ -5013,6 +5147,7 @@ private final class ViewerWindow: NSWindow {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if isOwnedEscapeRepeat(event) { return true }
         if tabOverview?() != nil { return super.performKeyEquivalent(with: event) }
+        pausePhotoShow(for: event)
         if cancelCoverageDrag(with: event) { return true }
         if onFileViewTrashKey?(event) == true { return true }
         if onViewerInput?(event) == true { return true }
@@ -5029,11 +5164,23 @@ private final class ViewerWindow: NSWindow {
             }
             return
         }
+        pausePhotoShow(for: event)
         if cancelCoverageDrag(with: event) { return }
         if onFileViewTrashKey?(event) == true { return }
         if onViewerInput?(event) == true { return }
         if event.type == .keyDown, onKeyDown?(event) == true { return }
         super.sendEvent(event)
+    }
+
+    private func pausePhotoShow(for event: NSEvent) {
+        switch event.type {
+        case .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .smartMagnify, .beginGesture:
+            onPhotoShowInput?()
+        case .scrollWheel, .magnify, .rotate, .swipe:
+            guard event.momentumPhase.isEmpty, event.phase.isDisjoint(with: [.ended, .cancelled, .mayBegin]) else { return }
+            onPhotoShowInput?()
+        default: break
+        }
     }
 
     private func cancelCoverageDrag(with event: NSEvent) -> Bool {

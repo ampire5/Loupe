@@ -19,6 +19,7 @@ if let i = CommandLine.arguments.firstIndex(of: "--framing-learning-bench"), Com
 #if DEBUG
 if CinematicBench.wantsRun {
     MainActor.assumeIsolated {
+        CinematicBench.makePhotoShowAdapter = { $0.photoShowBenchAdapter() }
         Task { @MainActor in await CinematicBench.run() }
         NSApplication.shared.run()
     }

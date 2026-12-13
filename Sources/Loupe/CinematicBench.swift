@@ -119,6 +119,27 @@ import QuartzCore
         try await wait("first photo was not ready") { run.session.cinematicVisit?.url == first }
     }
 
+    private static func waitForRestoredPhoto(_ run: ShowWindow) async throws {
+        guard let owner = run.session.cinematicVisit?.url else { throw Failure(description: "restored photo unavailable") }
+        let after = CACurrentMediaTime()
+        let visible = OSAllocatedUnfairLock(initialState: false)
+        run.view.setPhotoTransitionBenchPresentation { frame, outcome in
+            guard frame.owner == owner, frame.encodedAt >= after, frame.visible, frame.fraction == nil,
+                  case .presented(let time) = outcome, time >= after else { return }
+            visible.withLock { $0 = true }
+        }
+        defer { run.view.setPhotoTransitionBenchPresentation(nil) }
+        for _ in 0..<4 where !visible.withLock({ $0 }) {
+            run.view.setTransparency(TransparencySettings(config: Settings.shared.config))
+            let deadline = ContinuousClock.now + .milliseconds(200)
+            while !visible.withLock({ $0 }), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        try require(visible.withLock({ $0 }) && run.window.isVisible && run.window.isKeyWindow
+                    && run.window.occlusionState.contains(.visible), "the restored window did not actually present its photo")
+    }
+
     private static func waitForShowIdle(_ run: ShowWindow) async throws {
         try await wait("slideshow did not become idle") {
             !run.player.controller.hasPendingWait && !run.view.isCinematicRouteInProgress
@@ -211,6 +232,21 @@ import QuartzCore
         try require(player.controller.state == .playing, "the adopted camera paused the new show attempt")
         player.stop()
 
+        try await openShow(files, in: run)
+        player.play()
+        try await wait("the camera did not move before menu Pause") {
+            view.isCinematicRouteInProgress && session.transform.scale > session.transform.fitScale * 1.05
+        }
+        let pausedVisit = session.cinematicVisit
+        let pausedTransform = session.transform
+        player.pause()
+        try require(player.controller.state == .paused && !player.controller.hasPendingWait,
+                    "menu Pause left the camera show active")
+        try await waitForShowIdle(run)
+        try require(session.cinematicVisit == pausedVisit && session.transform == pausedTransform,
+                    "menu Pause moved the photo or changed visits")
+        player.stop()
+
         chooseSmartZoom(.off, on: run.owner)
         view.cinematicConfiguration.enabled = false
         view.photoTransitionConfiguration = .init()
@@ -236,12 +272,28 @@ import QuartzCore
         player.play()
         try await wait("explicit resume had no pending interval") { player.controller.hasScheduledAdvance }
         run.window.orderOut(nil)
-        try await wait("hidden window did not pause") { player.controller.state == .paused }
+        try await wait("hidden window did not pause or retained stale visibility") {
+            player.controller.state == .paused && !run.window.isVisible
+                && !run.window.occlusionState.contains(.visible)
+        }
         try await bringShowWindowForward(run.window, view: view)
+        try await waitForRestoredPhoto(run)
         try require(player.controller.state == .paused && !player.controller.hasScheduledAdvance,
                     "a visible window resumed without Play")
         player.play()
         try await wait("explicit Play after hiding had no scheduled advance") { player.controller.hasScheduledAdvance }
+
+        let menu = NSMenu(title: "View")
+        let imageStatus = menu.addItem(withTitle: "Image Status",
+            action: #selector(ViewerWindowController.toggleStatsBar(_:)), keyEquivalent: "")
+        imageStatus.target = run.owner
+        menu.performActionForItem(at: 0)
+        try require(player.controller.state == .paused && !player.controller.hasPendingWait,
+                    "a direct native menu action did not pause the slideshow")
+        print("native View menu paused before forwarding Image Status")
+
+        player.play()
+        try await wait("explicit Play after menu action had no scheduled advance") { player.controller.hasScheduledAdvance }
         player.pause()
         try require(player.controller.state == .paused && !player.controller.hasScheduledAdvance,
                     "menu Pause left a scheduled advance")

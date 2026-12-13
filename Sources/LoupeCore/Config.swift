@@ -352,6 +352,8 @@ public struct Config: Equatable, Sendable {
     public static let cinematicPauseRange = 0...3000
     public static let cinematicZoomRange = 1.0...4.0
     public static let cinematicIntensityRange = 0.0...1.0
+    public var photoShowDwellSeconds = 3
+    public static let photoShowDwellRange = 1...30
 
     /// `spread`: two pages side by side (folder key; spec 2026-10-23-spread).
     public var spread = false
@@ -731,7 +733,7 @@ public struct Config: Equatable, Sendable {
                               "pan-indicators", "pan-indicators-hide", "pan-indicators-fade",
                               "pan-indicators-on-switch", "photo-transition", "photo-transition-duration",
                               "cinematic-motion", "cinematic-move-duration", "cinematic-pause-duration",
-                              "cinematic-max-zoom", "cinematic-intensity",
+                              "cinematic-max-zoom", "cinematic-intensity", "photo-slideshow-dwell",
                               "spread", "spread-shift", "spread-direction", "spread-landscape", "spread-wide-ratio",
                               "thumb-wheel-zoom", "thumb-zoom-speed", "thumb-zoom-stops", "thumb-zoom-invert",
                               "cache-full", "cache-previews", "cache-far-previews", "cache-files", "cache-memory", "keep-share", "cache-idle-trim", "cache-idle-keep",
@@ -857,6 +859,7 @@ public struct Config: Equatable, Sendable {
         case "cinematic-pause-duration": return String(cinematicPauseMilliseconds)
         case "cinematic-max-zoom": return formatNumber(cinematicMaxZoom)
         case "cinematic-intensity": return formatNumber(cinematicIntensity)
+        case "photo-slideshow-dwell": return String(photoShowDwellSeconds)
         case "spread": return spread ? "yes" : "no"
         case "spread-shift": return spreadShift ? "yes" : "no"
         case "spread-direction": return spreadRightToLeft ? "rtl" : "ltr"
@@ -1146,6 +1149,9 @@ public struct Config: Equatable, Sendable {
         case "cinematic-intensity":
             guard let strength = Double(value), Self.cinematicIntensityRange.contains(strength) else { return .badValue }
             cinematicIntensity = strength
+        case "photo-slideshow-dwell":
+            guard let seconds = Int(value), Self.photoShowDwellRange.contains(seconds) else { return .badValue }
+            photoShowDwellSeconds = seconds
         case "spread":
             if let v = Self.bool(value) { spread = v } else { return .badValue }
         case "spread-shift":

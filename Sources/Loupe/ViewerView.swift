@@ -248,6 +248,11 @@ import UniformTypeIdentifiers
     private let cinematic = CinematicController()
     private var cinematicRenderReceipt: (appearance: CinematicController.AppearanceRequest,
                                          receipt: RenderLoop.PhotoPresentationRequest)?
+    private var photoShowPresentation: (request: PhotoShowController.Receipt, render: RenderLoop.PhotoPresentationRequest,
+                                        armedAt: CFTimeInterval)?
+    private var photoShowPresentationNeedsUpdate = false
+    var onPhotoShowPresentation: ((CFTimeInterval?, PhotoShowController.Receipt) -> Void)?
+    var onPhotoShowInput: (() -> Void)?
     private var cinematicNeedsSubjects = false
     private weak var cinematicObservedAppearance: CinematicController.AppearanceRequest?
     var onCinematicAppearanceRequested: ((CinematicController.AppearanceRequest) -> Void)?
@@ -341,6 +346,7 @@ import UniformTypeIdentifiers
             guard let self else { return }
             releaseCinematicAppearance()
             onCinematicRouteResolved?(visit, outcome)
+            if let render = photoShowPresentation?.render { queuePhotoShowPresentationUpdate(for: render) }
         }
         setBackground(Settings.shared.config.background)
         setResampling(resampling)
@@ -458,7 +464,7 @@ import UniformTypeIdentifiers
                 }) else { return }
             for (url, receipt) in zip(urls, receipts) { viewReceipts[url] = receipt }
         }
-        let changed = cinematic.needsAppearance
+        let changed = cinematic.needsAppearance || photoShowPresentationNeedsUpdate
             || historyVisible != historyWasVisible || image !== shownImage || revision != shownRevision || session.transform != shownTransform
             || orientation != shownOrientation || color != shownColor
             || companion !== shownCompanion || companionRevision != shownCompanionRevision
@@ -467,6 +473,7 @@ import UniformTypeIdentifiers
             || showsUpscaleAtFit != showedUpscaleAtFit || otherEnhanced !== shownCompanionUpscale
             || otherPrefers != companionPrefersUpscale || otherAtFit != companionAtFit
         if changed {
+            photoShowPresentationNeedsUpdate = false
             let outgoingPhoto = shownPhoto
             if image !== shownImage {
                 let photo = image.flatMap { _ in session.entry?.url }
@@ -514,6 +521,7 @@ import UniformTypeIdentifiers
                 right.rect = layout.rects[1]
                 let pages = RenderPages(first: left, second: right)
                 releaseCinematicAppearance()
+                cancelPhotoShowPresentation()
                 renderLoop.update(pages: pages, transform: transform, photoOwner: primaryURL, replacing: transition)
                 panIndicatorsView.show(pages, transform: transform)
                 subjectOverlayView.show(session.entry?.url, transform: transform)   // two pages: the source says so
@@ -523,13 +531,22 @@ import UniformTypeIdentifiers
                 let appearance = cinematicAppearanceForSnapshot(transition)
                 if let appearance {
                     if cinematicRenderReceipt?.appearance !== appearance {
-                        cinematicRenderReceipt = (appearance, .init(requiresFit: true, resolved: appearance.presented))
+                        let visit = appearance.visit
+                        let presented = appearance.presented
+                        let receipt = RenderLoop.PhotoPresentationRequest(requiresFit: true) { [weak self] time in
+                            if let time, let self, let slideshow = photoShowPresentation, time >= slideshow.armedAt,
+                               slideshow.request.kind == .first, slideshow.request.visit == visit {
+                                finishPhotoShowPresentation(time, for: slideshow.request)
+                            }
+                            presented(time)
+                        }
+                        cinematicRenderReceipt = (appearance, receipt)
                     }
                 } else {
                     releaseCinematicAppearance()
                 }
                 renderLoop.update(pages: pages, transform: transform, photoOwner: primaryURL, replacing: transition,
-                                  photoPresentation: cinematicRenderReceipt?.receipt)
+                                  photoPresentation: cinematicRenderReceipt?.receipt ?? ordinaryPhotoShowPresentation())
                 if let appearance, cinematicObservedAppearance !== appearance {
                     cinematicObservedAppearance = appearance
                     onCinematicAppearanceRequested?(appearance)
@@ -831,6 +848,67 @@ import UniformTypeIdentifiers
         var cinematic = false
     }
 
+    func advancePhotoShow(from position: ViewerSession.PhotoShowPosition) -> ViewerSession.PhotoShowAdvance {
+        guard canRoutePhotoTransition, session.photoShowPosition == position else { return .blocked }
+        let motion = photoStep(.slideshow, at: CACurrentMediaTime(), repeated: false)
+        return session.advancePhotoShow(from: position, transition: motion.transition, cinematic: motion.cinematic)
+    }
+
+    var canPresentPhotoShow: Bool { canRoutePhotoTransition && session.photoShowPosition != nil }
+
+    func hasCinematicRoute(for visit: CinematicController.Visit) -> Bool {
+        cinematic.visit == visit && canPreviewCinematicRoute
+    }
+
+    func requestPhotoShowPresentation(_ request: PhotoShowController.Receipt) {
+        guard canPresentPhotoShow, session.cinematicVisit == request.visit,
+              request.expectedTransform == nil || request.expectedTransform == session.transform else {
+            onPhotoShowPresentation?(nil, request)
+            return
+        }
+        cancelPhotoShowPresentation()
+        let render = RenderLoop.PhotoPresentationRequest(requiresFit: false) { [weak self] time in
+            self?.finishPhotoShowPresentation(time, for: request)
+        }
+        photoShowPresentation = (request, render, CACurrentMediaTime())
+        queuePhotoShowPresentationUpdate(for: render)
+    }
+
+    private func queuePhotoShowPresentationUpdate(for render: RenderLoop.PhotoPresentationRequest) {
+        guard !photoShowPresentationNeedsUpdate else { return }
+        photoShowPresentationNeedsUpdate = true
+        // The controller can request the frame while sessionDidChange is already submitting a snapshot.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, photoShowPresentationNeedsUpdate, photoShowPresentation?.render === render else { return }
+            sessionDidChange()
+        }
+    }
+
+    func cancelPhotoShowPresentation() {
+        guard let render = photoShowPresentation?.render else { return }
+        photoShowPresentation = nil
+        photoShowPresentationNeedsUpdate = false
+        renderLoop.cancelPhotoPresentation(render)
+    }
+
+    private func ordinaryPhotoShowPresentation() -> RenderLoop.PhotoPresentationRequest? {
+        guard let pending = photoShowPresentation, session.cinematicVisit == pending.request.visit else { return nil }
+        if pending.request.kind == .first, cinematic.visit == pending.request.visit { return nil }
+        if let expected = pending.request.expectedTransform, expected != session.transform {
+            finishPhotoShowPresentation(nil, for: pending.request)
+            return nil
+        }
+        return pending.render
+    }
+
+    private func finishPhotoShowPresentation(_ time: CFTimeInterval?, for request: PhotoShowController.Receipt) {
+        guard photoShowPresentation?.request == request else { return }
+        let current = canPresentPhotoShow && session.cinematicVisit == request.visit
+            && (request.expectedTransform == nil || request.expectedTransform == session.transform)
+        cancelPhotoShowPresentation()
+        onPhotoShowPresentation?(current ? time : nil, request)
+    }
+
     /// A raw photo input cancels even if StepGate will drop it. There is no timer, retry, or input queue.
     private func photoStep(_ source: PhotoTransitionIntent.Source, at timestamp: TimeInterval,
                            repeated: Bool) -> PhotoStepMotion {
@@ -902,6 +980,7 @@ import UniformTypeIdentifiers
         guard let receipt = cinematicRenderReceipt?.receipt else { return }
         cinematicRenderReceipt = nil
         renderLoop.cancelPhotoPresentation(receipt)
+        if let render = photoShowPresentation?.render { queuePhotoShowPresentationUpdate(for: render) }
     }
 
     func cancelCinematicRoute() {
@@ -1412,7 +1491,10 @@ import UniformTypeIdentifiers
     // `wantsRestingTouches` stays false: fingers that rest on the pad (a palm, a thumb) are then not
     // delivered at all, which is what is wanted; swiping fingers are moving, never "resting".
 
-    override func touchesBegan(with event: NSEvent) { trackTouches(event) }
+    override func touchesBegan(with event: NSEvent) {
+        if event.touches(matching: .touching, in: self).count >= 3 { onPhotoShowInput?() }
+        trackTouches(event)
+    }
     override func touchesMoved(with event: NSEvent) { trackTouches(event) }
     override func touchesEnded(with event: NSEvent) { trackTouches(event) }
     /// Cancelled touches never report their fingers lifting, so the recogniser would keep a stale latch or baseline.
@@ -1580,6 +1662,7 @@ import UniformTypeIdentifiers
         }
         let continuingSwipe = threeFingerSwipe.hasRecognizedSwipe
         guard let step = threeFingerSwipe.update(touches: points, at: time, doubleTapInterval: NSEvent.doubleClickInterval) else { return }
+        onPhotoShowInput?()
         DebugLog.log("three fingers -> \(step)")
         if step == .tap {
             performTrackpad(.threeTap, at: time)
@@ -2377,6 +2460,7 @@ import UniformTypeIdentifiers
     /// Keyboard Shortcuts, which toggles the sheet, just closes it.
     @objc func performKeyAction(_ sender: NSMenuItem) {
         guard let name = sender.representedObject as? String, let action = KeyAction(rawValue: name) else { return }
+        onPhotoShowInput?()
         if isCheatSheetOpen() {
             onToggleCheatSheet?()
             if action == .cheatSheet { return }
@@ -2395,6 +2479,7 @@ import UniformTypeIdentifiers
         if isCheatSheetOpen() { return true }
         switch KeyboardLayout.viewerBinding(event) {
         case .action(let input):
+            onPhotoShowInput?()
             if session.isLongImageReadingEnabled, input == .action(.next), event.keyCode == 49,
                flags.isDisjoint(with: [.option, .shift]), usesDefaultLongImageSpace(),
                stepLongImage(forward: true, repeatKey: event.isARepeat, at: event.timestamp) {
@@ -2437,6 +2522,7 @@ import UniformTypeIdentifiers
     /// `EndBump`).
     func performMouse(_ input: InputAction, steps: Int, fresh: Bool, at timestamp: TimeInterval,
                       source: PhotoTransitionIntent.Source = .mouseButton) {
+        if input != .ignore { onPhotoShowInput?() }
         if isCheatSheetOpen() {
             if fresh { onToggleCheatSheet?() }
             return

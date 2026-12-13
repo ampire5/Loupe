@@ -1107,6 +1107,11 @@ import UniformTypeIdentifiers
         subjects.showKey(of: .toggleSubjects)
         view.addItem(withTitle: "Preview Cinematic Motion",
                      action: #selector(ViewerWindowController.previewCinematicMotion(_:)), keyEquivalent: "")
+        let photoShow = NSMenu(title: "Photo Slideshow")
+        photoShow.addItem(withTitle: "Play", action: #selector(ViewerWindowController.playPhotoShow(_:)), keyEquivalent: "")
+        photoShow.addItem(withTitle: "Pause", action: #selector(ViewerWindowController.pausePhotoShow(_:)), keyEquivalent: "")
+        photoShow.addItem(withTitle: "Stop", action: #selector(ViewerWindowController.stopPhotoShow(_:)), keyEquivalent: "")
+        view.addItem(submenu: photoShow, title: photoShow.title)
         // The Dock icon picker (Settings), the same choices as the settings window's `app-icon` pop-up.
         let icon = view.addItem(withTitle: "App Icon…", action: #selector(Settings.showIconPicker(_:)), keyEquivalent: "i")
         icon.keyEquivalentModifierMask = [.control, .option, .command]

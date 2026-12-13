@@ -774,8 +774,8 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         } else {
             painted = shown != nil
             if !snapshot.held {
-                func observe(_ page: RenderPage) {
-                    guard let image = page.image, let receipt = page.viewReceipt, receipt.isPending else { return }
+                func observe(_ page: RenderPage, pictureDrawn: Bool) {
+                    guard pictureDrawn, let image = page.image, let receipt = page.viewReceipt, receipt.isPending else { return }
                     let visible = Self.placement(page, image, snapshot.transform)?.viewport.isEmpty == false
                         || (Self.placement(page, image, snapshot.transform) == nil
                             && CGRect(origin: .zero, size: snapshot.transform.imageSize).intersects(snapshot.transform.visibleRect))
@@ -785,8 +785,8 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
                         receipt.presented(at: Date(timeIntervalSinceNow: presented.presentedTime - CACurrentMediaTime()))
                     }
                 }
-                observe(snapshot.pages.first)
-                if let second = snapshot.pages.second { observe(second) }
+                observe(snapshot.pages.first, pictureDrawn: pictures.first)
+                if let second = snapshot.pages.second { observe(second, pictureDrawn: pictures.second) }
             }
         }
         if let observe = snapshot.photoBench {

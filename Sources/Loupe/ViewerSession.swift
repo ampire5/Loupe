@@ -601,10 +601,46 @@ import UniformTypeIdentifiers
     /// The last step's sign (+1 / -1) and whether the current photo has been dwelt on.
     private var direction = 1
     private var photoNavigationGeneration: UInt64 = 0
+    private var photoShowNavigation = false
     private var cinematicPending = false
+    var expectsCinematicArrival: Bool { cinematicPending }
     private var cinematicOrdinary: (url: URL, view: ViewTransform)?
     var onCinematicArrival: ((CinematicController.Visit, ViewTransform, SubjectBoxes?) -> Bool)?
     var hasCinematicFraming: Bool { cinematicOrdinary?.url == entry?.url && cinematicOrdinary != nil }
+
+    struct PhotoShowPosition: Equatable, Sendable {
+        let navigation: UInt64
+        let url: URL
+    }
+
+    enum PhotoShowAdvance { case advanced, end, blocked }
+
+    var photoShowPosition: PhotoShowPosition? {
+        guard !closed, comparisonFiles == nil, !folderSpread.on, !isScrubbing,
+              let url = playlist?.current, !PDFFile.matches(url), PlaybackMedia.candidate(url) != .video,
+              !usesLongImageRoute(for: url) else { return nil }
+        return .init(navigation: photoNavigationGeneration, url: url)
+    }
+
+    private func usesLongImageRoute(for url: URL) -> Bool {
+        guard isLongImageReadingPhoto(url), entry?.url == url, image != nil else { return false }
+        return isLongImageFramingActive || longImage.activePhoto == url
+            || LongImageRoute.qualifies(transform, projectedHeight: projectLongImageHeight(transform.viewSize.height))
+    }
+
+    func advancePhotoShow(from position: PhotoShowPosition, transition: PhotoTransitionIntent.Step?,
+                          cinematic: Bool) -> PhotoShowAdvance {
+        guard photoShowPosition == position, error == nil, var list = playlist else { return .blocked }
+        let before = list.index
+        guard list.files.indices.contains(before + 1) else { return .end }
+        let next = list.files[before + 1]
+        guard !PDFFile.matches(next), PlaybackMedia.candidate(next) != .video,
+              !UnreadableFiles.app.contains(next, stamp: list.stamps[next]), list.move(by: 1) else { return .blocked }
+        longImage.supersedeBoundary()
+        playlist = list
+        navigated(direction: 1, from: before, transition: transition, cinematic: cinematic, photoShow: true)
+        return .advanced
+    }
 
     var cinematicVisit: CinematicController.Visit? {
         guard !closed, comparisonFiles == nil, !folderSpread.on, !isScrubbing, standIn == nil,
@@ -1032,7 +1068,8 @@ import UniformTypeIdentifiers
     private func skipBroken(_ e: CacheEntryView<TiledImage>, failure: String) -> Bool {
         guard !WebImageLocation.owns(e.url), LoadErrorText.isBroken(failure) else { return false }
         UnreadableFiles.app.mark(e.url, stamp: playlist?.stamps[e.url])   // also when shown: Home and the strip learn it
-        guard !opened, !jumpedFromStrip, !folderSpread.on, let list = playlist, list.current == e.url else { return false }
+        guard !photoShowNavigation, !opened, !jumpedFromStrip, !folderSpread.on,
+              let list = playlist, list.current == e.url else { return false }
         DebugLog.log("skip broken \(e.url.lastPathComponent)")
         for direction in [self.direction, -self.direction] {
             guard let target = indexPastBroken(list.index + direction, step: direction, in: list) else { continue }
@@ -1408,10 +1445,11 @@ import UniformTypeIdentifiers
     private func navigated(direction: Int, from previous: Int?, fromStrip: Bool = false, wait: StepWait? = nil,
                            fresh: Bool = false, opened: Bool = false,
                            readingEdge: LongImageController.Edge? = .start,
-                           transition: PhotoTransitionIntent.Step? = nil, cinematic: Bool = false) {
+                           transition: PhotoTransitionIntent.Step? = nil, cinematic: Bool = false, photoShow: Bool = false) {
         guard let current = playlist?.current else { return }
         cancelPhotoTransition()
         photoNavigationGeneration &+= 1
+        photoShowNavigation = photoShow
         cinematicPending = cinematic
         if let transition, let outgoing = entry?.url, outgoing != current, standIn == nil,
            image?.finestResidentLevel != nil, comparisonFiles == nil, !isScrubbing,
@@ -1742,6 +1780,10 @@ import UniformTypeIdentifiers
         let generation = transition.intent.generation
         DebugLog.log("photo transition cancel \(generation) \(transition.phase)")
         onPhotoTransition?(.cancel(generation: generation))
+    }
+
+    func cancelPhotoShowTransition() {
+        if photoTransition?.intent.source == .slideshow { cancelPhotoTransition() }
     }
 
     func handOffPhotoTransition(replacing outgoing: URL?) {

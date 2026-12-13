@@ -83,6 +83,10 @@ extension SettingsPanel {
                         description: "0–1. Lower values keep more of the photo in view."),
             ]),
         ]),
+        SettingsSection("Photo Slideshow", rows: [
+            .number("photo-slideshow-dwell", "Minimum time per photo", unit: "s", step: 1, symbol: "play.rectangle.fill",
+                    description: "1–30 seconds from the first visible frame. Default 3."),
+        ]),
         SettingsSection("Two Pages", rows: [
             .toggle("spread", "Two pages", symbol: "book.pages",
                     description: "Photos in pairs side by side, as a book or a magazine spread: scans, comics, two "

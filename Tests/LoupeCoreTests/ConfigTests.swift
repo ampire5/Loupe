@@ -1204,6 +1204,7 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
     "cinematic-motion": ("yes", "maybe"), "cinematic-move-duration": ("0", "6001"),
     "cinematic-pause-duration": ("800", "-1"), "cinematic-max-zoom": ("2.5", "0.9"),
     "cinematic-intensity": ("0.4", "1.1"),
+    "photo-slideshow-dwell": ("17", "0"),
     // Unknown tokens are warned about by `parse`, not refused: the list always takes (spec §8.4).
     "zoom-stops": ("fit-height, 200%", nil), "zoom-stop-mode": ("fixed", "maybe"),
     "long-image-reading": ("yes", "maybe"), "long-image-overlap": ("15", "91"),
@@ -1483,6 +1484,16 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
     #expect(config.cinematicPauseMilliseconds == 700)
     #expect(config.cinematicMaxZoom == 1.5)
     #expect(config.cinematicIntensity == 0.25)
+}
+
+@Test func photoSlideshowDwellDoesNotEnableMotion() {
+    #expect(Config().photoShowDwellSeconds == 3)
+    let (config, warnings) = Config.parse("photo-slideshow-dwell=30")
+    #expect(warnings.isEmpty)
+    #expect(config.photoShowDwellSeconds == 30)
+    #expect(config.text(forKey: "photo-slideshow-dwell") == "30")
+    #expect(!config.cinematicMotion && config.photoTransition == .off)
+    #expect(Config.parse("photo-slideshow-dwell=31").0.photoShowDwellSeconds == 3)
 }
 
 @Test func launchRevealKey() throws {

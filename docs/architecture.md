@@ -574,6 +574,22 @@ visits cancel their route. The camera settles on a static view when motion is di
 The Interface settings control movement independently of the photo-transition style. View › Preview
 Cinematic Motion runs one route for the current photo. See `CinematicPathTests` and `--cinematic-bench`.
 
+## Photo slideshow
+
+`PhotoShowController` owns the explicit Play, Pause and Stop commands and one cancellable wait.
+The wait runs from a positive presentation of the current photo. With camera movement enabled,
+the final composition must also present before the controller advances. The viewer can share
+the camera's first Fit receipt or request a new ordinary frame from the same render path.
+Each receipt and wake is tied to the current play attempt and visit.
+
+`ViewerSession` advances the slideshow by one item in the existing order and uses its normal cache
+and history path. Its automatic step surfaces a failed file and stops at the end of the current list.
+The window pauses the slideshow before forwarding manual input to its existing handler. Losing
+visibility or key focus also pauses. Play resumes from the visible photo. PDF, video, comparison,
+tab overview, Home and long-image reading do not run the slideshow. The dwell setting is independent
+of camera movement and photo transitions. See `PlaybackSequenceTests`, `--slideshow-bench` and
+`--slideshow-soak`.
+
 ## Reading long images
 
 `LongImageController` keeps the reading position in the oriented image. `ViewerView` supplies the
