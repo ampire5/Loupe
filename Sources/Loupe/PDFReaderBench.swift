@@ -9,7 +9,19 @@ import Synchronization
 @MainActor enum PDFReaderBench {
     static func run(_ url: URL) async -> Never {
         let app = NSApplication.shared
-        app.setActivationPolicy(CommandLine.arguments.contains("--night-protection") ? .regular : .accessory)
+        let checksChrome = CommandLine.arguments.contains("--chrome")
+        let checksNavigation = CommandLine.arguments.contains("--navigation")
+        let checksNightProtection = CommandLine.arguments.contains("--night-protection")
+        app.setActivationPolicy(checksChrome || checksNavigation || checksNightProtection ? .regular : .accessory)
+        if checksChrome {
+            let menu = NSMenu()
+            let appItem = NSMenuItem()
+            appItem.submenu = NSMenu(title: "Loupe PDF Bench")
+            appItem.submenu?.addItem(withTitle: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+            menu.addItem(appItem)
+            app.mainMenu = menu
+        }
+        let fullscreenPreference = UserDefaults.standard.object(forKey: "fullScreen")
         app.finishLaunching()
         let reader = FileReader(threads: 1)
         let cache = ImageCache(loader: MetalPyramidLoader(), reader: reader)
@@ -61,7 +73,7 @@ import Synchronization
             exit(0)
         }
 
-        if CommandLine.arguments.contains("--night-protection") {
+        if checksNightProtection {
             await checkNightProtection(url, registry: registry)
             exit(0)
         }
@@ -82,7 +94,13 @@ import Synchronization
             guard let doc = reader.canvas.document else { fail("document") }
             let window = a.window!
             window.displayIfNeeded()
-            if round == 1, CommandLine.arguments.contains("--navigation") {
+            if round == 1, checksChrome {
+                let passed = await checkChrome(reader, window: window)
+                window.close()
+                UserDefaults.standard.set(fullscreenPreference, forKey: "fullScreen")
+                exit(passed ? 0 : 1)
+            }
+            if round == 1, checksNavigation {
                 await checkNavigation(reader, window: window)
                 exit(0)
             }
@@ -755,9 +773,14 @@ import Synchronization
                 origins.append((page, point, line, canvas.displayMode))
                 let firstTerm = terms[index].0
                 let otherTerm = terms[1 - index].0
+                reader.dismissNavigationProgress()
                 let start = ContinuousClock.now
                 measure(round, "find PDF \(index + 1)") { submit(firstTerm, in: index) }
                 await waitFor("first match before return") { canvas.currentSelection?.string == firstTerm }
+                if round == 1 {
+                    guard let scrubber = reader.subviews.first(where: { $0 is PDFScrubber }), !scrubber.isHidden
+                    else { fail("cross-page search match did not reveal the scrubber") }
+                }
                 print(round, "first visible match PDF", index + 1, start.duration(to: .now))
                 guard reader.canReturnToReading, menuHas(firstTerm, in: index), !menuHas(otherTerm, in: index) else {
                     fail("per-document recent entries")
@@ -1630,6 +1653,7 @@ import Synchronization
         disablePreviews(true)
         nextReader.previewVisibleLink()
         guard !nextReader.linkPreview.isActive else { fail("disabled preview") }
+        nextReader.dismissNavigationProgress()
         for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
             let canvas = nextReader.canvas
             let point = canvas.convert(canvas.convert(line, from: nextPage), to: nil)
@@ -1638,6 +1662,8 @@ import Synchronization
                 eventNumber: 1, clickCount: 1, pressure: 1)!)
         }
         guard nextReader.pageIndex == 2 else { fail("disabled preview changed ordinary click") }
+        guard let scrubber = nextReader.subviews.first(where: { $0 is PDFScrubber }), !scrubber.isHidden
+        else { fail("link destination did not reveal the scrubber") }
         nextReader.perform(.first)
         window.displayIfNeeded()
         disablePreviews(false)
@@ -1934,6 +1960,135 @@ import Synchronization
         print("PDF location bookmarks passed: same-page points, fit, resize, rotation, RTL, old session, comparison, second window, move and reopen")
     }
 
+    private static func checkChrome(_ reader: PDFReaderView, window: NSWindow) async -> Bool {
+        guard let scrub = reader.subviews.compactMap({ $0 as? PDFScrubber }).first,
+              let bar = reader.subviews.compactMap({ $0 as? NSStackView }).first else { fail("PDF chrome") }
+        var passed = true
+        func check(_ condition: Bool, _ label: String) {
+            print(condition ? "PASS" : "FAIL", label)
+            if !condition { passed = false }
+        }
+        func move(_ view: NSView, _ point: CGPoint) {
+            let event = NSEvent.mouseEvent(with: .mouseMoved, location: view.convert(point, to: nil), modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                eventNumber: 1, clickCount: 0, pressure: 0)!
+            view.mouseMoved(with: event)
+        }
+        func letDraw() async { try? await Task.sleep(for: .milliseconds(350)) }
+        func sidebarImages() -> Int {
+            var count = 0
+            reader.navigation.table.enumerateAvailableRowViews { row, _ in
+                if let cell = row.view(atColumn: 0) as? NSView,
+                   cell.subviews.contains(where: { ($0 as? NSImageView)?.image != nil }) {
+                    count += 1
+                }
+            }
+            return count
+        }
+        func scrubToFirstPage() async -> Bool {
+            let deadline = ContinuousClock.now + .seconds(1)
+            repeat {
+                // Another app can take focus while the benchmark is awaiting the thumbnail.
+                if scrub.isHidden { reader.navigate(PDFRow(page: reader.pageIndex == 1 ? 2 : 1, label: "")) }
+                move(scrub, CGPoint(x: 6, y: 8))
+                try? await Task.sleep(for: .milliseconds(20))
+                if reader.subviews.contains(where: { view in
+                    view.subviews.contains { ($0 as? NSImageView)?.image != nil }
+                }) { return true }
+            } while ContinuousClock.now < deadline
+            return false
+        }
+
+        await activate(window)
+        reader.perform(.first)
+        let worker = PDFNavigationWorker.shared
+        check(scrub.isHidden, "scrubber is hidden on open")
+        move(reader, CGPoint(x: reader.bounds.midX, y: 6))
+        check(scrub.isHidden, "bottom hover leaves scrubber hidden")
+        for i in 1...4 {
+            await activate(window)
+            let before = await worker.thumbnailDraws
+            measure(i, "overlay sidebar") {
+                reader.showNavigation(.pages, pinned: false)
+                window.displayIfNeeded()
+            }
+            check(!reader.navigation.isHidden, "sidebar revealed")
+            await letDraw()
+            let draws = await worker.thumbnailDraws - before
+            print("sidebar thumbnail draws", draws)
+            check(i == 1 ? draws > 0 : draws == 0, "sidebar thumbnail reuse \(i)")
+            check(sidebarImages() > 0, "sidebar displays page images")
+            let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}",
+                isARepeat: false, keyCode: 53)!
+            if !reader.navigation.isHidden { _ = reader.handle(escape) }
+            await letDraw()
+            check(reader.navigation.isHidden, "sidebar closed")
+        }
+        let bytes = await worker.thumbnailBytes
+        let total = await worker.thumbnailDraws
+        print("mean thumbnail bytes", total > 0 ? bytes / total : 0)
+        await activate(window)
+        if let page = reader.canvas.document?.page(at: 1) {
+            reader.canvas.go(to: page)
+            check(scrub.isHidden, "native page-position change leaves scrubber hidden")
+        }
+        let beforeStep = reader.pageIndex
+        reader.perform(.next)
+        check(reader.pageIndex != beforeStep && !scrub.isHidden, "page step reveals scrubber")
+        let before = await worker.thumbnailDraws
+        check(await scrubToFirstPage(), "scrubber displays the cached image")
+        check(await worker.thumbnailDraws == before, "scrubber reuses sidebar thumbnail")
+        let exit = NSEvent.enterExitEvent(with: .mouseExited, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 1, trackingNumber: 1, userData: nil)!
+        scrub.mouseExited(with: exit)
+        try? await Task.sleep(for: .seconds(2))
+        check(scrub.isHidden, "scrubber hides after navigation")
+        await activate(window)
+        reader.navigate(PDFRow(page: 4, label: ""))
+        check(reader.pageIndex == 4 && !scrub.isHidden, "page jump reveals scrubber")
+        reader.navigate(PDFRow(page: 0, label: ""))
+        let beforeRotation = await worker.thumbnailDraws
+        reader.rotatePage()
+        let showsRotated = await scrubToFirstPage()
+        let rotationDraws = await worker.thumbnailDraws - beforeRotation
+        check(showsRotated && rotationDraws == 1, "rotated page draws a fresh thumbnail")
+
+        window.toggleFullScreen(nil)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !window.styleMask.contains(.fullScreen) && ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        try? await Task.sleep(for: .seconds(1))
+        check(window.styleMask.contains(.fullScreen), "entered full screen")
+        move(reader, CGPoint(x: reader.bounds.midX, y: reader.bounds.midY))
+        await letDraw()
+        check(!bar.isHidden && reader.canvas.frame.maxY <= bar.frame.minY + 1,
+              "full-screen toolbar stays in its own row")
+        if let search = bar.arrangedSubviews.compactMap({ $0 as? NSSearchField }).first {
+            let center = CGPoint(x: search.bounds.midX, y: search.bounds.midY)
+            let hit = reader.hitTest(search.convert(center, to: reader.superview))
+            check(hit === search || hit?.isDescendant(of: search) == true, "full-screen toolbar receives pointer hits")
+        }
+        if window.styleMask.contains(.fullScreen) {
+            window.toggleFullScreen(nil)
+            let exitDeadline = ContinuousClock.now + .seconds(5)
+            while window.styleMask.contains(.fullScreen) && ContinuousClock.now < exitDeadline {
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        return passed
+    }
+
+    private static func activate(_ window: NSWindow) async {
+        let deadline = ContinuousClock.now + .seconds(1)
+        while !window.isKeyWindow && ContinuousClock.now < deadline {
+            NSApp.activate()
+            window.makeKeyAndOrderFront(nil)
+            try? await Task.sleep(for: .milliseconds(30))
+        }
+    }
+
     private static func checkNavigation(_ reader: PDFReaderView, window: NSWindow) async {
         guard let doc = reader.canvas.document else { fail("navigation document") }
         let deadline = ContinuousClock.now + .seconds(120)
@@ -1971,6 +2126,9 @@ import Synchronization
             reader.toggleSidebar()
         }
         guard let scrub = reader.subviews.compactMap({ $0 as? PDFScrubber }).first else { fail("scrubber") }
+        await activate(window)
+        reader.navigate(PDFRow(page: reader.pageIndex == 1 ? 2 : 1, label: ""))
+        guard !scrub.isHidden else { fail("scrubber after a jump") }
         func scrubEvent(_ type: NSEvent.EventType, _ fraction: CGFloat) -> NSEvent {
             let point = scrub.convert(CGPoint(x: 6 + fraction * (scrub.bounds.width - 12), y: 8), to: nil)
             return NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,

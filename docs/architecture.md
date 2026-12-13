@@ -26,6 +26,11 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
   active session. A native tab is a separate window/controller/session.
 - `ViewerWindowController` owns the AppKit view hierarchy, source adapters, panel presentation and one
   `ViewerSession`. `ViewerView` handles input/visual motion; `RenderLoop` owns the render thread.
+  `SurfaceColourPreview` leases the visible photo to local control-surface clients via the opaque
+  `colourToken` in the reply. A matching `colourBefore:<token>` bypasses both pages’ final correction
+  cubes in the render snapshot. Release with `colourAfter:<token>`. The lease also ends on focus or photo
+  change, Home, window closure, or 1.2 seconds without renewal. Folder settings and the live cubes stay
+  intact. `SurfaceColourPreviewTests` covers expiration, repeated input and stale tokens.
   Raw trackpad contacts distinguish held folder and toolbar swipes from unpressed photo and filmstrip swipes.
   Primary click handling pairs light contacts for the status bar and plain presses for the browser. Force
   pressure invalidates both candidates before the mouse button is released. Horizontal
@@ -707,7 +712,8 @@ independent document and verifies the reader and file revision before publishing
 window or opening the tab overview cancels it. Preview input leaves the reader's saved navigation
 unchanged until an explicit follow. See `PDFLinkPreviewTests` and `--pdf-bench FILE --link-preview`.
 The reader follows local destinations through PDFKit and observes its navigation history, page and scale
-to keep the controls current. The toolbar fits whole control groups to the available width, with a compact
+to keep the controls current. The toolbar occupies a fixed row above each reader, including in fullscreen.
+AppKit owns the screen-edge menu reveal. The toolbar fits whole control groups to the available width, with a compact
 continuous scrolling toggle and a menu for hidden commands. A dedicated worker opens documents
 independently of search. Each reader owns a `PDFSearchCoordinator` and a separate search document.
 A shared lane schedules one bounded page slice at a time. It gives a fresh Next or Previous
@@ -741,9 +747,13 @@ and native tiles in that reader's clip. The choice is saved with the reading sta
 `NightPagePolicyTests` and `--pdf-bench FILE --night-protection`.
 
 `PDFNavigation` reuses vertical table cells for pages, contents, bookmarks and search results.
-Pinned navigation takes space and a left-edge hover shows an overlay. A serial worker renders
-visible thumbnails and scrubber previews and reads outline destinations. Reuse cancels thumbnail
-jobs. Search streams page-local match snippets to the table in bounded batches.
+Pinned navigation takes space and a left-edge hover shows an overlay. The bottom scrubber floats over the
+document after an explicit page turn or jump and dismisses after a short idle period. Hover and drag keep an
+already visible scrubber open. Losing the key window, hiding the tab or closing dismisses it.
+One serial worker draws visible thumbnails and reads outline destinations. The sidebar and scrubber share
+its bounded, in-memory cache keyed by reader, page and local rotation. Reuse cancels pending thumbnail jobs.
+Closing discards the reader's entries and memory pressure clears the cache.
+Search streams page-local match snippets to the table in bounded batches.
 The next result batch continues from the first omitted character range. `PDFTools` uses independent
 documents for local Vision OCR, region capture, PDF extraction and PNG export. A comparison mounts
 a second reader with independent controls and shares page and relative center under a reentry guard.

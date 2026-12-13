@@ -153,6 +153,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         var expected: CGColorSpace?
         /// The photo is held back (`hold`): frames draw only the background, the layer already tagged for `image`.
         var held = false
+        var bypassColour = false
         var generation = 0
         var photoOwner: URL?
         var requestedPhotoPresentation: RequestedPhotoPresentation?
@@ -361,6 +362,16 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
             guard s.held != on else { return false }
             s.held = on
             s.transitionEpoch &+= 1
+            return true
+        }
+    }
+
+    /// Temporarily suppress the final correction LUT on both pages. Retain the
+    /// live cubes so edits or asynchronous colour analysis survive release.
+    func setColourBypass(_ on: Bool) {
+        changeIfNeeded { snapshot in
+            guard snapshot.bypassColour != on else { return false }
+            snapshot.bypassColour = on
             return true
         }
     }
@@ -882,7 +893,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
                          + " sharp=\(Self.isSharp(snapshot.pages, snapshot.transform))")
         }
         drawnGeneration = snapshot.generation
-        drawnColorRunning = snapshot.pages.colorRunning(at: drawTime)
+        drawnColorRunning = !snapshot.bypassColour && snapshot.pages.colorRunning(at: drawTime)
         drawnPhotoTransitionRunning = motion != nil
         let t = snapshot.transform
         DebugLog.log("frame \(snapshot.generation): \(target.width)x\(target.height) scale \(t.scale) mode \(t.mode) "
@@ -1015,16 +1026,17 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
             return (false, false)
         }
         let first = drawPage(snapshot.pages.first, first: true, conversion: pair.first, shared: transform,
-                             at: now, into: commands, target: target)
+                             bypassColour: snapshot.bypassColour, at: now, into: commands, target: target)
         let second = snapshot.pages.second.map {
-            drawPage($0, first: false, conversion: pair.second, shared: transform, at: now, into: commands, target: target)
+            drawPage($0, first: false, conversion: pair.second, shared: transform,
+                     bypassColour: snapshot.bypassColour, at: now, into: commands, target: target)
         }
         return (first, second ?? false)
     }
 
     /// One page of `drawPages`.
     private func drawPage(_ page: RenderPage, first: Bool, conversion: simd_float3x3?, shared: ViewTransform,
-                          at now: Double, into commands: MTLCommandBuffer, target: MTLTexture) -> Bool {
+                          bypassColour: Bool, at now: Double, into commands: MTLCommandBuffer, target: MTLTexture) -> Bool {
         guard let renderer else { return false }
         var transform = shared, viewport: CGRect?
         let neural = page.prefersNeuralUpscale
@@ -1060,7 +1072,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
             if neural { renderer.resample = saved }
             renderer.grainSourceScale = 1
         }
-        renderer.color = colorFrame(page.color, at: now)
+        renderer.color = bypassColour ? nil : colorFrame(page.color, at: now)
         renderer.conversion = conversion
         renderer.encode(image: image, transform: transform, orientation: orientation, into: commands,
                         target: target, viewport: viewport, clears: first)

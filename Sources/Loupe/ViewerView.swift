@@ -1281,6 +1281,8 @@ import UniformTypeIdentifiers
         if !stepped { link.isPaused = true }
     }
 
+    func setColourBypass(_ on: Bool) { renderLoop.setColourBypass(on) }
+
     /// While `on`, frames draw only the background (`RenderLoop.hold`, `launch-reveal`).
     func holdReveal(_ on: Bool) {
         renderLoop.hold(on)
