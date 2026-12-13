@@ -20,6 +20,10 @@ private struct RasterizedPage: Sendable {
 
 /// A single draw in flight, independent of PDFKit's live document and the search worker.
 private actor Rasterizer {
+    func nightPage(url: URL, revision: PDFSearchFileRevision, index: Int) -> PDFNightPageKind {
+        PDFNightPageScan.classify(url: url, revision: revision, index: index)
+    }
+
     func draw(_ source: PDFSource, revision: PDFSearchFileRevision, index: Int, side: Int,
               display: CGColorSpace?, measureMargins: Bool) -> RasterizedPage? {
         let read = try? PDFSearchFileRevision.readStable(source.url, matching: revision) {
@@ -76,9 +80,22 @@ private actor Rasterizer {
 
     func tabOverviewImage(at index: Int) -> CGImage? { pages[index] }
 
+    static var canInspectNightPages: Bool { !suspended }
+
+    static func nightPage(url: URL, revision: PDFSearchFileRevision, index: Int) async -> PDFNightPageKind? {
+        guard !suspended else { return nil }
+        let kind = await rasterizer.nightPage(url: url, revision: revision, index: index)
+        return suspended ? nil : kind
+    }
+
     static func pressure(_ level: MemoryPressure) {
         suspended = level != .normal
-        if suspended { active?.clear() }
+        if suspended {
+            PDFNightProtection.suspendForPressure()
+            active?.clear()
+        } else {
+            PDFNightProtection.resumeAfterPressure()
+        }
     }
 
     func clear() {

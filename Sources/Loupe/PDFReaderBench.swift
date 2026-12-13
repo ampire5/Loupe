@@ -1,13 +1,15 @@
 #if DEBUG
 import AppKit
+import ImageIO
 import LoupeCore
 import LoupeRender
 import PDFKit
+import Synchronization
 
 @MainActor enum PDFReaderBench {
     static func run(_ url: URL) async -> Never {
         let app = NSApplication.shared
-        app.setActivationPolicy(.accessory)
+        app.setActivationPolicy(CommandLine.arguments.contains("--night-protection") ? .regular : .accessory)
         app.finishLaunching()
         let reader = FileReader(threads: 1)
         let cache = ImageCache(loader: MetalPyramidLoader(), reader: reader)
@@ -56,6 +58,11 @@ import PDFKit
 
         if CommandLine.arguments.contains("--scan-margin-fit") {
             await checkScanMarginFit(url, registry: registry)
+            exit(0)
+        }
+
+        if CommandLine.arguments.contains("--night-protection") {
+            await checkNightProtection(url, registry: registry)
             exit(0)
         }
 
@@ -185,6 +192,313 @@ import PDFKit
         }
         a.window?.close()
         exit(0)
+    }
+
+    private static func checkNightProtection(_ url: URL, registry: WindowRegistry) async {
+        func wait(_ label: String, _ condition: () -> Bool) async {
+            let deadline = ContinuousClock.now + .seconds(5)
+            while !condition() {
+                guard ContinuousClock.now < deadline else { fail(label) }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+        }
+
+        func makeVisibleKey(_ window: NSWindow, _ label: String) async {
+            for _ in 0..<3 {
+                if window.isKeyWindow, window.occlusionState.contains(.visible) { break }
+                NSApp.activate(ignoringOtherApps: true)
+                window.makeKeyAndOrderFront(nil)
+                CATransaction.flush()
+                try? await Task.sleep(for: .milliseconds(150))
+            }
+            print(label, "key", window.isKeyWindow, "occlusion", window.occlusionState.rawValue)
+            await wait(label) { window.isKeyWindow && window.occlusionState.contains(.visible) }
+        }
+
+        let controller = registry.makeController!()
+        guard let window = controller.window, let screen = window.screen ?? NSScreen.main else { fail("night display") }
+        let visible = screen.visibleFrame
+        let width = min(900, visible.width / 2)
+        let height = min(700, visible.height)
+        window.tabbingMode = .disallowed
+        controller.showWindow(nil)
+        window.setFrame(CGRect(x: visible.minX, y: visible.maxY - height, width: width, height: height), display: true)
+        controller.bringToFront()
+        controller.open(url)
+        await makeVisibleKey(window, "protected PDF foreground")
+        guard let reader = controller.pdfReader else { fail("night reader") }
+        await wait("night document") { reader.canvas.document != nil }
+        guard let doc = reader.canvas.document, doc.pageCount == 6 else { fail("expected six-page night fixture") }
+
+        func filtered(_ reader: PDFReaderView) -> Bool {
+            reader.canvas.documentView?.enclosingScrollView?.contentView.contentFilters.isEmpty == false
+        }
+
+        func hasBacking() -> Bool {
+            reader.canvas.documentView?.layer?.sublayers?.contains { host in
+                host.sublayers?.contains { $0.sublayers?.contains { $0.name == "Loupe page preview" } == true } == true
+            } == true
+        }
+
+        func show(_ index: Int) {
+            reader.navigate(PDFRow(page: index, label: ""))
+            reader.fitPage()
+            window.displayIfNeeded()
+        }
+
+        func pixels(_ points: [CGPoint]) async -> [SIMD3<UInt8>] {
+            guard let page = reader.canvas.currentPage else { fail("night page") }
+            let windowPoints = points.map { reader.canvas.convert(reader.canvas.convert($0, from: page), to: nil) }
+            window.displayIfNeeded()
+            CATransaction.flush()
+            try? await Task.sleep(for: .milliseconds(100))
+            guard let captured = await nightPixels(windowPoints, windowNumber: window.windowNumber, size: window.frame.size)
+            else { fail("WindowServer pixel samples") }
+            return captured
+        }
+
+        func delta(_ lhs: [SIMD3<UInt8>], _ rhs: [SIMD3<UInt8>]) -> Int {
+            zip(lhs, rhs).reduce(0) { maximum, pair in
+                max(maximum, abs(Int(pair.0.x) - Int(pair.1.x)),
+                    abs(Int(pair.0.y) - Int(pair.1.y)), abs(Int(pair.0.z) - Int(pair.1.z)))
+            }
+        }
+
+        reader.canvas.displayMode = .singlePage
+        show(0)
+        let textPoints = [CGPoint(x: 525, y: 680), CGPoint(x: 130, y: 580), CGPoint(x: 226, y: 494)]
+        let originalText = await pixels(textPoints)
+        reader.setPaperColor(.dark)
+        let darkText = await pixels(textPoints)
+        print("night pixel baseline original", originalText, "dark", darkText)
+        guard Int(originalText[0].x) - Int(darkText[0].x) >= 70,
+              delta([originalText[2]], [darkText[2]]) <= 8 else { fail("legacy dark paper baseline") }
+
+        show(1)
+        let photoPoints = [CGPoint(x: 510, y: 680), CGPoint(x: 92, y: 325), CGPoint(x: 320, y: 350),
+                           CGPoint(x: 412, y: 300)]
+        let darkMixed = await pixels(photoPoints)
+        reader.setPaperColor(.original)
+        let originalMixed = await pixels(photoPoints)
+        let transformedPhoto = delta(Array(originalMixed.dropFirst()), Array(darkMixed.dropFirst()))
+        print("night pixel mixed original", originalMixed, "dark", darkMixed)
+        guard transformedPhoto >= 20 else { fail("legacy dark changed grayscale photo by \(transformedPhoto)") }
+
+        await makeVisibleKey(window, "protected PDF key at activation")
+        measure(1, "protect photos") { reader.setPaperColor(.protected) }
+        guard !filtered(reader) else { fail("protected mixed page inverted on activation") }
+        guard reader.nightInspectionPendingForBench else { fail("first night inspection was not admitted") }
+        reader.cancelNightInspection()
+        await wait("night admission cancelled") { !reader.nightInspectionPendingForBench }
+        guard reader.inspectedNightPageForBench(1) == nil else { fail("cancelled inspection delivered after losing admission") }
+
+        reader.refreshPreviews()
+        guard PDFNightProtection.runningForBench else { fail("night inspection did not reacquire admission") }
+        PDFPreviews.pressure(.warning)
+        await wait("memory pressure cancels classifier task") { !PDFNightProtection.runningForBench }
+        guard reader.inspectedNightPageForBench(1) == nil, !filtered(reader) else { fail("pressure delivered a night result") }
+        let start = ContinuousClock.now
+        PDFPreviews.pressure(.normal)
+        await wait("mixed page metadata") { reader.inspectedNightPageForBench(1) == .photo }
+        print("night classifier admission cancelled and restored after memory pressure", start.duration(to: .now))
+        let protectedMixed = await pixels(photoPoints)
+        let photoDelta = delta(originalMixed, protectedMixed)
+        guard photoDelta <= 3 else { fail("protected mixed page pixel delta \(photoDelta)") }
+        print("mixed page original/unprotected photo delta", transformedPhoto, "protected delta", photoDelta)
+
+        show(2)
+        await wait("scan metadata") { reader.inspectedNightPageForBench(2) == .photo }
+        guard !filtered(reader) else { fail("grayscale scan was inverted") }
+        let scanPoints = [CGPoint(x: 110, y: 290), CGPoint(x: 440, y: 615)]
+        let protectedScan = await pixels(scanPoints)
+        reader.setPaperColor(.original)
+        let originalScan = await pixels(scanPoints)
+        guard delta(protectedScan, originalScan) <= 3 else { fail("protected scan pixels") }
+        reader.setPaperColor(.protected)
+
+        show(0)
+        await wait("text page dark") { filtered(reader) && reader.inspectedNightPageForBench(0) == .plain }
+        let protectedText = await pixels(textPoints)
+        guard delta(darkText, protectedText) <= 3 else { fail("protected text changed dark-paper colors") }
+        reader.refreshPreviews()
+        await wait("protected text preview under tiles") { reader.hasPreview(0) && hasBacking() }
+        let withBacking = await pixels(textPoints)
+        reader.clearNightBackingForBench()
+        guard !hasBacking(), filtered(reader) else { fail("native tiles retain the clip filter") }
+        let withoutBacking = await pixels(textPoints)
+        guard delta(withBacking, withoutBacking) <= 3 else { fail("preview and native tiles disagree on paper colors") }
+        print("protected text backing/tile sample delta", delta(withBacking, withoutBacking))
+
+        reader.canvas.displaysAsBook = false
+        reader.perform(.toggleSpread)
+        show(0)
+        await wait("mixed spread visible") { reader.canvas.visiblePages.count == 2 }
+        guard !filtered(reader) else { fail("dark filter leaked into mixed spread") }
+        let spreadOriginal = await pixels(textPoints)
+        guard delta(originalText, spreadOriginal) <= 3 else { fail("mixed spread text did not retain original paper") }
+        reader.perform(.toggleSpread)
+        show(3)
+        await wait("vector page dark") { filtered(reader) && reader.inspectedNightPageForBench(3) == .plain }
+        reader.setScale(reader.canvas.scaleFactor * 1.7)
+        await wait("vector page dark after zoom") { filtered(reader) }
+        reader.rotatePage()
+        await wait("vector page dark after rotation") { filtered(reader) }
+        window.setContentSize(NSSize(width: width * 0.83, height: height * 0.86))
+        window.displayIfNeeded()
+        await wait("vector page dark after resize") { filtered(reader) }
+
+        show(4)
+        await wait("form fallback") { reader.inspectedNightPageForBench(4) == .uncertain && !filtered(reader) }
+        reader.suspendPreviews()
+        await wait("protection suspends") { !reader.nightInspectionPendingForBench }
+        reader.resumePreviews()
+        show(0)
+        await wait("text after resume") { filtered(reader) }
+
+        let secondController = registry.makeController!()
+        guard let secondWindow = secondController.window else { fail("second reader window") }
+        let secondURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
+        do {
+            try await Task.detached(priority: .utility) { try FileManager.default.copyItem(at: url, to: secondURL) }.value
+        } catch { fail("second reader copy \(error)") }
+        defer { try? FileManager.default.removeItem(at: secondURL) }
+        let secondFrame = CGRect(x: visible.midX, y: visible.maxY - height, width: width, height: height)
+        secondWindow.tabbingMode = .disallowed
+        secondController.showWindow(nil)
+        secondWindow.setFrame(secondFrame, display: true)
+        secondController.bringToFront()
+        secondController.open(secondURL)
+        guard let second = secondController.pdfReader else { fail("second night reader") }
+        await wait("second night document") { second.canvas.document != nil }
+        await wait("both reader windows visible") {
+            !window.frame.intersects(secondWindow.frame) && window.occlusionState.contains(.visible)
+                && secondWindow.occlusionState.contains(.visible)
+        }
+        guard second.paperColor == .original, !filtered(second), filtered(reader) else {
+            print("reader-local filter states", reader.paperColor, filtered(reader), window.occlusionState.rawValue,
+                  second.paperColor, filtered(second), secondWindow.occlusionState.rawValue)
+            fail("reader-local filter")
+        }
+        print("reader isolation states", reader.paperColor, filtered(reader), window.occlusionState.rawValue,
+              second.paperColor, filtered(second), secondWindow.occlusionState.rawValue)
+        second.setPaperColor(.dark)
+        guard filtered(second), filtered(reader), reader.paperColor == .protected else { fail("independent reader modes") }
+        secondWindow.close()
+        controller.bringToFront()
+
+        if let argument = CommandLine.arguments.firstIndex(of: "--night-photo"),
+           CommandLine.arguments.count > argument + 1 {
+            let photoURL = URL(fileURLWithPath: CommandLine.arguments[argument + 1])
+            let photoController = registry.makeController!()
+            guard let photoWindow = photoController.window else { fail("photo isolation window") }
+            photoWindow.tabbingMode = .disallowed
+            photoWindow.level = .floating
+            photoWindow.collectionBehavior.insert(.canJoinAllSpaces)
+            photoController.showWindow(nil)
+            photoWindow.setFrame(secondFrame, display: true)
+            let view = photoController.viewerView
+            let presented = Mutex(false)
+            let expected = photoURL.standardizedFileURL
+            view.setPhotoTransitionBenchPresentation { frame, outcome in
+                if frame.owner?.standardizedFileURL == expected, frame.visible,
+                   case .presented(let at) = outcome, at > 0 {
+                    presented.withLock { $0 = true }
+                }
+            }
+            photoController.bringToFront()
+            photoController.open(photoURL)
+            await wait("photo beside PDF positively presented") { presented.withLock { $0 } }
+            view.setPhotoTransitionBenchPresentation(nil)
+            // Opening the photo can apply the window's initial geometry. Place it after the first real frame.
+            photoWindow.setFrame(secondFrame, display: true)
+            photoWindow.contentView?.layoutSubtreeIfNeeded()
+            photoWindow.displayIfNeeded()
+            controller.bringToFront()
+            await makeVisibleKey(window, "PDF key with photo alongside")
+            photoWindow.orderFrontRegardless()
+            reader.setPaperColor(.original)
+            print("PDF/photo frames and occlusion", window.frame, photoWindow.frame,
+                  window.occlusionState.rawValue, photoWindow.occlusionState.rawValue, "photo bounds", view.bounds)
+            await wait("PDF and photo side by side") {
+                !window.frame.intersects(photoWindow.frame) && window.occlusionState.contains(.visible)
+                    && photoWindow.occlusionState.contains(.visible) && view.bounds.width > 140
+            }
+            let offsets: [CGFloat] = [-70, 0, 70]
+            let points = offsets.map { view.convert(CGPoint(x: view.bounds.midX + $0, y: view.bounds.midY), to: nil) }
+            try? await Task.sleep(for: .milliseconds(150))
+            guard let original = await nightPixels(points, windowNumber: photoWindow.windowNumber, size: photoWindow.frame.size)
+            else { fail("unfiltered photo window capture at \(points)") }
+            reader.setPaperColor(.protected)
+            await wait("protected PDF beside photo") { filtered(reader) }
+            guard let alongside = await nightPixels(points, windowNumber: photoWindow.windowNumber, size: photoWindow.frame.size),
+                  delta(original, alongside) <= 3,
+                  original.contains(where: { max($0.x, $0.y, $0.z) > 40 }) else { fail("photo window colors changed") }
+            let signed = zip(original, alongside).map { before, after in
+                SIMD3(Int(after.x) - Int(before.x), Int(after.y) - Int(before.y), Int(after.z) - Int(before.z))
+            }
+            print("photo window Original/Protect signed RGB deltas", signed, "max absolute", delta(original, alongside),
+                  "PDF/photo occlusion", window.occlusionState.rawValue, photoWindow.occlusionState.rawValue)
+            photoWindow.close()
+        }
+
+        let export = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let baseline = export.appendingPathComponent("original.png")
+        let protected = export.appendingPathComponent("protected.png")
+        do {
+            try FileManager.default.createDirectory(at: export, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: export) }
+            reader.setPaperColor(.original)
+            try await PDFTools.shared.export(reader.source, pages: IndexSet(integer: 1), to: baseline, png: true)
+            reader.setPaperColor(.protected)
+            try await PDFTools.shared.export(reader.source, pages: IndexSet(integer: 1), to: protected, png: true)
+            let samePixels = try await Task.detached(priority: .utility) {
+                try Data(contentsOf: baseline) == Data(contentsOf: protected)
+            }.value
+            guard samePixels else { fail("protected mode affected PNG export") }
+        } catch { fail("night export \(error)") }
+        guard let state = try? JSONSerialization.jsonObject(with: Data(reader.savedView.dropFirst(4).utf8)) as? [String: Any],
+              state["protectPhotos"] as? Bool == true,
+              (state["extras"] as? [String: Any])?["night"] as? Bool == true else { fail("save protected mode") }
+        let reopened = PDFReaderView(url: url, view: reader.savedView)
+        guard reopened.paperColor == .protected else { fail("restore protected mode") }
+        reopened.close()
+        window.close()
+        print("PDF night protection passed: text, ramp, grayscale, scan, mixed spread, Form, zoom, rotation, resize, suspension, second reader and export")
+    }
+
+    private static func nightPixels(_ points: [CGPoint], windowNumber: Int, size: CGSize) async -> [SIMD3<UInt8>]? {
+        await Task.detached(priority: .utility) {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+            defer { try? FileManager.default.removeItem(at: url) }
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            process.arguments = ["-x", "-o", "-l", String(windowNumber), url.path]
+            guard (try? process.run()) != nil else { return nil }
+            process.waitUntilExit()
+            guard process.terminationStatus == 0,
+                  let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+                  let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+                  let color = CGColorSpace(name: CGColorSpace.sRGB),
+                  size.width > 0, size.height > 0 else { return nil }
+            let sx = CGFloat(image.width) / size.width, sy = CGFloat(image.height) / size.height
+            var values: [SIMD3<UInt8>] = []
+            for point in points {
+                let x = floor(point.x * sx), y = CGFloat(image.height - 1) - floor(point.y * sy)
+                guard x >= 0, y >= 0, x < CGFloat(image.width), y < CGFloat(image.height),
+                      let pixel = image.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)) else { return nil }
+                var bytes = [UInt8](repeating: 0, count: 4)
+                let okay = bytes.withUnsafeMutableBytes { raw -> Bool in
+                    guard let ctx = CGContext(data: raw.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
+                                              bytesPerRow: 4, space: color,
+                                              bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
+                    ctx.draw(pixel, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+                    return true
+                }
+                guard okay else { return nil }
+                values.append(SIMD3(bytes[0], bytes[1], bytes[2]))
+            }
+            return values
+        }.value
     }
 
     private static func checkScanMarginFit(_ url: URL, registry: WindowRegistry) async {

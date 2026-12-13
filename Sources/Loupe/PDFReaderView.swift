@@ -45,6 +45,7 @@ private struct ReadingState: Codable, Equatable {
     var rtl: Bool
     var trim: Bool
     var extras: PDFExtras?
+    var protectPhotos: Bool?
 
     static func decode(_ view: String?) -> ReadingState? {
         guard let view, view.hasPrefix("pdf:") else { return nil }
@@ -105,6 +106,13 @@ private struct ReadingState: Codable, Equatable {
     private let sidebar = NSButton()
     private let scrub = PDFScrubber()
     private var extras = PDFExtras()
+    private(set) var paperColor = PDFPaperColor.original
+    private var nightProtection: PDFNightProtection?
+    private weak var paperClip: NSClipView?
+    private var shownDarkPaper = false
+    private lazy var paperFilter = CIFilter(name: "CIColorCube", parameters: [
+        "inputCubeDimension": 17, "inputCubeData": Self.paperCube
+    ])
     private let positions: FolderPositions?
     private let bookmarkPersistence: PDFBookmarkPersistence?
     private let documentBookmarks: PDFDocumentBookmarks
@@ -244,6 +252,7 @@ private struct ReadingState: Codable, Equatable {
         savedView = view ?? "pdf:0"
         ignoresMargins = state.trim
         extras = state.extras ?? PDFExtras()
+        if extras.night { paperColor = state.protectPhotos == true ? .protected : .dark }
         super.init(frame: .zero)
         documentBookmarks.attach(self)
         wantsLayer = true
@@ -506,6 +515,8 @@ private struct ReadingState: Codable, Equatable {
         searchRevision = nil
         marginVisit = nil
         previews.resetDocument()
+        nightProtection?.reset()
+        refreshNightIfProtected()
         let key = password.stringValue
         load = Task(priority: .userInitiated) { [weak self, url] in
             let result = try? await Self.opener.run { try LoadedPDF(url: url, password: key) }
@@ -587,6 +598,7 @@ private struct ReadingState: Codable, Equatable {
         scrub.dismiss()
         marginVisit = nil
         previews.resetDocument()
+        nightProtection?.reset()
         load?.cancel()
         load = nil
         NotificationCenter.default.removeObserver(self)
@@ -627,7 +639,8 @@ private struct ReadingState: Codable, Equatable {
     private func readingState(page: Int, extras: PDFExtras) -> ReadingState {
         ReadingState(page: page, scale: canvas.scaleFactor, fit: fitMode,
                      paired: twoPages, continuous: scrolling, book: canvas.displaysAsBook,
-                     rtl: canvas.displaysRTL, trim: ignoresMargins, extras: extras)
+                     rtl: canvas.displaysRTL, trim: ignoresMargins, extras: extras,
+                     protectPhotos: paperColor == .protected ? true : nil)
     }
 
     func toggleRTL() {
@@ -638,6 +651,7 @@ private struct ReadingState: Codable, Equatable {
     }
 
     func refreshPreviews() {
+        refreshNightReaders()
         guard primary == nil, !suspended, !restoring, let window, window.isVisible, window.isKeyWindow || NSApp.keyWindow == nil,
               let doc = canvas.document, let revision = searchRevision else { return }
         let indices = spreadIndices
@@ -660,6 +674,14 @@ private struct ReadingState: Codable, Equatable {
     func fittedMarginBounds(_ index: Int) -> CGRect {
         marginVisit?.bounds[index] ?? PDFMarginGuide.fullPage
     }
+
+    func inspectedNightPageForBench(_ index: Int) -> PDFNightPageKind? {
+        nightProtection?.inspectedPageForBench(index)
+    }
+
+    var nightInspectionPendingForBench: Bool { nightProtection?.pendingForBench ?? false }
+
+    func clearNightBackingForBench() { previews.clear() }
     #endif
 
     func resumePreviews() {
@@ -678,11 +700,17 @@ private struct ReadingState: Codable, Equatable {
         cancelBookmarkEditing()
         pointer.cancelLinkInteraction()
         previews.clear()
+        nightProtection?.suspend()
         navigation.stop()
         scrub.dismiss()
         comparison?.cancelMotion()
         comparison?.cancelSearch()
         comparison?.suspendPreviews()
+    }
+
+    func cancelNightInspection() {
+        nightProtection?.suspend()
+        comparison?.cancelNightInspection()
     }
 
     @objc private func scaleChanged() {
@@ -694,6 +722,7 @@ private struct ReadingState: Codable, Equatable {
             previews.refine(spreadIndices, source: source, revision: revision, scale: canvas.scaleFactor, screen: window?.screen)
         }
         scheduleBacking()
+        refreshNightIfProtected()
         remember()
     }
 
@@ -749,6 +778,7 @@ private struct ReadingState: Codable, Equatable {
     override func viewDidHide() {
         super.viewDidHide()
         pageVisibility.setPresented(false)
+        nightProtection?.suspend()
         cancelBookmarkEditing()
         pointer.cancelLinkInteraction()
     }
@@ -777,6 +807,7 @@ private struct ReadingState: Codable, Equatable {
     private func refreshPageCoveragePresentation() {
         pageVisibility.setPresented(window != nil && !suspended && !isHiddenOrHasHiddenAncestor && !pageCoverageCovered)
         pageVisibility.layoutChanged()
+        refreshNightIfProtected()
     }
 
     private func updatePageCoverage(_ coverage: PDFPageCoverage?, documentCount: Int? = nil) {
@@ -819,6 +850,7 @@ private struct ReadingState: Codable, Equatable {
         if let comparison { comparison.frame = CGRect(x: bounds.midX, y: 0, width: bounds.width / 2, height: bounds.height) }
         updateFit()
         pageVisibility.layoutChanged()
+        refreshNightIfProtected()
     }
 
     private var spreadIndices: [Int] {
@@ -879,6 +911,7 @@ private struct ReadingState: Codable, Equatable {
         pointer.cancelLinkInteraction()
         alignFit()
         pageVisibility.layoutChanged()
+        refreshNightIfProtected()
     }
 
     private func alignFit() {
@@ -977,7 +1010,18 @@ private struct ReadingState: Codable, Equatable {
         if linkPreviewsEnabled { add("Preview Visible Link", #selector(previewVisibleLink)) }
         add("Link Previews", #selector(toggleLinkPreviews), checked: linkPreviewsEnabled)
         menu.addItem(.separator())
-        add("Dark Paper", #selector(toggleNight), checked: extras.night)
+        let paperMenu = NSMenu(title: "Paper Color")
+        for color in PDFPaperColor.allCases {
+            let item = paperMenu.addItem(withTitle: color.title, action: #selector(choosePaperColor(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = color.rawValue
+            item.state = paperColor == color ? .on : .off
+            if color == .protected {
+                item.toolTip = "If a visible page has images or uncertain content, all visible pages keep their original colors."
+            }
+        }
+        let paper = menu.addItem(withTitle: "Paper Color", action: nil, keyEquivalent: "")
+        paper.submenu = paperMenu
         add("Animate Page Turns", #selector(toggleAnimation), checked: animated)
         add("Rotate Page Clockwise", #selector(rotatePage))
         add("Recognize Text on Page…", #selector(recognize))
@@ -1695,7 +1739,18 @@ extension PDFReaderView {
     }
 
     @objc func toggleNight() {
-        extras.night.toggle()
+        setPaperColor(extras.night ? .original : .dark)
+    }
+
+    @objc private func choosePaperColor(_ sender: NSMenuItem) {
+        if let color = PDFPaperColor(rawValue: sender.tag) { setPaperColor(color) }
+    }
+
+    func setPaperColor(_ color: PDFPaperColor) {
+        guard color != paperColor else { return }
+        paperColor = color
+        extras.night = color != .original
+        if color != .protected { nightProtection?.suspend() }
         applyNight()
         remember()
     }
@@ -1717,11 +1772,63 @@ extension PDFReaderView {
     }()
 
     private func applyNight() {
-        guard let view = canvas.documentView?.enclosingScrollView?.contentView else { return }
-        if extras.night, let filter = CIFilter(name: "CIColorCube", parameters: [
-            "inputCubeDimension": 17, "inputCubeData": Self.paperCube
-        ]) { view.contentFilters = [filter] }
-        else { view.contentFilters = [] }
+        let dark: Bool
+        switch paperColor {
+        case .original: dark = false
+        case .dark: dark = true
+        case .protected: dark = protectedNightPaper()
+        }
+        guard let clip = canvas.documentView?.enclosingScrollView?.contentView,
+              clip !== paperClip || dark != shownDarkPaper else { return }
+        // A single clip-level filter gives the preview backing and PDFKit tiles the same colors.
+        paperClip = clip
+        shownDarkPaper = dark
+        if dark, let paperFilter { clip.contentFilters = [paperFilter] }
+        else { clip.contentFilters = [] }
+    }
+
+    private func refreshNightIfProtected() {
+        if paperColor == .protected { applyNight() }
+    }
+
+    private func refreshNightReaders() {
+        refreshNightIfProtected()
+        comparison?.refreshNightIfProtected()
+    }
+
+    private var canShowProtectedPaper: Bool {
+        !restoring && !suspended && !pageCoverageCovered && !isHiddenOrHasHiddenAncestor && window?.isVisible == true
+    }
+
+    private var canInspectNightPages: Bool {
+        paperColor == .protected && canShowProtectedPaper
+            && window?.isKeyWindow == true && window?.occlusionState.contains(.visible) == true
+    }
+
+    private func protectedNightPaper() -> Bool {
+        guard canShowProtectedPaper, let doc = canvas.document,
+              let revision = searchRevision, canvas.currentPage != nil else {
+            nightProtection?.suspend()
+            return false
+        }
+        let visible = canvas.visiblePages
+        guard !visible.isEmpty, visible.count <= 4 else {
+            nightProtection?.suspend()
+            return false
+        }
+        // A spread stays together, even when panning temporarily crops one side out of the viewport.
+        let pages = Set(visible.map { doc.index(for: $0) } + spreadIndices).sorted()
+        guard pages.count <= 4, pages.allSatisfy({ (0..<doc.pageCount).contains($0) }) else {
+            nightProtection?.suspend()
+            return false
+        }
+        if nightProtection == nil { nightProtection = PDFNightProtection() }
+        return nightProtection?.darkPaper(for: pages, count: doc.pageCount, url: url, revision: revision,
+                                         eligible: { [weak self] in self?.canInspectNightPages == true }) { [weak self] in
+            guard let self else { return }
+            // Both panes share the one admission slot. A finish can free it for the other pane.
+            (primary ?? self).refreshNightReaders()
+        } ?? false
     }
 
     private func track(_ point: CGPoint) {
