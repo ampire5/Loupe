@@ -1172,5 +1172,19 @@ in-memory JPEG window, hit testing and geometry. It replaces filmstrip demand wh
 coalesces thumbnail notifications, and submits a GridFrame61 to the viewer render loop.
 Release, Escape, loss of focus and tab changes cancel pending work, remove only this
 owner’s frame and restore filmstrip demand. Selecting another photo uses the strip scrub path.
-The folder grid still receives layout metrics from WebUI/renderer.js. Its native atlas
-rasterizes text separately from JPEG work and retains masks on the most recently parked grid.
+For local folders the surrounding WebKit shell supplies only the viewport rectangle
+and control input. WebUI/renderer.js suppresses DOM cards while the native surface is
+mounted. Other sources retain their web presentation. WebFilePilot synchronizes the
+Swift listing, preferences and anchor with WindowScene55. FolderGridLayout in LoupeCore
+derives both sections in constant space. Native55 owns scrolling, visible indices, hit
+testing and keyboard focus. GridRenameEditor owns the transient AppKit field. The native
+atlas rasterizes text separately from JPEG work and retains masks on the most recently
+parked grid. Viewer transitions use native rectangles without a JavaScript destination query.
+BrowserGridBridge and BrowserImageStore are Swift types shared with the web presentation.
+Folder demand calls the bridge directly and consumes resident JPEG data without encoding
+a DOM card payload. The document still hosts the sidebar, header and status bar, so initial
+mount and changes to the available viewport require the shell.
+
+Exercise FolderGridLayoutTests and GridCaptionTests. With an active macOS display,
+run the Zoom Lab executable with --native-folder-bench. NativeFolderWindowBench disables JavaScript
+grid layout and rendering after mount and exercises the native surface with a local fixture.

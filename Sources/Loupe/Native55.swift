@@ -1,4 +1,5 @@
 import AppKit
+import LoupeCore
 import MetalKit
 import LoupeRender
 import WebKit
@@ -47,15 +48,25 @@ struct Motion56 {
         surface=nil
         owner=nil
     }
-    func present(_ page:WebFilePilot,_ payload:[String:Any],_ web:WKWebView)->Bool {
+    func present(_ page:WebFilePilot,_ layout: FolderGridPresentation,_ web:WKWebView)->Bool {
         if owner !== page {
             surface?.off()
             owner=page
             surface=Native55(page)
         }
-        guard let surface, surface.configure(payload,web) else {detach(page);return false}
+        guard let surface, surface.configure(layout,web) else {detach(page);return false}
         return true
     }
+}
+
+struct FolderGridPresentation: Equatable {
+    let bounds: CGRect
+    let preferences: FolderGridLayout.Preferences
+    let generation: Int
+    let count: Int
+    let folders: Int
+    let folded: Bool
+    let referenceWidth: CGFloat
 }
 
 private final class Canvas55: NSView {
@@ -65,6 +76,10 @@ private final class Canvas55: NSView {
     override func mouseDown(with e: NSEvent) {
         window?.makeFirstResponder(self)
         grid?.pick(convert(e.locationInWindow,from:nil),e)
+    }
+    override func otherMouseDown(with e: NSEvent) {
+        if e.buttonNumber == 2 { grid?.pick(convert(e.locationInWindow,from:nil),e) }
+        else { super.otherMouseDown(with:e) }
     }
     override func rightMouseDown(with e: NSEvent) { grid?.pick(convert(e.locationInWindow,from:nil),e) }
     override func keyDown(with e: NSEvent) {
@@ -220,11 +235,27 @@ private final class Canvas55: NSView {
     private var pad = 0.0, top = 0.0, photoY = 0.0, extent = 0.0
     private struct Layout {
         var cols = 1, w = 1.0, h = 1.0, row = 1.0
-        init(_ values: [Double]) {
-            cols = Int(values[0]); w = values[1]; h = values[2]; row = values[3]
-        }
     }
-    private var photos = Layout([1,1,1,1]), dirs = Layout([1,1,1,1])
+    private var photos = Layout(), dirs = Layout()
+    private var presentation: FolderGridPresentation?
+    var focused: Bool { active && window?.firstResponder === doc }
+    func focus() { if active { window?.makeFirstResponder(doc) } }
+    func reveal(_ index: Int, offset: Double = 0) {
+        guard active, index >= first, index < total else { return }
+        scroll(rect(index).minY - offset)
+        invalidateFrame()
+    }
+    func editorFrame(_ index: Int) -> CGRect? {
+        guard active, index >= first, index < total else { return nil }
+        var box = rect(index).offsetBy(dx: 0, dy: -topOffset)
+        if !bounds.intersects(box) {
+            reveal(index)
+            box = rect(index).offsetBy(dx: 0, dy: -topOffset)
+        }
+        let width = min(bounds.width, max(160, box.width))
+        return CGRect(x: min(box.minX, bounds.width-width), y: min(bounds.height-26, max(0, box.maxY)),
+                      width: width, height: 26)
+    }
     private var mounted=false
     private var active: Bool { mounted && !paused && !isHidden }
     private(set) var frames = 0, ready = 0, memory = 0, skipped = 0
@@ -304,14 +335,19 @@ private final class Canvas55: NSView {
         pause(true)
         mounted=false; removeFromSuperview()
     }
-    func configure(_ m: [String:Any], _ web: WKWebView) -> Bool {
-        guard
-              let box=m["box"] as? [Double], box.count == 4,
-              let g=m["g"] as? [Double],g.count == 12, (box+g).allSatisfy({$0.isFinite && abs($0)<1000000000}),
-              g[0]>=1,g[4]>=1,g[3]>0,g[7]>0,box[2]>1,box[3]>1,
-              let page, let parent=web.superview else { return false }
-        let reshaping = mounted && !paused && gen==page.generation && (abs(photos.w-g[1])>0.5 || abs(photos.h-g[2])>0.5 || abs(dirs.w-g[5])>0.5 || abs(dirs.h-g[6])>0.5)
-        if frozen63 && (m["changed"] as? Bool == true || page.generation != gen && page.total55 != total) {
+    func configure(_ input: FolderGridPresentation, _ web: WKWebView) -> Bool {
+        guard let page, let parent = web.superview, input.bounds.width > 1, input.bounds.height > 1 else { return false }
+        if active && input == presentation && superview === parent { return true }
+        let options = input.preferences
+        let layout = FolderGridLayout(viewportSize: input.bounds.size, totalCount: input.count,
+                                      folderCount: input.folders, folded: input.folded,
+                                      preferences: options, referenceWidth: input.referenceWidth)
+        let changed = page.nativePlaceChanged
+        let reshaping = mounted && !paused && gen == input.generation &&
+            (photos.w != layout.photos.width || photos.h != layout.photos.media ||
+             dirs.w != layout.folders.width || dirs.h != layout.folders.media)
+        presentation = input
+        if frozen63 && (changed || page.generation != gen && page.total55 != total) {
             pause(true)
         }
         if let pending=page.pending56 {
@@ -322,32 +358,39 @@ private final class Canvas55: NSView {
         }
         let oldTop = topOffset, oldFirst = visible.first
         let before = oldFirst.map { rect($0).minY-oldTop } ?? 0
-        let initial = !mounted || m["changed"] as? Bool == true
+        let initial = !mounted || changed
         paused=true
         if superview !== parent { parent.addSubview(self,positioned:.above,relativeTo:web) }
         isHidden=false
-        let area=CGRect(x:box[0],y:web.isFlipped ? box[1] : web.bounds.height-box[1]-box[3],width:box[2],height:box[3])
-        frame=web.convert(area,to:parent)
+        var area = input.bounds
+        if !web.isFlipped { area.origin.y = web.bounds.height - area.maxY }
+        frame = web.convert(area, to: parent)
         scroller.frame=bounds
         let oldFolded=first>0
-        if m["changed"] as? Bool == true { foldedTop=nil;shown=[] }
+        if changed { foldedTop=nil;shown=[] }
         gen=page.generation
         if Self.captionPark63 === self { Self.captionPark63 = nil }
         frozen63=false
         mounted=true
-        photos=Layout(Array(g[0...3])); dirs=Layout(Array(g[4...7]))
-        pad=g[8];top=g[9];photoY=g[10];extent=max(bounds.height,g[11])
-        total=page.total55;folders=page.count55;first=page.first55
-        square=m["square"] as? Bool ?? false
-        photoOverlay = m["photoOverlay"] as? Bool ?? false
-        folderOverlay = m["folderOverlay"] as? Bool ?? false
-        captions=m["captions"] as? Bool ?? true
-        metadata=m["meta"] as? Bool ?? false
+        photos = Layout(cols: layout.photos.columns, w: layout.photos.width, h: layout.photos.media, row: layout.photos.row)
+        dirs = Layout(cols: layout.folders.columns, w: layout.folders.width, h: layout.folders.media, row: layout.folders.row)
+        pad = layout.pad
+        top = layout.top
+        photoY = layout.photoY
+        extent = max(bounds.height, layout.extent)
+        total = input.count
+        folders = input.folders
+        first = input.folded ? folders : 0
+        square = options.square
+        photoOverlay = layout.photos.overlay
+        folderOverlay = layout.folders.overlay
+        captions = options.captionPlacement != .off
+        metadata = options.metadata
         doc.frame=CGRect(x:0,y:0,width:bounds.width,height:extent)
         var y=oldTop
-        if initial || m["restore"] as? Bool == true { y=m["y"] as? Double ?? 0 }
+        if initial { y=0 }
         else if let oldFirst,oldFirst>=first,oldFirst<total { y=rect(oldFirst).minY-before }
-        if !initial, oldFolded != (first>0), m["changed"] as? Bool != true {
+        if !initial, oldFolded != (first>0), !changed {
             if first>0 {foldedTop=oldTop;y=0} else {y=foldedTop ?? 0;foldedTop=nil}
         }
         heading.stringValue=(total-folders==1 ? "Photo  " : "Photos  ")+String(total-folders)
@@ -480,6 +523,7 @@ private final class Canvas55: NSView {
                     self.shownTop=offset
                     self.receipts.withLock { if $0.count>=600 {$0.removeFirst(300)};$0.append(time) }
                     self.expose61()
+                    self.page?.nativeFramePresented()
                 },gpu:{ [weak self] ms in self?.gpuMS += ms }))
             self.record61(scene,grid,page)
         }
@@ -530,11 +574,11 @@ private final class Canvas55: NSView {
     func testPick(){
         if let n=shown.firstIndex(where:{$0.2.midY>0 && $0.2.midY<bounds.height}){activate(n,double:true)}
     }
-    func activate(_ n:Int, double:Bool, flags:NSEvent.ModifierFlags = [], menu:Bool=false) {
+    func activate(_ n:Int, double:Bool, flags:NSEvent.ModifierFlags = [], menu:Bool=false, middle:Bool=false) {
         guard active, gen==page?.generation,shown.indices.contains(n) else {return}
         let (i,key,r)=shown[n]
         guard page?.id55(i)==key else {return}
-        page?.pick55(i,r,cover:square,double:double,flags:flags,menu:menu)
+        page?.pick55(i,r,cover:square,double:double,flags:flags,menu:menu,middle:middle)
     }
     func pick(_ point:CGPoint,_ event:NSEvent) {
         let p=CGPoint(x:point.x,y:point.y-topOffset)
@@ -544,21 +588,32 @@ private final class Canvas55: NSView {
             hit.size.height=max(hit.height,layout.row-10)
             return hit.contains(p)
         }) {
-            activate(n,double:event.clickCount==2,flags:event.modifierFlags,menu:event.type == .rightMouseDown)
+            activate(n,double:event.clickCount==2,flags:event.modifierFlags,menu:event.type == .rightMouseDown || event.modifierFlags.contains(.control), middle:event.type == .otherMouseDown)
         }
     }
     func key(_ e:NSEvent)->Bool {
         guard let page else {return false}
         let i=page.primary55 ?? visible.first ?? 0
         if e.modifierFlags.contains(.command) && e.keyCode==126 {page.up55();return true}
-        if e.keyCode==36 || (e.keyCode==125 && e.modifierFlags.contains(.command)),let n=shown.firstIndex(where:{$0.0==i}){activate(n,double:true);return true}
+        if e.keyCode==36 || e.keyCode==76 || (e.keyCode==125 && e.modifierFlags.contains(.command)),let n=shown.firstIndex(where:{$0.0==i}){activate(n,double:true);return true}
+        if page.nativeShortcut(e) { return true }
         let cols=i<folders ? dirs.cols : photos.cols
         guard let step=[123:-1,124:1,125:cols,126:-cols][Int(e.keyCode)] else {return false}
-        let j=i+step
-        if j>=first && j<total {
+        var j=i+step
+        if step == cols && i < folders && j >= folders && folders < total {
+            j = min(total-1, folders + min(photos.cols-1, Int((rect(i).midX-pad)/(photos.w+12))))
+        } else if step == -cols && i >= folders && j < folders && first == 0 && folders > 0 {
+            j = min(folders-1, ((folders-1)/dirs.cols)*dirs.cols + Int((rect(i).midX-pad)/(dirs.w+12)))
+        }
+        for _ in 0..<64 {
+            guard j >= first, j < total else { return true }
+            if page.isAvailable(j) { break }
+            j += step
+        }
+        if j>=first && j<total && page.isAvailable(j) {
             let b=rect(j)
             if b.minY<topOffset || b.maxY>topOffset+bounds.height {scroll(b.minY)}
-            page.select55(j); invalidateFrame()
+            page.select55(j, extending: e.modifierFlags.contains(.shift)); invalidateFrame()
         }
         return true
     }

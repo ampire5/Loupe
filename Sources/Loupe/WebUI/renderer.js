@@ -1,8 +1,8 @@
 (() => {
  if (window.folderScene) return
- const P=window.pilot, original=render, reset=P.reset, reveal=P.reveal, start=P.start
+ const P=window.pilot, original=render, reset=P.reset, start=P.start, originalLayout=layout
  const call=(op,data={})=>send({op,gen:model.gen,...data})
- let previous='', restore=false, moved=false, fallback=false, mounted=false, serial=0
+ let previous='', fallback=false, mounted=false, serial=0
  const siblings=document.createElement('div')
  siblings.className='seg'
  for(const [step,title] of [[-1,'Previous folder'],[1,'Next folder']]){
@@ -26,49 +26,49 @@
    for(const v of cards.values()){v.img.removeAttribute('src');v.card.remove()}
    cards.clear();items.clear();wanted.clear()
  }
+ // Only the surrounding shell participates in DOM layout. Native scrolling,
+ // restoration and visible card positions are independent of the DOM scroll area.
+ layout=function(){
+   if(!folder())return originalLayout()
+   layoutDirty=false
+   anchor=-1
+ }
  function scene(){
    frameRequest=0
    if(parked)return
-   if(mounted && !fallback && model.surface==='folder' && model.total===0 && model.waiting){
-      // The native viewport drops the frozen frame after its short hold.
-      return original()
-   }
+   if(mounted && model.surface==='folder' && !model.total && model.waiting)return
    if(!folder()){detach();return original()}
-   if(!mounted){clear();mounted=true;restore=true}
-   if(layoutDirty)layout()
-   const v=viewport.getBoundingClientRect(),p=photoLayout,f=folderLayout
+   if(!mounted){
+     clear()
+     mounted=true
+     grid.style.height='0px'
+     byID('photoStart').hidden=true
+   }
+   layoutDirty=false
+   const v=viewport.getBoundingClientRect()
    if(v.width<=1||v.height<=1)return
-   const captions=byID('captions').checked,meta=byID('metadata').checked
-   const extra=captions&&!meta?17:0
-   const inset=folded?0:Math.ceil(model.folders/f.columns)*extra
-   const args={box:[v.x,v.y,v.width,v.height],gen:model.gen,folded,
-    g:[p.columns,p.width,p.media,p.row,f.columns,f.width,f.media,f.row+extra,grid.offsetLeft,grid.offsetTop,photosY+inset,viewport.scrollHeight+inset],
-    captions,meta,square,photoOverlay:!!p.overlay,folderOverlay:!!f.overlay}
+   const args={box:[v.x,v.y,v.width,v.height],gen:model.gen,place:model.place}
+   if(adjustingSize)args.live=[byID('size').valueAsNumber,byID('folderSize').valueAsNumber,
+     Number(byID('linkSize').getAttribute('aria-pressed')==='true')]
    const key=JSON.stringify(args)
-   if(key===previous&&!restore&&!moved)return
+   if(key===previous)return
    previous=key
    const ticket=++serial
-   const y=viewport.scrollTop
-   const data={...args,restore,changed:moved,y}
-   restore=moved=false
-   call('native55',data).catch(()=>false).then(ok=>{
-      if(ok||ticket!==serial||parked||model.gen!==data.gen)return
-      fallback=true;detach();schedule()
+   call('folderViewport',args).catch(()=>false).then(ok=>{
+      if(ok!==false||ticket!==serial||parked||model.gen!==args.gen)return
+      fallback=true;detach();layoutDirty=true;schedule()
    })
  }
  render=scene
  P.reset=function(next){
    if(next.gen<model.gen)return
-   moved=moved||!!next.changed||next.place!==model.place
-   if(moved||next.gen!==model.gen)fallback=false
-   restore=!!(moved||next.restore)
+   if(next.changed||next.place!==model.place||next.gen!==model.gen)fallback=false
    ++serial;previous=''
    reset.apply(this,arguments)
    siblings.hidden=model.surface!=='folder'
    schedule()
  }
  if(start)P.start=function(){detach();return start.apply(this,arguments)}
- P.reveal=function(){reveal.apply(this,arguments);if(folder()){restore=true;schedule()}}
  P.sceneStatus=function(update){
    if(!mounted||update.gen!==model.gen)return
    stats={...stats,...update}
@@ -79,7 +79,7 @@
    if(!mounted)return
    e.stopImmediatePropagation();call('sceneJump')
  },true)
- window.zoomDestination=key=>mounted?call('nativeDestination',{key}):null
+
  new ResizeObserver(()=>{if(folder())schedule()}).observe(viewport)
  window.folderScene={active:()=>mounted}
  schedule()

@@ -73,7 +73,7 @@ import WebKit
     private(set) var frames58=0
     private(set) var live58=0
     private(set) var first58=0
-    func begin(grid:Native55?,cell:Cell55?,view: ViewerView, web: WKWebView, shot: NSImage?, live: FolderPresentationView?, source: [Double], url: URL) {
+    func begin(grid:Native55?,cell:Cell55?,view: ViewerView, web: WKWebView, shot: NSImage?, live: FolderPresentationView?, source: [Double], url: URL, nativeRect: CGRect? = nil) {
         end()
         forget62()
         lift = wantsLift ? "fallback" : "off"
@@ -84,7 +84,14 @@ import WebKit
         result = "no-snapshot"
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
               live != nil || shot != nil, let host = view.superview, let window = view.window, web.window === window,
-              let target = Self.target(source, web, view) else { return }
+              web.superview != nil else { return }
+        let target: (CGRect, CGRect)
+        if let grid, let nativeRect {
+            let clipped = nativeRect.intersection(grid.bounds)
+            guard !clipped.isEmpty else { return }
+            target = (grid.convert(nativeRect, to: view), grid.convert(clipped, to: view))
+        } else if let mapped = Self.target(source, web, view) { target = mapped }
+        else { return }
         let ticket = serial
         self.view = view
         let box = web.convert(web.bounds, to:host)
@@ -233,7 +240,7 @@ import WebKit
 
     private(set) var returning61=false
     weak var waitingGrid61:Native55?
-    func returnToGrid(view: ViewerView, web: WKWebView, url: URL) {
+    func returnToGrid(view: ViewerView, web: WKWebView, url: URL, grid: Native55?) {
         defer { forget62() }
         if let old=last62,old.owner==url,let grid=old.background62,
            let native=originGrid62,native.valid62(url),view.window===web.window,
@@ -268,44 +275,24 @@ import WebKit
         guard self.view == nil, visited == url, view.session.entry?.url == url,
               !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
               let cover = (web.superview as? FolderPresentationView)?.layer ?? web.layer, web.window === view.window else { return }
+        guard let grid, let values = grid.destination(String(url.path.hashValue), web: web),
+              let target = Self.target(values, web, view) else { back = "unavailable"; return }
         let ticket = serial
         self.view = view
         page = web
-        returning61=true
-        back = "waiting"
-        // Keep the existing Metal pixels for at most a short, bounded layout query.
-        let hold = CABasicAnimation(keyPath: "opacity")
-        hold.fromValue = 0
-        hold.toValue = 0
-        hold.duration = 0.075
-        hold.fillMode = .forwards
-        hold.isRemovedOnCompletion = false
-        cover.add(hold, forKey: "gridBack")
-        DispatchQueue.main.asyncAfter(deadline: .now()+0.075) { [weak self] in
-            guard let self, serial == ticket, back == "waiting" else { return }
-            back = "late"
+        returning61 = true
+        (source, clip) = target
+        guard animate(view, view.session.transform, reverse: true) else { back = "instant"; end(); return }
+        back = "animated"
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0
+        fade.toValue = 1
+        fade.duration = 0.23
+        fade.timingFunction = CAMediaTimingFunction(name:.easeInEaseOut)
+        cover.add(fade, forKey: "gridBack")
+        DispatchQueue.main.asyncAfter(deadline: .now()+0.24) { [weak self] in
+            guard let self, serial == ticket else { return }
             end()
-        }
-        web.callAsyncJavaScript("return window.zoomDestination?.(key) ?? null",
-            arguments: ["key": String(url.path.hashValue)], in: nil, in: .page) { [weak self, weak web] response in
-            guard let self, serial == ticket, let view = self.view else { return }
-            guard let web, !web.isHidden, web.window === view.window, let values = try? response.get() as? [Double],
-                  let target = Self.target(values, web, view), view.session.entry?.url == url else {
-                back = "unavailable"; end(); return
-            }
-            (source, clip) = target
-            guard animate(view, view.session.transform, reverse: true) else { back = "instant"; end(); return }
-            back = "animated"
-            let fade = CABasicAnimation(keyPath: "opacity")
-            fade.fromValue = 0
-            fade.toValue = 1
-            fade.duration = 0.23
-            fade.timingFunction = CAMediaTimingFunction(name:.easeInEaseOut)
-            cover.add(fade, forKey: "gridBack")
-            DispatchQueue.main.asyncAfter(deadline: .now()+0.24) { [weak self] in
-                guard let self, serial == ticket else { return }
-                end()
-            }
         }
     }
 

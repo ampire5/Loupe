@@ -65,6 +65,42 @@ import WebKit
     weak var labOwner: ViewerWindowController?
     var native55: Native55? { labOwner?.scene55.grid(for:self) }
     private var seq55=0
+    private var documentEpoch = 0
+    private(set) var webFolderRanges = 0
+    private var aperture: CGRect?
+    private var liveTargets: (photo: CGFloat, folder: CGFloat, linked: Bool)?
+    private var nativeAnchor: BrowserAnchor?
+    private(set) var nativePlaceChanged = true
+    private let editor = GridRenameEditor()
+
+    // The document owns the surrounding controls. It never supplies card or scroll geometry.
+    @discardableResult private func presentFolderGrid() -> Bool {
+        guard let bounds = aperture, running, !resetQueued, !showsStart,
+              lastGrid == collection.location, case .folder = collection.location,
+              total55 > 0, let owner = labOwner, owner.directFolder != nil, let home else { return false }
+        let style = gridAppearance?(collection.location)
+        let saved = Self.preferences.integer(forKey: "FolderThumbnailWidth")
+        let preferences = FolderGridLayout.Preferences(
+            photoTarget: liveTargets?.photo ?? home.webSize.rounded(),
+            folderTarget: liveTargets?.folder ?? CGFloat((110...310).contains(saved) ? saved : 195),
+            linked: liveTargets?.linked ?? !Self.preferences.bool(forKey: "SeparateFolderScale"),
+            folderStyle: .init(rawValue: style?.folderStyle.rawValue ?? "") ?? .posters,
+            square: style?.style.rawValue == "square",
+            captionPlacement: .init(rawValue: style?.names.rawValue ?? "") ?? .below,
+            metadata: style?.metadata ?? false, namesBelowFrom: GridMetrics().namesBelowFrom)
+        let input = FolderGridPresentation(bounds: bounds, preferences: preferences, generation: generation,
+            count: total55, folders: count55, folded: first55 > 0, referenceWidth: web.bounds.width)
+        guard owner.scene55.present(self, input, web) else { return false }
+        nativePlaceChanged = false
+        if let anchor = nativeAnchor, let index = anchor.target(count: total55, index: collection.index(of:)) {
+            native55?.reveal(index, offset: anchor.offset)
+        }
+        nativeAnchor = nil
+        return true
+    }
+
+    func nativeFramePresented() { if running && native55 != nil { finishReveal() } }
+
     private static let labScript = Task.detached(priority: .userInitiated) { () -> String? in
         guard let url = Bundle.main.url(forResource: "renderer", withExtension: "js") else { return nil }
         return try? String(contentsOf: url, encoding: .utf8)
@@ -178,6 +214,8 @@ import WebKit
                 Self.preferences.set(folder, forKey: "FolderThumbnailWidth")
             }
         }
+        liveTargets = nil
+        defer { presentFolderGrid() }
         if Int(browser.webSize.rounded()) != value { browser.webSize = CGFloat(value) }
         if Settings.shared.config.browserCardSize != value {
             Settings.shared.saveAsDefault(["browser-card-size": String(value)])
@@ -239,6 +277,8 @@ import WebKit
             page.enableLiveUI(live)
             page.onLiveReload = { [weak self] in
                 guard let self else { return }
+                documentEpoch &+= 1
+                aperture = nil
                 restore = self.home?.webAnchor
                 ready = false
                 invalidateEditFocus()
@@ -261,6 +301,8 @@ import WebKit
     }
 
     private func load() {
+        documentEpoch &+= 1
+        aperture = nil
         invalidateEditFocus()
         ready = false
         document.load()
@@ -441,6 +483,7 @@ import WebKit
         case .reveal(let id):
             guard running, let i = collection.index(of: id) else { return }
             if resetQueued { restore = BrowserAnchor(id: id, offset: 0, index: i) }
+            else if let native55 { native55.reveal(i) }
             else { send("reveal", i) }
         case .patch(let id):
             guard running else { return }
@@ -456,6 +499,9 @@ import WebKit
         labOwner?.zoomTransit.forget62()
         cancelZoomWork()
         invalidateEditFocus()
+        nativeAnchor = nil
+        nativePlaceChanged = true
+        liveTargets = nil
         lastGrid = nil
         restore = anchor
         clearWindow()
@@ -647,6 +693,13 @@ import WebKit
             }
             lastURL = url
             lastGrid = collection.location
+            if moved { nativePlaceChanged = true; liveTargets = nil; nativeAnchor = nil }
+            if surface == "folder" {
+                if let anchor { nativeAnchor = anchor }
+                if total55 == 0 && !status.isWaiting { labOwner?.scene55.detach(self) }
+            } else {
+                aperture = nil
+            }
             send("reset", message)
             updateAppearance()
         }
@@ -654,6 +707,7 @@ import WebKit
 
     func updateAppearance() {
         guard running, let browser = home, currentSurface != nil else { return }
+        presentFolderGrid()
         let favorite = browser.webFavorite
         var state: [String: Any] = ["favorite": favorite, "sizes": gridSizes(browser),
             "inspector": browser.webInspector, "sort": collection.sortChoice.current.key.rawValue,
@@ -691,7 +745,7 @@ import WebKit
         document.send(method, value) { [weak self] ok in
             guard let self, running, ready, token == generation else { return }
             if !ok { rejected += 1 }
-            else if method == "start" || method == "reset" { finishReveal() }
+            else if method == "start" || (method == "reset" && native55 == nil) { finishReveal() }
         }
     }
 
@@ -713,6 +767,7 @@ import WebKit
                             at: ProcessInfo.processInfo.systemUptime, overview: { self.overview?() }) { [weak self] id, index in
             guard let self, self.hasGridFocus, self.focusEpoch == epoch else { return }
             self.home?.performWebCommand(.card(BrowserCardCommand(multiple: false, middle: false, command: false, shift: false, double: false), id))
+            if let grid = self.native55 { grid.reveal(index); return }
             self.send("typedSelection", ["gen": self.generation, "i": index])
         }
     }
@@ -730,6 +785,15 @@ import WebKit
               lastGrid == collection.location, web.window?.isKeyWindow == true else { return }
         let request = RenameRequest(id: entry.id, revision: collection.selection.revision, generation: generation)
         renameRequest = request
+        if let grid = native55, let frame = grid.editorFrame(index) {
+            editor.begin(in: grid, frame: frame, name: entry.name, selectionLength: length) { [weak self, weak grid] name in
+                guard let self, let browser = home, renameRequest?.token == request.token else { return }
+                guard let name else { renameRequest = nil; return }
+                grid?.focus()
+                finishRename(["token": request.token, "name": name], in: browser)
+            }
+            return
+        }
         web.window?.makeFirstResponder(web)
         send("beginRename", ["token": request.token, "gen": generation, "i": index,
                              "name": entry.name, "length": length])
@@ -757,6 +821,11 @@ import WebKit
             } catch {
                 if !(error is CancellationError), running, epoch == focusEpoch, request.generation == generation,
                    collection.selection.revision == request.revision {
+                    if native55 != nil {
+                        NSSound.beep()
+                        browser.performWebCommand(.rename)
+                        return
+                    }
                     renameRequest = request
                     send("endRename", ["token": request.token, "error": error.localizedDescription])
                     return
@@ -779,7 +848,6 @@ import WebKit
             MissionToolbarMenu.shared.popUp(NSPoint(x: x, y: web.isFlipped ? y : web.bounds.height - y), in: web)
             return nil
         }
-        if op == "nativeDestination", let key=msg["key"] as? String {return native55?.destination(key,web:web)}
         if op == "neighbor56" {
             if msg["gen"] as? Int==generation,let step=msg["step"] as? Int,step == -1 || step == 1 {neighbor(step)}
             return nil
@@ -793,14 +861,23 @@ import WebKit
             return nil
         }
         if op == "nativeOff" {
-            let top = native55?.topOffset
+            guard msg["gen"] as? Int == generation else { return nil }
+            aperture = nil
             labOwner?.scene55.detach(self)
-            return top
+            return nil
         }
-        if op == "native55" {
-            guard case .folder = collection.location, !resetQueued, msg["gen"] as? Int == generation else { return false }
-            guard let owner=labOwner, owner.directFolder != nil else {return false}
-            return owner.scene55.present(self,msg,web)
+        if op == "folderViewport" {
+            guard msg["gen"] as? Int == generation, msg["place"] as? Int == placeToken,
+                  case .folder = collection.location else { return nil }
+            guard let box = msg["box"] as? [Double], box.count == 4,
+                  box.allSatisfy({ $0.isFinite && abs($0) < 100_000 }), box[2] > 1, box[3] > 1 else { return false }
+            aperture = CGRect(x: box[0], y: box[1], width: box[2], height: box[3])
+            if let sizes = msg["live"] as? [Int], sizes.count == 3,
+               (60...480).contains(sizes[0]), (110...310).contains(sizes[1]) {
+                liveTargets = (CGFloat(sizes[0]), CGFloat(sizes[1]), sizes[2] == 1)
+            }
+            if resetQueued { return nil }
+            return presentFolderGrid()
         }
         if op == "side" { return side(msg) }
         if op == "size" { commitSize(msg, browser: browser); return nil }
@@ -873,7 +950,7 @@ import WebKit
                 firstVisibleIndex: collection.visibleStart, isUnavailable: { self.tab.cards.isUnavailable($0) })
         case "folderSection":
             guard msg["place"] as? Int == placeToken, let folded = msg["folded"] as? Bool else { return nil }
-            if collection.setFoldersFolded(folded) { patchQueue.mark(contentsOf: ids.keys) }
+            if collection.setFoldersFolded(folded) { presentFolderGrid(); patchQueue.mark(contentsOf: ids.keys) }
         case "typeName", "history", "sortShortcut":
             guard hasGridFocus, msg["place"] as? Int == placeToken else { return nil }
             if op == "typeName" { typeName(msg) }
@@ -895,6 +972,7 @@ import WebKit
                 if !focused { gridBridge.cancelTyping() }
             }
         case "range":
+            if case .folder = collection.location { webFolderRanges += 1 }
             let t = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
             defer { worstRange = max(worstRange, Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - t) / 1e6) }
             guard native55 == nil else {return nil}
@@ -937,6 +1015,7 @@ import WebKit
     func cancelPendingEdits() { focusEpoch &+= 1 }
 
     func invalidateEditFocus() {
+        editor.cancel()
         gridBridge.cancelTyping()
         renameRequest = nil
         focusEpoch &+= 1
@@ -944,7 +1023,7 @@ import WebKit
     }
 
     var hasGridFocus: Bool {
-        guard running, ready, gridFocus, !resetQueued, !showsStart, ownsInput,
+        guard running, ready, (native55?.focused == true || (gridFocus && document.ownsInput)), !resetQueued, !showsStart,
               let window = web.window, window.isKeyWindow, window.attachedSheet == nil,
               (window.tabGroup?.selectedWindow ?? window) === window,
               lastGrid == collection.location else { return false }
@@ -955,6 +1034,7 @@ import WebKit
     // Recheck after the IPC round trip before committing an operation.
     func withGridFocus(_ action: @escaping @MainActor () -> Void) {
         guard hasGridFocus else { return }
+        if native55?.focused == true { action(); return }
         let epoch = focusEpoch, listing = generation, selection = collection.selection.revision
         web.evaluateJavaScript("document.activeElement === document.getElementById('viewport') && !document.getElementById('fileView').hidden") { [weak self] value, _ in
             guard let self, value as? Bool == true, self.hasGridFocus,
@@ -967,12 +1047,23 @@ import WebKit
     func routeNavigation(_ event: NSEvent) -> Bool {
         guard running, ready, !showsStart, !resetQueued, currentSurface != nil,
               tab.phase == .visible, lastGrid == collection.location else { return false }
+        if let native55 {
+            guard event.type == .keyDown else { return false }
+            if !native55.focused {
+                guard (123...126).contains(event.keyCode), !document.ownsInput,
+                      let window = web.window, window.isKeyWindow, window.attachedSheet == nil,
+                      !(window.firstResponder is NSTextInputClient),
+                      !(window.firstResponder is NSControl) else { return false }
+                native55.focus()
+            }
+            return native55.focused && native55.key(event)
+        }
         return document.routeNavigation(event, place: placeToken) { [weak self] command in
             self?.home?.performWebCommand(command == .parent ? .up : .openSelected)
         }
     }
 
-    var ownsInput: Bool { document.ownsInput }
+    var ownsInput: Bool { native55?.focused == true || document.ownsInput }
     func focusSearch(_ global: Bool) {
         sidebarVisible = true
         scheduleSide()
@@ -1059,11 +1150,24 @@ import WebKit
     }
 
     private func pageReady() {
-        Task { [weak self] in
-            guard let script = await Self.labScript.value, let self, ready, !stopped else { return }
-            do { _ = try await web.evaluateJavaScript(script + "\n;void 0") } catch { print("Renderer error",error) }
-        }
         guard !stopped else { return }
+        guard Bundle.main.object(forInfoDictionaryKey: "LoupeZoomLab") as? Bool == true else { finishPageSetup(); return }
+        // Install the native mount before the first listing can schedule DOM demand.
+        documentEpoch &+= 1
+        let epoch = documentEpoch
+        Task { [weak self] in
+            let script = await Self.labScript.value
+            guard let self, !stopped, epoch == documentEpoch else { return }
+            if let script {
+                do { _ = try await web.evaluateJavaScript(script + "\n;void 0") }
+                catch { DebugLog.log("Grid shell unavailable, keeping web layout: \(error)") }
+            }
+            guard !stopped, epoch == documentEpoch else { return }
+            finishPageSetup()
+        }
+    }
+
+    private func finishPageSetup() {
         ready = true
         syncToolbarStyle()
         onDocumentReady?()
@@ -1130,20 +1234,71 @@ extension WebFilePilot {
                           width:ceil(width),coverWidth:ceil(cover),requestImages:home.webRequestsImages)
         patchQueue.trimToResident()
     }
-    func select55(_ i:Int) {
-        guard let home,collection.entries.indices.contains(i),!resetQueued else{return}
-        home.performWebCommand(.card(BrowserCardCommand(multiple:home.webMultiple,middle:false,command:false,shift:false,double:false),collection.entries[i].id))
+    func isAvailable(_ index: Int) -> Bool {
+        collection.entries.indices.contains(index) && !tab.cards.isUnavailable(collection.entries[index])
     }
-    func pick55(_ i:Int,_ frame:CGRect,cover:Bool,double:Bool,flags:NSEvent.ModifierFlags,menu:Bool) {
-        guard let grid=native55, let id=ids[i], collection.index(of:id)==i else {return}
-        let b=grid.convert(frame,to:web)
-        let c=grid.convert(frame.intersection(grid.bounds),to:web)
-        let rect:[Double]=[b.minX,web.isFlipped ? b.minY:web.bounds.height-b.maxY,b.width,b.height,c.minX,c.minY,c.width,c.height]
-        let op=menu ? "context" : double ? (i<count55 ? "open":"zoomOpen") : "select"
-        if op=="zoomOpen" { labOwner?.zoomTransit.input59=CACurrentMediaTime() }
-        defer { if op=="zoomOpen" { labOwner?.zoomTransit.input59=nil } }
-        _=receive(["op":op,"i":i,"place":placeToken,"gen":generation,"cmd":flags.contains(.command),"shift":flags.contains(.shift),
-            "rect":rect,"nativeCrop":cover,"lift":true,"x":rect[0]+rect[2]/2,"y":rect[1]+rect[3]/2])
-        native55?.invalidateFrame()
+
+    func nativeShortcut(_ event: NSEvent) -> Bool {
+        guard let home, hasGridFocus else { return false }
+        let flags = event.modifierFlags.intersection([.option, .command, .control, .shift])
+        if flags == .command && [33,30].contains(event.keyCode) {
+            home.performWebCommand(.history(back: event.keyCode == 33))
+            return true
+        }
+        if flags == .option {
+            let i = Int(event.keyCode) - 18
+            if (0...2).contains(i), home.webSortKeys.indices.contains(i) {
+                home.performWebCommand(.sort(home.webSortKeys[i]))
+                updateAppearance()
+                return true
+            }
+            if let style = gridAppearance?(collection.location) {
+                if event.keyCode == 17 {
+                    onGridChange?(.style(style.style == .square ? .aspect : .square), collection.location)
+                    return true
+                }
+                if event.keyCode == 45 {
+                    onGridChange?(.names(style.names.next), collection.location)
+                    return true
+                }
+            }
+        }
+        guard flags.isSubset(of: .shift), let key = event.characters, key.count == 1,
+              let scalar = key.unicodeScalars.first, scalar.value >= 33, scalar.value < 0xf700 else { return false }
+        if key == "/" || key == "?" { focusSearch(flags.contains(.shift)); return true }
+        if !event.isARepeat { typeName(["key": key, "overview": flags.isEmpty && event.keyCode == 17]) }
+        return true
+    }
+
+    func select55(_ i:Int, extending: Bool = false) {
+        guard let home,collection.entries.indices.contains(i),!resetQueued else{return}
+        home.performWebCommand(.card(BrowserCardCommand(multiple:home.webMultiple,middle:false,command:false,shift:extending,double:false),collection.entries[i].id))
+    }
+
+    func pick55(_ i:Int,_ frame:CGRect,cover:Bool,double:Bool,flags:NSEvent.ModifierFlags,menu:Bool,middle:Bool) {
+        guard let grid = native55, let home, running, !resetQueued, lastGrid == collection.location,
+              i >= first55, let id = ids[i], collection.index(of:id) == i else { return }
+        if menu {
+            home.webMenu(id: id)?.popUp(positioning: nil, at: NSPoint(x: frame.midX, y: frame.midY), in: grid)
+            return
+        }
+        guard isAvailable(i) else { return }
+        let action = BrowserCardCommand(multiple: home.webMultiple, middle: middle,
+            command: flags.contains(.command), shift: flags.contains(.shift), double: double)
+        gridBridge.cancelTyping()
+        openTicket &+= 1
+        if action.open == .open, let owner = labOwner, let live = owner.directFolder?.container,
+           let entry = tab.cards.entry(id, in: collection), entry.kind == .file {
+            let transit = owner.zoomTransit
+            transit.input59 = CACurrentMediaTime()
+            transit.nativeCrop = cover
+            transit.wantsLift = true
+            let cell = cell55(i, frame, showName: false, meta: false, cover: cover)
+            transit.begin(grid: grid, cell: cell, view: owner.viewerView, web: web, shot: nil,
+                          live: live, source: [], url: entry.url, nativeRect: frame)
+            transit.input59 = nil
+        }
+        home.performWebCommand(.card(action,id))
+        grid.invalidateFrame()
     }
 }

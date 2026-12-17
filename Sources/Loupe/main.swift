@@ -1,6 +1,19 @@
 import AppKit
 import LoupeCore
 
+if CommandLine.arguments.contains("--native-folder-bench"),
+   Bundle.main.object(forInfoDictionaryKey: "LoupeZoomLab") as? Bool == true {
+    MainActor.assumeIsolated {
+        NSApplication.shared.setActivationPolicy(.regular)
+        Task { @MainActor in
+            do { try await NativeFolderWindowBench.run(); exit(0) }
+            catch { print("Native grid failure", error); exit(1) }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 45) { exit(2) }
+        NSApplication.shared.run()
+    }
+}
+
 if let path = Bundle.main.object(forInfoDictionaryKey: "LoupeLearningBenchDirectory") as? String {
     MainActor.assumeIsolated {
         Task { @MainActor in await FramingLearningBench.run(directory: URL(fileURLWithPath: path)) }
