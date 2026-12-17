@@ -616,6 +616,9 @@ import UniformTypeIdentifiers
         window.onFileViewKey = { [weak self] in self?.fileViewKey($0) ?? false }
         window.onPhotoShowInput = { [weak self] in self?.pausePhotoShowForInput() }
         window.onViewerInput = { [weak self] event in
+            if let self, NeighborOverview.enabled, !self.isShowingHome, !self.hasCustomViewer,
+               !self.isTabOverviewVisible, !(self.window?.firstResponder is NSTextInputClient),
+               self.viewerView.neighbors.handle(event) { return true }
             if event.type == .scrollWheel, self?.strip.isCoveragePressed == true { return true }
             if let reader = self?.pdfReader { return reader.handle(event) }
             return self?.windowPlaybackInput(event) ?? false
@@ -664,6 +667,7 @@ import UniformTypeIdentifiers
             $0.applyToolbarVisibility()   // `⌥⌘T` in another window or tab since this one was in front
         }
         observe(NSWindow.didResignKeyNotification) {
+            if NeighborOverview.enabled { $0.viewerView.neighbors.cancel() }
             $0.webFilePilot?.cancelPendingEdits()
             guard $0.registry?.isReorderingOverviewTabs != true else { return }
             $0.pausePhotoShowForInput()
@@ -790,6 +794,7 @@ import UniformTypeIdentifiers
 
     /// The window goes away: nothing it does from here on is the user's choice of full screen or not.
     func windowWillClose(_ notification: Notification) {
+        if NeighborOverview.enabled { viewerView.neighbors.cancel() }
         restoredCovers?.cancel()
         if missionSessions != nil { captureMission() }
         zoomTransit.end()
@@ -1332,6 +1337,7 @@ import UniformTypeIdentifiers
     }
 
     func setTabOverviewVisible(_ visible: Bool) {
+        if visible && NeighborOverview.enabled { viewerView.neighbors.cancel() }
         guard visible != isTabOverviewVisible else { return }
         if visible {
             pausePhotoShowForInput()
@@ -2369,6 +2375,12 @@ import UniformTypeIdentifiers
         panel.onTrayClosed = afterPopup
         panel.command = { [weak self, weak panel, weak window] id, value, point, keyboard in
             guard let self, let panel, let window, !isShowingHome, !hasCustomViewer, !isClosed, !isTabOverviewVisible else { return }
+            if id == "neighbors", NeighborOverview.enabled {
+                panel.collapse()
+                window.makeFirstResponder(viewerView)
+                viewerView.neighbors.toggle()
+                return
+            }
             if id == "zoomWindow" {
                 panel.collapse()
                 MissionTitleAction.zoom(window)
@@ -2584,6 +2596,7 @@ import UniformTypeIdentifiers
         browserTab.rememberViewport(tab.saved?.anchor, offset: Double(tab.history.scroll(for: .folder(tab.folder)) ?? 0))
         browserTab.cards.resetPlace()
         directFolder?.target.includesSubfolders = false
+        if NeighborOverview.enabled { viewerView.neighbors.cancel() }
         directFolder?.page.beginLogicalTab(anchor: tab.saved?.anchor)
 
         restoreBrowserAt = tab.start || tab.surface != nil ? nil : (tab.folder, tab.saved)

@@ -163,6 +163,8 @@ extension ThumbnailStore {
 
     /// The JPEG of `url` from memory or the database. A thumbnail the database turns out not to have any
     /// more (evicted by another process, say) is pending again.
+    package func neighborJPEG(_ url: URL) -> Data? { storedJPEG(url) }
+
     func storedJPEG(_ url: URL) -> Data? { storedThumbnail(url)?.jpeg }
 
     /// `storedJPEG` with the source's `ImageInfo` stored beside it (the catalog row's), never the photo's.

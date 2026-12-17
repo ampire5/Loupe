@@ -1609,6 +1609,10 @@ import UniformTypeIdentifiers
         didSet { if oldValue != pilotLimitsThumbnails { sendThumbnailRequest() } }
     }
 
+    var neighborVisible: [Int]? {
+        didSet { if oldValue != neighborVisible { sendThumbnailRequest() } }
+    }
+
     private func sendThumbnailRequest() {
         guard !closed, let list = playlist else { return }
         if list.isSourceOrdered {
@@ -1617,7 +1621,7 @@ import UniformTypeIdentifiers
             enqueueThumbnails { await thumbnails.setRequest(window: window, nil, stamps: [:]) }
             return
         }
-        var visible = stripVisibleFiles
+        var visible = neighborVisible ?? stripVisibleFiles
         if pilotLimitsThumbnails {
             if !requestedCacheVisible {
                 visible = []

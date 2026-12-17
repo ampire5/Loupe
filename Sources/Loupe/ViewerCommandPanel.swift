@@ -106,7 +106,8 @@ import SlotModel
     }
 
     private func loadPage() {
-        navigation = web.loadHTMLString(String(decoding: PackageResources.viewer_html, as: UTF8.self), baseURL: nil)
+        navigation = web.loadHTMLString(String(decoding: PackageResources.viewer_html, as: UTF8.self)
+            .replacingOccurrences(of: "id=\"neighbors\" hidden", with: NeighborOverview.enabled ? "id=\"neighbors\"" : "id=\"neighbors\" hidden"), baseURL: nil)
     }
     required init?(coder: NSCoder) { fatalError() }
 

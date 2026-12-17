@@ -1164,3 +1164,13 @@ WebFilePilot keeps folder navigation and model ownership. WindowScene55 owns the
 Atlas55 prepares bounded visible textures, and RenderLoop presents the grid or viewer on the
 same drawable. ZoomTransit borrows the selected card until viewer presentation. A logical
 tab change cancels pending navigation and drops the prior transition origin.
+
+NeighborOverview uses the session playlist and ThumbnailStore directly. The grid button
+toggles the persistent view. Hold Option for a temporary view, or pinch down from Fit.
+NeighborZoom owns the detent and gesture state. NeighborOverview owns the visible indices,
+in-memory JPEG window, hit testing and geometry. It replaces filmstrip demand while active,
+coalesces thumbnail notifications, and submits a GridFrame61 to the viewer render loop.
+Release, Escape, loss of focus and tab changes cancel pending work, remove only this
+owner’s frame and restore filmstrip demand. Selecting another photo uses the strip scrub path.
+The folder grid still receives layout metrics from WebUI/renderer.js. Its native atlas
+rasterizes text separately from JPEG work and retains masks on the most recently parked grid.

@@ -21,7 +21,12 @@ import UniformTypeIdentifiers
 @MainActor final class ViewerView: NSView {
     let session: ViewerSession
     private var renderLoop: RenderLoop!
-    func browser62(_ showing:Bool) {renderLoop.browser62(showing)}
+    lazy var neighbors = NeighborOverview(self)
+    func neighborFrame(_ frame: GridFrame61) { renderLoop.grid61(frame, browser: false) }
+    func browser62(_ showing:Bool) {
+        if showing && NeighborOverview.enabled { neighbors.cancel() }
+        renderLoop.browser62(showing)
+    }
     func finishReturn62(_ frame:GridFrame61) {renderLoop.finishReturn62(frame)}
     func grid61(_ frame:GridFrame61) {renderLoop.grid61(frame)}
     func removeGrid61(_ owner:UUID) {renderLoop.removeGrid61(owner)}
@@ -400,6 +405,7 @@ import UniformTypeIdentifiers
     /// Pushes the session's image, its orientation and the transform to the render thread when the image, its resident
     /// levels (`revision`), the orientation or the transform changed; called on every session change.
     func sessionDidChange() {
+        if NeighborOverview.enabled { neighbors.validate() }
         guard !didTearDown else { return }
         _ = validateCinematicOwner()
         if session.hasPhotoTransition, !canRoutePhotoTransition { cancelPhotoTransition() }
@@ -3236,6 +3242,7 @@ import UniformTypeIdentifiers
         }
         if size.width >= 1, size.height >= 1, metalLayer.drawableSize != size { metalLayer.drawableSize = size }
         if session.transform.viewSize != size {
+            if NeighborOverview.enabled { neighbors.resized() }
             cancelSubjectPan()
             cancelPhotoTransition()
             session.settleZoom()   // a resize starts from the target of a zoom animation (M4b spec §2.3)

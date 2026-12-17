@@ -69,6 +69,7 @@ final class Flight59: Sendable {
 
 struct GridFrame61: Sendable {
     let owner:UUID
+    var focus: (CardSurface58, CGRect, Double)? = nil
     let prepared:PreparedGrid60
     let viewport:CGRect
     let presented:@MainActor @Sendable (Double)->Void
@@ -457,9 +458,9 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
             if s.browser62 {s.grid61=frame;s.gridRetries61=0;s.gridSerial64 &+= 1}
         }
     }
-    func grid61(_ frame:GridFrame61) {
+    func grid61(_ frame:GridFrame61, browser: Bool = true) {
         changeIfNeeded { state in
-            guard state.browser62,state.opening == nil else {return false}
+            guard state.browser62 == browser,state.opening == nil else {return false}
             state.gridSerial64 &+= 1
             state.grid61=frame
             state.gridRetries61=0
@@ -838,7 +839,12 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         photoTransitions=nil
         drawnGeneration=generation
         guard let buffer=context.queue.makeCommandBuffer(),
-              grid.prepared.encode(into:buffer,target:drawable.texture,viewport:grid.viewport) else {return}
+              grid.prepared.encode(into:buffer,target:drawable.texture,viewport:grid.viewport,
+                                   fade:grid.focus?.2 ?? 0, lifted:grid.focus?.0.texture) else {return}
+        if let (card, rect, _) = grid.focus {
+            guard card.encode(rect, crop:rect.intersection(grid.viewport), target:drawable.texture,
+                              commands:buffer, preserve:true) else { return }
+        }
         previousGrid64=key
         buffer.label="Visible grid"
         context.frames.track(buffer)
