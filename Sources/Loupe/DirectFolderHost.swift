@@ -4,7 +4,7 @@ import LoupeCore
 import LoupeInspector
 import WebKit
 
-@MainActor private final class BrowserFileDropView: NSView {
+@MainActor final class FolderPresentationView: NSView {
     var onDrop: ((URL) -> Void)? {
         didSet {
             if onDrop == nil { unregisterDraggedTypes() }
@@ -25,6 +25,25 @@ import WebKit
     private func fileURL(_ sender: any NSDraggingInfo) -> URL? {
         FileViewCommands.clipboardFiles(from: sender.draggingPasteboard).first
     }
+    private(set) var coveringViewer = false
+
+    func beginCover() {
+        coveringViewer = true
+    }
+
+    func finishCover() {
+        guard coveringViewer else { return }
+        isHidden = true
+        coveringViewer = false
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        coveringViewer ? nil : super.hitTest(point)
+    }
+
+    override func accessibilityChildren() -> [Any]? {
+        coveringViewer ? [] : super.accessibilityChildren()
+    }
 }
 
 /// Folder presentation inside an ordinary viewer window. The host retains the
@@ -38,8 +57,8 @@ import WebKit
     let target: BrowserTabSourceTarget
     let commands: NativeFileBrowserCommands
     let sidebar: MissionSidebarAdapter
-    private let dropContainer = BrowserFileDropView()
-    var container: NSView { dropContainer }
+    private let dropContainer = FolderPresentationView()
+    var container: FolderPresentationView { dropContainer }
     var onDrop: ((URL) -> Void)? {
         get { dropContainer.onDrop }
         set {

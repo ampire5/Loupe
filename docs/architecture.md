@@ -1155,3 +1155,12 @@ documents for local Vision OCR, region capture, PDF extraction and PNG export. A
 a second reader with independent controls and shares page and relative center under a reentry guard.
 The window supplies history callbacks for both files. The session snapshot stores the primary tab.
 See `PDFFileTests` and the [real-window benchmark](bench/2026-12-12-pdf.md).
+
+### Zoom Lab presentation
+
+Build with matching HomeScreenKit sources and LOUPE_LOGICAL_TABS=1 LOUPE_ZOOM_LAB=1 scripts/make-app.sh.
+The lab bundle includes renderer.js and keeps its workspace separate from Mission.
+WebFilePilot keeps folder navigation and model ownership. WindowScene55 owns the window grid,
+Atlas55 prepares bounded visible textures, and RenderLoop presents the grid or viewer on the
+same drawable. ZoomTransit borrows the selected card until viewer presentation. A logical
+tab change cancels pending navigation and drops the prior transition origin.

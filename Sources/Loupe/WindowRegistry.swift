@@ -242,9 +242,11 @@ import StashKitUI
         scheduleLastSave()
     }
 
-    func selectMissionTab(_ id: Int, beside owner: ViewerWindowController) {
-        guard let target = liveMissionTab(id, beside: owner), target !== owner else { return }
-        target.bringToFront()
+    @discardableResult
+    func selectMissionTab(_ id: Int, beside owner: ViewerWindowController) -> Bool {
+        guard let target = liveMissionTab(id, beside: owner) else { return false }
+        if target !== owner { target.bringToFront() }
+        return true
     }
 
     func closeMissionTab(_ id: Int, beside owner: ViewerWindowController) {

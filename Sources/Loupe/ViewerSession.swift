@@ -1163,7 +1163,7 @@ import UniformTypeIdentifiers
         let generation = folderListingGeneration
         Task { [weak self] in
             let started = ContinuousClock.now
-            let snapshot = await Playlist.relist(current: anchor, keeping: keeping,
+            let snapshot = await Playlist.relist(current: anchor, keeping: keeping, reusing: list,
                                                   sort: BrowserSort.forFolder(folder, settings: settings))
             guard let self else { return }
             var listed: Playlist?

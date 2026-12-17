@@ -21,6 +21,21 @@ import UniformTypeIdentifiers
 @MainActor final class ViewerView: NSView {
     let session: ViewerSession
     private var renderLoop: RenderLoop!
+    func browser62(_ showing:Bool) {renderLoop.browser62(showing)}
+    func finishReturn62(_ frame:GridFrame61) {renderLoop.finishReturn62(frame)}
+    func grid61(_ frame:GridFrame61) {renderLoop.grid61(frame)}
+    func removeGrid61(_ owner:UUID) {renderLoop.removeGrid61(owner)}
+    func openScene(_ opening:Opening58?) {renderLoop.openScene(opening)}
+    var zoomPrepared: ((URL) -> Void)?
+    var zoomReceipt: (URL, RenderLoop.PhotoPresentationRequest)? {
+        didSet {
+            if let previous = oldValue?.1, previous !== zoomReceipt?.1 {
+                renderLoop.cancelPhotoPresentation(previous)
+            }
+            photoShowPresentationNeedsUpdate = true
+        }
+    }
+
     /// The pan position pills, drawn over the window's content rather than in this view's frames: the window controller
     /// puts the view in its container (`PanIndicatorsView`); this view hands it what it hands the render loop.
     let panIndicatorsView = PanIndicatorsView()
@@ -548,7 +563,14 @@ import UniformTypeIdentifiers
                     releaseCinematicAppearance()
                 }
                 renderLoop.update(pages: pages, transform: transform, photoOwner: primaryURL, replacing: transition,
-                                  photoPresentation: cinematicRenderReceipt?.receipt ?? ordinaryPhotoShowPresentation())
+                                  photoPresentation: cinematicRenderReceipt?.receipt ?? ordinaryPhotoShowPresentation() ?? (zoomReceipt?.0 == primaryURL ? zoomReceipt?.1 : nil))
+                if let prepared = zoomPrepared, let primaryURL, zoomReceipt?.0 == primaryURL, let image,
+                   transform.viewSize.width > 0, transform.viewSize.height > 0,
+                   transform.hasPhotoDetail(finest:image.finestResidentLevel, levels:image.grid.levelCount,
+                                            orientedThumbnail:page.orientedThumbnail) {
+                    zoomPrepared = nil
+                    prepared(primaryURL)
+                }
                 if let appearance, cinematicObservedAppearance !== appearance {
                     cinematicObservedAppearance = appearance
                     onCinematicAppearanceRequested?(appearance)
@@ -1765,7 +1787,7 @@ import UniformTypeIdentifiers
 
     override func mouseUp(with event: NSEvent) {
         if endHeldTrackpadPress(event) { return }
-        let browse = primaryClickGestures.mouseUp(at: clickPoint(event), interval: NSEvent.doubleClickInterval)
+        let browse = primaryClickGestures.mouseUp(at: clickPoint(event), interval: NSEvent.doubleClickInterval, systemPair: event.clickCount == 2)
         let wasDragging = dragPoint != nil
         validateSubjectPanOwner()
         let held = subjectPanEnabled ? subjectPan.endMouse() : []
@@ -1797,8 +1819,8 @@ import UniformTypeIdentifiers
     }
 
     private func clickPoint(_ event: NSEvent) -> CGPoint {
-        let p = viewPoint(event)
-        return CGPoint(x: p.x / backing, y: p.y / backing)
+        // The image transform can change between the two presses.
+        event.locationInWindow
     }
 
     // MARK: Cursor

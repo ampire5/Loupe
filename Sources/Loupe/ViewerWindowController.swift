@@ -21,6 +21,8 @@ import UniformTypeIdentifiers
 @MainActor final class ViewerWindowController: NSWindowController, NSWindowDelegate, NSMenuItemValidation {
     let session: ViewerSession
     let viewerView: ViewerView
+    let scene55 = WindowScene55()
+    var zoomTransit: ZoomTransit { scene55.transit }
     private lazy var surfaceColour = SurfaceColourPreview { [weak self] on in
         self?.viewerView.setColourBypass(on)
     }
@@ -790,6 +792,7 @@ import UniformTypeIdentifiers
     func windowWillClose(_ notification: Notification) {
         restoredCovers?.cancel()
         if missionSessions != nil { captureMission() }
+        zoomTransit.end()
         directFolder?.stop()
         if directFolder != nil { webFilePilot = nil; directFolder = nil }
         homeView?.browser.tab.transition(to: .closed)
@@ -1788,7 +1791,7 @@ import UniformTypeIdentifiers
     // MARK: Home (Home spec §2.1, Photos style spec §3)
 
     /// Home over the viewer: the sidebar beside the browser of folders, Recent, Sessions and Stash.
-    var isShowingHome: Bool { directFolder.map { !$0.container.isHidden } ?? homeView.map { !$0.isHidden } ?? false }
+    var isShowingHome: Bool { directFolder.map { !$0.container.isHidden && !$0.container.coveringViewer } ?? homeView.map { !$0.isHidden } ?? false }
     /// The Home tab on screen, by the browser's location (a place or a folder is Folders).
     var shownTab: HomeTab { directFolder.map { HomeCollections.tab(of: $0.location) } ?? homeView.map { HomeCollections.tab(of: $0.browser.location) } ?? .recent }
     var isShowingRecent: Bool { isShowingHome && shownTab == .recent }
@@ -1906,6 +1909,9 @@ import UniformTypeIdentifiers
         windowedToolbarReveal.setEnabled(false, for: window)
         parkViewerCommands()
         let returningFromViewer = !isShowingHome
+        if returningFromViewer {
+            zoomTransit.end()
+        }
         let config = Settings.shared.config
         let wanted = tab ?? config.homeTab
         let shown = availableHomeTab(wanted)
@@ -2024,11 +2030,12 @@ import UniformTypeIdentifiers
         guard isShowingHome else { return }
         if let window { registry?.dismissTabOverview(in: window, restoreFocus: false) }
         homeSources?.collections.stopRecent()
+        zoomTransit.prepareCover()
         browserTab.transition(to: .hidden)
         webFilePilot?.sync()
         homeView?.isHidden = true
         directFolder?.sync()
-        directFolder?.container.isHidden = true
+        if directFolder?.container.coveringViewer != true { directFolder?.container.isHidden = true }
         homeSources?.home.startPage?.pause()
         updateRecentResumeDetails()
         setViewerCoveredByHome(false)
@@ -2063,6 +2070,7 @@ import UniformTypeIdentifiers
     }
 
     private func setViewerCoveredByHome(_ covered: Bool) {
+        viewerView.browser62(covered)
         if fileHistoryCoveredByHome != covered {
             fileHistoryCoveredByHome = covered
             if covered {
@@ -2285,6 +2293,7 @@ import UniformTypeIdentifiers
             webFilePilot = pilot
             bindGridAppearance(pilot)
             pilot.onSidebarVisibility = { [weak self] visible in self?.missionHeader?.updateSidebar(visible) }
+            pilot.labOwner = self
             pilot.startStore = session.thumbnails
             pilot.recents = { [weak self] in
                 self?.session.recent?.shown(limit: min(24, Settings.shared.config.recentCount)) ?? []
@@ -2719,6 +2728,7 @@ import UniformTypeIdentifiers
         host.onDrop = { [weak self] in self?.openDroppedBrowserURL($0) }
         directFolder = host
         webFilePilot = host.page
+        host.page.labOwner = self
         missionHeader = host.header
         browserTabMount = host.tabMount
         if let container = window.contentView {
@@ -2799,6 +2809,7 @@ import UniformTypeIdentifiers
     }
 
     private func retireDirectFolder() {
+        zoomTransit.end()
         guard let host = directFolder else { return }
         host.stop()
         homeSources = nil
@@ -2834,6 +2845,7 @@ import UniformTypeIdentifiers
     private func showDirectFolder(_ window: NSWindow, tab: HomeTab, start: Bool, returning: Bool, reveal: URL?) {
         if returning { titleVisibilityBeforeHome = window.titleVisibility }
         let host = directFolder ?? makeDirectFolder(window)
+        viewerView.browser62(true)
         host.container.isHidden = false
         enterBrowser(window, returning: returning)
         returnsTo = nil
@@ -2869,6 +2881,9 @@ import UniformTypeIdentifiers
         else { host.sync() }
         hasShownHome = true
         updateBrowserPanels()
+        if returning, !start, tab == .folders, host.page.running, let url = session.playlist?.current {
+            zoomTransit.returnToGrid(view: viewerView, web: host.page.web, url: url)
+        }
         if host.page.running { window.makeFirstResponder(host.page.web) } else if host.showsTool { host.tools.focusPage() }
         updateTitle()
         updateBackButton()
@@ -5535,6 +5550,7 @@ import UniformTypeIdentifiers
     func browserVisibilityChanged(_ visible: Bool) {
         guard !isClosed else { return }
         if revealingWebTab, !visible, let window, window.tabGroup?.selectedWindow === window { return }
+        if !visible { zoomTransit.end(); zoomTransit.forget62() }
         let changed = browserWindowIsVisible != visible
         browserWindowIsVisible = visible
         syncWebFilePilot()

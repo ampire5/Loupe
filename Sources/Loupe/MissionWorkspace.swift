@@ -10,7 +10,8 @@ enum MissionWorkspace {
             return URL(fileURLWithPath: path, isDirectory: true)
         }
         #endif
-        return URL.applicationSupportDirectory.appendingPathComponent("Loupe Mission", isDirectory: true)
+        let lab = Bundle.main.object(forInfoDictionaryKey: "LoupeZoomLab") as? Bool == true
+        return URL.applicationSupportDirectory.appendingPathComponent(lab ? "Loupe Zoom Lab" : "Loupe Mission", isDirectory: true)
     }()
     @MainActor static let store = MissionTabSessionStore(url: directory.appendingPathComponent("windows.json"))
 

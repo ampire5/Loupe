@@ -91,7 +91,7 @@ public struct Playlist: Equatable, Sendable {
     /// The listing includes hidden entries, so this costs no stat; only a `current` missing from it is checked
     /// (spelled differently, or gone). The result's own position means nothing; a folder left with nothing to show
     /// is just `current`.
-    public static func relist(current: URL, keeping: [URL] = [],
+    public static func relist(current: URL, keeping: [URL] = [], reusing previous: Playlist? = nil,
                               sort: @autoclosure @escaping @Sendable () -> BrowserSort = .standard) async -> Playlist? {
         guard current.isFileURL else { return nil }
         return await Task.detached(priority: .userInitiated) {
@@ -112,6 +112,16 @@ public struct Playlist: Equatable, Sendable {
             }
             // An archive's listing is all its entries: one it does not list is gone.
             let sort = sort()
+            // The folder was actually re-read. Complete matching stamps prove both
+            // membership and sort inputs, so keep the previous COW buffers. A
+            // missing stamp, a directly opened odd file or a changed sort falls
+            // back to the full build. Do this comparison here, off the main actor.
+            if listsMe, odd.isEmpty, let previous, previous.usesFolderListing,
+               previous.current == me, previous.sort == sort,
+               previous.files.count == images.count, stamps.count == images.count,
+               previous.stamps == stamps {
+                return previous
+            }
             if listsMe || (ArchivePath.split(me) == nil && FileManager.default.fileExists(atPath: me.path)) {
                 return Playlist(files: images, current: me, stamps: stamps, keeping: odd, sort: sort)
             }

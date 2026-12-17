@@ -1,0 +1,358 @@
+import LoupeCore
+import AppKit
+import QuartzCore
+import WebKit
+
+@MainActor final class ZoomTransit {
+    private weak var view: ViewerView?
+    private var veil: NSImageView?
+    private weak var live: FolderPresentationView?
+    private weak var page: WKWebView?
+
+    // WebKit and the Metal grid are siblings. Fade their common parent as a unit.
+    private var browserLayer: CALayer? {
+        if let parent = page?.superview as? FolderPresentationView, let layer = parent.layer { return layer }
+        return page?.layer
+    }
+
+    func prepareCover() {
+        guard result == "awaiting", let live, !live.isHidden else { return }
+        live.beginCover()
+    }
+
+    private func releaseCover() {
+        if let live, live.coveringViewer {
+            live.finishCover()
+            page?.isHidden = true
+            browserLayer?.removeAnimation(forKey: "gridFade")
+        }
+        live = nil
+        page = nil
+        veil?.removeFromSuperview()
+        veil = nil
+    }
+    var nativeCrop:Bool?
+    var wantsLift = false
+    private(set) var lift = "off"
+    private weak var raised: CALayer?
+    private var previousZ: CGFloat = 0
+
+    // The existing CAMetalLayer already contains the confirmed drawable. Move only
+    // that surface above its WebKit sibling. Keep AppKit event ownership intact.
+    private func raisePhoto(_ layer: CALayer) -> Bool {
+        guard wantsLift, layer is CAMetalLayer, let parent = layer.superlayer,
+              var branch = page?.layer else { return false }
+        while let next = branch.superlayer, next !== parent { branch = next }
+        guard branch !== layer, branch.superlayer === parent else { return false }
+        previousZ = layer.zPosition
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.zPosition = max(previousZ, branch.zPosition) + 1
+        CATransaction.commit()
+        raised = layer
+        return true
+    }
+    private var serial = 0
+    private var source = CGRect.zero
+    private var clip = CGRect.zero
+    private var started: CFTimeInterval = 0
+    private var visited: URL?
+    private weak var mask: CAShapeLayer?
+    private(set) var receiptMS = -1
+    private(set) var back = "idle"
+    private(set) var geometry = "none"
+    private(set) var result = "idle"
+
+    var input59:Double?
+    private var opening:Opening58?
+    private weak var originGrid62:Native55?
+    private var last62:Opening58?
+    private var windowSize62=CGSize.zero
+    private var scale62:CGFloat=0
+    func forget62() { last62=nil;originGrid62=nil;visited=nil }
+    private(set) var frames58=0
+    private(set) var live58=0
+    private(set) var first58=0
+    func begin(grid:Native55?,cell:Cell55?,view: ViewerView, web: WKWebView, shot: NSImage?, live: FolderPresentationView?, source: [Double], url: URL) {
+        end()
+        forget62()
+        lift = wantsLift ? "fallback" : "off"
+        started = CACurrentMediaTime()
+        receiptMS = -1
+        back = "idle"
+        geometry = "none"
+        result = "no-snapshot"
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+              live != nil || shot != nil, let host = view.superview, let window = view.window, web.window === window,
+              let target = Self.target(source, web, view) else { return }
+        let ticket = serial
+        self.view = view
+        let box = web.convert(web.bounds, to:host)
+        (self.source, clip) = target
+        if let live {
+            self.live = live
+            page = web
+        } else if let shot {
+            let shield = NSImageView(frame:box)
+            shield.image = shot
+            shield.imageScaling = .scaleAxesIndependently
+            shield.wantsLayer = true
+            host.addSubview(shield, positioned:.above, relativeTo:nil)
+            veil = shield
+        }
+        result = "awaiting"
+        frames58=0;live58=0;first58=0
+        if live != nil,let cell,let tile=grid?.borrow(cell.key),view.bounds.width>0,view.bounds.height>0 {
+            func normalized(_ r:CGRect)->CGRect {
+                let size=view.bounds.size
+                return CGRect(x:r.minX/size.width,y:(size.height-r.maxY)/size.height,width:r.width/size.width,height:r.height/size.height)
+            }
+            geometry="direct"
+            let opening=Opening58(origin:input59 ?? started,background:grid?.confirmed62,tile:tile,owner:url,source:normalized(self.source),clip:normalized(clip),fill:cell.cover) { [weak self] done,time,live in
+                guard let self,self.serial==ticket,let view=self.view else {return}
+                guard view.session.playlist?.current==url else {self.end();return}
+                if frames58==0 {
+                    first58=Int((time-started)*1000)
+                    self.opening?.trace?.mark("reveal")
+                    releaseCover()
+                    self.opening?.trace?.mark("revealed")
+                }
+                frames58+=1
+                if live {live58+=1}
+                if done {
+                    result=time>0 ? "presented":"fallback"
+                    receiptMS=Int((time-started)*1000)
+                    if live {visited=url}
+                    end()
+                }
+            }
+            originGrid62=grid
+            last62=opening
+            windowSize62=window.frame.size
+            scale62=window.backingScaleFactor
+            self.opening=opening
+            view.openScene(opening)
+            DispatchQueue.main.asyncAfter(deadline:.now()+1.2) { [weak self] in
+                guard let self,self.serial==ticket else {return}
+                result="timeout";end()
+            }
+            return
+        }
+        view.zoomPrepared = { [weak self] preparedURL in
+            guard let self, ticket == serial, preparedURL == url else { return }
+            // A hidden window or a skipped drawable may never report an on-screen frame.
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.10) { [weak self] in
+                guard let self, self.serial == ticket, self.result == "awaiting", let view = self.view else { return }
+                guard view.session.playlist?.current == url, view.session.entry?.url == url else {
+                    self.result = "superseded"; self.end(); return
+                }
+                // An active window can still present its first detailed drawable. Keep
+                // the cover until that receipt or the existing hard deadline.
+                if view.window?.occlusionState.contains(.visible) == true { return }
+                self.result = "texture-ready"
+                self.reveal(ticket, view.session.transform, url)
+            }
+        }
+        view.zoomReceipt = (url, RenderLoop.PhotoPresentationRequest(requiresFit: false, zoomDetail: true,
+            zoomFrame: { [weak self] transform, time in
+                guard let self, ticket == serial, result == "awaiting", let view = self.view else { return }
+                guard view.session.playlist?.current == url, view.session.entry?.url == url,
+                      view.session.transform == transform else { result = "superseded"; end(); return }
+                result = "presented"
+                receiptMS = Int((time - started) * 1000)
+                reveal(ticket, transform, url)
+            }, resolved: { _ in }))
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.85) { [weak self] in
+            guard let self, self.serial == ticket, result == "awaiting" else { return }
+            result = "timeout"; end()
+        }
+    }
+
+    private static func target(_ values: [Double], _ web: WKWebView, _ view: ViewerView) -> (CGRect, CGRect)? {
+        guard [4, 8].contains(values.count), values.allSatisfy({ $0.isFinite }) else { return nil }
+        func map(_ i: Int) -> CGRect {
+            var r = CGRect(x: values[i], y: values[i+1], width: values[i+2], height: values[i+3])
+            if !web.isFlipped { r.origin.y = web.bounds.height - r.maxY }
+            return web.convert(r, to: view)
+        }
+        let source = map(0)
+        let clip = values.count == 8 ? source.intersection(map(4)) : source
+        guard !clip.isEmpty else { return nil }
+        return (source, clip)
+    }
+
+    // Project the same oriented photo used by the drawable, in layer points.
+    private func animate(_ view: ViewerView, _ t: ViewTransform, reverse: Bool) -> Bool {
+        guard let layer = view.layer, layer.mask == nil, t.viewSize.width > 0, t.viewSize.height > 0 else { return false }
+        let bounds = layer.bounds
+        let p = t.viewPoint(forImage: .zero)
+        let sx = bounds.width / t.viewSize.width, sy = bounds.height / t.viewSize.height
+        let w = t.imageSize.width * t.drawnScale * sx, h = t.imageSize.height * t.drawnScale * sy
+        let photo = CGRect(x: p.x*sx, y: bounds.height-p.y*sy-h, width: w, height: h)
+        guard w > 0, h > 0, bounds.insetBy(dx: -1, dy: -1).contains(photo) else { return false }
+        if let nativeCrop {
+            let factor = nativeCrop ? max(source.width/w,source.height/h) : min(source.width/w,source.height/h)
+            source=CGRect(x:source.midX-w*factor/2,y:source.midY-h*factor/2,width:w*factor,height:h*factor)
+            clip=source.intersection(clip)
+        }
+        let k = min(source.width/w, source.height/h)
+        guard k.isFinite, k > 0, k < 1.01, abs(source.width - k*w) < 3, abs(source.height - k*h) < 3 else { return false }
+        let ax = layer.anchorPoint.x*bounds.width, ay = layer.anchorPoint.y*bounds.height
+        let offset = CATransform3DMakeTranslation(source.midX-ax-k*(photo.midX-ax), source.midY-ay-k*(photo.midY-ay), 0)
+        let start = NSValue(caTransform3D: CATransform3DScale(offset,k,k,1))
+        let rest = NSValue(caTransform3D: CATransform3DIdentity)
+        let crop = CGRect(x: photo.midX+(clip.minX-source.midX)/k, y: photo.midY+(clip.minY-source.midY)/k,
+                          width: clip.width/k, height: clip.height/k).intersection(photo)
+        guard !crop.isEmpty else { return false }
+        geometry = source == clip ? "fit" : "crop"
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        let front = raisePhoto(layer)
+        if front { lift = reverse ? "back" : "front" }
+        let finalClip = front ? photo : bounds
+        let clipLayer = CAShapeLayer()
+        clipLayer.frame = bounds
+        clipLayer.path = CGPath(rect: finalClip, transform: nil)
+        layer.mask = clipLayer
+        mask = clipLayer
+        func move(_ key: String, _ a: Any, _ b: Any) -> CABasicAnimation {
+            let animation = CABasicAnimation(keyPath: key)
+            animation.fromValue = reverse ? b : a
+            animation.toValue = reverse ? a : b
+            animation.duration = reverse ? 0.23 : 0.25
+            animation.timingFunction = CAMediaTimingFunction(controlPoints: 0.30,0.08,0.24,1)
+            animation.fillMode = .forwards
+            animation.isRemovedOnCompletion = false
+            return animation
+        }
+        clipLayer.add(move("path", CGPath(rect: crop, transform: nil), CGPath(rect: finalClip, transform: nil)), forKey: "crop")
+        layer.add(move("transform", start, rest), forKey: "zoomLab")
+        return true
+    }
+
+    private(set) var returning61=false
+    weak var waitingGrid61:Native55?
+    func returnToGrid(view: ViewerView, web: WKWebView, url: URL) {
+        defer { forget62() }
+        if let old=last62,old.owner==url,let grid=old.background62,
+           let native=originGrid62,native.valid62(url),view.window===web.window,
+           view.window?.frame.size==windowSize62, view.window?.backingScaleFactor==scale62,
+           view.session.playlist?.current==url,old.last62>0,
+           !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let ticket=serial
+            self.view=view
+            page=web
+            returning61=true
+            waitingGrid61=native
+            back="metal-running"
+            let reverse=Opening58(origin:CACurrentMediaTime(),background:grid,reverse:old.last62,
+                tile:old.tile,owner:url,source:old.source,clip:old.clip,fill:old.fill) { [weak self] done,time,_ in
+                guard let self,serial==ticket,returning61 else {return}
+                if done {
+                    back=time>0 ? "metal":"fallback"
+                    if time>0 { self.view?.finishReturn62(grid);opening?.trace?.finish();opening=nil }
+                    end()
+                }
+            }
+            opening=reverse
+            view.openScene(reverse)
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.65) { [weak self] in
+                guard let self,serial==ticket,returning61 else {return}
+                back="timeout"
+                end()
+            }
+            return
+        }
+        if last62 != nil {back="restore";return}
+        guard self.view == nil, visited == url, view.session.entry?.url == url,
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+              let cover = (web.superview as? FolderPresentationView)?.layer ?? web.layer, web.window === view.window else { return }
+        let ticket = serial
+        self.view = view
+        page = web
+        returning61=true
+        back = "waiting"
+        // Keep the existing Metal pixels for at most a short, bounded layout query.
+        let hold = CABasicAnimation(keyPath: "opacity")
+        hold.fromValue = 0
+        hold.toValue = 0
+        hold.duration = 0.075
+        hold.fillMode = .forwards
+        hold.isRemovedOnCompletion = false
+        cover.add(hold, forKey: "gridBack")
+        DispatchQueue.main.asyncAfter(deadline: .now()+0.075) { [weak self] in
+            guard let self, serial == ticket, back == "waiting" else { return }
+            back = "late"
+            end()
+        }
+        web.callAsyncJavaScript("return window.zoomDestination?.(key) ?? null",
+            arguments: ["key": String(url.path.hashValue)], in: nil, in: .page) { [weak self, weak web] response in
+            guard let self, serial == ticket, let view = self.view else { return }
+            guard let web, !web.isHidden, web.window === view.window, let values = try? response.get() as? [Double],
+                  let target = Self.target(values, web, view), view.session.entry?.url == url else {
+                back = "unavailable"; end(); return
+            }
+            (source, clip) = target
+            guard animate(view, view.session.transform, reverse: true) else { back = "instant"; end(); return }
+            back = "animated"
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0
+            fade.toValue = 1
+            fade.duration = 0.23
+            fade.timingFunction = CAMediaTimingFunction(name:.easeInEaseOut)
+            cover.add(fade, forKey: "gridBack")
+            DispatchQueue.main.asyncAfter(deadline: .now()+0.24) { [weak self] in
+                guard let self, serial == ticket else { return }
+                end()
+            }
+        }
+    }
+
+    private func reveal(_ ticket: Int, _ transform: ViewTransform, _ url: URL) {
+        guard let view, let cover = browserLayer ?? veil?.layer else { end(); return }
+        let reversible = animate(view, transform, reverse: false)
+        let direct = live != nil
+        if !reversible { geometry = "fade" }
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 1
+        fade.toValue = 0
+        fade.duration = reversible ? 0.25 : 0.16
+        fade.timingFunction = CAMediaTimingFunction(name:.easeInEaseOut)
+        fade.fillMode = .forwards
+        fade.isRemovedOnCompletion = false
+        cover.add(fade, forKey: "gridFade")
+        DispatchQueue.main.asyncAfter(deadline: .now() + fade.duration) { [weak self] in
+            guard let self, self.serial == ticket else { return }
+            self.releaseCover()
+        }
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.28) { [weak self] in
+            guard let self, self.serial == ticket else { return }
+            // An early return must not jump to the final scale and replay the zoom.
+            if reversible && direct && self.view?.session.entry?.url == url { visited = url }
+            end()
+        }
+    }
+    func end() {
+        if result == "awaiting" { result = "cancelled" }
+        serial &+= 1
+        opening?.trace?.finish()
+        if opening != nil {view?.openScene(nil);opening=nil}
+        view?.zoomPrepared = nil
+        view?.zoomReceipt = nil
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        view?.layer?.removeAnimation(forKey:"zoomLab")
+        raised?.zPosition = previousZ
+        raised = nil
+        if let mask, view?.layer?.mask === mask { view?.layer?.mask = nil }
+        mask = nil
+        browserLayer?.removeAnimation(forKey: "gridBack")
+        releaseCover()
+        CATransaction.commit()
+        view = nil
+        returning61=false
+        waitingGrid61?.invalidateFrame()
+        waitingGrid61=nil
+    }
+}

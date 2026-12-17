@@ -1,0 +1,525 @@
+import os
+import CoreGraphics
+import CoreText
+import Foundation
+import ImageIO
+import LoupeRender
+import MetalKit
+import QuartzCore
+
+struct Cell55: Sendable {
+    let key: String
+    let jpeg: Data?
+    var rect: CGRect
+    var caption: CGRect
+    let title: String
+    let selected: Bool
+    let folder: Bool
+    let cover: Bool
+    var detail: String = ""
+    var detailRect: CGRect = .zero
+    var unseen: Bool = false
+    var last: Bool = false
+    var paired: Bool = false
+    var state: String = ""
+    var dimmed: Bool = false
+    var progress: Double = 0
+    var active: Bool = false
+    var folderCount: Int? = nil
+    var opacity:Float = 1
+    var plain=false
+    var overlay=false
+}
+
+fileprivate struct Quad60 {
+    var box: SIMD4<Float>
+    var uv: SIMD4<Float>
+    var fill: SIMD4<Float>
+    var style: SIMD4<Float>
+}
+
+struct PreparedGrid60: @unchecked Sendable {
+    let size: CGSize
+    let readyCount: Int
+    let retainedBytes: Int
+    let hasDeferredText: Bool
+    fileprivate let quads: [(Quad60, MTLTexture?)]
+    fileprivate let pipeline: MTLRenderPipelineState
+    fileprivate let placeholder: MTLTexture
+    fileprivate let visibleCards: [String: CardSurface58]
+
+    func borrow(_ key: String) -> CardSurface58? { visibleCards[key] }
+
+    @discardableResult
+    func encode(into buffer: MTLCommandBuffer, target: MTLTexture, viewport: CGRect, fade: Double = 0, lifted: MTLTexture? = nil) -> Bool {
+        guard target.pixelFormat == .bgra8Unorm_srgb else { return false }
+        let clip=viewport.intersection(CGRect(x:0,y:0,width:target.width,height:target.height)).integral
+        guard !clip.isEmpty, viewport.width>0, viewport.height>0 else {return false}
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = target
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].storeAction = .store
+        pass.colorAttachments[0].clearColor = MTLClearColorMake(0.007, 0.0075, 0.0097, 1)
+        guard let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return false }
+        // Metal viewport and scissor use top-left physical pixels.
+        encoder.setViewport(MTLViewport(originX:viewport.minX,originY:viewport.minY,
+            width:viewport.width,height:viewport.height,znear:0,zfar:1))
+        encoder.setScissorRect(MTLScissorRect(x:Int(clip.minX),y:Int(clip.minY),
+            width:Int(clip.width),height:Int(clip.height)))
+        encoder.setRenderPipelineState(pipeline)
+        var pointSize = SIMD2(Float(size.width), Float(size.height))
+        encoder.setVertexBytes(&pointSize, length: MemoryLayout<SIMD2<Float>>.stride, index: 1)
+        for (var quad, texture) in quads {
+            if let lifted, texture === lifted { continue }
+            encoder.setVertexBytes(&quad, length: MemoryLayout<Quad60>.stride, index: 0)
+            encoder.setFragmentBytes(&quad, length: MemoryLayout<Quad60>.stride, index: 0)
+            encoder.setFragmentTexture(texture ?? placeholder, index: 0)
+            encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        }
+        if fade>0 {
+            var shade=Quad60(box:SIMD4(0,0,pointSize.x,pointSize.y),uv:SIMD4(0,0,1,1),
+                             fill:SIMD4(0.007,0.0075,0.0097,Float(min(1,fade))),style:SIMD4(0,0,0,1))
+            encoder.setVertexBytes(&shade,length:MemoryLayout<Quad60>.stride,index:0)
+            encoder.setFragmentBytes(&shade,length:MemoryLayout<Quad60>.stride,index:0)
+            encoder.setFragmentTexture(placeholder,index:0)
+            encoder.drawPrimitives(type:.triangleStrip,vertexStart:0,vertexCount:4)
+        }
+        encoder.endEncoding()
+
+        return true
+    }
+}
+
+@MainActor final class Atlas55 {
+    private let worker = AtlasWorker55()
+
+    private var visibleCards: [String: CardSurface58] = [:]
+    private var generation: UInt64 = 0
+
+    func prepare(size: CGSize, scale: CGFloat, cells: [Cell55], text: Bool) async -> PreparedGrid60? {
+        let ticket = generation
+        let grid: PreparedGrid60? = await withCheckedContinuation { continuation in
+            worker.enqueue(size: size, scale: scale, cells: cells, text: text) { grid, _ in
+                continuation.resume(returning: grid)
+            }
+        }
+        guard generation == ticket, !Task.isCancelled else { return nil }
+        return grid
+    }
+
+    func accept(_ grid: PreparedGrid60) { visibleCards = grid.visibleCards }
+
+    func borrow(_ key: String) -> CardSurface58? { visibleCards[key] }
+
+    func clear() {
+        generation &+= 1
+        visibleCards.removeAll()
+        worker.clear()
+    }
+}
+
+private final class AtlasWorker55: @unchecked Sendable {
+    private struct CaptionKey: Hashable {
+        var title: String
+        var width: Int
+        var height: Int
+        var scale: CGFloat
+        var fontSize: CGFloat
+    }
+
+    private enum TextureKey: Hashable {
+        case image(String)
+        case caption(CaptionKey)
+    }
+
+    private struct Entry {
+        let texture: MTLTexture?
+        let bytes: Int
+        var frame: UInt64
+    }
+
+    private let work = DispatchQueue(label: "zoom55.atlas", qos: .userInitiated)
+    private let device = MetalContext.shared.device
+
+    private var pipeline: MTLRenderPipelineState?
+    private lazy var placeholder = device.makeTexture(descriptor: .texture2DDescriptor(
+        pixelFormat: .rgba8Unorm, width: 1, height: 1, mipmapped: false
+    ))
+    private var entries: [TextureKey: Entry] = [:]
+    private var bytes = 0
+    private var frame: UInt64 = 0
+    // Reuse the Zoom Lab 5.3 texture ceiling. The entry limit also bounds failed lookups.
+    private let byteLimit = 48 * 1024 * 1024
+    private let entryLimit = 512
+
+    // M4 Max, 10k/100k scripted sweeps, see Zoom5/native report for the serial baseline.
+    private let lanes = min(3, max(1, (AtlasWorker55.sysctlPhysicalCores() ?? 1) / 4))
+    private static func sysctlPhysicalCores() -> Int? {
+        var value:Int32=0
+        var size=MemoryLayout<Int32>.size
+        return sysctlbyname("hw.physicalcpu",&value,&size,nil,0)==0 ? Int(value) : nil
+    }
+    private final class Upload: @unchecked Sendable {
+        let key:TextureKey
+        let jpeg:Data
+        var ready=false
+        var texture:MTLTexture?
+        init(_ key:TextureKey,_ data:Data) {self.key=key;self.jpeg=data}
+    }
+    private func prepare(_ cells:[Cell55]) {
+        var keys: Set<TextureKey> = []
+        // Lazy collection indices can evaluate compactMap more than once.
+        // Deduplicate in one pass before handing immutable slots to the lanes.
+        var batch:[Upload]=[]
+        for cell in cells {
+            let key=TextureKey.image(cell.key)
+            guard entries[key]==nil, let jpeg=cell.jpeg, keys.insert(key).inserted else {continue}
+            batch.append(Upload(key,jpeg))
+            if batch.count==16 {break}
+        }
+        let todo=batch
+        guard !todo.isEmpty else {return}
+        let width=min(lanes,todo.count)
+        let deadline=CACurrentMediaTime()+0.006
+        // Each lane owns its own indices. Only the submitting queue touches the LRU.
+        DispatchQueue.concurrentPerform(iterations:width) { [self] lane in
+            for i in stride(from:lane,to:todo.count,by:width) {
+                if i>=width && CACurrentMediaTime()>=deadline {break}
+                let job=todo[i]
+                job.texture=image(job.jpeg)
+                job.ready=true
+            }
+        }
+        for job in todo where job.ready {
+            _=cached(job.key){ .some(job.texture) }
+        }
+    }
+
+    private let shader = """
+    #include <metal_stdlib>
+    using namespace metal;
+    struct Quad { float4 box, uv, fill, style; };
+    struct Vertex { float4 pos [[position]]; float2 uv; };
+    vertex Vertex atlasV(uint i [[vertex_id]], constant Quad &q [[buffer(0)]],
+                         constant float2 &viewport [[buffer(1)]]) {
+        float2 uv = float2(i & 1, i >> 1);
+        float2 position = (q.box.xy + uv * q.box.zw) / viewport;
+        return {float4(position * float2(2,-2) + float2(-1,1), 0, 1), uv};
+    }
+    fragment float4 atlasF(Vertex v [[stage_in]], constant Quad &q [[buffer(0)]],
+                           texture2d<float> tex [[texture(0)]]) {
+        constexpr sampler filter(coord::normalized, filter::linear, address::clamp_to_edge);
+        float4 color = q.fill;
+        if (q.style.z == 2) {
+            float alpha = tex.sample(filter, v.uv).r;
+            return float4(color.rgb * alpha, alpha);
+        }
+        float radius = min(q.style.x, min(q.box.z, q.box.w) * 0.5);
+        float2 p = (v.uv - 0.5) * q.box.zw;
+        float2 d = abs(p) - q.box.zw * 0.5 + radius;
+        float distance = length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - radius;
+        float aa = 0.5 / q.style.w;
+        float coverage = 1.0 - smoothstep(-aa, aa, distance);
+        if (abs(q.style.z) == 1) {
+            float2 uv = q.uv.xy + v.uv * q.uv.zw;
+            if (all(uv >= 0.0) && all(uv <= 1.0)) color = float4(tex.sample(filter, uv).rgb * (q.style.z < 0 ? 0.45 : 1.0), 1);
+        }
+        if (q.style.y > 0.0) {
+            float outline = smoothstep(-q.style.y-aa, -q.style.y+aa, distance);
+            color.rgb = mix(color.rgb, q.style.y > 1.5 ? float3(0.10, 0.38, 1.0) : float3(0.32, 0.43, 0.60), outline);
+        }
+        return color * coverage * q.fill.a;
+    }
+    """
+
+    func clear() {
+        let (schedule, pending) = mailbox.withLock { state in
+            let pending = state.pending
+            state.pending = nil
+            state.needsClear = true
+            let schedule = !state.running
+            state.running = true
+            return (schedule, pending)
+        }
+        pending?.discard()
+        if schedule { scheduleNext() }
+    }
+
+    private typealias Preparation = @Sendable () -> Void
+
+    private struct Pending {
+        let run: Preparation
+        let discard: Preparation
+    }
+
+    private struct Mailbox {
+        var running = false
+        var needsClear = false
+        var pending: Pending?
+    }
+
+    private let mailbox = OSAllocatedUnfairLock(initialState: Mailbox())
+
+    func enqueue(size: CGSize, scale: CGFloat, cells: [Cell55], text: Bool,
+                 completion: @escaping @Sendable (PreparedGrid60?, Int) -> Void) {
+        let request = Pending(run: { [self] in
+            autoreleasepool {
+                let grid = makeGrid(size: size, scale: scale, cells: cells, text: text)
+                completion(grid, bytes)
+            }
+        }, discard: { completion(nil, 0) })
+        let (schedule, superseded) = mailbox.withLock { state in
+            let superseded = state.pending
+            state.pending = request
+            let schedule = !state.running
+            state.running = true
+            return (schedule, superseded)
+        }
+        superseded?.discard()
+        if schedule { scheduleNext() }
+    }
+
+    private func scheduleNext() {
+        work.async { [self] in
+            let (clear, request) = mailbox.withLock { state in
+                let clear = state.needsClear
+                let request = state.pending
+                state.needsClear = false
+                state.pending = nil
+                if !clear && request == nil { state.running = false }
+                return (clear, request)
+            }
+            if clear {
+                entries.removeAll()
+                bytes = 0
+            }
+            request?.run()
+            if clear || request != nil { scheduleNext() }
+        }
+    }
+
+    private func makeGrid(size: CGSize, scale: CGFloat, cells: [Cell55],
+                          text: Bool) -> PreparedGrid60? {
+        guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0,
+              scale.isFinite, scale > 0, let pipeline = renderPipeline(), let placeholder else { return nil }
+
+        frame &+= 1
+        let viewport = CGRect(origin: .zero, size: size)
+        var quads: [(Quad60, MTLTexture?)] = []
+        quads.reserveCapacity(cells.count * (text ? 4 : 1))
+        var visibleCards=[String:CardSurface58]()
+        var ready = 0
+        // Bound cold texture work per interactive frame. Hits do not consume this budget.
+        let uploadDeadline = CACurrentMediaTime() + 0.006
+        prepare(cells)
+        var captionAttempts = 0
+        var deferred = false
+        let fullUV = SIMD4<Float>(0, 0, 1, 1)
+        func solid(_ rect: CGRect, radius: Float, color: SIMD4<Float>) {
+            guard rect.width > 0, rect.height > 0 else { return }
+            quads.append((Quad60(box: box(rect), uv: fullUV, fill: color,
+                               style: SIMD4(radius, 0, 0, Float(scale))), nil))
+        }
+        func label(_ title: String, in rect: CGRect, fontSize: CGFloat, color: SIMD4<Float>) {
+            guard let key = captionKey(title, in: rect, viewport: viewport,
+                                       scale: scale, fontSize: fontSize),
+                  let texture = cached(.caption(key), build: {
+                      guard captionAttempts < 16,
+                            captionAttempts == 0 || CACurrentMediaTime() < uploadDeadline else { deferred = true; return nil }
+                      captionAttempts += 1
+                      return .some(caption(key))
+                  }) else { return }
+            let textureRect = CGRect(origin: rect.origin, size: CGSize(
+                width: CGFloat(key.width) / scale, height: CGFloat(key.height) / scale
+            ))
+            quads.append((Quad60(box: box(textureRect), uv: fullUV, fill: color,
+                               style: SIMD4(0, 0, 2, 1)), texture))
+        }
+        let primary = SIMD4<Float>(0.76, 0.78, 0.82, 1)
+        let secondary = SIMD4<Float>(0.37, 0.40, 0.46, 1)
+        for cell in cells {
+            let media = cell.rect
+            if media.width > 0, media.height > 0, media.intersects(viewport) {
+                let texture = cell.jpeg == nil ? nil : cached(.image(cell.key)) { nil }
+                if let texture,!cell.overlay {
+                    visibleCards[cell.key]=CardSurface58(texture:texture,pipeline:pipeline)
+                    ready+=1
+                }
+                var fill: SIMD4<Float> = cell.folder
+                    ? SIMD4(0.032, 0.046, 0.069, 1) : SIMD4(0.023, 0.024, 0.029, 1)
+                fill.w=cell.opacity
+                let uv = texture.map { imageUV($0, in: media, cover: cell.cover) } ?? fullUV
+                quads.append((Quad60(box: box(media), uv: uv, fill: fill,
+                                   style: SIMD4(7, cell.selected ? 2 : (cell.active ? 1 : 0),
+                                                texture == nil ? 0 : (cell.dimmed ? -1 : 1),
+                                                Float(scale))), texture))
+                if text && !cell.plain {
+                    if cell.folder && texture == nil {
+                        let side = min(36, min(media.width, media.height) * 0.5)
+                        let x = media.midX - side * 0.5
+                        let y = media.midY - side * 0.4
+                        let color = SIMD4<Float>(0.15, 0.30, 0.54, 1)
+                        solid(CGRect(x: x, y: y, width: side * 0.45, height: side * 0.30),
+                              radius: 2, color: color)
+                        solid(CGRect(x: x, y: y + side * 0.17, width: side, height: side * 0.62),
+                              radius: 3, color: color)
+                    }
+                    if cell.unseen && media.width >= 18 && media.height >= 18 {
+                        solid(CGRect(x: media.maxX - 13, y: media.minY + 6, width: 7, height: 7),
+                              radius: 3.5, color: SIMD4(0.14, 0.50, 1, 1))
+                    }
+                    if cell.progress.isFinite && cell.progress > 0 && media.width >= 16 && media.height >= 16 {
+                        let track = CGRect(x: media.minX + 5, y: media.maxY - 8,
+                                           width: media.width - 10, height: 3)
+                        solid(track, radius: 1.5, color: SIMD4(0.035, 0.042, 0.057, 1))
+                        let fill = CGRect(x: track.minX, y: track.minY,
+                                          width: track.width * min(1, cell.progress), height: track.height)
+                        solid(fill, radius: 1.5, color: cell.progress >= 1
+                              ? SIMD4(0.09, 0.56, 0.25, 1) : SIMD4(0.09, 0.35, 0.92, 1))
+                    }
+                }
+            }
+            guard text && !cell.plain else { continue }
+            label(cell.title, in: cell.caption, fontSize: 12, color: primary)
+            let detail = cell.detail.isEmpty ? cell.folderCount.map { String($0) } ?? "" : cell.detail
+            label(detail, in: cell.detailRect, fontSize: 10, color: secondary)
+            guard media.width >= 42, media.height >= 26, media.intersects(viewport) else { continue }
+            var y = media.minY + 5
+            let badgeWidth = min(104, media.width - (cell.unseen ? 24 : 10))
+            func badge(_ title: String, width: CGFloat, color: SIMD4<Float>) {
+                guard y + 14 <= media.maxY - (cell.progress > 0 ? 10 : 4) else { return }
+                let rect = CGRect(x: media.minX + 5, y: y, width: min(badgeWidth, width), height: 14)
+                solid(rect, radius: 4, color: color)
+                label(title, in: rect, fontSize: 9, color: SIMD4(0.91, 0.93, 0.97, 1))
+                y += 16
+            }
+            if cell.last { badge("Last viewed", width: 58, color: SIMD4(0.07, 0.24, 0.62, 1)) }
+            if cell.paired { badge("Paired", width: 37, color: SIMD4(0.24, 0.13, 0.44, 1)) }
+            if cell.dimmed || !cell.state.isEmpty {
+                badge(cell.state.isEmpty ? "Unavailable" : cell.state, width: badgeWidth,
+                      color: cell.dimmed ? SIMD4(0.34, 0.14, 0.055, 1) : SIMD4(0.09, 0.12, 0.17, 1))
+            }
+        }
+        prune()
+        return PreparedGrid60(size: size, readyCount: ready, retainedBytes: bytes,
+                              hasDeferredText: deferred, quads: quads, pipeline: pipeline,
+                              placeholder: placeholder, visibleCards: visibleCards)
+    }
+
+    private func renderPipeline() -> MTLRenderPipelineState? {
+        if let pipeline { return pipeline }
+        guard let library = try? device.makeLibrary(source: shader, options: nil) else { return nil }
+        let config = MTLRenderPipelineDescriptor()
+        config.vertexFunction = library.makeFunction(name: "atlasV")
+        config.fragmentFunction = library.makeFunction(name: "atlasF")
+        let color = config.colorAttachments[0]!
+        color.pixelFormat = .bgra8Unorm_srgb
+        color.isBlendingEnabled = true
+        color.sourceRGBBlendFactor = .one
+        color.destinationRGBBlendFactor = .oneMinusSourceAlpha
+        color.sourceAlphaBlendFactor = .one
+        color.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+        pipeline = try? device.makeRenderPipelineState(descriptor: config)
+        return pipeline
+    }
+
+    private func cached(_ key: TextureKey, build: () -> MTLTexture??) -> MTLTexture? {
+        if var entry = entries[key] {
+            entry.frame = frame
+            entries[key] = entry
+            return entry.texture
+        }
+        // Outer nil defers work to a later frame. Inner nil remembers a failed decode.
+        guard let texture = build() else { return nil }
+        let cost = texture?.allocatedSize ?? 0
+        entries[key] = Entry(texture: texture, bytes: cost, frame: frame)
+        bytes += cost
+        return texture
+    }
+
+    private func prune() {
+        guard bytes > byteLimit || entries.count > entryLimit else { return }
+        for (key, entry) in entries.sorted(by: { $0.value.frame < $1.value.frame }) {
+            entries.removeValue(forKey: key)
+            bytes -= entry.bytes
+            if bytes <= byteLimit && entries.count <= entryLimit { break }
+        }
+    }
+
+    private func box(_ rect: CGRect) -> SIMD4<Float> {
+        SIMD4(Float(rect.minX), Float(rect.minY), Float(rect.width), Float(rect.height))
+    }
+
+    private func imageUV(_ texture: MTLTexture, in rect: CGRect, cover: Bool) -> SIMD4<Float> {
+        let ratio = Float(rect.width / rect.height) * Float(texture.height) / Float(texture.width)
+        let extent = cover ? SIMD2(min(1, ratio), min(1, 1 / ratio))
+                           : SIMD2(max(1, ratio), max(1, 1 / ratio))
+        return SIMD4((1 - extent.x) * 0.5, (1 - extent.y) * 0.5, extent.x, extent.y)
+    }
+
+    private func image(_ jpeg: Data) -> MTLTexture? {
+        let decode = [kCGImageSourceShouldCache: false] as CFDictionary
+        let options = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 512,
+            kCGImageSourceShouldCacheImmediately: true
+        ] as CFDictionary
+        guard let source = CGImageSourceCreateWithData(jpeg as CFData, decode),
+              let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else { return nil }
+        // Normalize ImageIO channel order and profile before sampling on the sRGB surface.
+        let w=thumbnail.width, h=thumbnail.height
+        let format=CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+        guard let space=CGColorSpace(name:CGColorSpace.sRGB),
+              let context=CGContext(data:nil,width:w,height:h,bitsPerComponent:8,bytesPerRow:w*4,space:space,bitmapInfo:format),
+              let pixels=context.data else {return nil}
+        context.draw(thumbnail,in:CGRect(x:0,y:0,width:w,height:h))
+        let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm_srgb,width:w,height:h,mipmapped:false)
+        d.usage = .shaderRead
+        d.storageMode = .shared
+        guard let texture=device.makeTexture(descriptor:d) else {return nil}
+        texture.replace(region:MTLRegionMake2D(0,0,w,h),mipmapLevel:0,withBytes:pixels,bytesPerRow:context.bytesPerRow)
+        return texture
+    }
+
+    private func captionKey(_ title: String, in rect: CGRect, viewport: CGRect,
+                            scale: CGFloat, fontSize: CGFloat) -> CaptionKey? {
+        let width = rect.width * scale, height = rect.height * scale
+        guard !title.isEmpty, rect.intersects(viewport), width >= 1, height >= 1,
+              width <= 4096, height <= 128 else { return nil }
+        return CaptionKey(title: title, width: Int(width.rounded()),
+                          height: Int(height.rounded()), scale: scale, fontSize: fontSize)
+    }
+
+    private func caption(_ key: CaptionKey) -> MTLTexture? {
+        guard let context = CGContext(data: nil, width: key.width, height: key.height, bitsPerComponent: 8,
+                                      bytesPerRow: key.width, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue),
+              let pixels = context.data else { return nil }
+        context.clear(CGRect(x: 0, y: 0, width: key.width, height: key.height))
+        let size = key.fontSize * key.scale
+        let font = CTFontCreateUIFontForLanguage(.system, size, nil)
+            ?? CTFontCreateWithName("Helvetica" as CFString, size, nil)
+        let attributes = [kCTFontAttributeName: font,
+                          kCTForegroundColorAttributeName: CGColor(gray: 1, alpha: 1)] as CFDictionary
+        func makeLine(_ string: String) -> CTLine {
+            CTLineCreateWithAttributedString(CFAttributedStringCreate(nil, string as CFString, attributes))
+        }
+        let line = makeLine(key.title)
+        let width = Double(key.width) - 6 * key.scale
+        guard width > 0 else { return nil }
+        let rendered = CTLineCreateTruncatedLine(line, width, .end, makeLine("…")) ?? line
+        var ascent: CGFloat = 0, descent: CGFloat = 0
+        CTLineGetTypographicBounds(rendered, &ascent, &descent, nil)
+        context.textPosition = CGPoint(x: 3 * key.scale,
+                                       y: (CGFloat(key.height) - ascent + descent) * 0.5)
+        CTLineDraw(rendered, context)
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm,
+                                                                  width: key.width, height: key.height,
+                                                                  mipmapped: false)
+        descriptor.usage = .shaderRead
+        guard let texture = device.makeTexture(descriptor: descriptor) else { return nil }
+        texture.replace(region: MTLRegionMake2D(0, 0, key.width, key.height), mipmapLevel: 0,
+                        withBytes: pixels, bytesPerRow: context.bytesPerRow)
+        return texture
+    }
+}

@@ -40,3 +40,22 @@ import Testing
     gestures.mouseDown(at: point, time: 1.6, touching: false)
     #expect(gestures.mouseUp(at: point, interval: 0.4) == true)
 }
+
+@Test func aSystemPairNeedsTwoValidCompletedPresses() {
+    var input = PrimaryClickGestures()
+    let a = CGPoint(x: 20, y: 20), b = CGPoint(x: 25, y: 20)
+    input.mouseDown(at: a, time: 1, touching: false)
+    #expect(input.mouseUp(at: a, interval: 0.5, systemPair: true) == false)
+    input.mouseDown(at: b, time: 1.2, touching: false)
+    #expect(input.mouseUp(at: b, interval: 0.5, systemPair: true) == true)
+    input.mouseDown(at: a, time: 2, touching: false)
+    #expect(input.mouseUp(at: a, interval: 0.5) == false)
+    input.mouseDown(at: b, time: 2.2, touching: false)
+    input.mouseDragged(to: a)
+    #expect(input.mouseUp(at: b, interval: 0.5, systemPair: true) == false)
+    input.mouseDown(at: b, time: 3, touching: false)
+    #expect(input.mouseUp(at: b, interval: 0.5) == false)
+    input.mouseDown(at: b, time: 3.2, touching: false)
+    _ = input.pressure(stage: 2)
+    #expect(input.mouseUp(at: b, interval: 0.5, systemPair: true) == false)
+}

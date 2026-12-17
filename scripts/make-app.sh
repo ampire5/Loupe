@@ -43,6 +43,10 @@ if [[ ${LOUPE_WEB_FILE_PILOT:-0} == 1 ]]; then
     app="build/Loupe WebKit Pilot.app"
     if [[ ${LOUPE_LOGICAL_TABS:-0} == 1 ]]; then app="build/Loupe Mission.app"; fi
 fi
+if [[ ${LOUPE_ZOOM_LAB:-0} == 1 ]]; then
+    [[ ${LOUPE_LOGICAL_TABS:-0} == 1 && $live_ui == 0 && $install == 0 && $distribution == 0 ]] || exit 2
+    app="build/Loupe Zoom Lab.app"
+fi
 if [[ $live_ui == 1 ]]; then app="build/Loupe Live UI.app"; fi
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
@@ -167,6 +171,16 @@ if [[ ${LOUPE_WEB_FILE_PILOT:-0} == 1 ]]; then
     fi
 fi
 # Document icons, one per format (CFBundleTypeIconFile in Info.plist), from the image lab's doc_icons.sh.
+if [[ ${LOUPE_ZOOM_LAB:-0} == 1 ]]; then
+    cp Sources/Loupe/WebUI/renderer.js "$app/Contents/Resources/"
+    plist="$app/Contents/Info.plist"
+    plutil -replace LoupeToolbarAccessory -bool true "$plist"
+    plutil -replace LoupeZoomLab -bool true "$plist"
+    plutil -replace CFBundleIdentifier -string local.loupe.zoom65 "$plist"
+    for key in CFBundleName CFBundleDisplayName; do
+        plutil -replace "$key" -string "Loupe Zoom Lab" "$plist"
+    done
+fi
 cp Resources/DocumentIcons/*.icns "$app/Contents/Resources/"
 # App icon: the Icon Composer package (art.png rendered outside this repository) is compiled by
 # actool into Assets.car (Liquid Glass icon, CFBundleIconName) plus AppIcon.icns (CFBundleIconFile, for older

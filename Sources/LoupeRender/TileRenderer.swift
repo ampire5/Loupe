@@ -78,6 +78,8 @@ public final class TileRenderer {
     /// pyramid level; nil when it drew no image.
     private(set) var lastMode: ResampleMode?
     public var drawnMode: ResampleMode? { lastMode }
+    /// Level sampled by the last successful encode, independent of subsequent uploads.
+    public var encodedLevel: Int? { drawnMode == nil ? nil : lastLevel }
     private(set) var lastLevel: Int?
     /// Whether the last `encode` drew with a `HAS_ALPHA` pipeline (for tests).
     private(set) var lastHasAlpha = false

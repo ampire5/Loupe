@@ -1100,6 +1100,10 @@ extension Notification.Name {
             update()
             return
         }
+        // A stamped listing can replace the quick listing with equal URLs
+        // in a different buffer. Adopt that storage once so later frame and
+        // layout notifications can use Array's constant-time identity check.
+        files = list.files
         if let unseenOrigin, !session.coverageOrderIsKnown
             || unseenOrigin != UnseenOrigin(list, generation: session.viewingOrderGeneration) {
             cancelUnseenNavigation()

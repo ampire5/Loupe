@@ -7,6 +7,122 @@ import os
 import QuartzCore
 import simd
 
+// Immutable references to one already rendered card. No JPEG decode or readback.
+struct CardSurface58: @unchecked Sendable {
+    let texture: MTLTexture
+    let pipeline: MTLRenderPipelineState
+    func encode(_ frame:CGRect, crop:CGRect, target:MTLTexture, commands:MTLCommandBuffer, preserve:Bool=false)->Bool {
+        guard target.pixelFormat == .bgra8Unorm_srgb, !frame.isEmpty, !crop.isEmpty else {return false}
+        let pass=MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture=target
+        pass.colorAttachments[0].loadAction = preserve ? .load : .clear
+        pass.colorAttachments[0].storeAction = .store
+        pass.colorAttachments[0].clearColor=MTLClearColorMake(0.007,0.0075,0.0097,1)
+        guard let encoder=commands.makeRenderCommandEncoder(descriptor:pass) else {return false}
+        let quad=[SIMD4<Float>(Float(crop.minX),Float(crop.minY),Float(crop.width),Float(crop.height)),
+                  SIMD4<Float>(Float((crop.minX-frame.minX)/frame.width),Float((crop.minY-frame.minY)/frame.height),Float(crop.width/frame.width),Float(crop.height/frame.height)),
+                  SIMD4<Float>(0,0,0,1),SIMD4<Float>(0,0,1,1)]
+        var size=SIMD2(Float(target.width),Float(target.height))
+        encoder.setRenderPipelineState(pipeline)
+        quad.withUnsafeBytes { raw in
+            encoder.setVertexBytes(raw.baseAddress!,length:raw.count,index:0)
+            encoder.setFragmentBytes(raw.baseAddress!,length:raw.count,index:0)
+        }
+        encoder.setVertexBytes(&size,length:MemoryLayout.size(ofValue:size),index:1)
+        encoder.setFragmentTexture(texture,index:0)
+        encoder.drawPrimitives(type:.triangleStrip,vertexStart:0,vertexCount:4)
+        encoder.endEncoding()
+        return true
+    }
+}
+
+// Geometry advances on RenderLoop's presentation clock, regardless of available LOD.
+final class Flight59: Sendable {
+    static let enabled = ProcessInfo.processInfo.environment["LOUPE_TRACE59"] == "1"
+    private let origin:Double
+    private let id=UUID().uuidString
+    private struct Event:Sendable {
+        let name:String, frame:Int, time:Double, value:Int
+    }
+    private let events=OSAllocatedUnfairLock(initialState:[Event]())
+    init(_ origin:Double) {
+        self.origin=origin
+        events.withLock { $0.reserveCapacity(1024) }
+        mark("begin")
+    }
+    @discardableResult func mark(_ name:String,_ frame:Int = -1,_ time:Double = CACurrentMediaTime(),_ value:Int = -1)->Int {
+        events.withLock { e in
+            guard e.count<1024 else {return -2}
+            let f=frame == -1 ? e.count : frame
+            e.append(Event(name:name,frame:f,time:time-origin,value:value))
+            return f
+        }
+    }
+    func finish() {
+        mark("end")
+        DispatchQueue.global(qos:.utility).asyncAfter(deadline:.now()+0.15) { [self] in
+            let rows=events.withLock { $0 }
+            for e in rows {print("TRACE59",id,e.frame,e.name,Int(e.time*1000000),e.value)}
+        }
+    }
+}
+
+struct GridFrame61: Sendable {
+    let owner:UUID
+    let prepared:PreparedGrid60
+    let viewport:CGRect
+    let presented:@MainActor @Sendable (Double)->Void
+    let gpu:@MainActor @Sendable (Double)->Void
+}
+
+final class Opening58: Sendable {
+    let background62:GridFrame61?
+    let reverse62:Double?
+    private let presented62=OSAllocatedUnfairLock(initialState:0.0)
+    func confirm62(_ p:Double) {presented62.withLock { $0=p }}
+    var last62:Double {presented62.withLock {$0}}
+    let trace:Flight59?
+    let tile:CardSurface58
+    let owner:URL
+    let source:CGRect
+    let clip:CGRect
+    let fill:Bool
+    let shown:@MainActor @Sendable (Bool,CFTimeInterval,Bool)->Void
+    private let start=OSAllocatedUnfairLock<CFTimeInterval?>(initialState:nil)
+    init(origin:Double,background:GridFrame61?=nil,reverse:Double?=nil,tile:CardSurface58,owner:URL,source:CGRect,clip:CGRect,fill:Bool,
+         shown:@escaping @MainActor @Sendable (Bool,CFTimeInterval,Bool)->Void) {
+        background62=background;reverse62=reverse
+        trace=Flight59.enabled ? Flight59(origin):nil
+        self.tile=tile;self.owner=owner;self.source=source;self.clip=clip;self.fill=fill;self.shown=shown
+    }
+    func fraction(_ now:Double)->Double {
+        let origin=start.withLock { s in if let s {return s};s=now;return now }
+        if let from=reverse62 {
+            let t=max(0,min(1,(now-origin)/max(0.06,0.26*sqrt(from))))
+            return from*(1-t*t*(3-2*t))
+        }
+        let t=max(0,min(1,(now-origin)/0.29))
+        return t*t*(3-2*t)
+    }
+    func geometry(_ target:ViewTransform,_ p:Double)->(ViewTransform,CGRect,CGRect) {
+        let size=target.viewSize
+        let origin=target.viewPoint(forImage:.zero)
+        let end=CGRect(origin:origin,size:CGSize(width:target.imageSize.width*target.drawnScale,height:target.imageSize.height*target.drawnScale))
+        let box=source.applying(CGAffineTransform(scaleX:size.width,y:size.height))
+        let cut=clip.applying(CGAffineTransform(scaleX:size.width,y:size.height))
+        let sx=box.width/end.width,sy=box.height/end.height
+        let k=fill ? max(sx,sy):min(sx,sy)
+        let initial=CGRect(x:box.midX-end.width*k/2,y:box.midY-end.height*k/2,width:end.width*k,height:end.height*k)
+        let rect=Motion56.mix(initial,end,p)
+        let crop=Motion56.mix(initial.intersection(cut),end,p).intersection(CGRect(origin:.zero,size:size))
+        var transform=target
+        let factor=rect.width/end.width
+        transform.stretch=ZoomStretch(factor:factor,anchor:.zero)
+        transform.offset=CGVector(dx:target.offset.dx+rect.minX/factor-origin.x,dy:target.offset.dy+rect.minY/factor-origin.y)
+        return (transform,rect,crop)
+    }
+}
+
 /// One page of what `RenderLoop` shows: its image, turned by `orientation`, with its photo's colour cube (`ShownColor`, nil:
 /// none), drawn into `rect`, a rectangle of the shared transform's image (`SpreadLayout.rects`). A single page's rect is
 /// the transform's whole image; two pages of a spread share one virtual picture (`SpreadLayout.virtualSize`).
@@ -102,10 +218,14 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
     /// The caller binds this request to a visit. Only an unblended photo on a presented drawable satisfies it.
     final class PhotoPresentationRequest: Sendable {
         let requiresFit: Bool
+        let zoomDetail: Bool
+        let zoomFrame: (@MainActor @Sendable (ViewTransform, CFTimeInterval) -> Void)?
         let resolved: @MainActor @Sendable (CFTimeInterval?) -> Void
 
-        init(requiresFit: Bool, resolved: @escaping @MainActor @Sendable (CFTimeInterval?) -> Void) {
+        init(requiresFit: Bool, zoomDetail: Bool = false, zoomFrame: (@MainActor @Sendable (ViewTransform, CFTimeInterval) -> Void)? = nil, resolved: @escaping @MainActor @Sendable (CFTimeInterval?) -> Void) {
             self.requiresFit = requiresFit
+            self.zoomDetail = zoomDetail
+            self.zoomFrame = zoomFrame
             self.resolved = resolved
         }
     }
@@ -159,6 +279,11 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         var generation = 0
         var photoOwner: URL?
         var requestedPhotoPresentation: RequestedPhotoPresentation?
+        var browser62=false
+        var grid61:GridFrame61?
+        var gridRetries61=0
+        var gridSerial64:UInt64=0
+        var opening:Opening58?
         var transitionStyle = PhotoTransitionIntent.Style.instant
         var transitionEpoch: UInt64 = 0
         var transition: PhotoTransitionIntent?
@@ -318,6 +443,40 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         }
     }
 
+    func browser62(_ showing:Bool) {
+        changeIfNeeded { s in
+            guard s.browser62 != showing else {return false}
+            s.browser62=showing
+            if !showing {s.grid61=nil}
+            return true
+        }
+    }
+    func finishReturn62(_ frame:GridFrame61) {
+        change { s in
+            s.opening=nil
+            if s.browser62 {s.grid61=frame;s.gridRetries61=0;s.gridSerial64 &+= 1}
+        }
+    }
+    func grid61(_ frame:GridFrame61) {
+        changeIfNeeded { state in
+            guard state.browser62,state.opening == nil else {return false}
+            state.gridSerial64 &+= 1
+            state.grid61=frame
+            state.gridRetries61=0
+            return true
+        }
+    }
+    func removeGrid61(_ owner:UUID) {
+        changeIfNeeded { s in
+            guard s.grid61?.owner==owner else {return false}
+            s.grid61=nil
+            return true
+        }
+    }
+    func openScene(_ opening:Opening58?) {
+        opening?.trace?.mark("enqueue")
+        change { if opening != nil { $0.grid61=nil }; $0.opening=opening }
+    }
     func cancelPhotoPresentation(_ request: PhotoPresentationRequest) {
         state.withLock { s in
             if s.requestedPhotoPresentation?.request === request { s.requestedPhotoPresentation = nil }
@@ -594,9 +753,9 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         // no wake-up and is simply seen here.
         let (snapshot, action) = state.withLock { s -> (Snapshot?, IdlePolicy.Action) in
             guard !s.stopped else { return (nil, .skip) }   // stopped during the latch: the stop block comes next
-            let retry = !s.held && (s.pages.first.viewReceipt?.requestPresentationRetry() == true
+            let retry = !s.browser62 && s.grid61 == nil && !s.held && (s.pages.first.viewReceipt?.requestPresentationRetry() == true
                 || s.pages.second?.viewReceipt?.requestPresentationRetry() == true)
-            let retryCapture = s.transitionStyle != .instant && !s.held
+            let retryCapture = !s.browser62 && s.grid61 == nil && s.transitionStyle != .instant && !s.held
                 && photoTransitions?.requestCaptureRetry(generation: s.generation) == true
             let action = idlePolicy.frame(changed: s.generation != drawnGeneration || drawnColorRunning
                 || drawnPhotoTransitionRunning || retry || retryCapture, at: target)
@@ -608,9 +767,27 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         switch action {
         case .draw:
             guard let snapshot else { break }
+            // A detached/parked grid is still a browser. Never expose the
+            // retained viewer page while its replacement scene is pending.
+            if snapshot.browser62 && snapshot.grid61==nil && snapshot.opening==nil {
+                drawnGeneration=snapshot.generation
+                drawnColorRunning=false
+                drawnPhotoTransitionRunning=false
+                break
+            }
             let drawable = update.drawable
-            let timing = DebugLog.isEnabled && snapshot.benchPresentation != nil
+            let timing = snapshot.opening?.trace != nil || (DebugLog.isEnabled && snapshot.benchPresentation != nil)
                 ? (callback: callbackTime, drawable: CACurrentMediaTime()) : nil
+            if let grid=snapshot.grid61 {
+                let key=(serial:snapshot.gridSerial64,attempt:snapshot.gridRetries61,
+                         width:drawable.texture.width,height:drawable.texture.height)
+                if let previousGrid64, previousGrid64==key {
+                    drawnGeneration=snapshot.generation
+                    break
+                }
+                drawGrid61(grid,drawable,snapshot.generation,key)
+                break
+            }
             let choice = LatchedFrame.choose(
                 drawable: CGSize(width: drawable.texture.width, height: drawable.texture.height),
                 latched: snapshot.transform.viewSize,
@@ -620,7 +797,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
                 // Drawn now, the latched one next callback (`drawnGeneration` stays behind it).
                 DebugLog.log("resized during latch: drawing pre-latch gen \(early.generation), not gen \(snapshot.generation)")
             }
-            draw(choice == .early ? early : snapshot, drawable: drawable, timing: timing,
+            draw(choice == .early && !early.browser62 && !snapshot.browser62 && early.grid61 == nil ? early : snapshot, drawable: drawable, timing: timing,
                  photoTime: update.targetPresentationTimestamp, allowTransition: choice == .latched)
         case .skip:
             break   // stay awake: a change within the grace period is drawn by the next callback
@@ -649,9 +826,51 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         return 1e9 * Double(info.denom) / Double(info.numer)
     }()
 
+    // Changes to the retained viewer do not invalidate identical grid pixels.
+    // A new viewport, destination size or explicit retry must still be drawn.
+    private var previousGrid64:(serial:UInt64,attempt:Int,width:Int,height:Int)?
+    private static let gridSpace61=CGColorSpace(name:CGColorSpace.sRGB)!
+    private func drawGrid61(_ grid:GridFrame61,_ drawable:CAMetalDrawable,_ generation:Int,
+                            _ key:(serial:UInt64,attempt:Int,width:Int,height:Int)) {
+        guard retagIfNeeded(for:Self.gridSpace61) else {return}
+        drawnColorRunning=false
+        drawnPhotoTransitionRunning=false
+        photoTransitions=nil
+        drawnGeneration=generation
+        guard let buffer=context.queue.makeCommandBuffer(),
+              grid.prepared.encode(into:buffer,target:drawable.texture,viewport:grid.viewport) else {return}
+        previousGrid64=key
+        buffer.label="Visible grid"
+        context.frames.track(buffer)
+        let report=grid.presented, gpu=grid.gpu
+        drawable.addPresentedHandler { [weak self] d in
+            let t=d.presentedTime
+            if t>0 {
+                DispatchQueue.main.async {report(t)}
+            } else {
+                // On resume the first three submitted drawables can be discarded
+                // (surface61/test1 and unified60/live/netSky). Only retry the latest.
+                self?.changeIfNeeded { state in
+                    guard state.gridSerial64==key.serial, state.gridRetries61==key.attempt, state.grid61 != nil,
+                          state.gridRetries61<3 else {return false}
+                    state.gridRetries61+=1
+                    return true
+                }
+            }
+        }
+        buffer.addCompletedHandler { cb in
+            let duration=max(0,cb.gpuEndTime-cb.gpuStartTime)*1000
+            DispatchQueue.main.async {gpu(duration)}
+        }
+        buffer.present(drawable)
+        buffer.commit()
+    }
+
     private func draw(_ snapshot: Snapshot, drawable: CAMetalDrawable,
                       timing: (callback: CFTimeInterval, drawable: CFTimeInterval)?, photoTime: CFTimeInterval,
                       allowTransition: Bool) {
+        if snapshot.browser62 && (snapshot.opening == nil || !allowTransition) {return}
+        previousGrid64=nil
         let viewSize = snapshot.transform.viewSize
         guard viewSize.width >= 1, viewSize.height >= 1 else {
             drawnGeneration = snapshot.generation   // no view yet (before the first layout): nothing to draw
@@ -662,20 +881,29 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         }
         // Before anything else: a retag defers this callback (see `retagIfNeeded`).
         // One tag per layer: a pair in two spaces is shown in the one `PairColorSpace` picks, the other page converted.
+        let flight=snapshot.opening?.trace
+        let seq=flight?.mark("callback",-1,timing?.callback ?? CACurrentMediaTime()) ?? -1
+        flight?.mark("drawable",seq,timing?.drawable ?? CACurrentMediaTime())
         let pair = pairColorSpace(snapshot.pages)
-        let outputSpace = pair.layer ?? snapshot.pages.leadImage?.colorSpace ?? snapshot.expected ?? Self.noImageColorSpace
+        let progress62 = snapshot.opening?.fraction(photoTime>0 ? photoTime:CACurrentMediaTime()) ?? 1
+        let mix62 = snapshot.opening?.background62 != nil && progress62<0.38
+        let outputSpace = snapshot.opening != nil && (mix62 || snapshot.photoOwner != snapshot.opening?.owner || snapshot.pages.first.image?.finestResidentLevel == nil)
+            ? Self.gridSpace61 : (pair.layer ?? snapshot.pages.leadImage?.colorSpace ?? snapshot.expected ?? Self.noImageColorSpace)
         guard retagIfNeeded(for: outputSpace) else {
+            flight?.mark("retag",seq)
             photoTransitions?.discard()
             return
         }
         let target = drawable.texture
         guard target.width == Int(viewSize.width), target.height == Int(viewSize.height) else {
+            flight?.mark("resize",seq)
             // A resize is in flight: this drawable predates the new drawableSize. Stay dirty; the next
             // callback gets a drawable of the right size.
             photoTransitions?.discard()
             DebugLog.log("skip: drawable \(target.width)x\(target.height) != view \(viewSize)")
             return
         }
+        flight?.mark("queue",seq)
         guard let renderer, let commands = context.queue.makeCommandBuffer() else {
             if let intent = snapshot.transition {
                 photoTransitions?.discard()
@@ -699,6 +927,68 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         if output != nil, photoTransitions == nil { photoTransitions = PhotoTransitionRenderer(device: context.device) }
         if output == nil { photoTransitions = nil }
         let clock = photoTime.isFinite && photoTime > 0 ? photoTime : drawTime
+        if let opening=snapshot.opening,allowTransition {
+            let p=progress62
+            let reverse=opening.reverse62 != nil
+            let final=reverse ? p<=0 : p>=1
+            let fade=min(1,p/0.38)
+            var composed=false
+            if mix62,let grid=opening.background62 {
+                composed=grid.prepared.encode(into:commands,target:target,viewport:grid.viewport,
+                    fade:fade*fade*(3-2*fade),lifted:p==0 ? nil:opening.tile.texture)
+            }
+            flight?.mark("target",seq,clock,Int(p*10000))
+            let current=snapshot.photoOwner==opening.owner && snapshot.pages.second==nil && snapshot.pages.first.image != nil
+            let hasGeometry=current && snapshot.transform.imageSize.width>0 && snapshot.transform.imageSize.height>0
+            let targetTransform=hasGeometry ? snapshot.transform : ViewTransform(
+                imageSize:CGSize(width:opening.tile.texture.width,height:opening.tile.texture.height),
+                viewSize:viewSize,fitUpscale:true)
+            let (projected,frame,clip)=opening.geometry(targetTransform,p)
+            var live=false
+            let level=hasGeometry ? snapshot.pages.first.image?.finestResidentLevel : nil
+            flight?.mark("encode",seq,CACurrentMediaTime(),level ?? -1)
+            if !mix62, !snapshot.held, hasGeometry, !clip.isEmpty, level != nil {
+                let picture=drawPage(snapshot.pages.first,first:true,conversion:pair.first,
+                    shared:final ? targetTransform:projected,bypassColour:snapshot.bypassColour,
+                    at:drawTime,into:commands,target:target,openingCrop:final ? nil : clip)
+                live=picture.painted
+                flight?.mark(picture.detail ? "detail":"page",seq,CACurrentMediaTime(),renderer.encodedLevel ?? -1)
+            }
+            if !live && !(composed && p==0) && !opening.tile.encode(frame,crop:clip,target:target,commands:commands,preserve:composed) {
+                commands.commit()
+                DispatchQueue.main.async { opening.shown(true,0,false) }
+                return
+            }
+            if let flight {
+                flight.mark("encoded",seq)
+                commands.addCompletedHandler { cb in
+                    if cb.gpuStartTime>0 {flight.mark("gpuStart",seq,cb.gpuStartTime)}
+                    if cb.gpuEndTime>0 {flight.mark("gpuEnd",seq,cb.gpuEndTime)}
+                }
+            }
+            let completed=final && (live || reverse)
+            let sharp=live
+            drawable.addPresentedHandler { d in
+                let time=d.presentedTime
+                flight?.mark("receipt",seq)
+                if time>0 {
+                    opening.confirm62(p)
+                    flight?.mark("present",seq,time)
+                    DispatchQueue.main.async {
+                        flight?.mark("main",seq)
+                        opening.shown(completed,time,sharp)
+                    }
+                }
+            }
+            commands.present(drawable)
+            flight?.mark("commit",seq)
+            commands.commit()
+            flight?.mark("sent",seq)
+            drawnGeneration=snapshot.generation
+            drawnPhotoTransitionRunning = !final
+            drawnColorRunning=false
+            return
+        }
         let shouldAnimate = snapshot.transitionRetries == 0 && intent?.style == snapshot.transitionStyle
         var motion = photoTransitions?.frame(through: shouldAnimate ? intent : nil,
                                             owner: snapshot.photoOwner, output: output, at: clock)
@@ -799,11 +1089,12 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         if let observe = snapshot.photoBench {
             let frame = PhotoBenchFrame(owner: snapshot.photoOwner, encodedAt: drawTime, size: viewSize, captured: captured,
                 fraction: motion?.fraction, shift: motion?.shift ?? 0, visible: painted,
-                sharp: painted && Self.isSharp(snapshot.pages, snapshot.transform))
+                sharp: painted && pictures.detail)
             _ = PhotoTransitionPresentation(commands: commands, drawable: drawable) { observe(frame, $0) }
         }
         if allowTransition, motion == nil, transform == snapshot.transform,
            let presentation = snapshot.requestedPhotoPresentation, !presentation.finished, !presentation.inFlight,
+           (!presentation.request.zoomDetail || pictures.detail),
            !snapshot.held, let owner = snapshot.photoOwner, let image = snapshot.pages.first.image,
            snapshot.pages.second == nil, photoPixelsVisible(snapshot.pages.first, pictureDrawn: pictures.first,
                                                            transform: transform, within: nil) {
@@ -881,6 +1172,12 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
             }
         }
         // Always committed after encode: the renderer's instance ring is released by completion handlers.
+        // Browser ownership can change while a viewer command buffer is encoded.
+        // Retire those commands without publishing a late photo over the browser.
+        guard !state.withLock({ $0.browser62 || $0.grid61 != nil }) else {
+            commands.commit()
+            return
+        }
         commands.present(drawable)
         commands.commit()
         if let timing, let encodedAt {
@@ -959,7 +1256,24 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
                     (current: !s.stopped && !s.held && s.requestedPhotoPresentation?.registration == frame.registration
                         && s.requestedPhotoPresentation?.request === request, geometry: frame.matches(s))
                 }
-                if eligibility.current { request.resolved(eligibility.geometry ? time : nil) }
+                // A resize between submission and presentation can invalidate even
+                // a successful drawable. Re-arm only this visit, within the same retry budget.
+                if request.zoomDetail && eligibility.current && !eligibility.geometry {
+                    changeIfNeeded { s in
+                        guard !s.held, s.photoOwner == frame.owner, var pending = s.requestedPhotoPresentation,
+                              pending.registration == frame.registration, pending.request === request,
+                              pending.finished, pending.attempts <= PhotoTransitionRenderer.presentationRetryLimit
+                        else { return false }
+                        pending.finished = false
+                        s.requestedPhotoPresentation = pending
+                        return true
+                    }
+                    return
+                }
+                if eligibility.current {
+                    if eligibility.geometry, let time, let zoom = request.zoomFrame { zoom(frame.transform, time) }
+                    else { request.resolved(eligibility.geometry ? time : nil) }
+                }
             }
         }
     }
@@ -1013,13 +1327,13 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
     /// A single page draws as it always has. No pages, or held: just the background.
     private func drawPages(_ snapshot: Snapshot, transform: ViewTransform, pair: PairColorSpace,
                            at now: Double, into commands: MTLCommandBuffer,
-                           target: MTLTexture) -> (first: Bool, second: Bool) {
-        guard let renderer else { return (false, false) }
+                           target: MTLTexture) -> (first: Bool, second: Bool, detail: Bool) {
+        guard let renderer else { return (false, false, false) }
         guard !snapshot.held else {
             renderer.color = nil
             renderer.conversion = nil
             renderer.encode(image: nil, transform: transform, into: commands, target: target)
-            return (false, false)
+            return (false, false, false)
         }
         let first = drawPage(snapshot.pages.first, first: true, conversion: pair.first, shared: transform,
                              bypassColour: snapshot.bypassColour, at: now, into: commands, target: target)
@@ -1027,13 +1341,13 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
             drawPage($0, first: false, conversion: pair.second, shared: transform,
                      bypassColour: snapshot.bypassColour, at: now, into: commands, target: target)
         }
-        return (first, second ?? false)
+        return (first.painted, second?.painted ?? false, first.detail && (second?.detail ?? true))
     }
 
     /// One page of `drawPages`.
     private func drawPage(_ page: RenderPage, first: Bool, conversion: simd_float3x3?, shared: ViewTransform,
-                          bypassColour: Bool, at now: Double, into commands: MTLCommandBuffer, target: MTLTexture) -> Bool {
-        guard let renderer else { return false }
+                          bypassColour: Bool, at now: Double, into commands: MTLCommandBuffer, target: MTLTexture, openingCrop: CGRect? = nil) -> (painted: Bool, detail: Bool) {
+        guard let renderer else { return (false, false) }
         var transform = shared, viewport: CGRect?
         let neural = page.prefersNeuralUpscale
         let enhanced = neural || page.showsUpscaleAtFit ? page.upscaleImage : nil
@@ -1045,13 +1359,13 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
                                       shared: transform)
             transform = place.transform
             viewport = place.viewport
-            if !first, place.viewport.isEmpty { return false }
+            if !first, place.viewport.isEmpty { return (false, false) }
         } else if let image, let place = Self.placement(page, image, transform) {
             transform = place.transform
             viewport = place.viewport
-            if !first, place.viewport.isEmpty { return false }
+            if !first, place.viewport.isEmpty { return (false, false) }
         } else if !first, image == nil {
-            return false
+            return (false, false)
         }
         let saved = renderer.resample
         if let enhanced, let original = page.image {
@@ -1071,8 +1385,11 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         renderer.color = bypassColour ? nil : colorFrame(page.color, at: now)
         renderer.conversion = conversion
         renderer.encode(image: image, transform: transform, orientation: orientation, into: commands,
-                        target: target, viewport: viewport, clears: first)
-        return renderer.drawnMode != nil
+                        target: target, viewport: openingCrop ?? viewport, clears: first)
+        guard renderer.drawnMode != nil, let image else { return (false, false) }
+        let sharp = transform.hasPhotoDetail(finest: renderer.encodedLevel, levels: image.grid.levelCount,
+                                             orientedThumbnail: enhanced == nil ? page.orientedThumbnail : nil)
+        return (true, sharp)
     }
 
     /// The pair's colour space (`PairColorSpace`), kept while the two pages' spaces are the same objects: worked out
