@@ -2,6 +2,7 @@ import AppKit
 import LoupeCore
 import LoupeRender
 import WebKit
+import ImageIO
 
 /// An opt-in check on an active display. Never touch the user's library.
 @MainActor enum NativeFolderWindowBench {
@@ -19,9 +20,20 @@ import WebKit
         defer { try? FileManager.default.removeItem(at: folder) }
         try await Task.detached {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            guard let png = Data(base64Encoded:
-                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=") else { throw Failure.check(#line, "PNG") }
-            for index in 0..<260 { try png.write(to: folder.appendingPathComponent("photo\(index).png")) }
+            let data = NSMutableData()
+            guard let context = CGContext(data: nil, width: 1600, height: 1067, bitsPerComponent: 8,
+                    bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
+                  let output = CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil)
+            else { throw Failure.check(#line, "JPEG context") }
+            for row in 0..<32 {
+                context.setFillColor(red: CGFloat(row)/32, green: 0.25, blue: 0.6, alpha: 1)
+                context.fill(CGRect(x: 0, y: row*34, width: 1600, height: 34))
+            }
+            guard let image = context.makeImage() else { throw Failure.check(#line, "Fixture") }
+            CGImageDestinationAddImage(output, image, nil)
+            guard CGImageDestinationFinalize(output) else { throw Failure.check(#line, "JPEG") }
+            for index in 0..<260 { try (data as Data).write(to: folder.appendingPathComponent("photo\(index).jpg")) }
         }.value
         let reader = FileReader(threads: 1)
         let thumbnails = ThumbnailStore(directory: nil, reader: reader, thumbSize: 320, limitBytes: 0)
@@ -60,8 +72,22 @@ import WebKit
         try await wait("Metal") { page.native55?.confirmed62 != nil && (page.native55?.ready ?? 0) > 0 }
         let grid = try require(page.native55)
         _ = try await page.web.evaluateJavaScript("layout=()=>{throw Error('DOM layout')};render=()=>{};void 0")
+        try await wait("key window") { window.isKeyWindow }
         grid.focus()
         try check(page.hasGridFocus)
+        let sidebarActive = try await page.web.evaluateJavaScript("document.documentElement.classList.contains('folderSidebar')") as? Bool
+        try check(sidebarActive == true, "Sidebar document")
+        try check(grid.superview === host.gridMount.viewport && page.web.layer?.mask == nil)
+        let sidebarWasVisible = page.sidebarVisible
+        let originalWidth = grid.bounds.width
+        page.toggleSide()
+        try await wait("sidebar toggle") { abs(grid.bounds.width - originalWidth) > 100 }
+        page.toggleSide()
+        try await wait("sidebar return") { grid.bounds.width == originalWidth && page.sidebarVisible == sidebarWasVisible }
+        let beforeResize = grid.bounds.width
+        window.setContentSize(NSSize(width: 1140, height: 720))
+        try await wait("native resize") { grid.bounds.width > beforeResize + 70 }
+        try check(host.gridMount.chrome?.header.window === window && host.gridMount.chrome?.footer.window === window)
         for fraction in [0.8, 0.2, 0.95, 0.0] {
             let previous = grid.frames
             let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
@@ -79,6 +105,38 @@ import WebKit
         try check(page.peakWindow <= 240)
         let dom = try await page.web.evaluateJavaScript("cards.size") as? Int
         try check(dom == 0 && page.webFolderRanges == 0, "Unexpected web demand")
+        for index in 1...3 {
+            try await wait("ready for opening") { grid.confirmed62 != nil && grid.ready > 0 }
+            let transit = viewer.zoomTransit
+            let start = CACurrentMediaTime()
+            grid.testPick()
+            try await wait("viewer") { !viewer.isShowingHome && transit.result != "awaiting" }
+            try await Task.sleep(for: .milliseconds(180))
+            print("Flight", index, transit.result, transit.geometry, transit.frames58, transit.first58, transit.receiptMS)
+            try check(viewer.commandPanel == nil, "Unexpected web toolbar")
+            try check(transit.result == "presented" && transit.frames58 > 1, "Missing animated opening")
+            let frames = grid.frames
+            viewer.browseFolder(nil)
+            try await wait("return") { viewer.isShowingHome && !transit.returning61 && grid.frames > frames }
+            try check(transit.back == "metal", "Missing Metal return")
+            print("Return", index, transit.back, "round trip ms", Int((CACurrentMediaTime()-start)*1000))
+            try await Task.sleep(for: .milliseconds(160))
+        }
+        let sessions = try require(viewer.missionSessions)
+        let first = sessions.selected
+        grid.seek(0.65)
+        try await wait("anchor") { (host.webAnchor?.index ?? 0) > 50 && (grid.report["lag"] as? Double ?? 1) < 1 }
+        let anchor = try require(host.webAnchor)
+        let selected = host.webSelection
+        let second = viewer.missionAdd(folder, start: true)
+        try await wait("start page") { page.showsStart && !host.gridMount.local }
+        try check(sessions.selected == second && page.native55 == nil)
+        viewer.missionSelect(first)
+        try await wait("restored tab") {
+            host.gridMount.local && page.native55?.confirmed62 != nil && page.native55?.ready ?? 0 > 0
+        }
+        try await wait("restored anchor") { host.webAnchor?.id == anchor.id && host.webSelection == selected }
+        print("Tab restore PASS", anchor.index, page.native55?.topOffset ?? -1)
         print("Native grid PASS", "peak", page.peakWindow, "frames", grid.frames, "DOM", dom ?? -1, "web ranges", page.webFolderRanges)
     }
 }

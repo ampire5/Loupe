@@ -77,6 +77,15 @@ struct GridFrame61: Sendable {
 }
 
 final class Opening58: Sendable {
+    private let terminalRetries = OSAllocatedUnfairLock(initialState: 0)
+    func retryTerminalPresentation() -> Bool {
+        terminalRetries.withLock { count in
+            // Same bounded discarded-drawable policy as drawGrid61.
+            guard count < 3 else { return false }
+            count += 1
+            return true
+        }
+    }
     let background62:GridFrame61?
     let reverse62:Double?
     private let presented62=OSAllocatedUnfairLock(initialState:0.0)
@@ -974,7 +983,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
             }
             let completed=final && (live || reverse)
             let sharp=live
-            drawable.addPresentedHandler { d in
+            drawable.addPresentedHandler { [weak self] d in
                 let time=d.presentedTime
                 flight?.mark("receipt",seq)
                 if time>0 {
@@ -983,6 +992,11 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
                     DispatchQueue.main.async {
                         flight?.mark("main",seq)
                         opening.shown(completed,time,sharp)
+                    }
+                } else if completed {
+                    // A dropped last drawable has no subsequent animation tick to wake us.
+                    self?.changeIfNeeded { state in
+                        !state.stopped && state.opening === opening && opening.retryTerminalPresentation()
                     }
                 }
             }
@@ -1377,7 +1391,15 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         if let enhanced, let original = page.image {
             renderer.grainSourceScale = Double(enhanced.grid.imageSize.width) / Double(original.grid.imageSize.width)
         }
-        if neural {
+        if openingCrop != nil {
+            // While moving, avoid compiling or dispatching a new resampling kernel
+            // for each scale. The settled frame always uses the viewer settings.
+            var moving = saved
+            moving.upscale = .bilinear
+            moving.upscaleHigh = .bilinear
+            moving.downscale = .bilinear
+            renderer.resample = moving
+        } else if neural {
             var settings = saved
             settings.upscale = .metalfx
             settings.upscaleHigh = .metalfx
@@ -1385,7 +1407,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
             renderer.resample = settings
         }
         defer {
-            if neural { renderer.resample = saved }
+            if neural || openingCrop != nil { renderer.resample = saved }
             renderer.grainSourceScale = 1
         }
         renderer.color = bypassColour ? nil : colorFrame(page.color, at: now)
