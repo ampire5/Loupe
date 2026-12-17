@@ -241,6 +241,7 @@ extension Notification.Name {
     /// Says something in the window's toast (`⇧T` in full screen).
     var onToast: ((String) -> Void)?
     /// `isShown` changed (at the start of a fade): the info panel ends above a strip on screen.
+    var onCurrentPicture: ((URL, CGImage) -> Void)?
     var onShownChange: (() -> Void)?
     var onSessionScrubEnd: (() -> Void)?
     /// Whether the viewer's scroll guard says the rest of this precise scroll's gesture does nothing
@@ -1366,6 +1367,7 @@ extension Notification.Name {
             self.pictures[url] = image
             if let image {
                 self.view.setImage(image, forItem: file)
+                if self.session.playlist?.current == url { self.onCurrentPicture?(url, image) }
                 self.aspects.cellPictureArrived(url)
             } else if status == .unavailable {
                 self.view.setUnavailable(forItem: file)

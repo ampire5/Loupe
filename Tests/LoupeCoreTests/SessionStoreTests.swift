@@ -76,6 +76,30 @@ import Testing
         #expect(await nextRun(db).last() == snapshot("/a.jpg"))
     }
 
+    @Test func multiplePinnedHomeTabsSurviveRestartAndCanBeUnpinned() async throws {
+        let dir = tempDir()
+        defer { try? fm.removeItem(at: dir) }
+        let db = try StateDatabase(directory: dir)
+        var pinned = SessionSnapshot(windows: [.init(frame: .zero, screen: nil, fullScreen: false, selected: 2,
+                                                     tabs: [.home(.recent), .home(.stash), .home(.folders)],
+                                                     pinnedTabs: [0, 1])])
+        let first = store(db)
+        first.saveLast(pinned)
+        await first.flush()
+
+        let second = nextRun(db)
+        let restored = try #require(await second.last())
+        #expect(restored == pinned)
+        let plan = try #require(SessionRestorePlan.steps(restored, exists: { _ in nil }).first)
+        #expect(plan.pinnedTabs == [0, 1])
+        #expect(plan.selected == 2)
+
+        pinned.windows[0].pinnedTabs = nil
+        second.saveLast(pinned, replacingPinnedHome: true)
+        await second.flush()
+        #expect(await nextRun(db).last() == pinned)
+    }
+
     /// Spec §2.6: windows showing only Home are not kept in Last Session.
     @Test func homeOnlyWindowsLeftOut() async throws {
         let dir = tempDir()

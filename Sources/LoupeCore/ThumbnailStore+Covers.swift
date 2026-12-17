@@ -5,6 +5,34 @@ import HomeScreenModel
 /// Home's card covers (Home spec §2.5): the thumbnail of a file whose folder no window lists, from the catalog without
 /// opening the folder, else made from the file and kept in the database like any thumbnail.
 extension ThumbnailStore {
+    /// Look up the saved tab's exact catalog entry. A pinned JPEG can use the existing utility cover
+    /// lane on a small-file cache miss. This never lists the parent directory.
+    package func restoredTabCover(_ url: URL, folder: Bool, maxPixel: Int,
+                                  allowPinnedJPEGMiss: Bool = false) async -> CGImage? {
+        let place = await folderLocation(folder ? url : url.deletingLastPathComponent())
+        guard !Task.isCancelled else { return nil }
+        let location: ThumbnailLocation?
+        if case .located(let root) = place {
+            location = folder ? root : root.sibling(url.lastPathComponent)
+        } else {
+            location = nil
+        }
+        if let location, let jpeg = perform("restored tab", { try $0.restoredCover(location, file: !folder) }) ?? nil {
+            return await Self.offActor(qos: Self.coverQoS) { ThumbnailMaker.decodeCell(jpeg, maxPixel: maxPixel) }
+        }
+        guard !folder, allowPinnedJPEGMiss, url.isFileURL,
+              ["jpg", "jpeg"].contains(url.pathExtension.lowercased()), ArchivePath.split(url) == nil else { return nil }
+        // A preflight limit for optional previews. The ordinary reader still verifies the revision at read time.
+        let maxFileSize = 8 * 1024 * 1024
+        do { try await coverLimit.acquireSlot(forCurrent: false, rank: Self.coverReadPriority) }
+        catch { return nil }
+        defer { coverLimit.releaseSlot(forCurrent: false) }
+        guard await idleViewer(),
+              let stamp = try? await reader.stamp(url, priority: ReadPriority(Self.coverReadPriority, isBackground: true)),
+              stamp.size > 0, stamp.size <= maxFileSize, !Task.isCancelled else { return nil }
+        return await coverCell(url, at: location, maxPixel: maxPixel, requiredStamp: stamp)
+    }
+
     /// The cover of `url`, decoded to fill a cell of `maxPixel` (its short side covers it, up to the thumbnail's own
     /// size: `ThumbnailMaker.decodeFillCell`); nil when the file cannot be read. A folder some window
     /// lists answers from the strip's thumbnails; else a stored thumbnail whose stamp is still the file's; else one
@@ -277,11 +305,17 @@ extension ThumbnailStore {
         networkVolume(of: url.standardizedFileURL.path, in: mounts())
     }
 
-    /// A mounted file system as the mount table gives it: where, from what, and whether it is local.
+    /// Available and total bytes from the kernel's last mount statistics for this absolute path.
+    @Sendable public static func cachedVolumeSpace(for path: String) -> (free: Int64, total: Int64)? {
+        mount(of: path, in: mounts())?.space
+    }
+
+    /// A mounted file system and its cached statistics.
     struct Mount {
         var point: String
         var from: String
         var local: Bool
+        var space: (free: Int64, total: Int64)? = nil
     }
 
     /// `networkVolume`'s pure part: the share of `path` among `mounts`.
@@ -300,6 +334,18 @@ extension ThumbnailStore {
         return best
     }
 
+    /// Current SMB mappings for indexed folder search. Do not retain mount credentials.
+    package static func mountedShares() -> [(point: String, remote: String)] {
+        mounts().compactMap { mount in
+            guard !mount.local, mount.from.hasPrefix("//"),
+                  var remote = URLComponents(string: "smb:" + mount.from) else { return nil }
+            remote.user = nil
+            remote.password = nil
+            guard let url = remote.url else { return nil }
+            return (mount.point, url.absoluteString)
+        }
+    }
+
     /// The mount table (`MNT_NOWAIT`: no file system asked).
     static func mounts() -> [Mount] {
         let room = getfsstat(nil, 0, MNT_NOWAIT)
@@ -309,11 +355,22 @@ extension ThumbnailStore {
         let count = table.withUnsafeMutableBufferPointer {
             getfsstat($0.baseAddress, Int32($0.count * MemoryLayout<statfs>.stride), MNT_NOWAIT)
         }
-        return (0..<max(0, Int(count))).map { index in
-            Mount(point: ThumbnailLocation.string(from: &table[index].f_mntonname),
-                  from: ThumbnailLocation.string(from: &table[index].f_mntfromname),
-                  local: table[index].f_flags & UInt32(MNT_LOCAL) != 0)
+        return (0..<min(table.count, max(0, Int(count)))).map { index in
+            var entry = table[index]
+            return Mount(point: ThumbnailLocation.string(from: &entry.f_mntonname),
+                         from: ThumbnailLocation.string(from: &entry.f_mntfromname),
+                         local: entry.f_flags & UInt32(MNT_LOCAL) != 0,
+                         space: cachedSpace(entry))
         }
+    }
+
+    private static func cachedSpace(_ entry: statfs) -> (free: Int64, total: Int64)? {
+        let blockSize = UInt64(entry.f_bsize)
+        let (total, totalOverflow) = entry.f_blocks.multipliedReportingOverflow(by: blockSize)
+        let (free, freeOverflow) = entry.f_bavail.multipliedReportingOverflow(by: blockSize)
+        guard !totalOverflow, !freeOverflow, total > 0, free <= total,
+              let totalBytes = Int64(exactly: total), let freeBytes = Int64(exactly: free) else { return nil }
+        return (free: freeBytes, total: totalBytes)
     }
 
     /// The pictures of a folder's or zip's card (`folderCard`'s), for callers that show no summary. Nil for "not now",
@@ -1125,13 +1182,15 @@ extension ThumbnailStore {
 
     /// One photo of a cover: the strip's thumbnail when a window lists its folder, else the catalog's, else one made
     /// now, behind the open folders' thumbnails, and kept in the catalog.
-    private func coverCell(_ url: URL, at location: ThumbnailLocation?, maxPixel: Int) async -> CGImage? {
+    private func coverCell(_ url: URL, at location: ThumbnailLocation?, maxPixel: Int,
+                           requiredStamp: FileStamp? = nil) async -> CGImage? {
         if ids[url] != nil || made[url] != nil, let cell = await stripCell(url, side: maxPixel) { return cell }
         if let location, let stored = await storedCell(at: location, maxPixel: maxPixel) { return stored }
-        // No stamp is asked for (a stat queues like a read): the read brings the file's, and no viewer bytes are
-        // looked up, so the listed stamp is never used.
-        let recipe = Recipe(url: url, listedStamp: FileStamp(modified: .distantPast, size: 0), maxSide: thumbSize,
-                            reader: reader, decodeLimit: decodeLimit, decoder: decoder, cachedBytes: { _, _ in nil },
+        // Folder mosaics get the stamp from the read. A preflighted restore can also use matching viewer bytes.
+        let listedStamp = requiredStamp ?? FileStamp(modified: .distantPast, size: 0)
+        let recipe = Recipe(url: url, listedStamp: listedStamp, maxSide: thumbSize,
+                            reader: reader, decodeLimit: decodeLimit, decoder: decoder,
+                            cachedBytes: requiredStamp == nil ? { @Sendable _, _ in nil } : cachedBytes,
                             readEnded: {}, readAgain: {}, rank: Self.coverReadPriority)
         var timing = Timing()
         var outcome = Outcome.cancelled
@@ -1150,7 +1209,8 @@ extension ThumbnailStore {
             if case .cancelled = outcome, read.isCancelled, !Task.isCancelled { continue }
             break
         }
-        guard case .made(let jpeg, let info, let stamp) = outcome else { return nil }
+        guard case .made(let jpeg, let info, let stamp) = outcome, !Task.isCancelled,
+              requiredStamp == nil || requiredStamp == stamp else { return nil }
         log?("cover \(url.lastPathComponent): read \(Self.ms(timing.read)) ms (\(timing.source)), "
              + "decode \(Self.ms(timing.decode)) ms")
         if let location, perform("cover", { db -> Bool in

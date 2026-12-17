@@ -357,6 +357,68 @@ import LoupeCore
         onZoomModesChange?(old, new)
     }
 
+    var hasPhoto: Bool { statusView.hasPhoto }
+    var trackingNumbers: Bool { statusView.trackingNumbers }
+    var onNumbersClosed: (() -> Void)? {
+        get { statusView.onNumbersClosed }
+        set { statusView.onNumbersClosed = newValue }
+    }
+    func dismissNumbers() { statusView.dismissPopover() }
+
+    func panelState(config: Config, pinned: Bool, strip: Bool, stats: Bool) -> [String: Any] {
+        var state = statusView.panelState
+        var selected = [String]()
+        for (name, on) in [("pin", pinned), ("strip", strip), ("stats", stats),
+                           ("colour", config.autoColor), ("vibrance", config.vibrance)] where on {
+            selected.append(name)
+        }
+        for (item, names) in [(Item.zoomSet, ["manual", "smart"]), (.smartModes, ["frame", "pan"]),
+                              (.zoomModes, ["fit", "actual", "width", "height", "fill"]), (.keepZoom, ["keep"])] {
+            guard let group = items[item.identifier] as? NSToolbarItemGroup else { continue }
+            for (index, name) in names.enumerated() where group.isSelected(at: index) { selected.append(name) }
+        }
+        let back = items[Item.back.identifier]
+        state["back"] = back?.isEnabled == true ? back?.title ?? "Back" : ""
+        state["active"] = selected
+        state["smart"] = modeItem == .smartModes
+        state["strength"] = config.autoColorStrength
+        state["amount"] = config.vibranceAmount
+        return state
+    }
+
+    func performPanelCommand(_ id: String, value: Double, at point: NSPoint, in view: NSView, config: Config) {
+        guard hasPhoto else { return }
+        switch id {
+        case "back": if items[Item.back.identifier]?.isEnabled == true { actions.back() }
+        case "previous", "next": actions.step(id == "next" ? 1 : -1)
+        case "plus", "minus": actions.zoom(id == "plus" ? .zoomIn : .zoomOut)
+        case "manual", "smart": actions.zoom(id == "smart" ? .zoomSubject : .manualZoom)
+        case "fit": actions.zoom(.fit)
+        case "actual": actions.zoom(.actual100)
+        case "width": actions.zoom(.fitWidth)
+        case "height": actions.zoom(.fitHeight)
+        case "fill": actions.zoom(.fill)
+        case "frame", "pan": actions.statusAction?(.mode(id == "pan" ? .pan : .frame))
+        case "keep": actions.zoom(.toggleKeepZoom)
+        case "settings": actions.smartZoom()
+        case "colour": actions.colour(.toggleAutoColor)
+        case "vibrance": actions.colour(.toggleVibrance)
+        case "strength", "amount":
+            guard (0...1).contains(value), id == "strength" ? config.autoColor : config.vibrance else { return }
+            actions.setValue(id == "strength" ? "auto-color-strength" : "vibrance-amount", (value * 100).rounded() / 100)
+        case "stats": actions.stats()
+        case "strip": actions.strip()
+        case "info", "meta": actions.info()
+        case "position", "zoom":
+            statusView.showNumbers(id == "zoom" ? .zoom : .position, from: view,
+                                   anchor: NSRect(origin: point, size: NSSize(width: 1, height: 1)))
+        case "profile", "group": statusView.makeMenu(for: id).popUp(positioning: nil, at: point, in: view)
+        case "filters": Settings.shared.makeScalingMenu().popUp(positioning: nil, at: point, in: view)
+        case "compare": comparisonMenu.popUp(positioning: nil, at: point, in: view)
+        default: break
+        }
+    }
+
     func menuNeedsUpdate(_ menu: NSMenu) {
         guard menu === comparisonMenu, let selection = actions.comparisonChoices?() else { return }
         let compareTitle = selection.first.map { "Compare with “\($0)”" } ?? "Compare with Selected Photo"

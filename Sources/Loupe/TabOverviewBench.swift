@@ -17,6 +17,7 @@ import PDFKit
         if useWindowInput, !AppDelegate.checkTabOverviewMenuRoute() { fail("Window menu action route") }
         let photos = [first, second]
         let urls = photos + [pdf, video]
+        verifyWideLayout()
         print("tabs\tround\taction\tmain-thread-ms")
         let fullscreenOnly = ProcessInfo.processInfo.environment["LOUPE_TAB_OVERVIEW_BENCH_FULLSCREEN"] == "only"
         for count in fullscreenOnly ? [1] : [1, 15, 30] {
@@ -596,6 +597,69 @@ import PDFKit
     private static func show(_ registry: WindowRegistry, window: NSWindow) {
         if NSApp.keyWindow === window { registry.showTabOverview() }
         else { registry.showTabOverview(in: window) }
+    }
+
+    static func verifyWideLayout() {
+        let suite = "org.loupe.tab-overview-bench.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else { fail("isolated tab overview defaults") }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 3_000, height: 700),
+                              styleMask: [.borderless, .resizable], backing: .buffered, defer: false)
+        let card = TabOverviewCard(id: 1, number: 1, name: "Folder", folder: "/Folder", kind: .fileView,
+                                   rank: 0, preview: .none)
+
+        func showOverview() -> TabOverviewController {
+            let overview = TabOverviewController(defaults: defaults)
+            overview.present(in: window, cards: [card], current: card.id, requestPreview: { _, _ in .init() },
+                             onChoose: { _ in }, onCancel: {})
+            return overview
+        }
+
+        let overview = showOverview()
+        window.setContentSize(NSSize(width: 3_000, height: 700))
+        window.contentView?.superview?.layoutSubtreeIfNeeded()
+        let frames = overview.layoutFramesForBench
+        guard frames.bounds.width >= 2_900, let cardFrame = frames.firstCard,
+              abs(frames.search.midX - frames.bounds.midX) < 1, (380...500).contains(frames.search.width),
+              abs(cardFrame.midX - frames.bounds.midX) < 12, (250...300).contains(cardFrame.width) else {
+            fail("ultrawide overview search and single-card layout")
+        }
+
+        overview.resizeThumbnailsForBench(to: 190)
+        guard let small = overview.layoutFramesForBench.firstCard,
+              small.width < cardFrame.width, small.height < cardFrame.height else {
+            fail("overview slider did not shrink the card and preview")
+        }
+        overview.resizeThumbnailsForBench(to: 400)
+        guard let large = overview.layoutFramesForBench.firstCard,
+              large.width > cardFrame.width, large.height > cardFrame.height else {
+            fail("overview slider did not enlarge the card and preview")
+        }
+        overview.dismiss(restoreFocus: false)
+        let recreated = showOverview()
+        defer { recreated.dismiss(restoreFocus: false) }
+        guard recreated.layoutFramesForBench.firstCard?.size == large.size else {
+            fail("overview slider setting did not survive controller recreation")
+        }
+
+        let another = TabOverviewCard(id: 2, number: 2, name: "Other", folder: "/Other", kind: .fileView,
+                                      rank: 0, preview: .none)
+        recreated.update(cards: [card, another], current: card.id)
+        let wide = recreated.layoutFramesForBench
+        guard let wideCard = wide.firstCard, recreated.cardFrameForBench(at: 1)?.midY == wideCard.midY else {
+            fail("wide overview did not place two large thumbnails on the same row")
+        }
+
+        window.setContentSize(NSSize(width: 500, height: 700))
+        window.contentView?.superview?.layoutSubtreeIfNeeded()
+        let narrow = recreated.layoutFramesForBench
+        guard narrow.bounds.width < 550, let narrowCard = narrow.firstCard,
+              let nextRow = recreated.cardFrameForBench(at: 1), nextRow.midY < narrowCard.midY,
+              abs(nextRow.midX - narrowCard.midX) < 1, abs(narrowCard.midX - narrow.bounds.midX) < 12,
+              narrowCard.width <= large.width + 1, narrowCard.minX >= narrow.bounds.minX,
+              narrowCard.maxX <= narrow.bounds.maxX else {
+            fail("large overview thumbnails did not reflow to one column in a narrow window")
+        }
     }
 
     private static func verifyHeaderWithToolbar(_ registry: WindowRegistry, window: NSWindow) {

@@ -365,10 +365,22 @@ struct ViewerStatusChoices {
     private func showMenu(_ kind: String, from button: NSButton) {
         makeMenu(for: kind).popUp(positioning: nil, at: NSPoint(x: button.bounds.minX, y: button.bounds.minY - 4), in: button)
     }
-    private func showNumbers(_ kind: ViewerStatusPopover.Kind, from button: NSButton) {
+    var hasPhoto: Bool { status.photo != nil }
+    var trackingNumbers: Bool { popover?.isShown == true }
+    var onNumbersClosed: (() -> Void)?
+    var panelState: [String: Any] {
+        ["position": status.value(.position) ?? "", "zoom": percentTitle,
+         "profile": profileButton.title, "group": groupButton.title,
+         "meta": exposure?.value ?? metadataButton.title, "details": metadataButton.toolTip ?? "",
+         "progress": status.progress]
+    }
+
+    func showNumbers(_ kind: ViewerStatusPopover.Kind, from button: NSView, anchor: NSRect? = nil) {
         let page: ViewerStatusPopover
         if let existing = numericPanels[kind] { page = existing }
         else { page = ViewerStatusPopover(kind: kind); numericPanels[kind] = page }
+        page.onClose = { [weak self] in self?.onNumbersClosed?() }
+        page.onCancel = { [weak self] in self?.dismissPopover() }
         page.onAction = { [weak self] action in
             switch action {
             case .key(.zoomIn), .key(.zoomOut), .key(.toggleKeepZoom): break
@@ -380,7 +392,7 @@ struct ViewerStatusChoices {
         if popover == nil { let p = NSPopover(); p.behavior = .transient; popover = p }
         popover?.contentViewController = page
         popover?.delegate = page
-        popover?.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        popover?.show(relativeTo: anchor ?? button.bounds, of: button, preferredEdge: .minY)
     }
     func dismissPopover() { popover?.performClose(nil) }
     @objc private func menuChosen(_ item: NSMenuItem) {

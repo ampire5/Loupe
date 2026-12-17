@@ -577,7 +577,7 @@ public struct Config: Equatable, Sendable {
     public var homePathBar = true
     /// `home-sidebar-width`: Home's sidebar width in points, 180...1600, shown at most a third of the window (never
     /// held under 400); dragging its edge writes it back.
-    public var homeSidebarWidth = 384
+    public var homeSidebarWidth = 296
     /// `home-sidebar-compact`: a folder holding one folder only shows with it on one row, `a › b › c`.
     public var homeSidebarCompact = true
     /// `home-sidebar-indent`: the sidebar tree's indent (`SidebarIndent`).
@@ -588,9 +588,9 @@ public struct Config: Equatable, Sendable {
     /// again further down, under one row of the folders left out; 0 (the default) never, else 3...20.
     public var homeSidebarReroot = 0
     /// `browser-card-size`: the wanted photo slot width in the file browser (Home's Folders tab) in points, 60...480.
-    public var browserCardSize = 387
-    /// `grid-style`: each photo filling its square, cropped (the default), or whole inside it.
-    public var gridStyle = GridStyle.square
+    public var browserCardSize = 177
+    /// `grid-style`: each photo shown whole (the default), or cropped to fill its square tile.
+    public var gridStyle = GridStyle.aspect
     /// `grid-names`: file names by the tile's size (`auto`, the default: under the photo with its facts from 160 pt,
     /// a band on hover on smaller tiles), off, on the photo, or under it.
     public var gridNames = GridNames.auto

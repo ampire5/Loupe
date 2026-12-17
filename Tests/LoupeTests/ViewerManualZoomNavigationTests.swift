@@ -7,6 +7,35 @@ import UniformTypeIdentifiers
 @testable import Loupe
 
 @Suite(.serialized) @MainActor struct ViewerManualZoomNavigationTests {
+    @Test func logicalTabsRestoreDifferentViewsOfTheSamePhoto() async throws {
+        try await withViewer(carry: .scale) { session, files in
+            let file = files[0]
+            var first = session.transform.withMode(.actual(1.2))
+            first.center = CGPoint(x: 0.3, y: 0.65)
+            var second = session.transform.withMode(.actual(1.5))
+            second.center = CGPoint(x: 0.6, y: 0.4)
+
+            for view in [first, second, first] {
+                session.openLogicalTab(file, view: SavedView(view))
+                let timeout = ContinuousClock.now + .seconds(4)
+                while session.transform.mode != view.mode || session.transform.center != view.center {
+                    try #require(ContinuousClock.now < timeout, "The logical tab did not restore its own view.")
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                #expect(session.entry?.url == file)
+            }
+
+            session.openLogicalTab(file, view: nil)
+            let defaultView = PhotoSwitchView.shown(.opened, current: first, imageSize: first.imageSize,
+                                                    rules: session.zoomRules(file))
+            let timeout = ContinuousClock.now + .seconds(4)
+            while session.transform.mode != defaultView.mode || session.transform.center != defaultView.center {
+                try #require(ContinuousClock.now < timeout, "The unvisited tab inherited the previous view.")
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+    }
+
     @Test(arguments: [ZoomCarry.scale, .share, .screen])
     func automaticZoomOnSmallPhotoDoesNotReplaceReference(carry: ZoomCarry) async throws {
         try await withViewer(carry: carry) { session, files in

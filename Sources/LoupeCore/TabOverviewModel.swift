@@ -1,40 +1,20 @@
 import CoreGraphics
 import Foundation
+import HomeScreenModel
 
 package enum TabOverviewModel {
-    /// Each word can match either the name or the folder. The caller supplies both fields as search text.
     package static func filtered(ids: [Int], names: [Int: String], query: String) -> [Int] {
-        let words = query.split(whereSeparator: \.isWhitespace)
-        guard !words.isEmpty else { return ids }
-        return ids.filter { id in
-            guard let text = names[id] else { return false }
-            return words.allSatisfy {
-                text.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]) != nil
-            }
-        }
+        TabOverviewNavigation.filtered(ids: ids, query: query) { names[$0] }
     }
 
     package static func focus(in ids: [Int], keeping previous: Int?, current: Int?) -> Int? {
-        if let previous, ids.contains(previous) { return previous }
-        if let current, ids.contains(current) { return current }
-        return ids.first
+        TabOverviewNavigation.focus(in: ids, keeping: previous, current: current)
     }
 
-    package enum Move { case left, right, up, down }
+    package typealias Move = TabOverviewNavigation<Int>.Move
 
     package static func move(_ direction: Move, from focused: Int?, in ids: [Int], columns: Int) -> Int? {
-        guard let focused, let index = ids.firstIndex(of: focused) else { return ids.first }
-        let columns = max(1, columns)
-        let destination: Int
-        switch direction {
-        case .left: destination = max(0, index - 1)
-        case .right: destination = min(ids.count - 1, index + 1)
-        case .up: destination = index >= columns ? index - columns : index
-        case .down:
-            let nextRow = index / columns + 1
-            destination = nextRow <= (ids.count - 1) / columns ? min(ids.count - 1, index + columns) : index
-        }
-        return ids[destination]
+        TabOverviewNavigation.move(direction, from: focused, in: ids, columns: columns)
     }
 
     package static func resizedPreview(_ image: CGImage, maxPixel: Int) async -> CGImage? {

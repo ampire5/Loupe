@@ -1,0 +1,93 @@
+import AppKit
+
+/// AppKit owns hit testing, drag, tab selection, close controls and the accessible tab title.
+/// Keep one tiny raster per tab. Sources are already displayed grid or strip pictures.
+@MainActor final class CompactTabPreview: NSView {
+    private static let size = NSSize(width: 32, height: 18)
+    private var symbol = "folder"
+    private var identity: String?
+    private weak var original: CGImage?
+    private var pending: CGImage?
+    private var conversion: Task<Void, Never>?
+    var onPictureChanged: (() -> Void)?
+    private(set) var picture: CGImage? {
+        didSet { if oldValue !== picture { onPictureChanged?() } }
+    }
+    var pinned = false {
+        didSet { if pinned != oldValue { needsDisplay = true } }
+    }
+
+    override var intrinsicContentSize: NSSize { Self.size }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func show(_ image: CGImage?, id: String?, symbol: String) {
+        if id != identity || self.symbol != symbol {
+            identity = id
+            self.symbol = symbol
+            picture = nil
+            original = nil
+            pending = nil
+            needsDisplay = true
+        }
+        guard let image, image !== original else { return }
+        original = image
+        pending = image
+        guard conversion == nil else { return }
+        // Replace the pending source while scrolling. Never queue intermediate selections.
+        conversion = Task(priority: .utility) { [weak self] in
+            while let self, let input = self.pending, !Task.isCancelled {
+                self.pending = nil
+                let result = await TabRasterizer.shared.make(input, size: CGSize(width: 101, height: 72))
+                if self.original === input, !Task.isCancelled {
+                    self.picture = result
+                    self.needsDisplay = true
+                }
+            }
+            self?.conversion = nil
+        }
+    }
+
+    func stop() {
+        conversion?.cancel()
+        pending = nil
+        original = nil
+        picture = nil
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if let picture {
+            NSGraphicsContext.saveGraphicsState()
+            NSBezierPath(roundedRect: bounds, xRadius: 4, yRadius: 4).addClip()
+            NSGraphicsContext.current?.cgContext.draw(picture, in: bounds)
+            NSGraphicsContext.restoreGraphicsState()
+        }
+        if picture == nil || pinned {
+            let frame = NSRect(x: bounds.midX - 7, y: bounds.midY - 7, width: 14, height: 14)
+            if pinned, picture != nil {
+                NSColor.black.withAlphaComponent(0.65).setFill()
+                NSBezierPath(ovalIn: frame.insetBy(dx: -2, dy: -2)).fill()
+            }
+            let icon = NSImage(systemSymbolName: pinned ? "pin.fill" : symbol, accessibilityDescription: nil)
+            let color: NSColor = pinned ? .systemOrange : .secondaryLabelColor
+            icon?.withSymbolConfiguration(.init(hierarchicalColor: color))?.draw(in: frame)
+        }
+    }
+}
+
+/// Serial downsampling of existing display images. No access to files, stores or window state.
+private actor TabRasterizer {
+    static let shared = TabRasterizer()
+
+    func make(_ image: CGImage, size: CGSize) -> CGImage? {
+        let w = Int(size.width * 2), h = Int(size.height * 2)
+        guard !Task.isCancelled, let context = CGContext(data: nil, width: w, height: h,
+            bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        let scale = max(CGFloat(w) / CGFloat(image.width), CGFloat(h) / CGFloat(image.height))
+        let width = CGFloat(image.width) * scale, height = CGFloat(image.height) * scale
+        context.interpolationQuality = .medium
+        context.draw(image, in: CGRect(x: (CGFloat(w) - width) / 2, y: (CGFloat(h) - height) / 2,
+                                       width: width, height: height))
+        return context.makeImage()
+    }
+}

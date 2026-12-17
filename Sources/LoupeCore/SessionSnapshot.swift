@@ -19,15 +19,18 @@ public struct SessionSnapshot: Codable, Equatable, Sendable {
         public var selected: Int
         public var tabs: [Tab]
         public var zoomMemories: [Int: AspectZoomMemory]?
+        /// Indexes into tabs, in native tab order. Earlier snapshots omit this field.
+        public var pinnedTabs: [Int]?
 
         public init(frame: CGRect, screen: String?, fullScreen: Bool, selected: Int, tabs: [Tab],
-                    zoomMemories: [Int: AspectZoomMemory]? = nil) {
+                    zoomMemories: [Int: AspectZoomMemory]? = nil, pinnedTabs: [Int]? = nil) {
             self.frame = frame
             self.screen = screen
             self.fullScreen = fullScreen
             self.selected = selected
             self.tabs = tabs
             self.zoomMemories = zoomMemories
+            self.pinnedTabs = pinnedTabs
         }
     }
 
@@ -56,14 +59,22 @@ public struct SessionSnapshot: Codable, Equatable, Sendable {
         public var selection: String?
         public var anchor: BrowserAnchor?
         public var style: GridStyle?
+        public var selectedItems: BrowserSelection.Bookmark?
+        public var filter: BrowserFilter?
+        public var recursive: Bool?
 
-        public init(selection: String?, anchor: BrowserAnchor?, style: GridStyle?) {
+        public init(selection: String?, anchor: BrowserAnchor?, style: GridStyle?,
+                    selectedItems: BrowserSelection.Bookmark? = nil, filter: BrowserFilter? = nil,
+                    recursive: Bool = false) {
+            self.selectedItems = selectedItems
+            self.filter = filter?.isActive == true ? filter : nil
+            self.recursive = recursive ? true : nil
             self.selection = selection
             self.anchor = anchor
             self.style = style
         }
 
-        public var isEmpty: Bool { selection == nil && anchor == nil && style == nil }
+        public var isEmpty: Bool { selection == nil && anchor == nil && style == nil && selectedItems == nil && filter == nil && recursive != true }
     }
 
     public init(windows: [Window]) {
@@ -72,9 +83,32 @@ public struct SessionSnapshot: Codable, Equatable, Sendable {
 
     public var tabCount: Int { windows.reduce(0) { $0 + $1.tabs.count } }
 
-    /// Nothing but Home with nothing under it: not worth keeping as Last Session.
+    /// Only unpinned Home tabs with nothing under them can be omitted from Last Session.
     public var isOnlyHome: Bool {
-        windows.allSatisfy { $0.zoomMemories?.isEmpty != false && $0.tabs.allSatisfy { if case .home = $0 { true } else { false } } }
+        windows.allSatisfy { window in
+            window.zoomMemories?.isEmpty != false
+                && window.pinnedTabs?.contains(where: window.tabs.indices.contains) != true
+                && window.tabs.allSatisfy { if case .home = $0 { true } else { false } }
+        }
+    }
+
+    /// The saved pins used on startup when automatic full-session restoration is disabled.
+    public var pinnedOnly: SessionSnapshot {
+        SessionSnapshot(windows: windows.compactMap { window in
+            let pins = Set(window.pinnedTabs ?? [])
+            let savedIndexes = window.tabs.indices.filter(pins.contains)
+            guard !savedIndexes.isEmpty else { return nil }
+
+            var kept = window
+            kept.tabs = savedIndexes.map { window.tabs[$0] }
+            kept.pinnedTabs = Array(kept.tabs.indices)
+            kept.selected = savedIndexes.firstIndex(of: window.selected) ?? 0
+            let memories = Dictionary(uniqueKeysWithValues: savedIndexes.enumerated().compactMap { index, savedIndex in
+                window.zoomMemories?[savedIndex].map { (index, $0) }
+            })
+            kept.zoomMemories = memories.isEmpty ? nil : memories
+            return kept
+        })
     }
 
     /// Nil for JSON that does not decode or a newer version than this Loupe's.

@@ -581,6 +581,36 @@ final class Locked<T>: @unchecked Sendable {
         #expect(await eventually { await allReady(store, files) })
     }
 
+    @Test func pinnedRestoreMakesOnlyTheMissingJPEGAndReusesItsCatalogEntry() async throws {
+        let reader = ThumbReader()
+        let files = photos(2, in: reader)
+        let dir = tempDir()
+        defer { try? fm.removeItem(at: dir) }
+        let store = store(reader, dir: dir)
+
+        #expect(await store.restoredTabCover(files[0], folder: false, maxPixel: 202) == nil)
+        #expect(reader.reads.isEmpty)
+        #expect(await store.restoredTabCover(files[0], folder: false, maxPixel: 202, allowPinnedJPEGMiss: true) != nil)
+        #expect(reader.reads == [files[0]])
+
+        let reopened = self.store(reader, dir: dir)
+        #expect(await reopened.restoredTabCover(files[0], folder: false, maxPixel: 202) != nil)
+        #expect(reader.reads == [files[0]])
+    }
+
+    @Test func pinnedRestoreSkipsOversizedAndUnavailableJPEGs() async {
+        let reader = ThumbReader()
+        let large = URL(fileURLWithPath: "/photos/large.jpg", isDirectory: false)
+        let unavailable = URL(fileURLWithPath: "/photos/unavailable.jpg", isDirectory: false)
+        reader.add(large, Data(count: 8 * 1024 * 1024 + 1))
+        let store = store(reader, dir: nil)
+
+        for file in [large, unavailable] {
+            #expect(await store.restoredTabCover(file, folder: false, maxPixel: 202, allowPinnedJPEGMiss: true) == nil)
+        }
+        #expect(reader.reads.isEmpty)
+    }
+
     /// `thumbs-ahead = visible` (Home's request marked visible-only, `visible` the photos in view and the margin) and
     /// `off` (`visible` only those in view): only those are made, never the rest of the folder; the subtree walk the
     /// user started still runs, and another window's strip goes on outward.
@@ -677,6 +707,14 @@ final class Locked<T>: @unchecked Sendable {
             #expect(max(cell.width, cell.height) == 16)
             let image = try #require(await second.image(url))
             #expect(max(image.width, image.height) == 32)
+            let picture = await second.encodedCell(url, maxPixel: 16, stamp: again.stamp(of: url))
+            guard case .jpeg(let jpeg) = picture else {
+                Issue.record("The ready catalog cell should provide JPEG bytes")
+                continue
+            }
+            let encodedCell = try #require(ThumbnailMaker.decodeCell(jpeg, maxPixel: 32))
+            #expect(encodedCell.width == image.width && encodedCell.height == image.height)
+            #expect(await second.encodedCell(url, maxPixel: 16, stamp: FileStamp(modified: .distantPast, size: 0)) == nil)
         }
         try await Task.sleep(for: .milliseconds(30))
         #expect(again.reads.isEmpty)

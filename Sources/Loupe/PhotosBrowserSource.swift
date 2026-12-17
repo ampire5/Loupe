@@ -3,9 +3,9 @@ import HomeScreenKit
 import HomeScreenModel
 import LoupeCore
 
-/// Photos is another Home source. The released browser handles history, scroll anchors and selection.
+/// Supplies Photos listings and thumbnails to the attached browser.
 @MainActor final class PhotosBrowserSource {
-    weak var view: HomeBrowserView?
+    weak var sourceTarget: (any BrowserSourceTarget)?
     var onOpen: ((OpenTarget, HomeClick) -> Void)?
     private let library: any PhotosLibraryAccess
     private let sorts: PhotosSortStore
@@ -36,11 +36,19 @@ import LoupeCore
         displayedSorts[source] = sort
         sorts.setSort(sort, for: source)
     }
-    var isPaused = false {
-        didSet {
-            guard isPaused != oldValue else { return }
-            if isPaused { stop() }
-            else if case .source(let id) = view?.location, PhotosLocation.owns(id) { view?.reload() }
+    private var paused = false
+    var isPaused: Bool {
+        get { paused }
+        set { setPaused(newValue, reloadOnResume: true) }
+    }
+
+    /// The direct host supplies the exact selection in its own return request.
+    func setPaused(_ value: Bool, reloadOnResume: Bool) {
+        guard value != paused else { return }
+        paused = value
+        if value { stop() }
+        else if reloadOnResume, case .source(let id) = sourceTarget?.location, PhotosLocation.owns(id) {
+            sourceTarget?.reload()
         }
     }
 
@@ -68,9 +76,10 @@ import LoupeCore
                     if observation == nil {
                         observation = library.observeChanges { [weak self] in
                             Task { @MainActor in
-                                guard let self, self.view?.isHidden == false else { return }
+                                guard let self, !self.isPaused, let target = self.sourceTarget, !target.isSourceHidden,
+                                      case .source(let id) = target.location, PhotosLocation.owns(id) else { return }
                                 self.stopPictures()
-                                self.view?.reload()
+                                target.reload()
                             }
                         }
                     }
@@ -115,18 +124,18 @@ import LoupeCore
         if entry.id.hasPrefix("photos-collection:") {
             let id = String(entry.id.dropFirst("photos-collection:".count))
             stopPictures()
-            view?.show(.source(PhotosLocation.collection(id)), selecting: nil)
+            sourceTarget?.navigate(.source(PhotosLocation.collection(id)), selecting: nil)
         } else if let album = PhotosLocation.album(in: entry.url), let asset = PhotosLocation.asset(in: entry.url) {
             let source = PhotosLocation.collection(album)
             if let chosen = sort ?? displayedSorts[source] { sorts.setSort(chosen, for: source) }
-            view?.lastOpenedID = entry.id
+            sourceTarget?.lastOpenedID = entry.id
             onOpen?(.photos(album: album, asset: asset), how)
         }
     }
 
     func wantImages(_ ids: [String], width: CGFloat) {
         guard !isPaused else { return }
-        let pixels = max(1, Int(width * (view?.window?.backingScaleFactor ?? 2)))
+        let pixels = max(1, Int(width * (sourceTarget?.window?.backingScaleFactor ?? 2)))
         let keep = Set(ids)
         if pixels != picturePixels {
             stopPictures()
@@ -155,8 +164,8 @@ import LoupeCore
                 } else { url = URL(string: id) }
                 let image = if let url { try? await library.thumbnail(url, pixels: pixels) } else { nil as CGImage? }
                 guard !Task.isCancelled, self.generation == generation else { return }
-                view?.setImage(image, for: id)
-                view?.stopWaiting(for: [id])
+                sourceTarget?.setImage(image, for: id)
+                sourceTarget?.stopWaiting(for: [id])
             }
             if self.generation == generation { pictures = nil }
         }

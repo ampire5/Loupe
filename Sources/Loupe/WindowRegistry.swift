@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import LoupeCore
 import PDFKit
 import StashKitUI
@@ -40,15 +41,16 @@ import StashKitUI
     var tabOverviewSources: ((ViewerWindowController, Int) -> TabOverviewSources)?
     var tabOverviewThumbnailInvalidations: ((ThumbnailStore, TabOverviewThumbnailEpoch) async -> AsyncStream<Void>)?
     var onTabOverviewVisibilityChange: ((ViewerWindowController, Bool) -> Void)?
-    private weak var overviewOwner: ViewerWindowController?
-    private var overview: TabOverviewController?
+    weak var overviewOwner: ViewerWindowController?
+    var overview: TabOverviewController?
     private var overviewRefreshScheduled = false
-    private var overviewGroupObservers: [NSKeyValueObservation] = []
+    private var missionTabRefreshScheduled = false
+    var overviewGroupObservers: [NSKeyValueObservation] = []
     private(set) var isReorderingOverviewTabs = false
     private var overviewThumbnailObserver: NSObjectProtocol?
     private var overviewInvalidationTask: Task<Void, Never>?
-    private var overviewThumbnailEpoch: TabOverviewThumbnailEpoch?
-    private var overviewThumbnailSubscriptionReady = false
+    var overviewThumbnailEpoch: TabOverviewThumbnailEpoch?
+    var overviewThumbnailSubscriptionReady = false
     let openRequests: OpenRequests
 
     init(openRequests: OpenRequests = OpenRequests()) {
@@ -109,6 +111,7 @@ import StashKitUI
         entries.append(Entry(controller: controller, observers: observers))
         if active == nil { activate(controller) }
         scheduleTabOverviewRefresh()
+        scheduleMissionTabRefresh()
         scheduleLastSave()
     }
 
@@ -119,6 +122,146 @@ import StashKitUI
 
     func tabFacts() -> [TabFacts] {
         entries.map { $0.controller.tabFacts(rank: $0.rank) }
+    }
+
+    // MARK: Mission Tab Strip
+
+    func missionTabs(for owner: ViewerWindowController) -> [MissionTabStrip.Tab] {
+        guard let anchor = owner.window, hasViewer(owner) else { return [] }
+        let selected = anchor.tabGroup?.selectedWindow ?? anchor
+        return overviewGroupEntries(in: anchor).compactMap { entry in
+            let controller = entry.controller
+            guard let window = controller.window else { return nil }
+            var title = (window.tab.title ?? "").isEmpty ? (window.title.isEmpty ? "Loupe" : window.title) : (window.tab.title ?? window.title)
+            let subtitle: String
+            let symbol: String
+            if let pending = controller.pendingMissionTabText {
+                title = pending.title
+                subtitle = pending.subtitle
+                symbol = pending.symbol
+            } else if controller.isShowingHome {
+                subtitle = window.subtitle.isEmpty && controller.isShowingRecent ? "Start" : window.subtitle
+                symbol = controller.isShowingFolders ? "folder" : "house"
+            } else if let pdf = controller.pdfReader {
+                subtitle = pdf.url.deletingLastPathComponent().lastPathComponent
+                symbol = "doc.richtext"
+            } else if controller.isShowingComparison {
+                subtitle = "Comparison"
+                symbol = "rectangle.split.2x1"
+            } else if let list = controller.session.playlist {
+                let folder = controller.currentFolder?.lastPathComponent ?? list.current.deletingLastPathComponent().lastPathComponent
+                if controller.session.currentPages?.second == nil {
+                    title = list.current.lastPathComponent
+                }
+                subtitle = ["\(list.index + 1) / \(list.files.count)", folder].filter { !$0.isEmpty }.joined(separator: " · ")
+                symbol = "photo"
+            } else {
+                subtitle = window.subtitle
+                symbol = "macwindow"
+            }
+            return MissionTabStrip.Tab(id: Self.tabID(controller), title: title, subtitle: subtitle, symbol: symbol,
+                                       picture: controller.missionTabImage, isSelected: window === selected,
+                                       isPinned: entry.pinnedInOverview)
+        }
+    }
+
+    /// Wait for AppKit's group mutation to settle. Refresh only the strip the group currently shows.
+    func scheduleMissionTabRefresh() {
+        guard !isQuitting, !missionTabRefreshScheduled else { return }
+        missionTabRefreshScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.missionTabRefreshScheduled = false
+            guard !self.isQuitting else { return }
+            for entry in self.entries {
+                let controller = entry.controller
+                guard let window = controller.window,
+                      (window.tabGroup?.selectedWindow ?? window) === window else { continue }
+                controller.refreshMissionTabs()
+            }
+        }
+    }
+
+    private func liveMissionTab(_ id: Int, beside owner: ViewerWindowController) -> ViewerWindowController? {
+        guard !isQuitting, hasViewer(owner), let anchor = owner.window, !anchor.isMiniaturized,
+              (anchor.tabGroup?.selectedWindow ?? anchor) === anchor,
+              anchor.attachedSheet == nil, NSApp.modalWindow == nil,
+              let target = tabController(id), let window = target.window,
+              (anchor.tabGroup?.windows ?? [anchor]).contains(where: { $0 === window }) else { return nil }
+        return target
+    }
+
+    /// Only live controllers may move. AppKit reparents the existing window with its
+    /// browser, first responder, selection and pending work intact.
+    func moveMissionTab(_ id: Int, from owner: ViewerWindowController, to destination: ViewerWindowController, gap: Int) -> Bool {
+        guard let target = liveMissionTab(id, beside: owner), let moved = target.window,
+              let anchor = destination.window, hasViewer(destination), anchor.attachedSheet == nil,
+              (anchor.tabGroup?.selectedWindow ?? anchor) === anchor, moved.attachedSheet == nil,
+              !anchor.isMiniaturized, let index = index(of: target) else { return false }
+        let group = overviewGroupEntries(in: anchor)
+        let ids = group.map { Self.tabID($0.controller) }
+        let pins = Set(group.filter(\.pinnedInOverview).map { Self.tabID($0.controller) })
+        guard (0...ids.count).contains(gap) else { return false }
+        if ids.contains(id) {
+            guard let order = TabOverviewOrder.moving(id, toGap: gap, in: ids, pinned: pins) else { return false }
+            return reorderOverviewTabs(order, moving: id, in: anchor)
+        }
+        let slot = entries[index].pinnedInOverview ? min(gap, pins.count) : max(gap, pins.count)
+        if let group = anchor.tabGroup, group.windows.count > 1 {
+            group.insertWindow(moved, at: slot)
+        } else {
+            anchor.addTabbedWindow(moved, ordered: slot == 0 ? .below : .above)
+        }
+        guard anchor.tabGroup?.windows.contains(moved) == true else { return false }
+        target.bringToFront()
+        finishMissionMove()
+        return true
+    }
+
+    func detachMissionTab(_ id: Int, beside owner: ViewerWindowController, at point: NSPoint) {
+        guard let target = liveMissionTab(id, beside: owner), let moved = target.window,
+              let group = moved.tabGroup, group.windows.count > 1, moved.attachedSheet == nil else { return }
+        // Perform the group mutation synchronously before showing the standalone window.
+        moved.tabbingMode = .disallowed
+        group.removeWindow(moved)
+        defer { moved.tabbingMode = .preferred }
+        if !moved.styleMask.contains(.fullScreen), moved.tabGroup !== group,
+           let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) {
+            var frame = moved.frame
+            frame.origin = NSPoint(x: point.x - frame.width / 2, y: point.y - frame.height + 24)
+            moved.setFrame(moved.constrainFrameRect(frame, to: screen), display: true)
+        }
+        target.bringToFront()
+        finishMissionMove()
+    }
+
+    private func finishMissionMove() {
+        refreshVisibility()
+        scheduleMissionTabRefresh()
+        scheduleTabOverviewRefresh()
+        scheduleLastSave()
+    }
+
+    func selectMissionTab(_ id: Int, beside owner: ViewerWindowController) {
+        guard let target = liveMissionTab(id, beside: owner), target !== owner else { return }
+        target.bringToFront()
+    }
+
+    func closeMissionTab(_ id: Int, beside owner: ViewerWindowController) {
+        guard let anchor = owner.window, overviewGroupEntries(in: anchor).count > 1,
+              let target = liveMissionTab(id, beside: owner), let i = index(of: target),
+              !entries[i].pinnedInOverview, let window = target.window, window.attachedSheet == nil,
+              (anchor.firstResponder as? NSTextView)?.hasMarkedText() != true else { return }
+        window.performClose(nil)
+    }
+
+    func toggleMissionTabPin(_ id: Int, beside owner: ViewerWindowController) {
+        guard let anchor = owner.window, let target = liveMissionTab(id, beside: owner),
+              let i = index(of: target) else { return }
+        toggleTabPin(at: i)
+        _ = normalizedOverviewGroup(in: anchor, moving: id)
+        scheduleMissionTabRefresh()
+        scheduleTabOverviewRefresh()
     }
 
     // MARK: Tab Overview
@@ -146,6 +289,7 @@ import StashKitUI
         guard !isQuitting, let anchor = entries.first(where: { $0.controller.window === window })?.controller,
               window.contentView != nil, (window.tabGroup?.selectedWindow ?? window) === window else { return }
         dismissTabOverview()
+        if anchor.missionSessions != nil { showLogicalOverview(anchor); return }
         let controller = overview ?? TabOverviewController()
         overview = controller
         let owner = Self.tabID(anchor)
@@ -197,7 +341,7 @@ import StashKitUI
         dismissTabOverview(restoreFocus: restoreFocus)
     }
 
-    private func dismissTabOverview(restoreFocus: Bool = true) {
+    func dismissTabOverview(restoreFocus: Bool = true) {
         let owner = overviewOwner
         overviewOwner = nil
         overviewGroupObservers.removeAll()
@@ -206,7 +350,7 @@ import StashKitUI
         if let owner { onTabOverviewVisibilityChange?(owner, false) }
     }
 
-    private func observeOverviewThumbnails(for overview: TabOverviewController, in store: ThumbnailStore) {
+    func observeOverviewThumbnails(for overview: TabOverviewController, in store: ThumbnailStore) {
         overviewThumbnailObserver = NotificationCenter.default.addObserver(forName: .thumbnailChanged, object: nil,
                                                                             queue: .main) { [weak overview] note in
             guard let url = note.object as? URL else { return }
@@ -243,7 +387,7 @@ import StashKitUI
     /// A preview source changed without opening or navigating its tab.
     func tabOverviewContentChanged() { scheduleTabOverviewRefresh() }
 
-    private func scheduleTabOverviewRefresh() {
+    func scheduleTabOverviewRefresh() {
         guard overview?.window != nil, !overviewRefreshScheduled, !isReorderingOverviewTabs else { return }
         overviewRefreshScheduled = true
         DispatchQueue.main.async { [weak self] in
@@ -260,6 +404,7 @@ import StashKitUI
             dismissTabOverview()
             return
         }
+        if anchor.missionSessions != nil { refreshLogicalOverview(anchor); return }
         let group = normalizedOverviewGroup(in: window, moving: pinnedTab)
         guard overviewOwner === anchor else { return }
         guard overview.stillOwnsGroup(of: window) else {
@@ -290,6 +435,7 @@ import StashKitUI
     func canCloseFocusedTabInOverview(in window: NSWindow) -> Bool? {
         guard let overview = tabOverview(in: window) else { return nil }
         guard let id = overview.focusedID, let owner = overviewOwner else { return false }
+        if owner.missionSessions != nil { return canCloseLogicalOverviewTab(id, owner: owner) }
         return overviewCloseTarget(id, owner: Self.tabID(owner)) != nil
     }
 
@@ -310,8 +456,22 @@ import StashKitUI
 
     private func toggleOverviewPin(_ id: Int, owner: Int) {
         guard let tab = liveOverviewTab(id, owner: owner), let i = index(of: tab) else { return }
-        entries[i].pinnedInOverview.toggle()
+        toggleTabPin(at: i)
         refreshTabOverview(moving: id)
+        scheduleMissionTabRefresh()
+    }
+
+    private func toggleTabPin(at index: Int) {
+        entries[index].pinnedInOverview.toggle()
+        let pinned = entries[index].pinnedInOverview
+        entries[index].controller.setTabPinned(pinned)
+        if !pinned, !isQuitting, restoresUnderway == 0, let sessions {
+            let current = snapshot()
+            if !current.windows.isEmpty, current.isOnlyHome {
+                sessions.saveLast(current, replacingPinnedHome: true)
+            }
+        }
+        scheduleLastSave()
     }
 
     /// Reconcile native changes before publishing cards and reread the group's actual order afterwards.
@@ -355,12 +515,18 @@ import StashKitUI
         isReorderingOverviewTabs = true
         if let id, let moved = byID[id], let destination = desired.firstIndex(of: moved),
            original.filter({ $0 !== moved }) == desired.filter({ $0 !== moved }) {
+            // AppKit 27 retains a duplicate tab item if insertWindow is called on an
+            // existing member. Detaching and rejoining that tab later raises an exception.
+            group.removeWindow(moved)
             group.insertWindow(moved, at: destination)
         } else {
             for (index, window) in desired.enumerated() {
                 let live = group.windows
                 guard live.count == original.count, window.tabGroup === group else { break }
-                if live[index] !== window { group.insertWindow(window, at: index) }
+                if live[index] !== window {
+                    group.removeWindow(window)
+                    group.insertWindow(window, at: index)
+                }
             }
         }
         if anchor.tabGroup === group, group.windows.contains(anchor) {
@@ -375,6 +541,7 @@ import StashKitUI
             (anchor.windowController as? ViewerWindowController)?.restoreHomeSidebarAfterTabSelection()
         }
         refreshVisibility(refreshOverview: false)
+        scheduleMissionTabRefresh()
         scheduleLastSave()
         return group.windows == desired
     }
@@ -392,7 +559,7 @@ import StashKitUI
         }
     }
 
-    private func tabOverviewCard(for controller: ViewerWindowController, rank: Int, number: Int,
+    func tabOverviewCard(for controller: ViewerWindowController, rank: Int, number: Int,
                                  pinned: Bool = false) -> TabOverviewCard {
         let source = tabOverviewSources?(controller, rank) ?? TabOverviewSources()
         let facts = source.facts ?? TabFacts(tab: Self.tabID(controller), window: 0,
@@ -457,12 +624,16 @@ import StashKitUI
             return card(.comparison, folder: distinctFolders.joined(separator: " ↔ "), preview: images(sources.comparisonFiles))
         }
         if controller.isShowingHome {
-            if let browser = controller.browserView, case .folder(let folder) = browser.location, folder.isFileURL {
+            if case .folder(let folder) = controller.directFolder?.location ?? controller.browserView?.location, folder.isFileURL {
+                if let key = controller.webFilePilot?.overviewPreview(for: folder) {
+                    return card(.fileView, name: folder.lastPathComponent, folder: folder.path,
+                                preview: .liveGrid(folder, key))
+                }
                 let cover = sources.folderCoverFiles
                 return card(.fileView, name: folder.lastPathComponent, folder: folder.path,
                             preview: cover.isEmpty ? .none : .folderCover(cover, revisions: sources.folderCoverStamps))
             }
-            return card(.home, name: WindowTitle.title(of: controller.shownTab))
+            return card(.home, name: title.isEmpty ? WindowTitle.title(of: controller.shownTab) : title)
         }
         guard let url = facts.current else { return card(.empty) }
         if let list = session.playlist, let pages = session.currentPages, let second = pages.second {
@@ -480,8 +651,23 @@ import StashKitUI
         return image
     }
 
-    private func tabOverviewPictures(for card: TabOverviewCard, maxPixel: Int, owner: Int) async -> TabOverviewPreviewResult {
+    func tabOverviewPictures(for card: TabOverviewCard, maxPixel: Int, owner: Int) async -> TabOverviewPreviewResult {
         guard !Task.isCancelled else { return TabOverviewPreviewResult() }
+        if case .liveGrid(let folder, let key) = card.preview {
+            guard let page = liveOverviewTab(card.id, owner: owner)?.webFilePilot,
+                  page.overviewPreview(for: folder) == key,
+                  let url = URL(string: key), let data = page.images.data(for: url) else { return .init() }
+            let image = await Task.detached(priority: .userInitiated) { () -> CGImage? in
+                guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+                return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceShouldCacheImmediately: true,
+                    kCGImageSourceThumbnailMaxPixelSize: maxPixel
+                ] as CFDictionary)
+            }.value
+            guard let image, !Task.isCancelled, page.overviewPreview(for: folder) == key else { return .init() }
+            return TabOverviewPreviewResult(images: [image])
+        }
         if case .pdfPage = card.preview {
             guard let image = overviewPDFRaster(for: card, owner: owner) else { return TabOverviewPreviewResult() }
             return TabOverviewPreviewResult(images: [await TabOverviewModel.resizedPreview(image, maxPixel: maxPixel)])
@@ -491,10 +677,10 @@ import StashKitUI
         return await Self.tabOverviewThumbnails(for: card.preview, maxPixel: maxPixel, store: store, epoch: epoch)
     }
 
-    private static func tabOverviewThumbnails(for preview: TabOverviewCard.Preview, maxPixel: Int, store: ThumbnailStore,
+    static func tabOverviewThumbnails(for preview: TabOverviewCard.Preview, maxPixel: Int, store: ThumbnailStore,
                                               epoch: TabOverviewThumbnailEpoch) async -> TabOverviewPreviewResult {
         switch preview {
-        case .none, .pdfPage: return TabOverviewPreviewResult()
+        case .none, .liveGrid, .pdfPage: return TabOverviewPreviewResult()
         case .pdfCover(let url, let view):
             guard await TabOverviewModel.pendingPDFStartsAtFirstPage(view),
                   let receipt = await store.tabOverviewThumbnail(url, maxPixel: maxPixel, applyingOrientation: true)
@@ -567,6 +753,17 @@ import StashKitUI
             }
             controller.bringToFront(activating: activating)
         case .newTab(let tab):
+            if let viewer = tabController(tab) ?? front, viewer.missionSessions != nil {
+                switch target {
+                case .folder(let url): viewer.missionAdd(url)
+                case .file(let url):
+                    viewer.missionAdd(url.deletingLastPathComponent())
+                    viewer.open(url, recursive: recursive, unseenNameFilter: unseenNameFilter)
+                default: break
+                }
+                if case .folder = target { viewer.bringToFront(activating: activating); return }
+                if case .file = target { viewer.bringToFront(activating: activating); return }
+            }
             guard let controller = makeTab(beside: tabController(tab) ?? front, key: activating) else { return }
             activate(controller)
             controller.open(target, stashPick: stashPick, recursive: recursive, unseenNameFilter: unseenNameFilter)
@@ -620,17 +817,84 @@ import StashKitUI
 
     // MARK: New tabs and windows
 
-    /// ⌘T and the tab bar's +: a tab in `anchor`'s window (the current one's without), showing Stash or the Open panel
-    /// (`startEmpty`). In full screen it joins the window in its Space.
+    /// New Tab and the tab bar's + open Start in their own tab, including from File View.
+    /// Without an existing window, the first window opens on the same page.
     func newTab(beside anchor: ViewerWindowController? = nil) {
-        guard (anchor ?? current)?.window != nil else {
-            newWindow()
+        if let anchor = anchor ?? current, let sessions = anchor.missionSessions {
+            anchor.missionAdd(sessions.current.folder, start: true)
             return
         }
-        makeTab(beside: anchor ?? current)?.startEmpty()
+        let front = anchor ?? current
+        guard front?.window != nil else {
+            makeWindow(from: nil)?.0.startEmpty()
+            return
+        }
+        if let front, stageBrowserTab(beside: front, folder: nil) { return }
+        makeTab(beside: front)?.startEmpty()
+    }
+
+    private func stageBrowserTab(beside front: ViewerWindowController, folder: URL?) -> Bool {
+        guard front.webFilePilotEnabled, let anchor = front.window,
+              let group = anchor.tabGroup, let index = group.windows.firstIndex(of: anchor),
+              let controller = makeController?(), let window = controller.window else { return false }
+        controller.webFilePilotEnabled = true
+        // Join the group before creating the strip, so AppKit never builds a temporary
+        // one-window group. Keep the previous tab selected until the new document lays out.
+        group.insertWindow(window, at: index + 1)
+        controller.syncFullScreen()
+        controller.browserVisibilityChanged(true)
+        if let folder { controller.startBrowsing(folder) } else { controller.startEmpty() }
+        scheduleMissionTabRefresh()
+        let reveal: () -> Void = { [weak self, weak controller, weak anchor] in
+            guard let self, !isQuitting, let controller, hasViewer(controller),
+                  let window = controller.window else { return }
+            if let anchor, let group = window.tabGroup,
+               group.selectedWindow === anchor || group.selectedWindow === window {
+                if anchor.isMiniaturized || anchor.attachedSheet != nil {
+                    controller.browserVisibilityChanged(Self.isVisible(controller))
+                    refreshVisibility()
+                    return
+                }
+                controller.revealingWebTab = true
+                group.selectedWindow = window
+                // The staged trace showed a 70 ms gap until the occlusion notification.
+                DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(140)) { [weak self, weak controller] in
+                    guard let self, let controller, hasViewer(controller) else { return }
+                    controller.revealingWebTab = false
+                    controller.browserVisibilityChanged(Self.isVisible(controller))
+                }
+                if anchor.isKeyWindow || window.isKeyWindow || NSApp.keyWindow == nil {
+                    controller.showWindow(nil)
+                    window.makeFirstResponder(controller.webFilePilot?.web ?? controller.browserView)
+                }
+            }
+            if !controller.revealingWebTab { controller.browserVisibilityChanged(Self.isVisible(controller)) }
+            refreshVisibility()
+        }
+        if let page = controller.webFilePilot { page.revealWhenReady(reveal) }
+        else { reveal() }
+        return true
+    }
+
+    func openMissionItem(_ url: URL, force: OpenForce?, from viewer: ViewerWindowController) {
+        guard !isQuitting, hasViewer(viewer), viewer.missionSessions != nil else { return }
+        guard url.hasDirectoryPath else {
+            open(.file(url), force: force, from: viewer)
+            return
+        }
+        switch force {
+        case nil: viewer.startBrowsing(url)
+        case .tab: browseInNewTab(url, beside: viewer)
+        case .window:
+            guard let (other, fullScreen) = makeWindow(from: viewer) else { return }
+            other.startBrowsing(url)
+            if fullScreen { other.enterFullScreen() }
+        }
     }
 
     func browseInNewTab(_ folder: URL, beside anchor: ViewerWindowController) {
+        if anchor.missionSessions != nil { anchor.missionAdd(folder); return }
+        if stageBrowserTab(beside: anchor, folder: folder) { return }
         guard let controller = makeTab(beside: anchor) else { return }
         activate(controller)
         controller.startBrowsing(folder)
@@ -654,11 +918,15 @@ import StashKitUI
     /// The tabs closed lately, for File › Reopen Closed Tab (⇧⌘T).
     private var closedTabs = ClosedTabs()
 
-    var canReopenTab: Bool { closedTabs.count > 0 }
+    var canReopenTab: Bool { current?.missionSessions?.canReopen ?? (closedTabs.count > 0) }
 
     /// ⇧⌘T: the tab closed last, as a tab of the current window (a window of its own when none is left), restored as a
     /// session tab is: a file gone or a share down gives Home with a toast.
     func reopenClosedTab() {
+        if let viewer = current, viewer.missionSessions != nil {
+            viewer.missionReopen()
+            return
+        }
         guard let tab = closedTabs.pop() else { return }
         let paths: [String] = if case .file(let path, _) = tab { [path] } else { [] }
         Task { [weak self] in
@@ -683,6 +951,13 @@ import StashKitUI
     /// viewer's; a key with no tab to go to does nothing.
     func tabKey(_ key: BrowserTabKeys.Key) -> Bool {
         guard let window = NSApp.keyWindow, entries.contains(where: { $0.controller.window === window }) else { return false }
+        if let viewer = window.windowController as? ViewerWindowController, let sessions = viewer.missionSessions,
+           let index = sessions.tabs.firstIndex(where: { $0.id == sessions.selected }) {
+            if let target = BrowserTabKeys.index(key, selected: index, count: sessions.tabs.count) {
+                viewer.missionSelect(sessions.tabs[target].id)
+            }
+            return true
+        }
         let tabs = window.tabGroup?.windows ?? [window]
         let selected = tabs.firstIndex { $0 === window } ?? 0
         guard let i = BrowserTabKeys.index(key, selected: selected, count: tabs.count), i != selected else { return true }
@@ -695,7 +970,9 @@ import StashKitUI
         guard let anchorWindow = anchor?.window, let controller = makeController?(), let window = controller.window else {
             return nil
         }
+        controller.webFilePilotEnabled = anchor?.webFilePilotEnabled == true
         anchorWindow.addTabbedWindow(window, ordered: .above)
+        scheduleMissionTabRefresh()
         // `key` false: a tab of a restored session (`restoreWindow`), whose selected tab alone may be made key.
         if key { controller.showWindow(nil) } else { window.makeFirstResponder(controller.viewerView) }
         controller.syncFullScreen()   // a tab of a full-screen window is in full screen without entering it
@@ -737,7 +1014,7 @@ import StashKitUI
             window.orderFront(nil)
             window.makeFirstResponder(controller.viewerView)
         }
-        window.tabbingMode = .preferred
+        if controller.missionSessions == nil { window.tabbingMode = .preferred }
         return (controller, frontInFullScreen && Settings.shared.config.newWindowFullScreen == .follow)
     }
 
@@ -770,10 +1047,12 @@ import StashKitUI
         for window in ordered {
             let group = window.tabGroup?.windows ?? [window]
             guard let first = group.first, seen.insert(ObjectIdentifier(first)).inserted else { continue }
-            let controllers = group.compactMap { w in
-                entries.first { $0.controller.window === w && !$0.controller.isShowingComparison }?.controller
+            let savedEntries = group.compactMap { w in
+                entries.first { $0.controller.window === w && !$0.controller.isShowingComparison }
             }
+            let controllers = savedEntries.map(\.controller)
             guard !controllers.isEmpty else { continue }
+            let pinnedTabs = savedEntries.indices.filter { savedEntries[$0].pinnedInOverview }
             let shown = window.tabGroup?.selectedWindow ?? window
             let selected = controllers.firstIndex { $0.window === shown }
                 ?? controllers.indices.max { activityRank(controllers[$0]) < activityRank(controllers[$1]) }
@@ -786,7 +1065,8 @@ import StashKitUI
             groups.append((controllers.map(activityRank).max() ?? 0,
                            .init(frame: shown.frame, screen: shown.screen?.localizedName,
                                  fullScreen: shown.styleMask.contains(.fullScreen), selected: selected,
-                                 tabs: controllers.map { $0.sessionTab() }, zoomMemories: memories.isEmpty ? nil : memories)))
+                                 tabs: controllers.map { $0.sessionTab() }, zoomMemories: memories.isEmpty ? nil : memories,
+                                 pinnedTabs: pinnedTabs.isEmpty ? nil : pinnedTabs)))
         }
         // A stable sort: windows never key keep the system's order behind those that were.
         let windows = groups.enumerated().sorted { ($0.element.rank, -$0.offset) > ($1.element.rank, -$1.offset) }
@@ -798,6 +1078,7 @@ import StashKitUI
     func contentChanged() {
         scheduleLastSave()
         scheduleTabOverviewRefresh()
+        scheduleMissionTabRefresh()
     }
 
     /// Last Session in 2 s (one snapshot for a burst of changes).
@@ -933,9 +1214,25 @@ import StashKitUI
             tabs.append(tab)
         }
         for (index, controller) in tabs.enumerated() {
+            if let entry = self.index(of: controller) {
+                let pinned = step.pinnedTabs.contains(index)
+                entries[entry].pinnedInOverview = pinned
+                controller.setTabPinned(pinned)
+            }
             controller.restoreZoomMemory(step.zoomMemories?[index] ?? AspectZoomMemory())
             controller.restore(step.tabs[index])
         }
+        // One lookup at a time, independently of opening the selected tab.
+        let sleeping = tabs.filter { $0.pending != nil }.map { Self.tabID($0) }
+        if !sleeping.isEmpty {
+            Task(priority: .utility) { [weak self] in
+                for id in sleeping {
+                    guard let self, !self.isQuitting else { return }
+                    await self.tabController(id)?.preparePendingCover()
+                }
+            }
+        }
+        scheduleMissionTabRefresh()
         let selected = tabs.indices.contains(step.selected) ? tabs[step.selected] : lead
         if below != nil, let group = window.tabGroup, let shown = selected.window { group.selectedWindow = shown }
         // AppKit enters full screen through the selected tab of the restored group.
@@ -1027,6 +1324,7 @@ import StashKitUI
             controller.photosVisibilityChanged(visible)
         }
         if refreshOverview { scheduleTabOverviewRefresh() }
+        scheduleMissionTabRefresh()
     }
 
     /// On screen, not miniaturized, and the selected tab of its group: the occlusion of a tab hidden behind another of
@@ -1044,15 +1342,17 @@ import StashKitUI
     /// done), else the last key one left. A later key change re-activates as usual.
     private func closed(_ controller: ViewerWindowController) {
         guard let i = index(of: controller) else { return }
+        if !isQuitting, entries.count == 1 { MissionWorkspace.save([controller]) }
         controller.stopPresentationsForWindowClose()
         if sessions != nil, beforeCloses == nil {
             beforeCloses = snapshot()
             DispatchQueue.main.async { [weak self] in self?.beforeCloses = nil }
         }
-        if !controller.isShowingComparison { closedTabs.push(controller.sessionTab()) }
+        if controller.missionSessions == nil, !controller.isShowingComparison { closedTabs.push(controller.sessionTab()) }
         let group = controller.window?.tabGroup
         entries[i].observers.forEach(NotificationCenter.default.removeObserver)
         entries.remove(at: i)
+        scheduleMissionTabRefresh()
         if let window = controller.window, tabOverview(in: window) != nil {
             dismissTabOverview(restoreFocus: false)
         } else {

@@ -19,6 +19,29 @@ import HomeScreenModel
     private let folderY = ThumbnailLocation(volume: "uuid:ABCD-1234", folder: "/2024/05", name: "")
     private let folderZ = ThumbnailLocation(volume: "net://user@server/L$", folder: "/Other", name: "")
 
+    @Test func openingWaitsForBriefCatalogHeaderLock() async throws {
+        let directory = tempDir()
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: directory) }
+        let path = directory.appendingPathComponent("Catalog.db").path
+        let (ready, signal) = AsyncStream<Void>.makeStream()
+        let lock = Task.detached {
+            defer { signal.finish() }
+            let db = try SQLiteConnection(path: path, pragmas: [])
+            try db.execute("BEGIN EXCLUSIVE")
+            signal.yield(())
+            try await Task.sleep(for: .milliseconds(100))
+            try db.execute("ROLLBACK")
+        }
+        for await _ in ready { break }
+        let opened = Task.detached {
+            let database = try ThumbnailDatabase(directory: directory, thumbSize: 512)
+            return try database.storedBytes()
+        }
+        try await lock.value
+        #expect(try await opened.value == 0)
+    }
+
     private func tempDir() -> URL {
         fm.temporaryDirectory.appendingPathComponent("loupe-thumbdb-\(UUID().uuidString)")
     }
@@ -136,6 +159,18 @@ import HomeScreenModel
         let back = try db.sync(folder: folderX, files: all)
         #expect(back["b.jpg"] != ids["b.jpg"])                                    // a new row, ids never reused
         #expect(try db.hasThumbnail([back["b.jpg"]!]).isEmpty)
+    }
+
+    @Test func restoredTabsOnlyUseCachedImagesInsideTheirOwnFolder() throws {
+        let db = try open(tempDir())
+        let sibling = ThumbnailLocation(volume: folderX.volume, folder: "/AlbumOther", name: "")
+        try putAll(db, db.sync(folder: sibling, files: listing(["other.jpg"])))
+        #expect(try db.restoredCover(folderX, file: false) == nil)
+        let child = folderX.subfolder("Child")
+        try putAll(db, db.sync(folder: child, files: listing(["sample.jpg"])))
+        #expect(try db.restoredCover(folderX, file: false) == jpeg(0))
+        #expect(try db.restoredCover(child.sibling("sample.jpg"), file: true) == jpeg(0))
+        #expect(try db.restoredCover(child.sibling("missing.jpg"), file: true) == nil)
     }
 
     @Test func putAndGetThumbnail() throws {

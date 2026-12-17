@@ -1,0 +1,211 @@
+import Foundation
+import CoreGraphics
+import HomeScreenKit
+import LoupeCore
+
+/// Inactive tabs retain values only. The window supplies the live browser and viewer.
+@MainActor final class MissionTabSessions {
+    struct Tab {
+        var id: Int
+        var folder: URL
+        var history: BrowserHistory
+        var saved: SessionSnapshot.Browser?
+        var pinned = false
+        var viewer: URL?
+        var view: String?
+        var start = false
+        var surface: BrowserLocation?
+        var preview: CGImage?
+        var surfaceTitle: String?
+
+        var title: String { viewer?.lastPathComponent ?? (start ? "Start" : surfaceTitle ?? (folder.lastPathComponent.isEmpty ? "/" : folder.lastPathComponent)) }
+
+        init(id: Int, folder: URL) {
+            self.id = id
+            self.folder = folder
+            history = BrowserHistory(start: .folder(folder))
+        }
+    }
+
+    struct Snapshot: Codable, Equatable, Sendable {
+        struct Entry: Codable, Equatable, Sendable {
+            var id: Int
+            var folder: URL
+            var saved: SessionSnapshot.Browser?
+            var scroll: CGFloat?
+            var pinned: Bool
+            var viewer: URL?
+            var view: String?
+            var start: Bool
+            var source: String?
+            var places: Bool?
+            var surfaceTitle: String?
+        }
+
+        var version = 1
+        var tabs: [Entry]
+        var selected: Int
+        var nextID: Int
+    }
+
+    private(set) var tabs: [Tab]
+    private(set) var selected: Int
+    private var nextID = 2
+    private var recentlyClosed: [(index: Int, tab: Tab)] = []
+    var canReopen: Bool { !recentlyClosed.isEmpty }
+
+    init(folder: URL) {
+        tabs = [Tab(id: 1, folder: folder)]
+        selected = 1
+    }
+
+    func snapshot() -> Snapshot {
+        Snapshot(tabs: tabs.map { tab in
+            let location = BrowserLocation.folder(tab.folder)
+            var saved = tab.saved
+            let selection = tab.history.selection(for: location)
+            let anchor = tab.history.anchor(for: location)
+            if saved == nil, selection != nil || anchor != nil {
+                saved = SessionSnapshot.Browser(selection: selection, anchor: anchor, style: nil)
+            }
+            let source: String?
+            if case .source(let key) = tab.surface { source = key } else { source = nil }
+            return Snapshot.Entry(id: tab.id, folder: tab.folder, saved: saved,
+                                  scroll: tab.history.scroll(for: location), pinned: tab.pinned,
+                                  viewer: tab.viewer, view: tab.view, start: tab.start, source: source, places: tab.surface == .places, surfaceTitle: tab.surfaceTitle)
+        }, selected: selected, nextID: nextID)
+    }
+
+    @discardableResult
+    func restore(_ snapshot: Snapshot) -> Bool {
+        let ids = Set(snapshot.tabs.map(\.id))
+        guard snapshot.version == 1, let largestID = ids.max(), ids.contains(snapshot.selected),
+              ids.count == snapshot.tabs.count, snapshot.nextID > largestID, snapshot.nextID < Int.max,
+              snapshot.tabs.allSatisfy({ $0.id > 0 && $0.folder.isFileURL && $0.viewer?.isFileURL != false }),
+              !zip(snapshot.tabs, snapshot.tabs.dropFirst()).contains(where: { !$0.0.pinned && $0.1.pinned })
+        else { return false }
+
+        tabs = snapshot.tabs.map { entry in
+            var tab = Tab(id: entry.id, folder: entry.folder)
+            tab.saved = entry.saved
+            tab.pinned = entry.pinned
+            tab.viewer = entry.viewer
+            tab.view = entry.view
+            tab.start = entry.start
+            tab.surface = entry.places == true ? .places : entry.source.map(BrowserLocation.source)
+            tab.surfaceTitle = entry.surfaceTitle
+            if let place = tab.surface { tab.history = BrowserHistory(start: place) }
+            if entry.saved != nil || entry.scroll != nil {
+                tab.history.remember(selection: entry.saved?.selection, scroll: entry.scroll ?? 0,
+                                     anchor: entry.saved?.anchor)
+            }
+            return tab
+        }
+        recentlyClosed.removeAll()
+        selected = snapshot.selected
+        nextID = max(nextID, snapshot.nextID)
+        return true
+    }
+
+    var current: Tab {
+        get { tabs.first { $0.id == selected }! }
+        set {
+            // A delayed snapshot cannot replace a different tab or undo a pin change.
+            guard newValue.id == selected, let index = tabs.firstIndex(where: { $0.id == selected }) else { return }
+            var tab = newValue
+            tab.pinned = tabs[index].pinned
+            tabs[index] = tab
+        }
+    }
+
+    func acceptPreview(_ picture: CGImage, for id: Int, url: URL) -> Bool {
+        guard let i = tabs.firstIndex(where: { $0.id == id }), selected != id,
+              tabs[i].preview == nil, (tabs[i].viewer ?? tabs[i].folder) == url else { return false }
+        tabs[i].preview = picture
+        return true
+    }
+
+    @discardableResult
+    func add(_ folder: URL) -> Int {
+        tabs.append(Tab(id: nextID, folder: folder))
+        selected = nextID
+        nextID += 1
+        return selected
+    }
+
+    @discardableResult
+    func select(_ id: Int) -> Bool {
+        guard selected != id, tabs.contains(where: { $0.id == id }) else { return false }
+        selected = id
+        return true
+    }
+
+    func close(_ id: Int) -> Bool {
+        guard tabs.count > 1, let index = tabs.firstIndex(where: { $0.id == id }),
+              !tabs[index].pinned else { return false }
+        recentlyClosed.append((index, tabs.remove(at: index)))
+        if recentlyClosed.count > ClosedTabs.limit { recentlyClosed.removeFirst() }
+        if selected == id { selected = tabs[min(index, tabs.count - 1)].id }
+        return true
+    }
+
+    /// Reopen in the original position, respecting tabs pinned since the close.
+    /// Assign a fresh ID so late callbacks cannot target the restored tab.
+    @discardableResult
+    func reopen() -> Bool {
+        guard let closed = recentlyClosed.popLast() else { return false }
+        var tab = closed.tab
+        tab.id = nextID
+        nextID += 1
+        let boundary = tabs.firstIndex { !$0.pinned } ?? tabs.count
+        tabs.insert(tab, at: min(tabs.count, max(boundary, closed.index)))
+        selected = tab.id
+        return true
+    }
+
+    /// Moves a logical tab, preserving its state and allocating an ID local to the receiving window.
+    @discardableResult
+    func transfer(_ id: Int, to destination: MissionTabSessions, replacingDestination: Bool = false,
+                  replacingSoleSource: Bool = false, gap: Int? = nil) -> Int? {
+        guard destination !== self, tabs.count > 1 || replacingSoleSource,
+              let index = tabs.firstIndex(where: { $0.id == id }),
+              !replacingDestination || destination.tabs.count == 1 else { return nil }
+        var tab = tabs.remove(at: index)
+        if tabs.isEmpty {
+            add(tab.folder)
+            current.start = true
+        } else if selected == id {
+            selected = tabs[min(index, tabs.count - 1)].id
+        }
+        tab.id = destination.nextID
+        destination.nextID += 1
+        if replacingDestination {
+            destination.tabs = [tab]
+        } else {
+            let boundary = destination.tabs.firstIndex { !$0.pinned } ?? destination.tabs.endIndex
+            let range = tab.pinned ? 0...boundary : boundary...destination.tabs.count
+            let index = min(range.upperBound, max(range.lowerBound, gap ?? range.upperBound))
+            destination.tabs.insert(tab, at: index)
+        }
+        destination.selected = tab.id
+        return tab.id
+    }
+
+    func pin(_ id: Int) {
+        guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
+        var tab = tabs.remove(at: index)
+        tab.pinned.toggle()
+        let boundary = tabs.firstIndex { !$0.pinned } ?? tabs.count
+        tabs.insert(tab, at: boundary)
+    }
+
+    func move(_ id: Int, to gap: Int) -> Bool {
+        let pins = Set(tabs.filter(\.pinned).map(\.id))
+        guard let order = TabOverviewOrder.moving(id, toGap: gap, in: tabs.map(\.id), pinned: pins),
+              let source = tabs.firstIndex(where: { $0.id == id }),
+              let destination = order.firstIndex(of: id) else { return false }
+        let tab = tabs.remove(at: source)
+        tabs.insert(tab, at: destination)
+        return true
+    }
+}

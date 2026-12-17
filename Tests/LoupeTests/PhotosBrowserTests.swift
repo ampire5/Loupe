@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 @testable import HomeScreenKit
+import HomeScreenModel
 import LoupeCore
 import LoupeRender
 import Testing
@@ -26,6 +27,40 @@ import Testing
         controller.window?.close()
     }
 
+    @Test func directGridReturnsToAlbumWithoutNativeBrowser() async throws {
+        _ = NSApplication.shared
+        let thumbnails = ThumbnailStore(directory: nil, reader: FileReader(threads: 1), thumbSize: 320, limitBytes: 0)
+        let controller = ViewerWindowController(cache: ImageCache(loader: MetalPyramidLoader()), thumbnails: thumbnails,
+                                                thumbnailsReady: nil, positions: FolderPositions(database: nil),
+                                                folderSettings: FolderSettings(database: nil), recent: nil,
+                                                photosLibrary: AlbumsFixture())
+        defer { controller.window?.close() }
+        controller.useDirectFolders = true
+        controller.webFilePilotEnabled = true
+        controller.browserVisibilityChanged(true)
+        controller.startEmpty()
+        let host = try #require(controller.directFolder)
+        host.load(.source(PhotosLocation.root))
+        let collection = host.webTab.collection
+        try #require(await waitUntil { collection.hasComplete && collection.entries.count == 2 })
+        let album = try #require(collection.entries.first { $0.id == "photos-collection:album-a" })
+        collection.select(.single, id: album.id)
+        host.performWebCommand(.openSelected)
+        let place = BrowserLocation.source(PhotosLocation.collection("album-a"))
+        try #require(await waitUntil { host.location == place && collection.hasComplete && collection.entries.count == 2 })
+        #expect(host.locationTitle == "Album")
+        #expect(host.webSortKeys == [.name, .date])
+        let photo = try #require(collection.entries.first { PhotosLocation.asset(in: $0.url) == "b" })
+        #expect(host.webMenu(id: photo.id) != nil)
+        #expect(!host.commands.canPerform(.trash))
+        controller.open(.photos(album: "album-a", asset: "b"))
+        try #require(await waitUntil { !controller.isShowingHome && controller.session.playlist?.current.flatMapAlbum == "album-a" })
+        controller.goBack(nil)
+        controller.browserVisibilityChanged(true)
+        #expect(await waitUntil { host.location == place && host.webSelection == photo.id && collection.hasComplete })
+        #expect(host.page.running && controller.directFolder === host && controller.browserView == nil)
+    }
+
     private func browser(in view: NSView?) -> HomeBrowserView? {
         guard let view else { return nil }
         if let home = view as? HomeView { return home.browser }
@@ -33,19 +68,38 @@ import Testing
     }
     @Test func libraryIsAvailableWithoutUserAlbumsAndIncludesUnfiledPhotos() async throws {
         let source = PhotosBrowserSource(library: LibraryFixture())
+        let tab = BrowserTab()
+        let target = BrowserTabSourceTarget(tab: tab)
+        source.sourceTarget = target
+        let library = BrowserLocation.source(PhotosLocation.collection(PhotosLocation.library))
+        var destination: BrowserLocation?
+        target.onNavigate = { location, _ in destination = location }
         var root: [BrowserEntry] = []
         for try await listing in source.list(PhotosLocation.root) { root = listing.entries }
         #expect(root.first?.id == "photos-collection:@library")
         #expect(root.first?.name == "Library")
         #expect(root.first?.leads == true)
+        source.open(try #require(root.first), how: .open)
+        #expect(destination == library)
+        tab.collection.history.go(to: library)
         var photos: [BrowserEntry] = []
         for try await listing in source.list(PhotosLocation.collection("@library")) { photos = listing.entries }
         #expect(photos.map { PhotosLocation.asset(in: $0.url) } == ["album-photo", "unfiled-photo"])
         #expect(source.info(PhotosLocation.collection("@library")).title == "Library")
         var opened: OpenTarget?
         source.onOpen = { target, _ in opened = target }
-        if let unfiled = photos.last { source.open(unfiled, how: .open) }
+        let unfiled = try #require(photos.last)
+        source.open(unfiled, how: .open)
         #expect(opened == .photos(album: "@library", asset: "unfiled-photo"))
+        #expect(tab.cards.lastOpenedID == unfiled.id)
+
+        let listing = BrowserListing(entries: photos, complete: true)
+        tab.collection.install(BrowserCollection.arrange(listing, sort: .standard, filter: .init()), selecting: unfiled.id)
+        var delivered: String?
+        target.onImage = { id, _ in delivered = id }
+        tab.requestImages([unfiled.id], visible: 1, width: 120)
+        source.wantImages(target.liveIDs, width: target.slotWidth)
+        #expect(await waitUntil { delivered == unfiled.id })
         source.stop()
     }
     @Test func permissionFailureIsExposedBeforeAnyAlbumRead() async {

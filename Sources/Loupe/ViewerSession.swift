@@ -714,6 +714,10 @@ import UniformTypeIdentifiers
     /// The folder's saved view, which a fresh arrival of the current photo brought (`navigated(fresh:)`), until its
     /// first show applies it or not (`ViewRestore`); nil for any other arrival.
     private var restore: ViewRestore?
+    private struct LogicalTabArrival {
+        let view: SavedView?
+    }
+    private var logicalTabOpening: URL?
     /// The photo `open` brought (a launch, Finder's Open) until its first show lays it out: it opens in its folder's
     /// `default-zoom-mode` (M4b spec §4.2). Nil after any other navigation.
     private var freshOpen: URL?
@@ -812,7 +816,9 @@ import UniformTypeIdentifiers
         if !active || !visible { cancelPhotoTransition() }
         requestedCacheActive = active
         if requestedCacheVisible && !visible { longImage.cancelScreenStep() }
+        let windowChanged = requestedCacheVisible != visible
         requestedCacheVisible = visible
+        if windowChanged && pilotLimitsThumbnails { sendThumbnailRequest() }
         let sourceVisible = comparisonFiles != nil ? visible : (playlist?.isSourceOrdered != true || photosViewerVisible)
         let active = active && sourceVisible, visible = visible && sourceVisible
         self.lastActive = lastActive
@@ -855,6 +861,16 @@ import UniformTypeIdentifiers
     }
 
     func open(_ url: URL, recursive: RecursivePhotoListing? = nil, preservesSavedView: Bool = false) {
+        open(url, recursive: recursive, preservesSavedView: preservesSavedView, logicalTab: nil)
+    }
+
+    /// Reopens a logical tab in the shared viewer, including a second visit to the same file.
+    func openLogicalTab(_ url: URL, view: SavedView?) {
+        open(url, recursive: nil, preservesSavedView: view != nil, logicalTab: LogicalTabArrival(view: view))
+    }
+
+    private func open(_ url: URL, recursive: RecursivePhotoListing?, preservesSavedView: Bool,
+                      logicalTab: LogicalTabArrival?) {
         guard url.isFileURL else { return }
         cancelPhotoTransition()
         stashNavigator = nil
@@ -888,7 +904,7 @@ import UniformTypeIdentifiers
             }
             return
         }
-        if var list = playlist, list.usesFolderListing, let index = list.files.firstIndex(of: file) {
+        if logicalTab == nil, var list = playlist, list.usesFolderListing, let index = list.files.firstIndex(of: file) {
             // Moved within the list as it is: no re-sort, and a hidden or odd file it keeps stays in it.
             _ = list.move(by: index - list.index)
             playlist = list
@@ -900,7 +916,7 @@ import UniformTypeIdentifiers
             endScrubOnReplace()
         }
         navigated(direction: 1, from: nil, fresh: fresh, opened: true,
-                  readingEdge: preservesSavedView ? nil : .start)
+                  readingEdge: preservesSavedView ? nil : .start, logicalTab: logicalTab)
         rereadFolder(.open)
         if uncountedFolder == file.deletingLastPathComponent() { quickList(file) }
     }
@@ -1445,12 +1461,23 @@ import UniformTypeIdentifiers
     private func navigated(direction: Int, from previous: Int?, fromStrip: Bool = false, wait: StepWait? = nil,
                            fresh: Bool = false, opened: Bool = false,
                            readingEdge: LongImageController.Edge? = .start,
-                           transition: PhotoTransitionIntent.Step? = nil, cinematic: Bool = false, photoShow: Bool = false) {
+                           transition: PhotoTransitionIntent.Step? = nil, cinematic: Bool = false, photoShow: Bool = false,
+                           logicalTab: LogicalTabArrival? = nil) {
         guard let current = playlist?.current else { return }
         cancelPhotoTransition()
         photoNavigationGeneration &+= 1
         photoShowNavigation = photoShow
         cinematicPending = cinematic
+        logicalTabOpening = logicalTab == nil ? nil : current
+        if logicalTab != nil {
+            laidOut = nil
+            longImage.ordinaryView = nil
+            longImage.activePhoto = nil
+            cinematicOrdinary = nil
+            collapseView = nil
+            manualZoomPhoto = nil
+            framingHold = nil
+        }
         if let transition, let outgoing = entry?.url, outgoing != current, standIn == nil,
            image?.finestResidentLevel != nil, comparisonFiles == nil, !isScrubbing,
            current.pathExtension.lowercased() != "pdf", PlaybackMedia.candidate(current) != .video {
@@ -1504,7 +1531,7 @@ import UniformTypeIdentifiers
         DebugLog.log("navigate -> \(current.lastPathComponent)")
         let folder = current.deletingLastPathComponent(), name = current.lastPathComponent
         // The folder's view and the file it was saved with, read before recording this photo as the folder's file.
-        let saved = fresh && current.isFileURL ? positions.view(in: folder) : nil
+        let saved = logicalTab == nil && fresh && current.isFileURL ? positions.view(in: folder) : nil
         let savedFile = current.isFileURL ? positions.fileName(in: folder) : nil
         if current.isFileURL {
             positions.record(folder: folder, file: name, keepingView: Settings.shared.config.folderViewMemory == .folder)
@@ -1513,8 +1540,12 @@ import UniformTypeIdentifiers
         if !opened, !recordsRecent { recordsRecent = true }
         recordRecent(folder: folder, file: name)
         // Before the focus: the saved mode decides whether the full resolution is needed.
-        restore = ViewRestore.pending(file: current, savedFile: savedFile, saved: saved, arrival: transform,
-                                      memory: Settings.shared.config.folderViewMemory)
+        if let logicalTab {
+            restore = logicalTab.view.map { ViewRestore(file: current, view: $0, arrival: transform) }
+        } else {
+            restore = ViewRestore.pending(file: current, savedFile: savedFile, saved: saved, arrival: transform,
+                                          memory: Settings.shared.config.folderViewMemory)
+        }
         if let restore {
             DebugLog.log("saved view \(restore.view.text) waits for \(name) "
                          + "(\(restore.ofSamePhoto ? "same photo: mode and centre, size must match" : "folder mode: centre if the size matches"))")
@@ -1572,6 +1603,12 @@ import UniformTypeIdentifiers
 
     /// Tells the thumbnail store this window's playlist, position, visible cells, key status and recency when any of
     /// them changed since the last request (window id: this session).
+    // A pilot browser and its retained viewer share the same catalog. Without this
+    // restriction the viewer keeps expanding its request after returning to the grid.
+    var pilotLimitsThumbnails = false {
+        didSet { if oldValue != pilotLimitsThumbnails { sendThumbnailRequest() } }
+    }
+
     private func sendThumbnailRequest() {
         guard !closed, let list = playlist else { return }
         if list.isSourceOrdered {
@@ -1580,8 +1617,16 @@ import UniformTypeIdentifiers
             enqueueThumbnails { await thumbnails.setRequest(window: window, nil, stamps: [:]) }
             return
         }
-        let request = ThumbnailRequest(files: list.files, current: list.index, visible: stripVisibleFiles,
-                                       isKey: isKeyWindow, lastActive: lastActive)
+        var visible = stripVisibleFiles
+        if pilotLimitsThumbnails {
+            if !requestedCacheVisible {
+                visible = []
+            } else if !visible.contains(list.index) {
+                visible.insert(list.index, at: 0)
+            }
+        }
+        let request = ThumbnailRequest(files: list.files, current: list.index, visible: visible,
+                                       isKey: isKeyWindow, lastActive: lastActive, visibleOnly: pilotLimitsThumbnails)
         guard request != sentThumbnailRequest || list.stamps != sentStamps else { return }
         sentThumbnailRequest = request
         sentStamps = list.stamps
@@ -1713,6 +1758,10 @@ import UniformTypeIdentifiers
 
     private func ordinaryTransform(showing url: URL, size: CGSize, over base: ViewTransform? = nil) -> ViewTransform {
         let current = base ?? judgedTransform
+        if logicalTabOpening == url {
+            return restored(url, size: size, over: current)
+                ?? PhotoSwitchView.shown(.opened, current: current, imageSize: size, rules: zoomRules(url))
+        }
         let arrivalBase = if url != laidOut, let ordinary = longImage.ordinaryView ?? cinematicOrdinary?.view {
             ordinary.withViewSize(current.viewSize, carry: resizeCarry)
         } else { current }
@@ -2009,6 +2058,7 @@ import UniformTypeIdentifiers
         if let info = e.info, e.failure == nil {
             // Both the cache plan and the accepted layout carry the outgoing photo's ordinary framing.
             let ordinary = ordinaryTransform(showing: e.url, size: layoutSize(info))
+            if logicalTabOpening == e.url { logicalTabOpening = nil }
             if !samePhoto { cinematicOrdinary = nil }
             if laidOut != e.url {
                 manualCarryPhoto = nil
@@ -2060,6 +2110,7 @@ import UniformTypeIdentifiers
                 return
             }
         } else if e.failure != nil {
+            if logicalTabOpening == e.url { logicalTabOpening = nil }
             if longImage.arrival?.url == e.url { longImage.arrival = nil }
             if restore?.file == e.url { restore = nil }
             leaveCinematicPhotoWithoutImage()

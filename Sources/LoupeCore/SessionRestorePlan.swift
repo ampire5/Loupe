@@ -21,6 +21,7 @@ public enum SessionRestorePlan {
         public var selected: Int
         public var tabs: [TabStep]
         public var zoomMemories: [Int: AspectZoomMemory]? = nil
+        public var pinnedTabs: Set<Int> = []
     }
 
     /// `exists(path)`: true, false, or nil when it is not known (a share that did not answer in time — tried anyway).
@@ -39,7 +40,7 @@ public enum SessionRestorePlan {
                 }
             }
             return WindowStep(frame: w.frame, screen: w.screen, fullScreen: w.fullScreen, selected: selected, tabs: tabs,
-                              zoomMemories: w.zoomMemories)
+                              zoomMemories: w.zoomMemories, pinnedTabs: Set((w.pinnedTabs ?? []).filter(tabs.indices.contains)))
         }
     }
 }

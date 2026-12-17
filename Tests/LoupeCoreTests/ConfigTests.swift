@@ -1715,8 +1715,8 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
 }
 
 @Test func homeSidebarWidthParsesAndDefaults() {
-    #expect(Config().homeSidebarWidth == 384)
-    #expect(Config().text(forKey: "home-sidebar-width") == "384")
+    #expect(Config().homeSidebarWidth == 296)
+    #expect(Config().text(forKey: "home-sidebar-width") == "296")
     #expect(Config.parse("home-sidebar-width=1600").0.homeSidebarWidth == 1600)
     #expect(Config.parse("home-sidebar-width=179").1 == ["loupe.conf:1: bad option 'home-sidebar-width=179'"])
 }
@@ -1763,11 +1763,12 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
 
 @Test func homeTabFoldersParses() {
     #expect(Config.parse("home-tab=folders").0.homeTab == .folders)
-    #expect(Config().text(forKey: "browser-card-size") == "387")
+    #expect(Config().text(forKey: "browser-card-size") == "177")
 }
 
 @Test func browserCardSizeRange() {
-    #expect(Config().browserCardSize == 387)
+    #expect(Config().browserCardSize == 177)
+    #expect(Config.parse("browser-card-size=387").0.browserCardSize == 387)
     #expect(Config.parse("browser-card-size=60").0.browserCardSize == 60)
     #expect(Config.parse("browser-card-size=480").0.browserCardSize == 480)
     var c = Config()
@@ -1777,9 +1778,9 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
 
 @Test func gridDefaults() {
     let d = Config()
-    #expect(d.gridStyle == .square && d.text(forKey: "grid-style") == "square")
+    #expect(d.gridStyle == .aspect && d.text(forKey: "grid-style") == "aspect")
     #expect(d.gridNames == .auto && d.text(forKey: "grid-names") == "auto")
-    #expect(d.browserCardSize == 387)
+    #expect(d.browserCardSize == 177)
 }
 
 @Test func folderCoverKey() {
@@ -1887,8 +1888,8 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
     // A bad value of one is Home's to ignore, too.
     #expect(Config().applying(["folder-cards": "huge"]).rejected.isEmpty)
     // `grid-style` in a folder's settings is the toggle's (`grid-style-memory=folder`), read by Home, not applied.
-    let styled = Config().applying(["grid-style": "aspect"])
-    #expect(styled.rejected.isEmpty && styled.config.gridStyle == .square)
+    let styled = Config().applying(["grid-style": "square"])
+    #expect(styled.rejected.isEmpty && styled.config.gridStyle == .aspect)
     // Other keys that are no folder keys are still reported.
     #expect(Config().applying(["strip-height": "100"]).rejected == ["strip-height=100"])
 }

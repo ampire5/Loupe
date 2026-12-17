@@ -13,7 +13,7 @@ import LoupeCore
     var canCompareFileViewSelection: ((URL) -> Bool)?
     var onCompareFileViewSelection: (() -> Void)?
     private lazy var everythingPage = EverythingSearchPage(loadConnection: SavedEverythingConnection.load) { [weak self] url, isFolder in
-        if isFolder { self?.view?.show(.folder(url), selecting: nil) }
+        if isFolder { self?.sourceTarget?.navigate(.folder(url), selecting: nil) }
         else { self?.onEverythingOpen?(url) }
     }
 
@@ -72,21 +72,27 @@ import LoupeCore
                     if move != nil || coalescedMoves { self.folders.viewingHistoryMoved(move, coalesced: coalescedMoves) }
                     guard !dates.isEmpty else { return }
                     self.folders.viewed(dates)
-                    if case .folder = self.view?.location { return } // FolderBrowserSource applies listing URL aliases.
-                    guard self.view?.isHiddenOrHasHiddenAncestor == false else { return }
-                    self.view?.setLastViewed(dates)
+                    if case .folder = self.sourceTarget?.location { return } // FolderBrowserSource applies listing URL aliases.
+                    guard self.sourceTarget?.isSourceHidden == false else { return }
+                    self.sourceTarget?.setLastViewed(dates)
                 }
             }
     }
 
     isolated deinit { if let historyObserver { NotificationCenter.default.removeObserver(historyObserver) } }
 
-    /// The browser both halves draw into.
+    /// Native attachment for windows using the compatibility browser.
     weak var view: HomeBrowserView? {
         didSet {
-            folders.view = view
-            collections.view = view
-            photos.view = view
+            sourceTarget = view
+        }
+    }
+
+    weak var sourceTarget: (any BrowserSourceTarget)? {
+        didSet {
+            folders.sourceTarget = sourceTarget
+            collections.sourceTarget = sourceTarget
+            photos.sourceTarget = sourceTarget
         }
     }
 
@@ -103,7 +109,7 @@ import LoupeCore
     }
 
     func supportsRecursiveListing(in folder: URL) -> Bool {
-        folder.isFileURL && !ArchivePath.isArchive(folder)
+        folders.supportsRecursiveListing(in: folder)
     }
 
     func listRecursively(in folder: URL) -> AsyncThrowingStream<BrowserListing, Error> {
@@ -123,7 +129,7 @@ import LoupeCore
                         continuation.yield(original)
                         guard original.complete else { continue }
                         if Self.isLocalFileView(location) {
-                            guard self.view?.location == location else { continue }
+                            guard self.sourceTarget?.location == location else { continue }
                             self.completedFileListing = location
                             self.onFileListingComplete?()
                             continue // FolderBrowserSource uses the same lookup for the marks and the dates.
@@ -133,9 +139,9 @@ import LoupeCore
                         try Task.checkCancellation()
                         // An optional date never holds back the listing or rebuilds its tree.
                         await Task.yield()
-                        if self.historyListing == listing, self.view?.location == location,
+                        if self.historyListing == listing, self.sourceTarget?.location == location,
                            snapshot.epoch == history.currentEpoch,
-                           self.view?.isHiddenOrHasHiddenAncestor == false { self.view?.setLastViewed(snapshot.result.dates) }
+                           self.sourceTarget?.isSourceHidden == false { self.sourceTarget?.setLastViewed(snapshot.result.dates) }
                     }
                     continuation.finish()
                 } catch { continuation.finish(throwing: error) }
@@ -158,8 +164,8 @@ import LoupeCore
 
     /// The first `visible` of `ids` are in view: a folder's cards in view get their covers before the margin's.
     func wantImages(_ ids: [String], visible: Int, width: CGFloat) {
-        if isPhotos(view?.location) { photos.wantImages(ids, width: width) }
-        else if case .source = view?.location, view?.location != .source(HomeFavorites.sourceID) {
+        if isPhotos(sourceTarget?.location) { photos.wantImages(ids, width: width) }
+        else if case .source = sourceTarget?.location, sourceTarget?.location != .source(HomeFavorites.sourceID) {
             collections.wantImages(ids, width: width)
         } else {
             folders.wantImages(ids, visible: visible, width: width)
@@ -257,7 +263,10 @@ import LoupeCore
 
     func setCardStyle(_ style: CardStyle, for location: BrowserLocation) { folders.setCardStyle(style, for: location) }
 
+    var startPage: MissionStartPage?
+
     func info(for source: String) -> HomeSourceInfo {
+        if source == MissionStartPage.sourceID { return HomeSourceInfo(title: "New Tab", page: startPage) }
         if source == HomeCollections.webImages { return HomeSourceInfo(title: "Web Images", page: webPage()) }
         if source == HomeCollections.everything { return HomeSourceInfo(title: "Everything", page: everythingPage) }
         if source == HomeFavorites.sourceID {
@@ -272,6 +281,8 @@ import LoupeCore
         let (favorites, places) = await folders.sidebarPlaces()
         var sections = [
             HomeSidebarSection(id: "library", title: nil, rows: [
+                HomeSidebarRow(id: MissionStartPage.sourceID, title: "Start", symbol: "house",
+                               location: MissionStartPage.location),
                 HomeSidebarRow(id: HomeCollections.recent, title: "Recent", symbol: "clock",
                                location: .source(HomeCollections.recent)),
                 HomeFavorites.sourceRow,

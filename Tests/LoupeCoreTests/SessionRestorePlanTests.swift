@@ -27,11 +27,14 @@ import Testing
         let here: SessionSnapshot.Tab = .file(path: "/a/1.jpg", view: nil)
         let slow: SessionSnapshot.Tab = .file(path: "/smb/2.jpg", view: nil)
         let g: SessionSnapshot.Tab = .gallery(id: "7", list: nil, index: nil, count: nil, file: nil, view: nil)
-        let s = SessionSnapshot(windows: [window([gone, here, slow, g], selected: 0)])
+        var saved = window([gone, here, slow, g], selected: 0)
+        saved.pinnedTabs = [0, 2, 4]
+        let s = SessionSnapshot(windows: [saved])
         let steps = SessionRestorePlan.steps(s) { path in
             path == "/a/Gone.jpg" ? false : path == "/smb/2.jpg" ? nil : true
         }
         #expect(steps[0].tabs == [.home(.recent, notAvailable: "Gone.jpg", keeps: gone), .lazy(here), .lazy(slow), .lazy(g)])
+        #expect(steps[0].pinnedTabs == [0, 2])
     }
 
     @Test func selectedOutOfRangeIsClamped() {

@@ -464,6 +464,25 @@ public actor ThumbnailStore {
 
     // MARK: - Pictures
 
+    package enum EncodedCell: Sendable {
+        case jpeg(Data)
+        case image(CGImage)
+    }
+
+    /// Prefer the encoded, EXIF-oriented cell from the same cache as `cell`. The
+    /// presentation sizes JPEGs itself. A decoded cell may outlive its encoded bytes.
+    package func encodedCell(_ url: URL, maxPixel: Int, stamp: FileStamp?) async -> EncodedCell? {
+        guard !Task.isCancelled else { return nil }
+        // A stamped real listing can render before its store request has reconciled
+        // the catalog. In that interval, keep waiting for the current revision.
+        if let stamp, listed[url] != stamp, made[url]?.stamp != stamp {
+            missed.insert(url)
+            return nil
+        }
+        if let jpeg = storedJPEG(url) { return .jpeg(jpeg) }
+        return await cell(url, maxPixel: maxPixel).map(EncodedCell.image)
+    }
+
     /// The thumbnail at most `maxPixel` on its long side, from memory or the database; nil while it is not
     /// made (making it is the queue's business, not the caller's). Counts as an access for the size limit.
     /// Thumbnails are stored turned by the photo's EXIF orientation; with `applyingOrientation` false

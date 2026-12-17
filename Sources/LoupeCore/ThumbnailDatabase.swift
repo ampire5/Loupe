@@ -182,6 +182,32 @@ public final class ThumbnailDatabase {
         return count
     }
 
+    /// One existing cover for a sleeping tab. Limit both indexed walks before looking up
+    /// JPEGs in the separate thumbnail store. Never enumerate the entire folder.
+    func restoredCover(_ location: ThumbnailLocation, file: Bool) throws -> Data? {
+        if file {
+            guard let row = try self.file(at: location) else { return nil }
+            return try thumbnail(row.id)?.jpeg
+        }
+        let prefix = location.folder == "/" ? "/" : location.folder + "/"
+        let end = location.folder == "/" ? "0" : location.folder + "0"
+        var candidates: [Int64] = []
+        // Match the exact directory first, then descendants only within its slash boundary.
+        for condition in ["d.path = ?", "d.path >= ? AND d.path < ?"] {
+            let paths: [SQLiteValue] = condition == "d.path = ?" ? [.text(location.folder)] : [.text(prefix), .text(end)]
+            try catalog.query("""
+                SELECT f.id FROM (SELECT d.id FROM folders d
+                    WHERE d.volume = (SELECT id FROM volumes WHERE key = ?) AND \(condition)
+                    ORDER BY d.path LIMIT 24) AS dirs
+                CROSS JOIN files f ON f.folder = dirs.id LIMIT 24
+                """, [.text(location.volume)] + paths) { candidates.append($0.int(0)) }
+            let ready = try hasThumbnail(candidates)
+            if let first = candidates.first(where: ready.contains) { return try thumbnail(first)?.jpeg }
+            candidates.removeAll(keepingCapacity: true)
+        }
+        return nil
+    }
+
     /// Up to `limit` names in the folder of `location` that have a thumbnail, by name. Read only.
     public func namesWithThumbnails(in location: ThumbnailLocation, limit: Int) throws -> [String] {
         var ids: [(Int64, String)] = []
@@ -762,11 +788,14 @@ public final class ThumbnailDatabase {
 
     // MARK: - Opening
 
+    // Install the existing lock handler before any header or journal access.
+    // Reopening while another connection closes can otherwise fail at the first pragma.
+    private static let busy = "busy_timeout=2000"
     private static let sharedPragmas = ["auto_vacuum=INCREMENTAL", "journal_mode=WAL", "synchronous=NORMAL",
-                                        "checkpoint_fullfsync=OFF", "busy_timeout=2000"]
-    private static let catalogPragmas = sharedPragmas + ["mmap_size=268435456", "cache_size=-65536"]
-    /// `page_size` before anything else: it only applies while the file is still empty.
-    private static let thumbsPragmas = ["page_size=16384"] + sharedPragmas
+                                        "checkpoint_fullfsync=OFF"]
+    private static let catalogPragmas = [busy] + sharedPragmas + ["mmap_size=268435456", "cache_size=-65536"]
+    /// `page_size` before any database access: it only applies while the file is still empty.
+    private static let thumbsPragmas = [busy, "page_size=16384"] + sharedPragmas
 
     private static let metaSchema = "CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);"
     /// File ids are AUTOINCREMENT so, within one catalog, a deleted file's id is never handed to another

@@ -2,31 +2,59 @@
 # Builds build/Loupe.app (release, for $DEPS_ARCH: the Mac's own architecture unless set, scripts/libjxl-env.sh). Only
 # the Loupe product is built. Its decoders (libjpeg-turbo, Loupe's own libjxl and their dependencies) are linked in
 # statically (scripts/build-deps.sh), so the app bundles no dylibs; libheif is not linked by the app.
-# Usage: scripts/make-app.sh [--install] [--distribution] [--label NAME]
+# Usage: scripts/make-app.sh [--install] [--distribution] [--label NAME] [--live-ui]
 # Playback is declared in the installed app (--install) and in distribution bundles (--distribution).
 # --label, or env LOUPE_BUILD_LABEL, names the build in Loupe › About Loupe, e.g. L7.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 install=0
 distribution=0
+live_ui=0
+configuration=release
 label=${LOUPE_BUILD_LABEL:-}
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --install) install=1 ;;
         --distribution) distribution=1 ;;
+        --live-ui) live_ui=1 ;;
         --label) label=${2:?--label needs a name}; shift ;;
         --label=*) label=${1#--label=} ;;
         *) echo "error: unknown argument $1" >&2; exit 1 ;;
     esac
     shift
 done
+if [[ $live_ui == 1 ]]; then
+    if [[ $install == 1 || $distribution == 1 ]]; then
+        echo "error: --live-ui creates a development app only" >&2
+        exit 1
+    fi
+    configuration=debug
+    LOUPE_WEB_FILE_PILOT=1
+    label=${label:-Live UI}
+fi
 . scripts/libjxl-env.sh
-swift build -c release --triple "$DEPS_TRIPLE" --product Loupe
+swift build -c "$configuration" --jobs 4 --triple "$DEPS_TRIPLE" --product Loupe
 app=build/Loupe.app
+if [[ ${LOUPE_LOGICAL_TABS:-0} == 1 ]]; then
+    LOUPE_WEB_FILE_PILOT=1
+    LOUPE_DIRECT_FOLDERS=1
+fi
+if [[ ${LOUPE_WEB_FILE_PILOT:-0} == 1 ]]; then
+    app="build/Loupe WebKit Pilot.app"
+    if [[ ${LOUPE_LOGICAL_TABS:-0} == 1 ]]; then app="build/Loupe Mission.app"; fi
+fi
+if [[ $live_ui == 1 ]]; then app="build/Loupe Live UI.app"; fi
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-built=$(swift build -c release --triple "$DEPS_TRIPLE" --show-bin-path)/Loupe
+built=$(swift build -c "$configuration" --triple "$DEPS_TRIPLE" --show-bin-path)/Loupe
 cp "$built" "$app/Contents/MacOS/Loupe"
+if [[ $live_ui == 1 ]]; then
+    # The debug linker adds a build-local framework search path. The app links statically.
+    debug_path="$(cd "$(dirname "$built")" && pwd -P)/PackageFrameworks"
+    if otool -l "$built" | awk '/cmd LC_RPATH/ { getline; getline; print $2 }' | grep -Fx "$debug_path" >/dev/null; then
+        install_name_tool -delete_rpath "$debug_path" "$app/Contents/MacOS/Loupe"
+    fi
+fi
 # Immutable grain pattern banks and their provenance/license accompany the render module.
 grain_bundle="$(dirname "$built")/Loupe_LoupeRender.bundle"
 [[ -d "$grain_bundle" ]] || { echo "error: missing grain resource bundle" >&2; exit 1; }
@@ -41,9 +69,11 @@ mkdir -p "$app/Contents/Resources/Licenses/unarr"
 cp third_party/unarr/{AUTHORS,COPYING,SOURCE} "$app/Contents/Resources/Licenses/unarr/"
 cp LICENSE "$app/Contents/Resources/Licenses/unarr/GPL-3.0"
 # The symbols go to build/Loupe.dSYM, for symbolicating crash reports, not into the app (~5 MB less).
-rm -rf build/Loupe.dSYM
-dsymutil "$built" -o build/Loupe.dSYM >/dev/null 2>&1 || echo "warning: no build/Loupe.dSYM (dsymutil failed)" >&2
-strip "$app/Contents/MacOS/Loupe"
+if [[ $live_ui == 0 ]]; then
+    rm -rf build/Loupe.dSYM
+    dsymutil "$built" -o build/Loupe.dSYM >/dev/null 2>&1 || echo "warning: no build/Loupe.dSYM (dsymutil failed)" >&2
+    strip "$app/Contents/MacOS/Loupe"
+fi
 [[ $(lipo -archs "$app/Contents/MacOS/Loupe") == "$DEPS_ARCH" ]] \
     || { echo "error: Loupe is $(lipo -archs "$app/Contents/MacOS/Loupe"), not $DEPS_ARCH" >&2; exit 1; }
 # The bundle must run on a Mac without Homebrew: every link of the binary must be a system library (or a dylib inside
@@ -84,6 +114,15 @@ if ! check_links; then
     exit 1
 fi
 cp Resources/Info.plist "$app/Contents/Info.plist"
+if [[ $live_ui == 1 ]]; then
+    plist="$app/Contents/Info.plist"
+    plutil -replace CFBundleIdentifier -string local.loupe.liveui "$plist"
+    plutil -replace CFBundleDisplayName -string "Loupe Live UI" "$plist"
+    plutil -replace CFBundleName -string "Loupe Live UI" "$plist"
+    plutil -insert LoupeLiveUI -bool true "$plist"
+    plutil -remove CFBundleURLTypes "$plist"
+    plutil -remove CFBundleDocumentTypes "$plist"
+fi
 # SwiftPM does not emit Xcode's extension-point registration file. Ship the declaration
 # that matches AppExtensionPoint.playback in EmbeddedPlayback.swift only where playback is needed.
 add_playback_extension_point() {
@@ -109,6 +148,24 @@ for pair in "LoupeBuildCommit=$commit" "LoupeBuildBranch=$branch" "LoupeBuildDat
     "LoupeBuildLabel=$label"; do
     plutil -replace "${pair%%=*}" -string "${pair#*=}" "$app/Contents/Info.plist"
 done
+if [[ ${LOUPE_WEB_FILE_PILOT:-0} == 1 ]]; then
+    plutil -replace LoupeWebFilePilot -bool true "$app/Contents/Info.plist"
+    if [[ ${LOUPE_LOGICAL_TABS:-0} == 1 ]]; then
+        plist="$app/Contents/Info.plist"
+        plutil -replace LoupeLogicalTabs -bool true "$plist"
+        if [[ $live_ui != 1 ]]; then
+            plutil -replace CFBundleIdentifier -string local.loupe.mission46 "$plist"
+            plutil -replace CFBundleDisplayName -string "Loupe Mission" "$plist"
+            plutil -replace CFBundleName -string "Loupe Mission" "$plist"
+            for key in CFBundleDocumentTypes CFBundleURLTypes UTExportedTypeDeclarations UTImportedTypeDeclarations; do
+                if plutil -extract "$key" xml1 -o - "$plist" >/dev/null 2>&1; then plutil -remove "$key" "$plist"; fi
+            done
+        fi
+    fi
+    if [[ ${LOUPE_DIRECT_FOLDERS:-0} == 1 ]]; then
+        plutil -replace LoupeDirectFolders -bool true "$app/Contents/Info.plist"
+    fi
+fi
 # Document icons, one per format (CFBundleTypeIconFile in Info.plist), from the image lab's doc_icons.sh.
 cp Resources/DocumentIcons/*.icns "$app/Contents/Resources/"
 # App icon: the Icon Composer package (art.png rendered outside this repository) is compiled by

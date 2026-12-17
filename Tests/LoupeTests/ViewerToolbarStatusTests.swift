@@ -329,6 +329,22 @@ import Testing
         #expect(!position.applyValue("1"))
     }
 
+    @Test func escapeDismissesNumberEntryWithoutApplyingTheDraft() throws {
+        for kind in [ViewerStatusPopover.Kind.zoom, .position] {
+            let page = ViewerStatusPopover(kind: kind)
+            page.update(index: 3, count: 200, zoom: nil)
+            let field = try #require(descendants(page.view).compactMap { $0 as? NSTextField }.first { $0.isEditable })
+            let editor = NSTextView()
+            editor.string = "42"
+            var cancelled = false
+            var actions = [ViewerStatusAction]()
+            page.onAction = { actions.append($0) }
+            page.onCancel = { cancelled = true }
+            let handled = page.control(field, textView: editor, doCommandBy: #selector(NSResponder.cancelOperation(_:)))
+            #expect(handled && cancelled && actions.isEmpty)
+        }
+    }
+
     @Test func photoRangeCanArriveWhileTheTypedNumberIsPreserved() throws {
         let position = ViewerStatusPopover(kind: .position)
         position.update(index: 1, count: nil, zoom: nil)

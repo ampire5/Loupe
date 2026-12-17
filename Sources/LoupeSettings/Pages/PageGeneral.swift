@@ -83,7 +83,7 @@ extension SettingsPanel {
                             + "⌥⌘P on Home. Default: On."),
                 .number("home-sidebar-width", "Sidebar width", unit: "pt", step: 10, symbol: "rectangle.lefthalf.inset.filled",
                         description: "Dragging the sidebar's right edge sets it too. 180–1600 pt, shown at most a third of "
-                            + "the window (400 pt in any window). Default 384."),
+                            + "the window (400 pt in any window). Default 296."),
                 .toggle("home-sidebar-compact", "Combine single-folder branches", symbol: "arrow.right.to.line",
                         description: "Show folders with just one subfolder on one line, such as a › b › c. Default: On."),
                 .choice("home-sidebar-indent", "Tree indent", [
@@ -99,14 +99,13 @@ extension SettingsPanel {
                             + "again further down, under one row of the folders left out (it opens the last of them). "
                             + "0 never, else 3–20. Default 0."),
                 .number("browser-card-size", "Thumbnail size", unit: "pt", step: 20, symbol: "square.grid.3x3.square",
-                        description: "The wanted thumbnail width on Home; the thumbnails grow to fill the width, "
-                            + "folder and Recent cards are 1.6 times as wide. ⌘= / ⌘− there change the column count. "
-                            + "60–480 pt, default 387."),
+                        description: "Target thumbnail width in File View. The grid fits the available width. "
+                            + "⌘= / ⌘− change thumbnail size. 60–480 pt, default 177."),
                 .choice("grid-style", "Photo thumbnail shape", [
                     (word: "square", title: "Square"), (word: "aspect", title: "Aspect"),
                 ], symbol: "photo.on.rectangle",
                 description: "Square crops photos to fill each thumbnail. Aspect shows the whole photo. "
-                    + "⌥T in Folders. Default: Square."),
+                    + "⌥T in Folders. Default: Aspect."),
                 .choice("grid-names", "Thumbnail labels", [
                     (word: "auto", title: "By size"), (word: "off", title: "Off"), (word: "photo", title: "On photo"),
                     (word: "below", title: "Below"),

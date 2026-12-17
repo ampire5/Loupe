@@ -16,7 +16,7 @@ enum SessionCardAction {
 /// unreachable dimmed, the sessions, and Stash's page. Covers (Recent) and mosaics (Sessions) are read as the cards ask;
 /// clicks and menus go back to the window as actions.
 @MainActor final class CollectionSource {
-    weak var view: HomeBrowserView?
+    weak var sourceTarget: (any BrowserSourceTarget)?
     var onRecent: ((RecentEntry, HomeCardAction) -> Void)?
     var onRecentFirstUnseen: ((RecentEntry) -> Void)?
     var onSession: ((SavedSession, SessionCardAction) -> Void)?
@@ -346,8 +346,8 @@ enum SessionCardAction {
     /// HomeScreenKit keeps the image and deduplicates requests by card ID. Refresh the existing image's slot
     /// when its photo changes, ahead of the requested margin, on the same one-at-a-time cover worker.
     private func refreshRecentCovers(_ changed: Set<String>) {
-        guard !changed.isEmpty, let view, view.location == .source(HomeCollections.recent),
-              !view.isHiddenOrHasHiddenAncestor else { return }
+        guard !changed.isEmpty, let view = sourceTarget, view.location == .source(HomeCollections.recent),
+              !view.isSourceHidden else { return }
         let live = Set(view.liveIDs)
         for id in changed.intersection(live) { view.setImage(nil, for: id) }
         let visible = view.visibleIDs, visibleSet = Set(visible)
@@ -360,7 +360,7 @@ enum SessionCardAction {
     }
 
     private func requestPictures(_ ids: [String], width: CGFloat) {
-        let scale = view?.window?.backingScaleFactor ?? 2
+        let scale = sourceTarget?.window?.backingScaleFactor ?? 2
         let pass = PicturePass(width: width, scale: scale, layout: coverLayout)
         // The same ask again with a margin added (the browser sends the view first, its margin a moment later): the
         // pass running goes on with the covers in progress, and takes the new ones after them.
@@ -404,7 +404,7 @@ enum SessionCardAction {
             guard !gone.contains(e.path), let file = e.coverURL else { return }
             let image = await thumbnails.cover(file, maxPixel: maxPixel)
             guard !Task.isCancelled, shownRecent[id]?.coverURL == file else { return }
-            if let image { view?.setImage(image, for: id) }
+            if let image { sourceTarget?.setImage(image, for: id) }
         } else if let s = shownSessions[id] {
             let files = s.snapshot.windows.flatMap(\.tabs).compactMap { tab -> URL? in
                 if case .file(let path, _) = tab { return URL(fileURLWithPath: path) }
@@ -421,7 +421,7 @@ enum SessionCardAction {
                 HomeMosaic.make(pictures, size: CGSize(width: width, height: width), layout: layout, scale: scale)
             }.value
             guard !Task.isCancelled else { return }
-            if let mosaic = made { view?.setImage(mosaic, for: id) }
+            if let mosaic = made { sourceTarget?.setImage(mosaic, for: id) }
         }
     }
 

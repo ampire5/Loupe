@@ -270,6 +270,16 @@ import LoupeCore
         rearm()
         for fire in fires {
             // The Folders tab: its Back and Forward on a click (`BrowserButtons`), nothing else of the photo's layout.
+            if let controller = NSApp.keyWindow?.windowController as? ViewerWindowController,
+               controller.isShowingHome, !controller.isTabOverviewVisible,
+               let host = controller.directFolder, host.page.running {
+                switch BrowserButtons.action(fire.button, fire.kind) {
+                case .back: host.performWebCommand(.history(back: true))
+                case .forward: host.performWebCommand(.history(back: false))
+                case nil: break
+                }
+                continue
+            }
             if let browser = browser() {
                 switch BrowserButtons.action(fire.button, fire.kind) {
                 case .back: browser.goBack()

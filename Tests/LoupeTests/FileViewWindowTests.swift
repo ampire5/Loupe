@@ -17,6 +17,56 @@ import UniformTypeIdentifiers
         #expect(FileViewCommands.clipboardFiles(from: board).map(\.path) == urls.map(\.path))
     }
 
+    @Test func privateClipboardFilesCanBeCopiedMovedAndTrashed() async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+
+        let origin = root.appendingPathComponent("Origin", isDirectory: true)
+        let destination = root.appendingPathComponent("Destination", isDirectory: true)
+        let trash = root.appendingPathComponent("Trash", isDirectory: true)
+        for folder in [origin, destination, trash] {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+        }
+        let source = origin.appendingPathComponent("a file.txt")
+        let contents = Data("disposable file contents".utf8)
+        try contents.write(to: source)
+
+        let entry = BrowserEntry(url: source, name: source.lastPathComponent, kind: .file)
+        FileViewCommands.copy(FileViewCommands.files([entry]), to: board)
+        let clipboardURLs = FileViewCommands.clipboardFiles(from: board)
+        try #require(clipboardURLs.map { $0.standardizedFileURL.path } == [source.standardizedFileURL.path])
+        let file = try #require(clipboardURLs.first)
+        let folder = try #require(FileViewCommands.destination(in: .folder(destination)))
+
+        try await Task.detached(priority: .utility) {
+            // Keep the Trash destination in the disposable fixture while exercising the nonpermanent path.
+            let actions = BrowserFileActions(stores: [], trasher: { url in
+                try FileManager.default.moveItem(at: url, to: trash.appendingPathComponent(url.lastPathComponent))
+            })
+            let copy = try #require(try actions.transfer(file, into: folder, moving: false))
+            #expect(copy.lastPathComponent == source.lastPathComponent)
+            #expect(try Data(contentsOf: copy) == contents)
+            #expect(try Data(contentsOf: source) == contents)
+
+            try actions.trash(copy, permanently: false)
+            let trashedCopy = trash.appendingPathComponent(copy.lastPathComponent)
+            #expect(!FileManager.default.fileExists(atPath: copy.path))
+            #expect(try Data(contentsOf: trashedCopy) == contents)
+            #expect(try Data(contentsOf: source) == contents)
+
+            let moved = try #require(try actions.transfer(file, into: folder, moving: true))
+            #expect(moved.path == copy.path)
+            #expect(!FileManager.default.fileExists(atPath: source.path))
+            #expect(try Data(contentsOf: moved) == contents)
+            #expect(try Data(contentsOf: trashedCopy) == contents)
+        }.value
+    }
+
     @Test func rangeSelectionUsesGroupCommandsAndRightClickOutsideUsesTheClickedItem() async throws {
         _ = NSApplication.shared
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)

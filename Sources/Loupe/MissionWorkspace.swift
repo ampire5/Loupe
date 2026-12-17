@@ -1,0 +1,64 @@
+import AppKit
+
+/// Only explicitly flagged builds use logical sessions. Normal launches retain native routing.
+enum MissionWorkspace {
+    static let enabled = Bundle.main.object(forInfoDictionaryKey: "LoupeLogicalTabs") as? Bool == true
+    static let directory: URL = {
+        #if DEBUG
+        if Bundle.main.bundleIdentifier == "local.loupe.mission-check",
+           let path = ProcessInfo.processInfo.environment["LOUPE_RELAUNCH_DIR"] {
+            return URL(fileURLWithPath: path, isDirectory: true)
+        }
+        #endif
+        return URL.applicationSupportDirectory.appendingPathComponent("Loupe Mission", isDirectory: true)
+    }()
+    @MainActor static let store = MissionTabSessionStore(url: directory.appendingPathComponent("windows.json"))
+
+    @MainActor static func configure(_ viewer: ViewerWindowController) {
+        let sessions = MissionTabSessions(folder: URL(fileURLWithPath: "/", isDirectory: true))
+        sessions.current.start = true
+        viewer.missionSessions = sessions
+        viewer.window?.tabbingMode = .disallowed
+    }
+
+    @MainActor static func save(_ controllers: [ViewerWindowController]) {
+        guard enabled else { return }
+        let snapshots = controllers.compactMap { controller -> MissionTabSessions.Snapshot? in
+            controller.captureMission()
+            return controller.missionSessions?.snapshot()
+        }
+        if !snapshots.isEmpty { store.saveWindows(snapshots) }
+    }
+}
+
+extension WindowRegistry {
+    @discardableResult
+    func transferMission(_ id: Int, from source: ViewerWindowController, to target: ViewerWindowController,
+                         gap: Int?, newWindow: Bool = false) -> Bool {
+        guard !isQuitting, source !== target, hasViewer(source), hasViewer(target),
+              source.window?.attachedSheet == nil, target.window?.attachedSheet == nil,
+              let origin = source.missionSessions, let destination = target.missionSessions else { return false }
+        let sole = origin.tabs.count == 1
+        let active = origin.selected == id
+        source.captureMission()
+        if !newWindow { target.captureMission() }
+        guard origin.transfer(id, to: destination, replacingDestination: newWindow,
+                              replacingSoleSource: true, gap: gap) != nil else { return false }
+        if sole { source.window?.close() }
+        else if active { source.activateMission() }
+        else { source.refreshMissionTabs() }
+        target.activateMission()
+        target.window?.makeKeyAndOrderFront(nil)
+        return true
+    }
+
+    func detachLogicalTab(_ id: Int, from source: ViewerWindowController, at point: NSPoint) {
+        guard !isQuitting, let tabs = source.missionSessions, tabs.tabs.count > 1,
+              tabs.tabs.contains(where: { $0.id == id }), let size = source.window?.frame.size,
+              let target = makeController?(), let window = target.window else { return }
+        if target.missionSessions == nil { MissionWorkspace.configure(target) }
+        window.setFrame(NSRect(origin: .zero, size: size), display: false)
+        window.setFrameTopLeftPoint(point)
+        if !transferMission(id, from: source, to: target, gap: nil, newWindow: true) { window.close() }
+    }
+}

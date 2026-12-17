@@ -1,0 +1,159 @@
+import AppKit
+import Testing
+@testable import Loupe
+
+@MainActor struct MissionTabStripTests {
+    @Test func retainedCardsUpdateTheirLabelsAndActions() throws {
+        _ = NSApplication.shared
+        let strip = MissionTabStrip()
+        strip.frame.size = NSSize(width: 840, height: 63)
+        let first = tab(10, title: "Winter", selected: true)
+        strip.apply([first, tab(20, title: "Studio")])
+
+        let original = try #require(button(in: strip, tip: "Winter"))
+        #expect(buttons(in: strip).filter { $0.toolTip == "Close Tab" && !$0.isHidden }.count == 2)
+
+        strip.apply([tab(20, title: "Winter Coast", selected: true, pinned: true), first])
+        let updated = try #require(button(in: strip, tip: "Winter Coast"))
+        #expect(original !== updated)
+        #expect(original === button(in: strip, tip: "Winter"))
+        #expect(button(in: strip, tip: "Unpin Tab")?.tag == 20)
+        #expect(buttons(in: strip).filter { $0.toolTip == "Close Tab" && !$0.isHidden }.map(\.tag) == [10])
+
+        strip.apply([tab(10, title: "Winter Updated", selected: true)])
+        #expect(original === button(in: strip, tip: "Winter Updated"))
+        #expect(button(in: strip, tip: "Winter Coast") == nil)
+        #expect(buttons(in: strip).filter { $0.toolTip == "Close Tab" && !$0.isHidden }.isEmpty)
+    }
+
+    @Test func layoutUsesNativeOrderAndRevealsSelectedCard() throws {
+        _ = NSApplication.shared
+        let strip = MissionTabStrip()
+        strip.frame.size = NSSize(width: 410, height: 63)
+        strip.apply((0..<10).map { tab($0, title: "Folder \($0)", selected: $0 == 9) })
+        strip.layoutSubtreeIfNeeded()
+
+        let view = try #require(strip.subviews.compactMap { $0 as? NSScrollView }.first)
+        let first = try #require(button(in: strip, tip: "Folder 0")?.superview)
+        let last = try #require(button(in: strip, tip: "Folder 9")?.superview)
+        #expect(first.frame.minX < last.frame.minX)
+        let add = try #require(button(in: strip, tip: "New Tab"))
+        #expect(add.superview === last.superview)
+        #expect(add.frame.minX == last.frame.maxX + 8)
+        #expect(view.documentVisibleRect.contains(last.frame))
+        #expect(view.documentVisibleRect.contains(add.frame))
+        #expect(!view.documentVisibleRect.intersects(first.frame))
+        #expect(strip.intrinsicContentSize.height == MissionTabStrip.height)
+    }
+
+    @Test func tabUpdatesKeepManualScrollUntilSelectionChanges() throws {
+        _ = NSApplication.shared
+        let strip = MissionTabStrip()
+        strip.frame.size = NSSize(width: 420, height: 63)
+        let tabs = (0..<10).map { tab($0, title: "Folder \($0)", selected: $0 == 0) }
+        strip.apply(tabs)
+        strip.layoutSubtreeIfNeeded()
+
+        let view = try #require(strip.subviews.compactMap { $0 as? NSScrollView }.first)
+        let forward = try #require(button(in: strip, tip: "Scroll Tabs Right"))
+        forward.performClick(nil)
+        forward.performClick(nil)
+        let manualOffset = view.documentVisibleRect.minX
+        #expect(manualOffset > 0)
+
+        let pin = tab(3, title: "Folder 3", pinned: true)
+        let grouped = [pin] + tabs.filter { $0.id != pin.id }
+        strip.apply(grouped)
+        strip.layoutSubtreeIfNeeded()
+        #expect(view.documentVisibleRect.minX == manualOffset)
+
+        strip.apply(grouped.map { tab($0.id, title: $0.title, selected: $0.id == 9, pinned: $0.isPinned) })
+        strip.layoutSubtreeIfNeeded()
+        let last = try #require(button(in: strip, tip: "Folder 9")?.superview)
+        #expect(view.documentVisibleRect.contains(last.frame))
+    }
+
+    @Test func addButtonFollowsLastCardWhenTheRowFits() throws {
+        _ = NSApplication.shared
+        let strip = MissionTabStrip()
+        strip.frame.size = NSSize(width: 840, height: 63)
+        strip.apply([tab(10, title: "Winter", selected: true)])
+        strip.layoutSubtreeIfNeeded()
+
+        let add = try #require(button(in: strip, tip: "New Tab"))
+        let first = try #require(button(in: strip, tip: "Winter")?.superview)
+        #expect(add.frame.minX == first.frame.maxX + 8)
+
+        strip.apply([tab(10, title: "Winter", selected: true), tab(20, title: "Studio")])
+        strip.layoutSubtreeIfNeeded()
+        let last = try #require(button(in: strip, tip: "Studio")?.superview)
+        #expect(add === button(in: strip, tip: "New Tab"))
+        #expect(add.frame.minX == last.frame.maxX + 8)
+    }
+
+    @Test func pinnedNameAndPreviewScaleTogether() throws {
+        _ = NSApplication.shared
+        let strip = MissionTabStrip()
+        strip.apply([tab(1, title: "Winter", selected: true, pinned: true), tab(2, title: "Studio")])
+        let chip = try #require(button(in: strip, tip: "Winter")?.superview)
+        let label = try #require(chip.subviews.compactMap { $0 as? NSTextField }.first)
+        let artwork = try #require(chip.subviews.first)
+        var lastHeight: CGFloat = 0
+        for height: CGFloat in [54, 63, 100] {
+            strip.frame.size = NSSize(width: 940, height: height)
+            strip.layoutSubtreeIfNeeded()
+            #expect(!label.isHidden && label.frame.width > 60)
+            #expect(artwork.frame.height > lastHeight)
+            #expect(artwork.frame.maxX < label.frame.minX)
+            lastHeight = artwork.frame.height
+        }
+    }
+
+    @Test func bottomEdgeResizesFromTheOriginalPointerAndSupportsAccessibleSteps() throws {
+        _ = NSApplication.shared
+        let key = "mission-tab-preview-height"
+        let defaults = UserDefaults.standard
+        let saved = defaults.object(forKey: key)
+        defer { defaults.set(saved, forKey: key) }
+        defaults.set(63, forKey: key)
+
+        let strip = MissionTabStrip()
+        strip.frame.size = NSSize(width: 840, height: 63)
+        strip.layoutSubtreeIfNeeded()
+        let edge = try #require(strip.hitTest(NSPoint(x: 200, y: 3)))
+        #expect(edge.accessibilityLabel() == "Tab Preview Size")
+        var changes: [CGFloat] = []
+        strip.onHeight = { changes.append($0) }
+
+        func mouse(_ type: NSEvent.EventType, _ y: CGFloat) throws -> NSEvent {
+            try #require(NSEvent.mouseEvent(with: type, location: NSPoint(x: 200, y: y), modifierFlags: [],
+                                            timestamp: 0, windowNumber: 0, context: nil,
+                                            eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+
+        edge.mouseDown(with: try mouse(.leftMouseDown, 60))
+        edge.mouseDragged(with: try mouse(.leftMouseDragged, 48))
+        edge.mouseDragged(with: try mouse(.leftMouseDragged, 12))
+        edge.mouseDragged(with: try mouse(.leftMouseDragged, 56))
+        edge.mouseUp(with: try mouse(.leftMouseUp, 56))
+        #expect(changes == [75, 100, 67])
+        #expect(edge.accessibilityValue() as? Int == 67)
+        #expect(edge.accessibilityPerformDecrement())
+        #expect(edge.accessibilityPerformIncrement())
+        #expect(changes == [75, 100, 67, 66, 67])
+        #expect(MissionTabStrip().intrinsicContentSize.height == 67)
+    }
+
+    private func tab(_ id: Int, title: String, selected: Bool = false, pinned: Bool = false) -> MissionTabStrip.Tab {
+        .init(id: id, title: title, subtitle: "", symbol: "folder", picture: nil,
+              isSelected: selected, isPinned: pinned)
+    }
+
+    private func button(in view: NSView, tip: String) -> NSButton? {
+        buttons(in: view).first { $0.toolTip == tip }
+    }
+
+    private func buttons(in view: NSView) -> [NSButton] {
+        (view as? NSButton).map { [$0] } ?? view.subviews.flatMap { buttons(in: $0) }
+    }
+}

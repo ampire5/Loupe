@@ -17,6 +17,16 @@ import HomeScreenModel
               tabs: [.home(.recent)]),
     ])
 
+    @Test func oldFolderStateAndNewFilterRoundTrip() throws {
+        let old = try JSONDecoder().decode(SessionSnapshot.Browser.self,
+            from: Data(#"{"selection":"file","style":"square"}"#.utf8))
+        #expect(old.filter == nil && old.selectedItems == nil && old.recursive == nil)
+        let saved = SessionSnapshot.Browser(selection: "file", anchor: nil, style: .square,
+            filter: BrowserFilter(kind: .photos, text: "Lake"), recursive: true)
+        let data = try JSONEncoder().encode(saved)
+        #expect(try JSONDecoder().decode(SessionSnapshot.Browser.self, from: data) == saved)
+    }
+
     @Test func roundTrip() {
         #expect(SessionSnapshot.decode(Self.sample.encoded()) == Self.sample)
         #expect(Self.sample.tabCount == 4)
@@ -28,6 +38,24 @@ import HomeScreenModel
                                                 tabs: [.home(.recent), .home(.stash)])])
         #expect(s.isOnlyHome)
         #expect(SessionSnapshot(windows: []).isOnlyHome)
+    }
+
+    @Test func projectingPinsKeepsTabOrderAndRemapsSelectionAndZoomMemory() throws {
+        var snapshot = Self.sample
+        snapshot.windows[0].pinnedTabs = [2, 1, 2, 8]
+        snapshot.windows[0].zoomMemories = [0: AspectZoomMemory(), 2: AspectZoomMemory()]
+
+        let projected = snapshot.pinnedOnly
+        #expect(projected.windows.count == 1)
+        let window = try #require(projected.windows.first)
+        #expect(window.tabs == Array(snapshot.windows[0].tabs.dropFirst()))
+        #expect(window.pinnedTabs == [0, 1])
+        #expect(window.selected == 0)
+        #expect(window.zoomMemories == [1: AspectZoomMemory()])
+
+        snapshot.windows[0].selected = 2
+        #expect(snapshot.pinnedOnly.windows.first?.selected == 1)
+        #expect(Self.sample.pinnedOnly.windows.isEmpty)
     }
 
     @Test func homeKeepsWhatIsUnderIt() {
@@ -44,7 +72,9 @@ import HomeScreenModel
 
     @Test func homeOfAnEarlierLoupeDecodes() {
         let json = #"{"v":1,"windows":[{"frame":[[0,0],[10,10]],"fullScreen":false,"selected":0,"tabs":[{"home":{"_0":"recent"}}]}]}"#
-        #expect(SessionSnapshot.decode(Data(json.utf8))?.windows.first?.tabs == [.home(.recent)])
+        let window = SessionSnapshot.decode(Data(json.utf8))?.windows.first
+        #expect(window?.tabs == [.home(.recent)])
+        #expect(window?.pinnedTabs == nil)
     }
 
     /// Home's browser in a tab: the selection, the scroll anchor and the tab's own Square / Aspect go with its folder.

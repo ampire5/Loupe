@@ -17,8 +17,10 @@ extension Notification.Name {
 /// store (the folder's files as one more window's request), folder and zip cards from the store's cover queue (folder
 /// covers and folder cards specs: the cover and the facts), the sort and the card style in folder settings, and rename
 /// and file operations through `BrowserFileActions`.
-@MainActor final class FolderBrowserSource {
-    weak var view: HomeBrowserView?
+@MainActor final class FolderBrowserSource: HomeScreenModel.BrowserListingSource {
+    weak var sourceTarget: (any BrowserSourceTarget)?
+    /// Pilot photo cells can present the catalog's encoded bytes directly.
+    var onPilotJPEG: ((String, Data) -> Void)?
     /// Opens a photo, a folder or a zip in the viewer, here or in a new tab or window.
     var onOpen: ((OpenTarget, HomeClick, RecursivePhotoListing?, String?) -> Void)?
     /// The shared favorites list changed, including from another Home window.
@@ -49,15 +51,13 @@ extension Notification.Name {
     private var gate = BrowserListingGate()
     private var listingOwner = 0
     private var overviewListing: (owner: Int, location: BrowserLocation)?
-    /// The last complete listings, newest last.
-    private var memory: [(path: String, listing: BrowserListing)] = []
-    private static let memoryLimit = 8
+    private var memory = ListingMemory()
     /// The entries of the place on screen, by id.
     private var shown: [String: BrowserEntry] = [:]
     /// How many of `shown` are folder or archive cards (a rename keeps the kind).
     private var shownCards = 0
     private var shownFiles: [URL] = [] { didSet { shownIndex = nil } }
-    /// `shownFiles`' positions, made at the first request after they change (owner, 2026-10-28: made again for every
+    /// `shownFiles`' positions, prepared for streamed listings, otherwise lazy (owner, 2026-10-28: made again for every
     /// visible-range request, ~5 ms on the main thread for 50 000 photos).
     private var shownIndex: [URL: Int]?
     /// The aspects of the folder on screen's photos while its two pages are on with `spread-landscape = alone`: the
@@ -93,6 +93,9 @@ extension Notification.Name {
     private var retryWhenShown = false
     /// Pictures asked for that were not made yet: they come with the store's `thumbnailChanged`.
     private var waiting: [URL: String] = [:]
+    private var pilotLiveFileIDs: Set<String> = []
+    private var pilotPictureEpoch = 0
+    private var pilotArrivals: [URL: (token: UUID, task: Task<Void, Never>)] = [:]
     private var pictureTask: Task<Void, Never>?
     private var maxPixel = 440
 
@@ -102,7 +105,7 @@ extension Notification.Name {
     }
     /// The layout the covers are made in: `coverLayout`, except a list row's small cover, four photos (mockup C).
     /// The list's cover width is its own, so a switch to or from it drops the covers made at the other size anyway.
-    private var shownCoverLayout: HomeMosaic.Layout { view?.shownStyle == .list ? .quad : coverLayout }
+    private var shownCoverLayout: HomeMosaic.Layout { sourceTarget?.shownStyle == .list ? .quad : coverLayout }
     /// The mosaics kept for cards asked for again (`CoverCards`). A mosaic is a card's pixels squared, ~2 MB for a
     /// 352 pt card at 2x: the budget is the folder's cards times that (`CoverCards.limit`), 32 MB at least and 256 MB
     /// at most, set on each ask.
@@ -114,7 +117,7 @@ extension Notification.Name {
     /// The folder's cards' covers: those kept, and the cards still waiting for one.
     private var cards = CoverCards(limitBytes: CoverCards.limit(cards: 0, pixels: 0))
     /// The cards' size in points and the screen's scale, as last asked.
-    private var coverSize: (width: CGFloat, scale: CGFloat)?
+    private var coverSize: (width: CGFloat, scale: CGFloat, aspect: CGFloat)?
     /// The last call to the cover queue sent: each goes after it, so the queue sees them in order.
     private var coverSend: Task<Void, Never>?
     /// The share the folder on screen is on (`ThumbnailStore.networkVolume`, from the mount table, off the main
@@ -157,7 +160,7 @@ extension Notification.Name {
     private var lastWant: (ids: [String], visible: Int, width: CGFloat)?
 
     var benchThumbnails: (ready: Int, visible: Int) {
-        guard let view else { return (0, 0) }
+        guard let view = sourceTarget else { return (0, 0) }
         let urls = view.visibleIDs.compactMap { id in
             shown[id].flatMap { $0.kind == .file ? $0.url : nil }
         }
@@ -183,7 +186,7 @@ extension Notification.Name {
         observers.append(center.addObserver(forName: BrowserPlaces.favoritesDidChange, object: places, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                if self.view?.location == .places { self.view?.reload() }
+                if self.sourceTarget?.location == .places { self.sourceTarget?.reload() }
                 self.onPlacesChanged?()
             }
         })
@@ -230,7 +233,7 @@ extension Notification.Name {
         let now = Settings.shared.config.thumbsAhead
         guard now != thumbsAhead else { return }
         thumbsAhead = now
-        guard !isPaused, case .folder = view?.location, let last = lastWant else { return }
+        guard !isPaused, case .folder = sourceTarget?.location, let last = lastWant else { return }
         wantImages(last.ids, visible: last.visible, width: last.width)
     }
 
@@ -256,7 +259,7 @@ extension Notification.Name {
                 let changed = changedWhilePaused
                 changedWhilePaused = []
                 askAgain(changed)
-                if let view {
+                if let view = sourceTarget {
                     switch view.location {
                     case .folder, .places, .source(HomeFavorites.sourceID): return requestViewportImages(in: view)
                     default: break
@@ -271,10 +274,25 @@ extension Notification.Name {
             // made of nothing (`holdRequest`), so back on Home its folder needs no new sync.
             pictureTask?.cancel()
             waiting.removeAll()
+            pilotLiveFileIDs.removeAll()
+            pilotPictureEpoch += 1
+            cancelPilotArrivals()
             holdRequest()
             // Those made stay made (`cards`): back on Home, only the cards still waiting are sent again.
             stopQueuedCovers()
         }
+    }
+
+    /// The active tab and the most recently parked tab keep their decoded
+    /// mosaics. Older pages still own the compressed viewport and card IDs.
+    #if DEBUG
+    var retainedCoverBytes: Int { cards.bytes }
+    #endif
+
+    func trimParkedImages() {
+        guard isPaused else { return }
+        cards.dropImages()
+        memory.dropPreviousIndexes()
     }
 
     /// The browser went to one of Home's own sources: no listing, watch or thumbnails of the folder left.
@@ -376,7 +394,7 @@ extension Notification.Name {
     func lastListing(for location: BrowserLocation) -> BrowserListing? {
         guard case .folder(let folder) = location else { return nil }
         let path = folder.standardizedFileURL.path
-        return memory.last { $0.path == path }?.listing
+        return memory[path]?.listing
     }
 
     /// The folders and zips in `folder` for the path's sibling menu and the sidebar's tree: from a listing kept in
@@ -385,7 +403,7 @@ extension Notification.Name {
     /// unlisted, to be asked again, rather than empty for good.
     func folders(in folder: URL) async throws -> [BrowserEntry] {
         let path = folder.standardizedFileURL.path
-        if let kept = memory.last(where: { $0.path == path })?.listing { return kept.entries.filter(\.isContainer) }
+        if let kept = memory[path]?.listing { return kept.entries.filter(\.isContainer) }
         let archives = Settings.shared.config.archiveFolders
         // The catalog's stored listing at once; the share is asked behind it and a change goes to the tree.
         if let stored = await thumbnails.storedListing(folder) {
@@ -453,6 +471,7 @@ extension Notification.Name {
         switch location {
         case .places: listPlaces()
         case .folder(let folder): list(folder)
+        case .source(HomeFavorites.sourceID): listFavorites()
         case .source: AsyncThrowingStream { $0.finish() }
         }
     }
@@ -475,6 +494,10 @@ extension Notification.Name {
         }
     }
 
+    func supportsRecursiveListing(in folder: URL) -> Bool {
+        folder.isFileURL && !ArchivePath.isArchive(folder)
+    }
+
     func listRecursively(in folder: URL) -> AsyncThrowingStream<BrowserListing, Error> {
         let token = begin(folder.standardizedFileURL.path)
         stopWatching()
@@ -485,7 +508,7 @@ extension Notification.Name {
                 defer { continuation.finish() }
                 if let cached = await thumbnails.storedRecursiveListing(folder),
                    !Task.isCancelled, let self {
-                    self.deliverStored(cached, token: token, to: continuation)
+                    await self.deliverStored(cached, token: token, to: continuation)
                 }
                 guard !Task.isCancelled else { return }
                 let scannedAt = Date()
@@ -544,7 +567,8 @@ extension Notification.Name {
 
     private func list(_ folder: URL) -> AsyncThrowingStream<BrowserListing, Error> {
         let path = folder.standardizedFileURL.path
-        let remembered = memory.last { $0.path == path }?.listing
+        let remembered = memory[path]
+        let needsListing = remembered == nil
         let archives = Settings.shared.config.archiveFolders
         let token = begin(path)
         let recentVisit = recent?.visitToken(for: folder)
@@ -556,19 +580,26 @@ extension Notification.Name {
         return AsyncThrowingStream { continuation in
             // The kept listing at once, in the move's turn: the browser draws it then (`lastListing`) and asks for its
             // pictures by id, which must find its entries here.
-            if let remembered { deliver(remembered, token: token, to: continuation) }
+            if let remembered {
+                deliver(remembered.listing, token: token, to: continuation, prepared: remembered.index)
+            }
             // None kept in this run: the one the catalog kept from an earlier visit, while the share lists. A shown one
             // is still checked (`BrowserListing.isProvisional`) until the share's complete listing replaces it.
             let stored = remembered != nil || ArchivePath.isArchive(folder) ? nil : Task { @MainActor [weak self] in
                 guard let entries = await self?.thumbnails.storedListing(folder), !Task.isCancelled, let self,
                       self.gate.isCurrent(token) else { return false }
-                return self.deliverStored(entries, token: token, to: continuation)
+                return await self.deliverStored(entries, token: token, to: continuation)
             }
             let task = Task { @MainActor [weak self] in
                 /// Still the place on screen: else nothing of this listing reaches the source's state or the view.
                 @MainActor func wanted() -> Bool { !Task.isCancelled && self?.gate.isCurrent(token) == true }
-                @MainActor func deliver(_ listing: BrowserListing) {
-                    if wanted() { self?.deliver(listing, token: token, to: continuation, prepareCatalog: true) }
+                @MainActor func deliver(_ listing: BrowserListing) async -> Bool {
+                    let index = await ListingIndex.prepare(listing.entries)
+                    guard let self, wanted() else { return false }
+                    self.deliver(listing, token: token, to: continuation, prepareCatalog: true, prepared: index)
+                    guard wanted() else { return false }
+                    if listing.complete { self.keep(listing, for: path, index: index) }
+                    return true
                 }
                 let started = ContinuousClock.now
                 do {
@@ -577,7 +608,7 @@ extension Notification.Name {
                         guard let self, wanted() else { return }
                         let coverLocation: BrowserLocation? = ArchivePath.isArchive(folder) ? nil : .folder(folder)
                         if self.coverLocation != coverLocation { self.showCovers(at: coverLocation) }
-                        deliver(listing)
+                        guard await deliver(listing) else { return }
                         if !listing.complete, !listing.more {
                             // All the names: kept for the next opening (on a cold share the dates may take a minute).
                             let thumbnails = self.thumbnails, entries = listing.entries
@@ -585,12 +616,10 @@ extension Notification.Name {
                         }
                         if listing.complete {
                             self.recordRecentMembership(at: folder, visit: recentVisit)
-                            self.keep(listing, for: path)
                             self.keepSummary(of: folder, listing.entries)
                             took = ContinuousClock.now - started
                             if let counted = await self.counted(listing), wanted() {
-                                deliver(counted)
-                                self.keep(counted, for: path)
+                                guard await deliver(counted) else { return }
                             }
                         }
                     }
@@ -618,9 +647,8 @@ extension Notification.Name {
                             let entries = try await Task.detached { try BrowserListingSource.full(folder, archives: archives) }.value
                             guard wanted() else { return }
                             let listing = BrowserListing(entries: entries, complete: true)
-                            deliver(listing)
+                            guard await deliver(listing) else { return }
                             self.recordRecentMembership(at: folder, visit: recentVisit)
-                            self.keep(listing, for: path)
                             self.keepSummary(of: folder, entries)
                             if watchesDirectory { self.watcher.listed(in: ContinuousClock.now - started, succeeded: true) }
                             failing = false
@@ -637,7 +665,7 @@ extension Notification.Name {
                                 await self.folderGone(folder)
                                 return
                             }
-                            if !failing { self.view?.showToast("Folder not answering: \(folder.lastPathComponent)") }
+                            if !failing { self.sourceTarget?.showToast("Folder not answering: \(folder.lastPathComponent)") }
                             failing = true
                         }
                     }
@@ -647,7 +675,7 @@ extension Notification.Name {
                         self?.progressMayHaveChanged()
                         // With a kept listing the grid stays and the failure is a toast: a retry would repeat that toast.
                         // A stored one shown is retried as no listing is, and goes if the folder is gone.
-                        if remembered == nil {
+                        if needsListing {
                             let shownStored = await stored?.value == true
                             self?.retryFirstListing(of: folder, token: token, error: error, took: ContinuousClock.now - started,
                                                     leavesIfGone: shownStored)
@@ -669,6 +697,12 @@ extension Notification.Name {
 
     /// A new place for the browser (`gate`): a retry of the last one's failed listing goes too.
     private func begin(_ path: String?) -> Int {
+        if onPilotJPEG != nil {
+            pictureTask?.cancel()
+            waiting.removeAll()
+            pilotLiveFileIDs.removeAll()
+            cancelPilotArrivals()
+        }
         resetPhotoMarks()
         showsUnchecked = false
         fileListingChangedWhilePaused = false
@@ -707,9 +741,9 @@ extension Notification.Name {
     }
 
     private func retryNow() {
-        guard case .folder(let folder) = view?.location else { return }
+        guard case .folder(let folder) = sourceTarget?.location else { return }
         DebugLog.log("folder listing again: \(folder.lastPathComponent)")
-        view?.reload()
+        sourceTarget?.reload()
     }
 
     /// No more polls or relists of the folder left.
@@ -730,7 +764,7 @@ extension Notification.Name {
         if let watchChanges {
             savedUpscalesChanged = false
             watchChanges.yield()
-        } else if let view, view.includesSubfolders {
+        } else if let view = sourceTarget, view.includesSubfolders {
             savedUpscalesChanged = false
             view.reload()
         }
@@ -745,14 +779,14 @@ extension Notification.Name {
     /// The gate rejects names-only updates that would drop stamps from an already complete listing.
     private func deliver(_ listing: BrowserListing, token: Int,
                          to continuation: AsyncThrowingStream<BrowserListing, Error>.Continuation,
-                         prepareCatalog: Bool = false) {
+                         prepareCatalog: Bool = false, prepared: ListingIndex? = nil) {
         guard gate.admits(complete: listing.complete, token: token) else { return }
         DebugLog.log("folder listing to the view: \(listing.entries.count) entries" + (listing.complete ? ", complete" : ""))
-        let live = listing.complete ? (view?.liveIDs ?? []) : []
+        let live = listing.complete ? (sourceTarget?.liveIDs ?? []) : []
         let priorUpscales = Set(live.filter { shown[$0]?.badge == SavedUpscale.badge })
         if listing.complete { showsUnchecked = false }
-        remember(listing.entries)
-        if listing.complete, !isPaused, let view,
+        remember(listing.entries, prepared: prepared)
+        if listing.complete, !isPaused, let view = sourceTarget,
            refreshSavedPictures || live.contains(where: { priorUpscales.contains($0) != (shown[$0]?.badge == SavedUpscale.badge) }) {
             refreshSavedPictures = false
             requestViewportImages(in: view)
@@ -785,9 +819,13 @@ extension Notification.Name {
     /// file it names may be gone). True when it went to the view.
     @discardableResult
     private func deliverStored(_ entries: [BrowserEntry], token: Int,
-                               to continuation: AsyncThrowingStream<BrowserListing, Error>.Continuation) -> Bool {
-        guard gate.admitsStored(token: token) else { return false }
-        remember(entries)
+                               to continuation: AsyncThrowingStream<BrowserListing, Error>.Continuation) async -> Bool {
+        // A fast filesystem can finish while a provisional catalog index is
+        // being built. Only claim the provisional delivery after the await.
+        guard gate.isCurrent(token) else { return false }
+        let prepared = await ListingIndex.prepare(entries)
+        guard !Task.isCancelled, gate.admitsStored(token: token) else { return false }
+        remember(entries, prepared: prepared)
         stamps = [:]
         showsUnchecked = true
         DebugLog.log("folder from the catalog: \(entries.count) entries, checking")
@@ -812,28 +850,83 @@ extension Notification.Name {
         }
     }
 
-    /// The entries on screen: what `wantImages` and the menus look up by id.
-    private func remember(_ entries: [BrowserEntry]) {
-        overviewListing = view.map { (listingOwner, $0.location) }
-        let current = Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        let changed = folderCoverage.keys.filter { shown[$0]?.date != current[$0]?.date }
-        shown = current
-        for id in changed where shown[id] == nil { folderCoverage[id] = nil }
-        invalidateFolderCoverage(changed.filter { shown[$0] != nil }, listChanged: true)
-        shownCards = shown.values.reduce(0) { $0 + ($1.kind == .folder || $1.kind == .archive ? 1 : 0) }
-        shownFiles = entries.filter { $0.kind == .file }.map(\.url)
-        resetPhotoMarks()
-        stamps = [:]
-        for e in entries where e.kind == .file {
-            if let date = e.date, let size = e.size { stamps[e.url] = FileStamp(modified: date, size: Int(size)) }
+    /// Keep the index with its exact snapshot. Back and Forward between two folders
+    /// reuse both prepared indexes (see the Pilot 30 return benchmark). Older snapshots
+    /// still restore synchronously without retaining dictionaries for all eight folders.
+    struct ListingMemory {
+        struct Snapshot {
+            let path: String
+            let listing: BrowserListing
+            var index: ListingIndex?
+        }
+
+        private var snapshots: [Snapshot] = []
+
+        subscript(path: String) -> Snapshot? { snapshots.last { $0.path == path } }
+
+        mutating func keep(_ listing: BrowserListing, for path: String, index: ListingIndex) {
+            forget([path])
+            snapshots.append(Snapshot(path: path, listing: listing, index: index))
+            if snapshots.count > 2 { snapshots[snapshots.count - 3].index = nil }
+            if snapshots.count > 8 { snapshots.removeFirst() }
+        }
+
+        mutating func dropPreviousIndexes() {
+            for i in snapshots.indices.dropLast() { snapshots[i].index = nil }
+        }
+
+        mutating func forget(_ paths: Set<String>) {
+            snapshots.removeAll { paths.contains($0.path) }
         }
     }
 
+    struct ListingIndex: Sendable {
+        var entries: [String: BrowserEntry] = [:]
+        var cards = 0
+        var files: [URL] = []
+        var positions: [URL: Int] = [:]
+        var stamps: [URL: FileStamp] = [:]
+
+        nonisolated init(_ source: [BrowserEntry], preparePositions: Bool) {
+            entries.reserveCapacity(source.count)
+            for entry in source {
+                if entries[entry.id] == nil {
+                    entries[entry.id] = entry
+                    if entry.kind == .folder || entry.kind == .archive { cards += 1 }
+                }
+                guard entry.kind == .file else { continue }
+                if preparePositions, positions[entry.url] == nil { positions[entry.url] = files.count }
+                files.append(entry.url)
+                if let date = entry.date, let size = entry.size {
+                    stamps[entry.url] = FileStamp(modified: date, size: Int(size))
+                }
+            }
+        }
+
+        @concurrent static func prepare(_ entries: [BrowserEntry]) async -> Self {
+            Self(entries, preparePositions: true)
+        }
+    }
+
+    /// Cached listings must remain available in the caller's turn. A streamed
+    /// listing arrives with its indexes already built on the concurrent executor.
+    private func remember(_ entries: [BrowserEntry], prepared: ListingIndex? = nil) {
+        overviewListing = sourceTarget.map { (listingOwner, $0.location) }
+        let index = prepared ?? ListingIndex(entries, preparePositions: false)
+        let changed = folderCoverage.keys.filter { shown[$0]?.date != index.entries[$0]?.date }
+        shown = index.entries
+        for id in changed where shown[id] == nil { folderCoverage[id] = nil }
+        invalidateFolderCoverage(changed.filter { shown[$0] != nil }, listChanged: true)
+        shownCards = index.cards
+        shownFiles = index.files
+        shownIndex = prepared?.positions
+        resetPhotoMarks()
+        stamps = index.stamps
+    }
+
     /// A complete listing of the folder at `path`: kept in memory for this run and in the catalog for the next one.
-    private func keep(_ listing: BrowserListing, for path: String) {
-        memory.removeAll { $0.path == path }
-        memory.append((path, listing))
-        if memory.count > Self.memoryLimit { memory.removeFirst() }
+    private func keep(_ listing: BrowserListing, for path: String, index: ListingIndex) {
+        memory.keep(listing, for: path, index: index)
         let thumbnails = self.thumbnails, entries = listing.entries
         Task.detached(priority: .utility) {
             await thumbnails.storeListing(entries, of: URL(fileURLWithPath: path, isDirectory: true))
@@ -842,7 +935,7 @@ extension Notification.Name {
 
     private func forget(_ folder: URL) {
         let path = folder.standardizedFileURL.path
-        memory.removeAll { $0.path == path }
+        memory.forget([path])
     }
 
     /// The open folder's summary from its complete listing (which has the photos' dates and sizes, on a share too): the
@@ -883,8 +976,8 @@ extension Notification.Name {
             return nil
         }.value
         forget(folder)
-        view?.show(ancestor.map { .folder($0) } ?? .places, selecting: nil)
-        view?.showToast("Folder unavailable: \(folder.path)")
+        sourceTarget?.navigate(ancestor.map { .folder($0) } ?? .places, selecting: nil)
+        sourceTarget?.showToast("Folder unavailable: \(folder.path)")
     }
 
     // MARK: Pictures
@@ -907,7 +1000,7 @@ extension Notification.Name {
 
     /// HomeScreenKit normally requests only missing images. A return or changed saved copy
     /// also needs the cards that already have an image, even when the grid hasn't moved.
-    private func requestViewportImages(in view: HomeBrowserView) {
+    private func requestViewportImages(in view: any BrowserSourceTarget) {
         let visible = view.visibleIDs
         let inView = Set(visible)
         let ids = visible + view.liveIDs.filter { !inView.contains($0) }
@@ -923,28 +1016,41 @@ extension Notification.Name {
         guard !isPaused else { return }
         // `thumbs-ahead = off`: only what is in view, no margin.
         let ids = Settings.shared.config.thumbsAhead == .off ? Array(ids.prefix(visible)) : ids
-        let scale = view?.window?.backingScaleFactor ?? 2
+        let scale = sourceTarget?.window?.backingScaleFactor ?? 2
         maxPixel = Int((width * scale).rounded())
         let wanted = ids.compactMap { shown[$0] }
         let inView = Set(ids.prefix(visible))
         let files = wanted.filter { $0.kind == .file }
+        if onPilotJPEG != nil {
+            // The pilot reports its entire live window, so an empty request also
+            // releases work when that renderer is parked.
+            pilotLiveFileIDs = Set(files.map(\.id))
+            waiting = waiting.filter { pilotLiveFileIDs.contains($0.value) }
+            for key in pilotArrivals.keys where waiting[key] == nil {
+                pilotArrivals.removeValue(forKey: key)?.task.cancel()
+            }
+        }
         showHistory(for: files.map(\.url))
         let visibleFiles = Set(files.lazy.filter { inView.contains($0.id) }.map(\.url))
         sendRequest(ThumbnailRequest.inViewFirst(files.map(\.url), inView: visibleFiles), inView: visibleFiles)
         let cardIDs = wanted.filter { !$0.isDimmed && ($0.kind == .folder || $0.kind == .archive) }.map(\.id)
         // The folder cards' picture: a poster's slot, a compact card's 76 pt square (its layout kept there, as board B
         // draws it), a row's cover; with photos in the grid too, `width` is theirs.
-        let coverWidth = view?.coverWidth ?? width
-        // Another card size or screen: the mosaics kept and those being made are the wrong size.
-        if let size = coverSize, size.width != coverWidth || size.scale != scale { dropCovers() }
-        coverSize = (coverWidth, scale)
+        let measuredCoverWidth = sourceTarget?.coverWidth ?? 0
+        let coverWidth = measuredCoverWidth > 0 ? measuredCoverWidth : width
+        let coverAspect = sourceTarget?.folderCoverAspect ?? 1
+        // A changed size, display, or shape invalidates both cached and in-flight mosaics.
+        if let size = coverSize, size.width != coverWidth || size.scale != scale || size.aspect != coverAspect {
+            dropCovers()
+        }
+        coverSize = (coverWidth, scale, coverAspect)
         cards.setLimit(CoverCards.limit(cards: shownCards, pixels: Int((coverWidth * scale).rounded())))
         let ask = cards.ask(cardIDs, visible: cardIDs.filter(inView.contains).count)
         lastAsked = cardIDs
         lastInView = Set(cardIDs.filter(inView.contains))
-        for (id, image) in ask.cached { view?.setImage(image, for: id) }
+        for (id, image) in ask.cached { sourceTarget?.setImage(image, for: id) }
         let given = cardIDs.filter(noCover.contains)
-        if !given.isEmpty { view?.stopWaiting(for: given) }
+        if !given.isEmpty { sourceTarget?.stopWaiting(for: given) }
         // A card laid out again has lost its facts in the view too.
         for id in cardIDs where facts[id] != nil { showSummary(id) }
         if !ask.forget.isEmpty {
@@ -954,6 +1060,8 @@ extension Notification.Name {
         sendCovers()
         pictureTask?.cancel()
         let maxPixel = maxPixel
+        let owner = listingOwner
+        let epoch = pilotPictureEpoch
         pictureTask = Task { @MainActor [weak self] in
             var withPicture: [BrowserEntry] = []
             for entry in files {
@@ -961,29 +1069,56 @@ extension Notification.Name {
                 let url = entry.url.quicklyStandardized
                 // Register before the actor hop so a thumbnail arriving during the read is delivered to the card.
                 self.waiting[url] = entry.id
-                let image = await self.fileCell(entry, maxPixel: maxPixel)
+                let picture = await self.filePicture(entry, maxPixel: maxPixel)
                 guard !Task.isCancelled else { return }
-                if let image {
-                    self.waiting.removeValue(forKey: url)
-                    self.view?.setImage(image, for: entry.id)
+                guard self.isCurrentPicture(entry, key: url, owner: owner, epoch: epoch) else { continue }
+                if let picture, self.deliverPicture(picture, id: entry.id, key: url) {
                     self.pictured.insert(entry.url)
                     self.markAspects?.cellPictureArrived(entry.url)
                     withPicture.append(entry)
                 } else if self.waiting[url] == entry.id, PlaybackMedia.candidate(url) == .video {
-                    self.view?.setImage(Self.videoPlaceholder, for: entry.id)
+                    self.sourceTarget?.setImage(Self.videoPlaceholder, for: entry.id)
                 }
             }
             await self?.sendFacts(withPicture, inView: inView)
         }
     }
 
-    private func fileCell(_ entry: BrowserEntry, maxPixel: Int) async -> CGImage? {
+    private func filePicture(_ entry: BrowserEntry, maxPixel: Int) async -> ThumbnailStore.EncodedCell? {
+        let stamp = stamps[entry.url]
         if entry.badge == SavedUpscale.badge, let copy = Self.savedCopy(entry),
            let enhanced = await thumbnails.upscaledCell(copy, maxPixel: maxPixel) {
-            return enhanced
+            return .image(enhanced)
         }
         guard !Task.isCancelled else { return nil }
-        return await thumbnails.cell(entry.url, maxPixel: maxPixel)
+        // The native browser also uses the stored EXIF orientation. Saved upscales
+        // and cached decoded cells remain available through the existing image path.
+        if onPilotJPEG != nil {
+            return await thumbnails.encodedCell(entry.url, maxPixel: maxPixel, stamp: stamp)
+        }
+        return await thumbnails.cell(entry.url, maxPixel: maxPixel).map(ThumbnailStore.EncodedCell.image)
+    }
+
+    private func isCurrentPicture(_ entry: BrowserEntry, key: URL, owner: Int, epoch: Int) -> Bool {
+        guard !isPaused, listingOwner == owner, let current = shown[entry.id],
+              current.url.quicklyStandardized == key, current.date == entry.date,
+              current.size == entry.size, current.badge == entry.badge else { return false }
+        return onPilotJPEG == nil || (pilotPictureEpoch == epoch && pilotLiveFileIDs.contains(entry.id))
+    }
+
+    @discardableResult
+    private func deliverPicture(_ picture: ThumbnailStore.EncodedCell, id: String, key: URL) -> Bool {
+        guard waiting[key] == id else { return false }
+        switch picture {
+        case .jpeg(let jpeg):
+            guard let onPilotJPEG else { return false }
+            waiting.removeValue(forKey: key)
+            onPilotJPEG(id, jpeg)
+        case .image(let image):
+            waiting.removeValue(forKey: key)
+            sourceTarget?.setImage(image, for: id)
+        }
+        return true
     }
 
     /// Photos' facts on their cards (pixels, EXIF; file-cards spec): those kept with the thumbnails, at once; then,
@@ -1000,7 +1135,7 @@ extension Notification.Name {
         guard !Task.isCancelled else { return }
         var byID: [String: FileFacts] = [:]
         for entry in entries { if let f = found[entry.url] ?? headers[entry.url] { byID[entry.id] = f } }
-        view?.setFacts(byID)
+        sourceTarget?.setFacts(byID)
         let missing = entries.filter { inView.contains($0.id) && found[$0.url] == nil && !noFacts.contains($0.url) }
         guard !missing.isEmpty else { return }
         var read: [URL: FileFacts] = [:]
@@ -1015,7 +1150,7 @@ extension Notification.Name {
                     facts.typeIdentifier = header.typeIdentifier
                 }
                 read[url] = facts
-                view?.setFacts([entry.id: facts])
+                sourceTarget?.setFacts([entry.id: facts])
             } else {
                 noFacts.insert(url)
             }
@@ -1104,12 +1239,14 @@ extension Notification.Name {
         let ids = Array(pending.prefix(visiblePending)) + inView + pending.dropFirst(visiblePending)
             + asked.filter { !lastInView.contains($0) }
         let visible = visiblePending + inView.count
-        let aheadList = !favorites && shownDated && Settings.shared.config.thumbsAhead == .folder ? aheadIDs(in: shownLocation) : []
+        let makesSubfoldersAhead = onPilotJPEG == nil && !favorites && shownDated
+            && Settings.shared.config.thumbsAhead == .folder
+        let aheadList = makesSubfoldersAhead ? aheadIDs(in: shownLocation) : []
         aheadSent = Set(aheadList)
         // The kept entries as they are now (copied on write: nothing is made for this ask).
         let ahead = subfolders
-        let layout = shownCoverLayout, side = size.width, scale = size.scale
-        let compact = view?.shownStyle == .cards   // board B: the layout kept at 76 pt
+        let layout = shownCoverLayout, side = size.width, scale = size.scale, aspect = size.aspect
+        let compact = sourceTarget?.shownStyle == .cards   // board B: the layout kept at 76 pt
         let cellPixels = layout.cellPixels(width: side, scale: scale)
         let thumbnails = self.thumbnails, history = fileViewHistory
         /// The card as it is when its work starts (a want sent before the complete listing runs after it too): its
@@ -1141,21 +1278,21 @@ extension Notification.Name {
             // Done without a picture (no photos, unreadable, none made): the card stops waiting for one.
             if noCover {
                 self.noCover.insert(id)
-                self.view?.stopWaiting(for: [id])
+                self.sourceTarget?.stopWaiting(for: [id])
             }
             // A mosaic of another layout or size is not kept.
             guard self.shownCoverLayout == layout, self.coverSize?.width == side,
-                  self.coverSize?.scale == scale else { return true }
+                  self.coverSize?.scale == scale, self.coverSize?.aspect == aspect else { return true }
             if let mosaic {
                 self.cards.delivered(id, mosaic)
-                self.view?.setImage(mosaic, for: id)
+                self.sourceTarget?.setImage(mosaic, for: id)
             } else if noCover {
-                self.view?.setImage(nil, for: id)
+                self.sourceTarget?.setImage(nil, for: id)
             }
             return true
         }
         let mosaic: @Sendable ([CGImage]) -> CGImage? = { images in
-            HomeMosaic.make(images, size: CGSize(width: side, height: side), layout: layout, scale: scale,
+            HomeMosaic.make(images, size: CGSize(width: side, height: side / aspect), layout: layout, scale: scale,
                             compact: compact)
         }
         let showPreview: @MainActor (CardNow, CGImage) -> Void = { [weak self] card, picture in
@@ -1163,8 +1300,9 @@ extension Notification.Name {
             guard !Task.isCancelled, let self, self.coverLocation == coverLocation, self.cards.pending.contains(id),
                   self.shown[id]?.url == card.entry.url, self.shown[id]?.date == card.entry.date,
                   self.pendingCoverage[id] == card.coverageRequest, self.shownCoverLayout == layout,
-                  self.coverSize?.width == side, self.coverSize?.scale == scale else { return }
-            self.view?.setImage(picture, for: id)
+                  self.coverSize?.width == side, self.coverSize?.scale == scale,
+                  self.coverSize?.aspect == aspect else { return }
+            self.sourceTarget?.setImage(picture, for: id)
         }
         let subfolderWork = aheadWork(network: network, coverLocation: coverLocation)
         let work: @Sendable (String) async -> Bool = { id in
@@ -1331,7 +1469,7 @@ extension Notification.Name {
     private func showSummary(_ id: String) {
         guard let entry = shown[id], let facts = facts[id] else { return }
         let config = FolderCardFacts.config(for: entry.url, base: Settings.shared.config, settings: settings)
-        view?.setSummary(facts.cardSummary(visit: visit(of: entry.url), config: config,
+        sourceTarget?.setSummary(facts.cardSummary(visit: visit(of: entry.url), config: config,
                                          coverage: folderCoverage[id]?.current), for: id)
     }
 
@@ -1381,10 +1519,10 @@ extension Notification.Name {
         guard historyEpoch != epoch else { return }
         historyEpoch = epoch
         resetPhotoMarks()
-        switch view?.location {
-        case .folder: pendingHistoryReload = view?.location
+        switch sourceTarget?.location {
+        case .folder: pendingHistoryReload = sourceTarget?.location
         case .source(let id) where PhotosLocation.owns(id):
-            pendingHistoryReload = view?.location
+            pendingHistoryReload = sourceTarget?.location
         default: pendingHistoryReload = nil
         }
         let cards = Array(folderCoverage.keys)
@@ -1397,7 +1535,7 @@ extension Notification.Name {
         guard !isPaused, historyWindowVisible, let location = pendingHistoryReload else { return false }
         pendingHistoryReload = nil
         // HomeScreenKit only advances dates in-place. A reload clears the old entries and keeps selection and filter.
-        guard let view, view.location == location else { return false }
+        guard let view = sourceTarget, view.location == location else { return false }
         view.reload()
         return true
     }
@@ -1421,7 +1559,7 @@ extension Notification.Name {
             }
             if !isPaused { showSummary(id) }
         }
-        if !resume.isEmpty { view?.resumeWaiting(for: resume) }
+        if !resume.isEmpty { sourceTarget?.resumeWaiting(for: resume) }
         guard !isPaused else { return }
         sendToQueue { queue, client in await queue.forget(ids, client: client) }
         sendCovers()
@@ -1460,7 +1598,7 @@ extension Notification.Name {
             })
             invalidateFolderCoverage(Array(Set(folders.compactMap(folderCardID(at:)))))
         }
-        guard let path = gate.path, case .folder(let folder) = view?.location,
+        guard let path = gate.path, case .folder(let folder) = sourceTarget?.location,
               folder.quicklyStandardized.path == path else { return }
         var changed: [URL] = []
         for (url, date) in dates where url.isFileURL {
@@ -1479,7 +1617,7 @@ extension Notification.Name {
 
     private func showHistory(for urls: [URL]) {
         guard !isPaused, historyWindowVisible, historyEpoch == fileViewHistory.currentEpoch,
-              let path = gate.path, case .folder(let folder) = view?.location,
+              let path = gate.path, case .folder(let folder) = sourceTarget?.location,
               folder.quicklyStandardized.path == path else { return }
         let history = markHistory.result?.dates
         var dates: [URL: Date] = [:]
@@ -1490,12 +1628,12 @@ extension Notification.Name {
             if let stored, let changed { dates[url] = max(stored, changed) }
             else { dates[url] = stored ?? changed }
         }
-        if !dates.isEmpty { view?.setLastViewed(dates) }
+        if !dates.isEmpty { sourceTarget?.setLastViewed(dates) }
     }
 
     private func showCurrentHistory() {
-        let urls = view?.liveIDs.compactMap { shown[$0]?.url } ?? []
-        showHistory(for: urls + [view?.selectedEntry?.url].compactMap { $0 })
+        let urls = sourceTarget?.liveIDs.compactMap { shown[$0]?.url } ?? []
+        showHistory(for: urls + [sourceTarget?.selectedEntry?.url].compactMap { $0 })
     }
 
     private func readPhotoHistory(in folder: URL, sort: BrowserSort, returning: Bool) {
@@ -1505,7 +1643,7 @@ extension Notification.Name {
         let known = markHistory.snapshot
         historyTask = Task(priority: .utility) { [weak self] in
             let result = await history.readSnapshot(files, preserving: known, reader: reader)
-            guard let self, !Task.isCancelled, self.view?.location == .folder(folder),
+            guard let self, !Task.isCancelled, self.sourceTarget?.location == .folder(folder),
                   self.historyEpoch == result.epoch,
                   self.markHistory.finish(result, for: listing, currentEpoch: history.currentEpoch) else { return }
             self.historyTask = nil
@@ -1517,7 +1655,7 @@ extension Notification.Name {
     /// A complete listing and confirmed file dates determine the dots. Pairing is independent of history.
     private func sendPhotoMarks(returning: Bool = false) {
         guard !isPaused, historyWindowVisible else { return }
-        guard case .folder(let folder) = view?.location else { return dropMarkAspects() }
+        guard case .folder(let folder) = sourceTarget?.location else { return dropMarkAspects() }
         guard folder.quicklyStandardized.path == gate.path, shownDated || showsUnchecked else { return }
         let sort = BrowserSort.forFolder(folder, settings: settings)
         readPhotoHistory(in: folder, sort: sort, returning: returning)
@@ -1554,7 +1692,7 @@ extension Notification.Name {
         }
         guard let markOrder, !markOrder.files.isEmpty else {
             dropMarkAspects()
-            view?.setPhotoMarks(unseen: [], paired: [])
+            sourceTarget?.setPhotoMarks(unseen: [], paired: [])
             return
         }
         markRevision += 1
@@ -1599,14 +1737,14 @@ extension Notification.Name {
                 computation.cancel()
             }
             guard let self, !Task.isCancelled, self.markHistory.generation == listing,
-                  self.view?.location == .folder(folder) else { return }
+                  self.sourceTarget?.location == .folder(folder) else { return }
             self.marksTask = nil
             guard self.markRevision == revision, BrowserSort.forFolder(folder, settings: self.settings) == sort else {
                 self.sendPhotoMarks()
                 return
             }
             if let marks, self.historyEpoch == self.fileViewHistory.currentEpoch {
-                self.view?.setPhotoMarks(unseen: marks.unseen, paired: marks.paired)
+                self.sourceTarget?.setPhotoMarks(unseen: marks.unseen, paired: marks.paired)
             }
         }
     }
@@ -1634,7 +1772,7 @@ extension Notification.Name {
     /// (`wantImages`). The view redraws only those that changed.
     private func showSummaries() {
         var seen: Set<String> = []
-        for id in (view?.liveIDs ?? []) + lastAsked where facts[id] != nil && seen.insert(id).inserted { showSummary(id) }
+        for id in (sourceTarget?.liveIDs ?? []) + lastAsked where facts[id] != nil && seen.insert(id).inserted { showSummary(id) }
     }
 
     /// A share that was offline answered (`ThumbnailStore.setOnVolumeAnswered`): the cards of the folder on screen
@@ -1678,8 +1816,8 @@ extension Notification.Name {
     /// in its order (those in view first); each covered card is made again.
     private func remakeCovers() {
         dropCovers()
-        guard case .folder = view?.location else { return }
-        view?.reload()
+        guard case .folder = sourceTarget?.location else { return }
+        sourceTarget?.reload()
     }
 
     /// No mosaic kept, and those being made stopped (a running cover keeps the layout and size it began with): every
@@ -1722,15 +1860,17 @@ extension Notification.Name {
         let request = ThumbnailRequest(files: shownFiles, current: shownIndices.first ?? -1,
                                        visible: shownIndices,
                                        inViewCount: files.prefix(while: inView.contains).lazy.filter { index[$0] != nil }.count,
-                                       isKey: view?.window?.isKeyWindow ?? false, isHome: true,
-                                       // `thumbs-ahead = visible | off`: what is asked for, never the rest of the folder.
-                                       visibleOnly: Settings.shared.config.thumbsAhead != .folder)
+                                       isKey: sourceTarget?.window?.isKeyWindow ?? false, isHome: true,
+                                       // The pilot and `thumbs-ahead = visible | off` generate only requested files.
+                                       visibleOnly: onPilotJPEG != nil || Settings.shared.config.thumbsAhead != .folder)
         let stamps = self.stamps, thumbnails = self.thumbnails, window = thumbnailWindow
+        let owner = listingOwner
         Task { @MainActor [weak self] in
             let changed = await thumbnails.setRequest(window: window, request, stamps: stamps)
-            self?.askAgain(changed)
+            guard let self, self.onPilotJPEG == nil || self.listingOwner == owner else { return }
+            self.askAgain(changed)
             // The generator's count follows the request (its listing synced with the catalog): read it anew.
-            self?.progressMayHaveChanged()
+            self.progressMayHaveChanged()
         }
     }
 
@@ -1741,8 +1881,10 @@ extension Notification.Name {
         for url in changed {
             pictured.remove(url)
             guard let entry = shown[url.quicklyStandardized.path], entry.kind == .file else { continue }
-            view?.setImage(nil, for: entry.id)
+            sourceTarget?.setImage(nil, for: entry.id)
+            if onPilotJPEG != nil, !pilotLiveFileIDs.contains(entry.id) { continue }
             waiting[url.quicklyStandardized] = entry.id
+            if onPilotJPEG != nil { thumbnailChanged(url) }
         }
         if !changed.isEmpty { progressMayHaveChanged() }
     }
@@ -1752,28 +1894,46 @@ extension Notification.Name {
         let key = url.quicklyStandardized
         guard let id = waiting[key] else { return }
         let maxPixel = maxPixel
-        Task { @MainActor [weak self] in
-            guard let self, let entry = shown[id], entry.url.quicklyStandardized == key else { return }
-            let image = await fileCell(entry, maxPixel: maxPixel)
-            guard self.waiting[key] == id, self.maxPixel == maxPixel,
-                  self.shown[id]?.url.quicklyStandardized == key else { return }
-            if let image {
-                self.waiting.removeValue(forKey: key)
-                self.view?.setImage(image, for: id)
+        let owner = listingOwner
+        let epoch = pilotPictureEpoch
+        let token = onPilotJPEG == nil ? nil : UUID()
+        let arrival = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if let token, self.pilotArrivals[key]?.token == token { self.pilotArrivals[key] = nil }
+            }
+            guard !Task.isCancelled, self.waiting[key] == id, let entry = self.shown[id],
+                  self.isCurrentPicture(entry, key: key, owner: owner, epoch: epoch) else { return }
+            let picture = await self.filePicture(entry, maxPixel: maxPixel)
+            guard !Task.isCancelled, self.waiting[key] == id, self.maxPixel == maxPixel,
+                  self.isCurrentPicture(entry, key: key, owner: owner, epoch: epoch) else { return }
+            if let picture, self.deliverPicture(picture, id: id, key: key) {
                 UnreadableFiles.app.clear(url)
                 self.pictured.insert(url)
-                if let facts = await self.thumbnails.facts([url])[url] {
-                    self.view?.setFacts([id: facts])
-                } else if let header = await self.thumbnails.headerFacts([url])[url] {
-                    self.view?.setFacts([id: header])
-                }
+                let facts = await self.thumbnails.facts([url])[url]
+                let header = facts == nil ? await self.thumbnails.headerFacts([url])[url] : nil
+                guard !Task.isCancelled, self.isCurrentPicture(entry, key: key, owner: owner, epoch: epoch) else { return }
+                if let facts = facts ?? header { self.sourceTarget?.setFacts([id: facts]) }
             } else if await self.thumbnails.status(url) == .unavailable {
-                if PlaybackMedia.candidate(url) == .video { self.view?.setImage(Self.videoPlaceholder, for: id) }
+                guard !Task.isCancelled, self.waiting[key] == id,
+                      self.isCurrentPicture(entry, key: key, owner: owner, epoch: epoch) else { return }
+                if PlaybackMedia.candidate(url) == .video { self.sourceTarget?.setImage(Self.videoPlaceholder, for: id) }
                 // A file the decoders cannot read is marked for the app (its card faint, the arrow keys and the viewer's
                 // steps go past it); a read that failed is not. Waited for still, so a picture that comes later lifts it.
-                if await self.thumbnails.isBroken(url) { UnreadableFiles.app.mark(url, stamp: self.stamps[url]) }
+                if await self.thumbnails.isBroken(url), !Task.isCancelled,
+                   self.isCurrentPicture(entry, key: key, owner: owner, epoch: epoch) {
+                    UnreadableFiles.app.mark(url, stamp: self.stamps[url])
+                }
             }
         }
+        if let token {
+            pilotArrivals.updateValue((token, arrival), forKey: key)?.task.cancel()
+        }
+    }
+
+    private func cancelPilotArrivals() {
+        for arrival in pilotArrivals.values { arrival.task.cancel() }
+        pilotArrivals.removeAll()
     }
 
     // MARK: Menus
@@ -1783,9 +1943,12 @@ extension Notification.Name {
         let fileItems = fileMenu(for: selection, in: location)
         if selection.count > 1 { return fileItems }
         var items: [HomeMenuItem] = []
+        let newTab = HomeMenuItem(id: "openNewTab", title: "Open in New Tab")
+        if entry.kind == .folder || entry.kind == .place { items.append(newTab) }
         if entry.kind != .place {
-            items += [HomeMenuItem(id: "open", title: "Open"), HomeMenuItem(id: "openNewTab", title: "Open in New Tab"),
-                      HomeMenuItem(id: "openNewWindow", title: "Open in New Window")]
+            items.append(HomeMenuItem(id: "open", title: "Open"))
+            if entry.kind != .folder { items.append(newTab) }
+            items.append(HomeMenuItem(id: "openNewWindow", title: "Open in New Window"))
         }
         items += [HomeMenuItem(id: "reveal", title: "Show in Finder"), HomeMenuItem(id: "copyPath", title: "Copy Path")]
         if entry.kind == .folder || entry.kind == .place {
@@ -1815,7 +1978,7 @@ extension Notification.Name {
         case "openNewWindow": open(entry, in: location, sort: sort(for: location), how: .openNewWindow)
         case "reveal": reveal(entry.url)
         case "copyPath": copyPath(entry.url)
-        case "rename": view?.beginRename()
+        case "rename": sourceTarget?.beginRename()
         case "copy-files": FileViewCommands.copy(FileViewCommands.files(menuSelection(for: entry)))
         case "paste-files", "move-files":
             if let folder = FileViewCommands.destination(in: location) {
@@ -1828,17 +1991,17 @@ extension Notification.Name {
         case "prepare-subtree": prepareSubtree(entry)
         case "refresh-cover": refreshCover(entry)
         case "replace-upscale":
-            if let copy = Self.savedCopy(entry), let window = view?.window {
+            if let copy = Self.savedCopy(entry), let window = sourceTarget?.window {
                 UpscaleReplacement.shared.confirm([copy], in: window)
             }
         case "replace-folder-upscales":
-            if let window = view?.window { UpscaleReplacement.shared.confirmFolder(entry.url, in: window) }
+            if let window = sourceTarget?.window { UpscaleReplacement.shared.confirmFolder(entry.url, in: window) }
         default: break
         }
     }
 
     private func menuSelection(for entry: BrowserEntry) -> [BrowserEntry] {
-        guard let selection = view?.selectedEntries, selection.contains(where: { $0.id == entry.id }) else { return [entry] }
+        guard let selection = sourceTarget?.selectedEntries, selection.contains(where: { $0.id == entry.id }) else { return [entry] }
         return selection
     }
 
@@ -1928,7 +2091,7 @@ extension Notification.Name {
         let location = shownLocation?.subfolder(entry.url.lastPathComponent)
         cards.again(id, inView: lastInView.contains(id))
         // Given up on before (no cover then): it waits again for the new one.
-        if noCover.remove(id) != nil { view?.resumeWaiting(for: [id]) }
+        if noCover.remove(id) != nil { sourceTarget?.resumeWaiting(for: [id]) }
         sendToQueue { queue, client in
             if let location { await thumbnails.forgetSummaryAndPick(of: location, folder: folder) }
             await queue.forget([id], client: client)
@@ -1987,7 +2150,7 @@ extension Notification.Name {
     func open(_ entry: BrowserEntry, in location: BrowserLocation, sort: BrowserSort, how: HomeClick) {
         var recursive: RecursivePhotoListing?
         var unseenNameFilter: String?
-        if entry.isFile, let view, view.location == location, case .folder(let root) = location {
+        if entry.isFile, let view = sourceTarget, view.location == location, case .folder(let root) = location {
             let filter = BrowserFilter(text: view.filterText)
             if view.includesSubfolders {
                 recursive = RecursivePhotoListing(root: root, sort: sort, entries: shown, filter: filter)
@@ -2008,7 +2171,7 @@ extension Notification.Name {
                 let found = await HomeGrid.availability(of: [path], timeout: .seconds(1))
                 guard let self else { return }
                 if found[path] == .some(false) {
-                    self.view?.showToast("“\(entry.name)” is not there any more")
+                    self.sourceTarget?.showToast("“\(entry.name)” is not there any more")
                 } else {
                     self.openNow(entry, how: how, recursive: recursive, unseenNameFilter: unseenNameFilter)
                 }
@@ -2122,7 +2285,7 @@ extension Notification.Name {
 
     private func beginFileOperation() -> Bool {
         guard !Self.fileOperationInProgress else {
-            view?.showToast(FileOperationBusy().localizedDescription)
+            sourceTarget?.showToast(FileOperationBusy().localizedDescription)
             return false
         }
         Self.fileOperationInProgress = true
@@ -2137,13 +2300,13 @@ extension Notification.Name {
         var lines = ["\(verb) \(report.completed) \(report.completed == 1 ? "item" : "items")"]
         if report.unchanged > 0 { lines.append("\(report.unchanged) unchanged") }
         if let error = report.firstError { lines.append("\(report.failures) failed · \(error)") }
-        view?.showToast(lines.joined(separator: "\n"), for: report.failures == 0 ? 3 : 6)
+        sourceTarget?.showToast(lines.joined(separator: "\n"), for: report.failures == 0 ? 3 : 6)
     }
 
     private func fileListingChanged(in folders: Set<String>) {
-        memory.removeAll { folders.contains($0.path) }
+        memory.forget(folders)
         invalidateFolderCoverage(Array(Set(folders.compactMap(folderCardID(at:)))), listChanged: true)
-        guard let view, case .folder(let folder) = view.location else { return }
+        guard let view = sourceTarget, case .folder(let folder) = view.location else { return }
         let path = folder.standardizedFileURL.path
         let prefix = path == "/" ? path : path + "/"
         guard folders.contains(path) || (view.includesSubfolders && folders.contains(where: { $0.hasPrefix(prefix) }))
@@ -2155,7 +2318,7 @@ extension Notification.Name {
     private func refreshFileListing() {
         fileListingChangedWhilePaused = false
         if let watchChanges { watchChanges.yield() }
-        else { view?.reload() }
+        else { sourceTarget?.reload() }
     }
 
     func rename(_ entry: BrowserEntry, to name: String) async throws -> BrowserEntry {
@@ -2163,7 +2326,7 @@ extension Notification.Name {
         Self.fileOperationInProgress = true
         defer { Self.fileOperationInProgress = false }
         let actions = self.actions, url = entry.url
-        let owner = (token: listingOwner, location: view?.location)
+        let owner = (token: listingOwner, location: sourceTarget?.location)
         let new = try await Task.detached { try actions.rename(url, to: name) }.value
         forget(url.deletingLastPathComponent())
         let current = inlineEntry(entry, owner: owner)
@@ -2180,7 +2343,7 @@ extension Notification.Name {
         Self.fileOperationInProgress = true
         defer { Self.fileOperationInProgress = false }
         let actions = self.actions, url = entry.url
-        let owner = (token: listingOwner, location: view?.location)
+        let owner = (token: listingOwner, location: sourceTarget?.location)
         do {
             try await Task.detached { try actions.trash(url, permanently: false) }.value
         } catch BrowserTrashError.noTrash {
@@ -2192,7 +2355,7 @@ extension Notification.Name {
     }
 
     private func inlineEntry(_ entry: BrowserEntry, owner: (token: Int, location: BrowserLocation?)) -> BrowserEntry? {
-        guard view?.location == owner.location else { return nil }
+        guard sourceTarget?.location == owner.location else { return nil }
         return gate.entryForInlineChange(owner: owner.token, old: entry.url, shown: shown[entry.id])
     }
 
@@ -2318,10 +2481,10 @@ extension Notification.Name {
         progressTask = Task { @MainActor [weak self] in
             guard (try? await Task.sleep(for: Self.progressInterval)) != nil, let self else { return }
             self.progressTask = nil
-            let location = self.view?.location
+            let location = self.sourceTarget?.location
             let progress = await self.currentProgress()
             // A late count of a place the browser has left is dropped, and the new place's is read.
-            guard self.view?.location == location else { return self.progressMayHaveChanged() }
+            guard self.sourceTarget?.location == location else { return self.progressMayHaveChanged() }
             // A new place is told even with the same counts: the popover dropped the last place's on the move.
             guard !self.isPaused, progress != self.lastProgress || location != self.lastProgressLocation else { return }
             self.lastProgress = progress
@@ -2333,7 +2496,7 @@ extension Notification.Name {
     /// The three counters joined (`ThumbsProgress.join`): the generator's for the browser's window, the cover queue's
     /// for its client, the walk's when this window started it, and the pauses.
     private func currentProgress() async -> ThumbsProgress {
-        guard case .folder(let folder) = view?.location else { return ThumbsProgress() }
+        guard case .folder(let folder) = sourceTarget?.location else { return ThumbsProgress() }
         let thumbnails = self.thumbnails, window = thumbnailWindow, location = shownLocation
         // The walk's count follows the window that started it, whatever folder that window shows now.
         let walk = Self.walkOwner === self ? Self.walk : nil
