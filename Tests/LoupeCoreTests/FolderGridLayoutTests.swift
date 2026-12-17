@@ -1,0 +1,69 @@
+import Foundation
+import XCTest
+import LoupeCore
+
+final class FolderGridLayoutTests: XCTestCase {
+    func testPosterLayoutMatchesNativeGrid() {
+        let layout = FolderGridLayout(viewportSize: CGSize(width: 800, height: 400),
+                                      totalCount: 17, folderCount: 5, folded: false, preferences: .init())
+        XCTAssertEqual(layout.pad, 20)
+        XCTAssertEqual(layout.top, 10)
+        XCTAssertEqual(layout.photos.columns, 4)
+        XCTAssertEqual(layout.photos.width, 181)
+        XCTAssertEqual(layout.photos.media, 181 / 1.5, accuracy: 0.001)
+        XCTAssertEqual(layout.photos.row, 181 / 1.5 + 40, accuracy: 0.001)
+        XCTAssertEqual(layout.folders.row, layout.photos.row + 17, accuracy: 0.001)
+        XCTAssertEqual(layout.photoY, 2 * layout.folders.row + 32, accuracy: 0.001)
+        XCTAssertEqual(layout.extent, 899)
+    }
+
+    func testFoldedFoldersDoNotAffectLayoutExtent() {
+        let layout = FolderGridLayout(viewportSize: CGSize(width: 800, height: 600),
+                                      totalCount: 10_003, folderCount: 10_000, folded: true, preferences: .init())
+        XCTAssertEqual(layout.photoY, 32)
+        XCTAssertEqual(layout.extent, 600)
+    }
+
+    func testNarrowViewportAndAutomaticCaptionPlacement() {
+        let layout = FolderGridLayout(
+            viewportSize: CGSize(width: 202, height: 80), totalCount: 5, folderCount: 0, folded: false,
+            preferences: .init(square: true, captionPlacement: .auto, metadata: true), referenceWidth: 1400
+        )
+        XCTAssertEqual(layout.pad, 35)
+        XCTAssertEqual(layout.photos.columns, 1)
+        XCTAssertEqual(layout.photos.width, 132)
+        XCTAssertEqual(layout.photos.media, 132)
+        XCTAssertTrue(layout.photos.overlay)
+        XCTAssertEqual(layout.photos.row, 171)
+    }
+
+    func testUnlinkedFolderCardsAndListResizeIndependently() {
+        let viewport = CGSize(width: 1000, height: 100)
+        let cards = FolderGridLayout(
+            viewportSize: viewport, totalCount: 7, folderCount: 7, folded: false,
+            preferences: .init(folderTarget: 310, linked: false, folderStyle: .cards, captionPlacement: .off)
+        )
+        let list = FolderGridLayout(
+            viewportSize: viewport, totalCount: 7, folderCount: 7, folded: false,
+            preferences: .init(folderTarget: 110, linked: false, folderStyle: .list, captionPlacement: .off)
+        )
+        XCTAssertEqual(cards.photos, list.photos)
+        XCTAssertEqual(cards.folders.columns, 2)
+        XCTAssertEqual(cards.folders.media, 94)
+        XCTAssertEqual(cards.folders.row, 122)
+        XCTAssertEqual(list.folders.columns, 1)
+        XCTAssertEqual(list.folders.width, 950)
+        XCTAssertEqual(list.folders.media, 24)
+        XCTAssertEqual(list.folders.row, 34)
+        XCTAssertEqual(list.photoY, 238)
+    }
+
+    func testVeryLongListingUsesFiniteMetrics() {
+        let layout = FolderGridLayout(viewportSize: CGSize(width: 8, height: 100),
+                                      totalCount: Int.max, folderCount: 2, folded: false, preferences: .init())
+        XCTAssertEqual(layout.photos.columns, 1)
+        XCTAssertEqual(layout.photos.width, 1)
+        XCTAssertTrue(layout.extent.isFinite)
+        XCTAssertGreaterThan(layout.extent, CGFloat(Int.max))
+    }
+}
