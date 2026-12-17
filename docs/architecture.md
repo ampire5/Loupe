@@ -1159,7 +1159,9 @@ See `PDFFileTests` and the [real-window benchmark](bench/2026-12-12-pdf.md).
 ### Zoom Lab presentation
 
 Build with matching HomeScreenKit sources and LOUPE_LOGICAL_TABS=1 LOUPE_ZOOM_LAB=1 scripts/make-app.sh.
-The lab bundle includes renderer.js and keeps its workspace separate from Mission.
+The lab bundle enables LoupeNativeFolderShell and LoupeNativeViewerCommands and keeps
+its workspace separate from Mission. The native ViewerToolbarController supplies the
+viewer commands including Nearby Photos. ViewerCommandPanel remains for the web pilot.
 WebFilePilot keeps folder navigation and model ownership. WindowScene55 owns the window grid,
 Atlas55 prepares bounded visible textures, and RenderLoop presents the grid or viewer on the
 same drawable. ZoomTransit borrows the selected card until viewer presentation. A logical
@@ -1172,19 +1174,29 @@ in-memory JPEG window, hit testing and geometry. It replaces filmstrip demand wh
 coalesces thumbnail notifications, and submits a GridFrame61 to the viewer render loop.
 Release, Escape, loss of focus and tab changes cancel pending work, remove only this
 owner’s frame and restore filmstrip demand. Selecting another photo uses the strip scrub path.
-For local folders the surrounding WebKit shell supplies only the viewport rectangle
-and control input. WebUI/renderer.js suppresses DOM cards while the native surface is
-mounted. Other sources retain their web presentation. WebFilePilot synchronizes the
-Swift listing, preferences and anchor with WindowScene55. FolderGridLayout in LoupeCore
-derives both sections in constant space. Native55 owns scrolling, visible indices, hit
-testing and keyboard focus. GridRenameEditor owns the transient AppKit field. The native
-atlas rasterizes text separately from JPEG work and retains masks on the most recently
-parked grid. Viewer transitions use native rectangles without a JavaScript destination query.
-BrowserGridBridge and BrowserImageStore are Swift types shared with the web presentation.
-Folder demand calls the bridge directly and consumes resident JPEG data without encoding
-a DOM card payload. The document still hosts the sidebar, header and status bar, so initial
-mount and changes to the available viewport require the shell.
+For local folders DirectFolderHost mounts FolderShell67. Its AppKit viewport, header
+and status bar own the available space. FolderChrome67 previews slider changes locally
+and commits through the existing host actions. The sidebar remains a separate WebKit
+column. WebUI/renderer.js switches the document between sidebar-only mode and the
+full web presentation used for Start and other collections. The sidebar reports its
+own width and whether it is peeking. A floating sidebar does not resize the grid.
+Folder listings and thumbnail demand can run before the document is ready.
 
-Exercise FolderGridLayoutTests and GridCaptionTests. With an active macOS display,
-run the Zoom Lab executable with --native-folder-bench. NativeFolderWindowBench disables JavaScript
-grid layout and rendering after mount and exercises the native surface with a local fixture.
+WebFilePilot coordinates the Swift listing, preferences and anchor with WindowScene55.
+FolderGridLayout in LoupeCore derives both sections in constant space. Native55 owns
+scrolling, visible indices, hit testing and keyboard focus. GridRenameEditor owns the
+transient AppKit field. BrowserGridBridge and BrowserImageStore are Swift types shared
+with the web presentation. Local folder demand uses resident JPEG bytes directly.
+Atlas55 retains the last parked caption masks and batches adjacent quads using the
+same texture into an immutable buffer, preserving painter order.
+
+ZoomTransit retains the browser card ID separately from the normalized playlist URL.
+Return validates that exact card, generation, display scale and window geometry.
+During movement RenderLoop uses bilinear sampling for the live page and restores the
+viewer filters at rest. A dropped final presentation can retry up to three times,
+only while the render loop still owns that transition. See [6.7 measurements](bench/zoom67.md).
+
+Exercise FolderGridLayoutTests, FolderChromeTests and GridCaptionTests. On an active Mac
+display run the lab bundle with --native-folder-bench and LOUPE_TRACE59=1 for timing.
+The fixture disables DOM rendering and layout after mount and checks focus, resize,
+thumbnail delivery, transitions and navigation. Use a disposable configuration directory.

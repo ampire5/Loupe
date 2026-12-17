@@ -1,15 +1,14 @@
 import LoupeCore
 import AppKit
 import QuartzCore
-import WebKit
 
 @MainActor final class ZoomTransit {
     private weak var view: ViewerView?
     private var veil: NSImageView?
     private weak var live: FolderPresentationView?
-    private weak var page: WKWebView?
+    private weak var page: NSView?
 
-    // WebKit and the Metal grid are siblings. Fade their common parent as a unit.
+    // The native shell and the viewer share the window backing scale.
     private var browserLayer: CALayer? {
         if let parent = page?.superview as? FolderPresentationView, let layer = parent.layer { return layer }
         return page?.layer
@@ -23,7 +22,7 @@ import WebKit
     private func releaseCover() {
         if let live, live.coveringViewer {
             live.finishCover()
-            page?.isHidden = true
+            if page !== live { page?.isHidden = true }
             browserLayer?.removeAnimation(forKey: "gridFade")
         }
         live = nil
@@ -38,7 +37,7 @@ import WebKit
     private var previousZ: CGFloat = 0
 
     // The existing CAMetalLayer already contains the confirmed drawable. Move only
-    // that surface above its WebKit sibling. Keep AppKit event ownership intact.
+    // that surface above its browser sibling. Keep AppKit event ownership intact.
     private func raisePhoto(_ layer: CALayer) -> Bool {
         guard wantsLift, layer is CAMetalLayer, let parent = layer.superlayer,
               var branch = page?.layer else { return false }
@@ -65,17 +64,20 @@ import WebKit
 
     var input59:Double?
     private var opening:Opening58?
+    // The browser key can differ from the normalized playlist URL (e.g. /private/var).
+    private var originCard: String?
     private weak var originGrid62:Native55?
     private var last62:Opening58?
     private var windowSize62=CGSize.zero
     private var scale62:CGFloat=0
-    func forget62() { last62=nil;originGrid62=nil;visited=nil }
+    func forget62() { originCard=nil;last62=nil;originGrid62=nil;visited=nil }
     private(set) var frames58=0
     private(set) var live58=0
     private(set) var first58=0
-    func begin(grid:Native55?,cell:Cell55?,view: ViewerView, web: WKWebView, shot: NSImage?, live: FolderPresentationView?, source: [Double], url: URL, nativeRect: CGRect? = nil) {
+    func begin(grid:Native55?,cell:Cell55?,view: ViewerView, web: NSView, shot: NSImage?, live: FolderPresentationView?, source: [Double], url: URL, nativeRect: CGRect? = nil, cardID: String? = nil) {
         end()
         forget62()
+        originCard = cardID
         lift = wantsLift ? "fallback" : "off"
         started = CACurrentMediaTime()
         receiptMS = -1
@@ -98,7 +100,7 @@ import WebKit
         (self.source, clip) = target
         if let live {
             self.live = live
-            page = web
+            page = nativeRect == nil ? web : live
         } else if let shot {
             let shield = NSImageView(frame:box)
             shield.image = shot
@@ -117,7 +119,7 @@ import WebKit
             geometry="direct"
             let opening=Opening58(origin:input59 ?? started,background:grid?.confirmed62,tile:tile,owner:url,source:normalized(self.source),clip:normalized(clip),fill:cell.cover) { [weak self] done,time,live in
                 guard let self,self.serial==ticket,let view=self.view else {return}
-                guard view.session.playlist?.current==url else {self.end();return}
+                guard view.session.playlist?.current==url else {result="superseded"; self.end();return}
                 if frames58==0 {
                     first58=Int((time-started)*1000)
                     self.opening?.trace?.mark("reveal")
@@ -175,7 +177,7 @@ import WebKit
         }
     }
 
-    private static func target(_ values: [Double], _ web: WKWebView, _ view: ViewerView) -> (CGRect, CGRect)? {
+    private static func target(_ values: [Double], _ web: NSView, _ view: ViewerView) -> (CGRect, CGRect)? {
         guard [4, 8].contains(values.count), values.allSatisfy({ $0.isFinite }) else { return nil }
         func map(_ i: Int) -> CGRect {
             var r = CGRect(x: values[i], y: values[i+1], width: values[i+2], height: values[i+3])
@@ -240,10 +242,18 @@ import WebKit
 
     private(set) var returning61=false
     weak var waitingGrid61:Native55?
-    func returnToGrid(view: ViewerView, web: WKWebView, url: URL, grid: Native55?) {
+    func returnToGrid(view: ViewerView, web document: NSView, url: URL, grid: Native55?) {
+        let web = grid?.superview ?? document
         defer { forget62() }
+        let key = originCard ?? url.path
+        if Flight59.enabled, let old = last62 {
+            print("Reverse conditions", old.owner == url, old.background62 != nil,
+                  originGrid62?.valid62(key) == true, view.window === web.window,
+                  view.window?.frame.size == windowSize62, view.window?.backingScaleFactor == scale62,
+                  view.session.playlist?.current == url, old.last62)
+        }
         if let old=last62,old.owner==url,let grid=old.background62,
-           let native=originGrid62,native.valid62(url),view.window===web.window,
+           let native=originGrid62,native.valid62(key),view.window===web.window,
            view.window?.frame.size==windowSize62, view.window?.backingScaleFactor==scale62,
            view.session.playlist?.current==url,old.last62>0,
            !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
@@ -275,8 +285,7 @@ import WebKit
         guard self.view == nil, visited == url, view.session.entry?.url == url,
               !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
               let cover = (web.superview as? FolderPresentationView)?.layer ?? web.layer, web.window === view.window else { return }
-        guard let grid, let values = grid.destination(String(url.path.hashValue), web: web),
-              let target = Self.target(values, web, view) else { back = "unavailable"; return }
+        guard let grid, let target = grid.destination(key, in: view) else { back = "unavailable"; return }
         let ticket = serial
         self.view = view
         page = web
@@ -320,8 +329,11 @@ import WebKit
             end()
         }
     }
-    func end() {
-        if result == "awaiting" { result = "cancelled" }
+    func end(caller: StaticString = #function) {
+        if result == "awaiting" {
+            if Flight59.enabled { print("Flight cancelled", caller) }
+            result = "cancelled"
+        }
         serial &+= 1
         opening?.trace?.finish()
         if opening != nil {view?.openScene(nil);opening=nil}

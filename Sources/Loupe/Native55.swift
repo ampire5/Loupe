@@ -2,8 +2,6 @@ import AppKit
 import LoupeCore
 import MetalKit
 import LoupeRender
-import WebKit
-import HomeScreenWeb
 import HomeScreenModel
 import os
 
@@ -48,13 +46,13 @@ struct Motion56 {
         surface=nil
         owner=nil
     }
-    func present(_ page:WebFilePilot,_ layout: FolderGridPresentation,_ web:WKWebView)->Bool {
+    func present(_ page:WebFilePilot,_ layout: FolderGridPresentation,_ parent: NSView)->Bool {
         if owner !== page {
             surface?.off()
             owner=page
             surface=Native55(page)
         }
-        guard let surface, surface.configure(layout,web) else {detach(page);return false}
+        guard let surface, surface.configure(layout,parent) else {detach(page);return false}
         return true
     }
 }
@@ -93,14 +91,12 @@ private final class Canvas55: NSView {
     private let doc = Canvas55()
     private let owner61=UUID()
     private(set) var confirmed62:GridFrame61?
-    func valid62(_ url:URL)->Bool {
-        guard let page,gen==page.generation,abs(shownTop-topOffset)<1,
-              let item=shown.first(where:{ $0.1==url.path }) else {return false}
-        return page.matches55(item.0,item.1,String(url.path.hashValue))
+    func valid62(_ id: String) -> Bool {
+        guard let page, gen == page.generation, abs(shownTop-topOffset) < 1,
+              let item = shown.first(where: { $0.1 == id }) else { return false }
+        return page.currentCard(item.0, id)
     }
     private weak var viewer61:ViewerView?
-    private let cutout61=CAShapeLayer()
-    private var exposed61=CGRect.null
     private var lastPresentation61=0.0
     private var visibleObserver61:NSObjectProtocol?
     override func viewDidMoveToWindow() {
@@ -114,33 +110,17 @@ private final class Canvas55: NSView {
             MainActor.assumeIsolated { self?.invalidateFrame() }
         }
     }
-    private weak var masked61:CALayer?
     private func detach61() {
         confirmed62=nil
         viewer61?.removeGrid61(owner61)
         viewer61=nil
-        if let masked61, masked61.mask === cutout61 {masked61.mask=nil}
-        masked61=nil
-        exposed61 = .null
-        layer?.backgroundColor=NSColor(calibratedWhite:0.085,alpha:1).cgColor
+        layer?.backgroundColor = NSColor(calibratedWhite: 0.085, alpha: 1).cgColor
     }
     private func expose61() {
-        guard let layer,let web=page?.web.layer,web.mask==nil || web.mask === cutout61 else {return}
-        let box=web.convert(layer.bounds,from:layer)
-        guard box.intersects(web.bounds) else {return}
-        if masked61 === web,web.mask === cutout61,exposed61==box,cutout61.frame==web.bounds {return}
-        exposed61=box
-        let path=CGMutablePath()
-        path.addRect(web.bounds)
-        path.addRect(box.intersection(web.bounds))
+        guard layer?.backgroundColor != nil else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        cutout61.frame=web.bounds
-        cutout61.fillRule = .evenOdd
-        cutout61.path=path
-        web.mask=cutout61
-        masked61=web
-        layer.backgroundColor=nil
+        layer?.backgroundColor = nil
         CATransaction.commit()
     }
     private var motion:Motion56?
@@ -238,6 +218,7 @@ private final class Canvas55: NSView {
     }
     private var photos = Layout(), dirs = Layout()
     private var presentation: FolderGridPresentation?
+    var inputView67: NSView { doc }
     var focused: Bool { active && window?.firstResponder === doc }
     func focus() { if active { window?.makeFirstResponder(doc) } }
     func reveal(_ index: Int, offset: Double = 0) {
@@ -296,7 +277,7 @@ private final class Canvas55: NSView {
     private static weak var captionPark63: Native55?
     private(set) var frozen63=false
     func park63() {
-        guard confirmed62 != nil, !isHidden, mounted, masked61?.mask === cutout61 else {
+        guard confirmed62 != nil, !isHidden, mounted, layer?.backgroundColor == nil else {
             pause(true)
             return
         }
@@ -335,8 +316,8 @@ private final class Canvas55: NSView {
         pause(true)
         mounted=false; removeFromSuperview()
     }
-    func configure(_ input: FolderGridPresentation, _ web: WKWebView) -> Bool {
-        guard let page, let parent = web.superview, input.bounds.width > 1, input.bounds.height > 1 else { return false }
+    func configure(_ input: FolderGridPresentation, _ parent: NSView) -> Bool {
+        guard let page, input.bounds.width > 1, input.bounds.height > 1 else { return false }
         if active && input == presentation && superview === parent { return true }
         let options = input.preferences
         let layout = FolderGridLayout(viewportSize: input.bounds.size, totalCount: input.count,
@@ -360,11 +341,9 @@ private final class Canvas55: NSView {
         let before = oldFirst.map { rect($0).minY-oldTop } ?? 0
         let initial = !mounted || changed
         paused=true
-        if superview !== parent { parent.addSubview(self,positioned:.above,relativeTo:web) }
+        if superview !== parent { parent.addSubview(self) }
         isHidden=false
-        var area = input.bounds
-        if !web.isFlipped { area.origin.y = web.bounds.height - area.maxY }
-        frame = web.convert(area, to: parent)
+        frame = input.bounds
         scroller.frame=bounds
         let oldFolded=first>0
         if changed { foldedTop=nil;shown=[] }
@@ -561,13 +540,11 @@ private final class Canvas55: NSView {
         attempts += 1
         dirty = true
     }
-    func destination(_ key:String,web:WKWebView) -> [Double]? {
-        guard let page, let (i,id,r)=shown.first(where: {page.matches55($0.0,$0.1,key)}) else {return nil}
-        guard page.matches55(i,id,key) else {return nil}
-        guard abs(shownTop-topOffset)<1 else {return nil}
-        let full=convert(r,to:web), crop=convert(r.intersection(bounds),to:web)
-        guard !crop.isEmpty else {return nil}
-        return [full.minX,full.minY,full.width,full.height,crop.minX,crop.minY,crop.width,crop.height]
+    func destination(_ id: String, in view: NSView) -> (CGRect, CGRect)? {
+        guard valid62(id), let rect = selectedRect(id) else { return nil }
+        let crop = rect.intersection(bounds)
+        guard !crop.isEmpty else { return nil }
+        return (convert(rect, to: view), convert(crop, to: view))
     }
     func borrow(_ key:String)->CardSurface58? {atlas.borrow(key)}
     func selectedRect(_ key:String)->CGRect? {shown.first{$0.1==key}?.2}

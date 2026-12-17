@@ -144,7 +144,10 @@ import UniformTypeIdentifiers
         compareWithSelected: { [weak self] in
             // The toolbar's native menu restores its window when tracking ends.
             DispatchQueue.main.async { [weak self] in self?.compareWithSelectedPhoto(nil) }
-        })
+        },
+        neighbors: nativeViewerCommands && NeighborOverview.enabled ? { [weak self] in
+            self?.toggleNearbyPhotos()
+        } : nil)
     private lazy var viewerToolbar = ViewerToolbarController(actions: viewerActions)
     private let windowToolbarController = WindowToolbarController()
     private var isFullScreen = false
@@ -953,7 +956,7 @@ import UniformTypeIdentifiers
         super.showWindow(sender)
         refreshStandaloneCustomViewerVisibility()
         if let pilot = webFilePilot, pilot.running {
-            if !pilot.ownsInput { window?.makeFirstResponder(pilot.web) }
+            if !pilot.ownsInput, let window { pilot.focusContent(in: window) }
         } else if let pdfReader { pdfReader.focus() }
         else if let comparisonView { comparisonView.focus() }
         else { window?.makeFirstResponder(viewerView) }
@@ -2345,6 +2348,16 @@ import UniformTypeIdentifiers
     var benchTrackingNumbers: Bool { viewerToolbar.trackingNumbers }
     func closeBenchNumbers() { viewerToolbar.dismissNumbers() }
     #endif
+    private let nativeViewerCommands = Bundle.main.object(forInfoDictionaryKey: "LoupeNativeViewerCommands") as? Bool == true
+        || CommandLine.arguments.contains("--native-viewer-commands")
+
+    private func toggleNearbyPhotos() {
+        guard !isClosed, !isShowingHome, !hasCustomViewer, !isTabOverviewVisible,
+              viewerToolbar.hasPhoto, let window else { return }
+        window.makeFirstResponder(viewerView)
+        viewerView.neighbors.toggle()
+    }
+
     private let accessoryLab = Bundle.main.object(forInfoDictionaryKey: "LoupeToolbarAccessory") as? Bool == true
         || CommandLine.arguments.contains("--accessory-lab")
     private var titleCommands: ViewerTitleAccessory?
@@ -2377,8 +2390,7 @@ import UniformTypeIdentifiers
             guard let self, let panel, let window, !isShowingHome, !hasCustomViewer, !isClosed, !isTabOverviewVisible else { return }
             if id == "neighbors", NeighborOverview.enabled {
                 panel.collapse()
-                window.makeFirstResponder(viewerView)
-                viewerView.neighbors.toggle()
+                toggleNearbyPhotos()
                 return
             }
             if id == "zoomWindow" {
@@ -2443,7 +2455,7 @@ import UniformTypeIdentifiers
     }
 
     private func presentViewerCommands(in window: NSWindow, visibility: ViewerToolbarVisibility) -> Bool {
-        guard webFilePilotEnabled, visibility.wanted, viewerToolbar.hasPhoto else {
+        guard !nativeViewerCommands, webFilePilotEnabled, visibility.wanted, viewerToolbar.hasPhoto else {
             parkViewerCommands()
             return false
         }
@@ -2895,9 +2907,9 @@ import UniformTypeIdentifiers
         hasShownHome = true
         updateBrowserPanels()
         if returning, !start, tab == .folders, host.page.running, let url = session.playlist?.current {
-            zoomTransit.returnToGrid(view: viewerView, web: host.page.web, url: url, grid: host.page.native55)
+            zoomTransit.returnToGrid(view: viewerView, web: host.container, url: url, grid: host.page.native55)
         }
-        if host.page.running { window.makeFirstResponder(host.page.web) } else if host.showsTool { host.tools.focusPage() }
+        if host.page.running { host.page.focusContent(in: window) } else if host.showsTool { host.tools.focusPage() }
         updateTitle()
         updateBackButton()
     }
@@ -4062,7 +4074,7 @@ import UniformTypeIdentifiers
         let shownMode = (session.zoomTarget ?? session.transform).mode
         let hadPhoto = viewerToolbar.hasPhoto
         viewerToolbar.updateStatus(status, zoomMode: shownMode)
-        if webFilePilotEnabled && hadPhoto != viewerToolbar.hasPhoto { applyToolbarVisibility() }
+        if !nativeViewerCommands && webFilePilotEnabled && hadPhoto != viewerToolbar.hasPhoto { applyToolbarVisibility() }
         else { publishViewerCommands() }
         if !status.navigationKey.isEmpty, status.navigationKey != lastNavigationKey {
             lastNavigationKey = status.navigationKey
@@ -5273,7 +5285,7 @@ import UniformTypeIdentifiers
         guard !isClosed, !isShowingHome, !hasCustomViewer, let window else { return }
         let visibility = toolbarVisibility
         if isFullScreen {
-            if webFilePilotEnabled || commandPanel?.active == true || visibility.wanted != toolbarWasWanted {
+            if (!nativeViewerCommands && webFilePilotEnabled) || commandPanel?.active == true || visibility.wanted != toolbarWasWanted {
                 toolbarWasWanted = visibility.wanted
                 applyFullScreenToolbar()
             }

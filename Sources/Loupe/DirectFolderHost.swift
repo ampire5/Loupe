@@ -185,7 +185,7 @@ import WebKit
         header.onStart = { [weak self] in self?.load(MissionStartPage.location) }
         header.onNewTab = { [weak self] in self?.onNewTab?($0) }
         header.onSettings = { (NSApp.delegate as? AppDelegate)?.openSettings(page: nil) }
-        header.filterReturnView = { [weak self] in self?.page?.web }
+        header.filterReturnView = { [weak self] in self?.page?.native55?.inputView67 ?? self?.page?.web }
         inspector.onClose = { [weak self] in self?.toggleInspector() }
         container.isHidden = true
         container.translatesAutoresizingMaskIntoConstraints = false
@@ -197,7 +197,7 @@ import WebKit
         sidebar.refresh()
     }
 
-    private let gridMount = NSView()
+    let gridMount = FolderShell67()
 
     private func updateGridDropRegistration() {
         guard let web = page?.web else { return }
@@ -216,6 +216,10 @@ import WebKit
     func mountGrid(_ content: NSView) {
         guard content.superview !== gridMount else { return }
         content.removeFromSuperview()
+        if FolderShell67.enabled {
+            gridMount.attach(content, width: sidebarWidth)
+            return
+        }
         gridMount.addSubview(content)
         content.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([content.leadingAnchor.constraint(equalTo: gridMount.leadingAnchor),

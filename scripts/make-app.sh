@@ -176,7 +176,9 @@ if [[ ${LOUPE_ZOOM_LAB:-0} == 1 ]]; then
     plist="$app/Contents/Info.plist"
     plutil -replace LoupeToolbarAccessory -bool true "$plist"
     plutil -replace LoupeZoomLab -bool true "$plist"
-    plutil -replace CFBundleIdentifier -string local.loupe.zoom66 "$plist"
+    plutil -replace LoupeNativeFolderShell -bool true "$plist"
+    plutil -replace LoupeNativeViewerCommands -bool true "$plist"
+    plutil -replace CFBundleIdentifier -string local.loupe.zoom67 "$plist"
     for key in CFBundleName CFBundleDisplayName; do
         plutil -replace "$key" -string "Loupe Zoom Lab" "$plist"
     done

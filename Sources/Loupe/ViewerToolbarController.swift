@@ -20,6 +20,7 @@ import LoupeCore
         var comparisonChoices: (() -> (first: String?, canSelect: Bool, canCompare: Bool))? = nil
         var selectForComparison: (() -> Void)? = nil
         var compareWithSelected: (() -> Void)? = nil
+        var neighbors: (() -> Void)? = nil
     }
 
     let nsToolbar: NSToolbar
@@ -36,7 +37,7 @@ import LoupeCore
 
     private enum Item: String, CaseIterable {
         case back, navigation, zoom, zoomSet, zoomModes, smartModes, keepZoom, smartZoom, status, comparison
-        case autoColour, strength, vibranceSwitch, vibrance, strip, stats, scaling
+        case autoColour, strength, vibranceSwitch, vibrance, neighbors, strip, stats, scaling
 
         var identifier: NSToolbarItem.Identifier { .init("viewer.\(rawValue)") }
         var priority: Int {
@@ -54,6 +55,7 @@ import LoupeCore
             case .smartZoom: 40
             case .strength: 30
             case .vibrance: 29
+            case .neighbors: 63
             case .strip: 20
             case .stats: 10
             case .scaling: -40
@@ -84,7 +86,7 @@ import LoupeCore
     private static let order: [NSToolbarItem.Identifier] = [
         Item.back, .navigation, .comparison, .zoom, .zoomSet, .zoomModes, .keepZoom, .smartZoom,
     ].map(\.identifier) + [Item.status.identifier, .flexibleSpace] + [
-        Item.autoColour, .strength, .vibranceSwitch, .vibrance, .strip, .stats, .scaling,
+        Item.autoColour, .strength, .vibranceSwitch, .vibrance, .neighbors, .strip, .stats, .scaling,
     ].map(\.identifier)
 
     init(actions: Actions) {
@@ -113,7 +115,7 @@ import LoupeCore
             default: actions.statusAction?(action)
             }
         }
-        for item in Item.allCases {
+        for item in Item.allCases where item != .neighbors || actions.neighbors != nil {
             let toolbarItem = make(item)
             toolbarItem.visibilityPriority = .init(item.priority)
             items[item.identifier] = toolbarItem
@@ -190,6 +192,9 @@ import LoupeCore
         case .stats:
             return button(item, symbol: "rectangle.topthird.inset.filled", label: "Stats Bar",
                           tip: "Show or hide the stats bar (I)", action: #selector(statsClicked))
+        case .neighbors:
+            return button(item, symbol: "square.grid.2x2", label: "Nearby Photos",
+                          tip: "Show or hide nearby photos", action: #selector(neighborsClicked))
         case .strip:
             return button(item, symbol: "rectangle.bottomthird.inset.filled", label: "Filmstrip", tip: "Pin or hide the filmstrip", action: #selector(stripClicked))
         case .status:
@@ -274,12 +279,16 @@ import LoupeCore
         return toolbarItem
     }
 
+    private var toolbarOrder: [NSToolbarItem.Identifier] {
+        Self.order.filter { $0 != Item.neighbors.identifier || actions.neighbors != nil }
+    }
+
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        Self.order.map { $0 == Item.zoomModes.identifier ? modeItem.identifier : $0 }
+        toolbarOrder.map { $0 == Item.zoomModes.identifier ? modeItem.identifier : $0 }
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        Self.order + [Item.smartModes.identifier]
+        toolbarOrder + [Item.smartModes.identifier]
     }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
@@ -326,7 +335,7 @@ import LoupeCore
     private func updateZoomControls(_ status: ImageStatus, zoomMode: ZoomMode?) {
         let smartMode = status.zoomDetails?.mode ?? .off
         let hasPhoto = status.photo != nil
-        for item in [Item.zoom, .zoomSet, .zoomModes, .smartModes, .keepZoom, .smartZoom] {
+        for item in [Item.zoom, .zoomSet, .zoomModes, .smartModes, .keepZoom, .smartZoom, .neighbors] {
             if let control = items[item.identifier], control.isEnabled != hasPhoto { control.isEnabled = hasPhoto }
         }
         select(smartMode == .off ? 0 : 1, in: .zoomSet)
@@ -465,5 +474,6 @@ import LoupeCore
         actions.setValue(key, (sender.doubleValue * 100).rounded() / 100)
     }
     @objc private func statsClicked() { actions.stats() }
+    @objc private func neighborsClicked() { actions.neighbors?() }
     @objc private func stripClicked() { actions.strip() }
 }
