@@ -111,10 +111,10 @@ struct PreparedGrid60: @unchecked Sendable {
 
     func borrow(_ key: String) -> CardSurface58? { visibleCards[key] }
 
-    func clear() {
+    func clear(keepingCaptions: Bool = false) {
         generation &+= 1
         visibleCards.removeAll()
-        worker.clear()
+        worker.clear(keepingCaptions: keepingCaptions)
     }
 }
 
@@ -232,11 +232,13 @@ private final class AtlasWorker55: @unchecked Sendable {
     }
     """
 
-    func clear() {
+    func clear(keepingCaptions: Bool) {
         let (schedule, pending) = mailbox.withLock { state in
             let pending = state.pending
             state.pending = nil
-            state.needsClear = true
+            if state.clear != .all {
+                state.clear = keepingCaptions ? .images : .all
+            }
             let schedule = !state.running
             state.running = true
             return (schedule, pending)
@@ -252,9 +254,14 @@ private final class AtlasWorker55: @unchecked Sendable {
         let discard: Preparation
     }
 
+    private enum Clear {
+        case images
+        case all
+    }
+
     private struct Mailbox {
         var running = false
-        var needsClear = false
+        var clear: Clear?
         var pending: Pending?
     }
 
@@ -282,19 +289,28 @@ private final class AtlasWorker55: @unchecked Sendable {
     private func scheduleNext() {
         work.async { [self] in
             let (clear, request) = mailbox.withLock { state in
-                let clear = state.needsClear
+                let clear = state.clear
                 let request = state.pending
-                state.needsClear = false
+                state.clear = nil
                 state.pending = nil
-                if !clear && request == nil { state.running = false }
+                if clear == nil && request == nil { state.running = false }
                 return (clear, request)
             }
-            if clear {
+            switch clear {
+            case .images:
+                entries = entries.filter { key, _ in
+                    if case .caption = key { return true }
+                    return false
+                }
+                bytes = entries.values.reduce(0) { $0 + $1.bytes }
+            case .all:
                 entries.removeAll()
                 bytes = 0
+            case nil:
+                break
             }
             request?.run()
-            if clear || request != nil { scheduleNext() }
+            if clear != nil || request != nil { scheduleNext() }
         }
     }
 
@@ -310,8 +326,8 @@ private final class AtlasWorker55: @unchecked Sendable {
         var visibleCards=[String:CardSurface58]()
         var ready = 0
         // Bound cold texture work per interactive frame. Hits do not consume this budget.
-        let uploadDeadline = CACurrentMediaTime() + 0.006
         prepare(cells)
+        var captionDeadline: CFTimeInterval?
         var captionAttempts = 0
         var deferred = false
         let fullUV = SIMD4<Float>(0, 0, 1, 1)
@@ -320,15 +336,22 @@ private final class AtlasWorker55: @unchecked Sendable {
             quads.append((Quad60(box: box(rect), uv: fullUV, fill: color,
                                style: SIMD4(radius, 0, 0, Float(scale))), nil))
         }
+        func textTexture(_ key: CaptionKey, required: Bool) -> MTLTexture? {
+            cached(.caption(key), build: {
+                let now = CACurrentMediaTime()
+                if captionDeadline == nil { captionDeadline = now + 0.006 }
+                guard captionAttempts < 16, let captionDeadline, now < captionDeadline else {
+                    if required { deferred = true }
+                    return nil
+                }
+                captionAttempts += 1
+                return .some(caption(key))
+            })
+        }
         func label(_ title: String, in rect: CGRect, fontSize: CGFloat, color: SIMD4<Float>) {
             guard let key = captionKey(title, in: rect, viewport: viewport,
                                        scale: scale, fontSize: fontSize),
-                  let texture = cached(.caption(key), build: {
-                      guard captionAttempts < 16,
-                            captionAttempts == 0 || CACurrentMediaTime() < uploadDeadline else { deferred = true; return nil }
-                      captionAttempts += 1
-                      return .some(caption(key))
-                  }) else { return }
+                  let texture = textTexture(key, required: true) else { return }
             let textureRect = CGRect(origin: rect.origin, size: CGSize(
                 width: CGFloat(key.width) / scale, height: CGFloat(key.height) / scale
             ))
@@ -380,6 +403,9 @@ private final class AtlasWorker55: @unchecked Sendable {
                 }
             }
             guard text && !cell.plain else { continue }
+            if !cell.caption.isEmpty && media.intersects(cell.caption) && !cell.title.isEmpty {
+                solid(cell.caption.insetBy(dx: 0, dy: -2), radius: 3, color: SIMD4(0.005, 0.006, 0.01, 0.76))
+            }
             label(cell.title, in: cell.caption, fontSize: 12, color: primary)
             let detail = cell.detail.isEmpty ? cell.folderCount.map { String($0) } ?? "" : cell.detail
             label(detail, in: cell.detailRect, fontSize: 10, color: secondary)
@@ -398,6 +424,25 @@ private final class AtlasWorker55: @unchecked Sendable {
             if cell.dimmed || !cell.state.isEmpty {
                 badge(cell.state.isEmpty ? "Unavailable" : cell.state, width: badgeWidth,
                       color: cell.dimmed ? SIMD4(0.34, 0.14, 0.055, 1) : SIMD4(0.09, 0.12, 0.17, 1))
+            }
+        }
+        if text && !deferred {
+            // Use only the remaining caption budget on the offscreen demand
+            // already supplied by Native55. Prefetch cannot require another frame.
+            let nearby = viewport.insetBy(dx: 0, dy: -viewport.height)
+            for cell in cells where !cell.plain && !cell.overlay {
+                guard captionAttempts < 16, bytes < byteLimit, entries.count < entryLimit,
+                      captionDeadline.map({ CACurrentMediaTime() < $0 }) ?? true else { break }
+                if !cell.caption.intersects(viewport),
+                   let key = captionKey(cell.title, in: cell.caption, viewport: nearby, scale: scale, fontSize: 12) {
+                    _ = textTexture(key, required: false)
+                }
+                if !cell.detailRect.intersects(viewport) {
+                    let detail = cell.detail.isEmpty ? cell.folderCount.map { String($0) } ?? "" : cell.detail
+                    if let key = captionKey(detail, in: cell.detailRect, viewport: nearby, scale: scale, fontSize: 10) {
+                        _ = textTexture(key, required: false)
+                    }
+                }
             }
         }
         prune()
@@ -439,7 +484,18 @@ private final class AtlasWorker55: @unchecked Sendable {
 
     private func prune() {
         guard bytes > byteLimit || entries.count > entryLimit else { return }
-        for (key, entry) in entries.sorted(by: { $0.value.frame < $1.value.frame }) {
+        // Keep the caption masks needed by the next grid attempt while
+        // allowing older masks and images to compete under the same limits.
+        func isCurrentCaption(_ key: TextureKey, _ entry: Entry) -> Bool {
+            if case .caption = key { return entry.frame == frame }
+            return false
+        }
+        for (key, entry) in entries.sorted(by: { lhs, rhs in
+            let leftCaption = isCurrentCaption(lhs.key, lhs.value)
+            let rightCaption = isCurrentCaption(rhs.key, rhs.value)
+            if leftCaption != rightCaption { return !leftCaption }
+            return lhs.value.frame < rhs.value.frame
+        }) {
             entries.removeValue(forKey: key)
             bytes -= entry.bytes
             if bytes <= byteLimit && entries.count <= entryLimit { break }

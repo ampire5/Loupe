@@ -43,7 +43,7 @@
    const inset=folded?0:Math.ceil(model.folders/f.columns)*extra
    const args={box:[v.x,v.y,v.width,v.height],gen:model.gen,folded,
     g:[p.columns,p.width,p.media,p.row,f.columns,f.width,f.media,f.row+extra,grid.offsetLeft,grid.offsetTop,photosY+inset,viewport.scrollHeight+inset],
-    captions,meta,square}
+    captions,meta,square,photoOverlay:!!p.overlay,folderOverlay:!!f.overlay}
    const key=JSON.stringify(args)
    if(key===previous&&!restore&&!moved)return
    previous=key

@@ -215,6 +215,7 @@ private final class Canvas55: NSView {
     private var jpegFrames=0
     private var shownTop = 0.0
     private var gen = -1, total = 0, folders = 0, first = 0
+    private var photoOverlay = false, folderOverlay = false
     private var square = false, captions = true, metadata = false
     private var pad = 0.0, top = 0.0, photoY = 0.0, extent = 0.0
     private struct Layout {
@@ -259,8 +260,9 @@ private final class Canvas55: NSView {
     }
     required init?(coder: NSCoder) { fatalError() }
     // The parked window already owns its last presented drawable. Leave the
-    // aperture intact, stop all demand, and release the atlas and render-loop
-    // snapshot. NSWindow can composite the frozen surface immediately on selection.
+    // aperture intact, stop demand, and release the snapshot and image textures.
+    // Retain bounded caption masks for the first frame when the tab returns.
+    private static weak var captionPark63: Native55?
     private(set) var frozen63=false
     func park63() {
         guard confirmed62 != nil, !isHidden, mounted, masked61?.mask === cutout61 else {
@@ -271,7 +273,11 @@ private final class Canvas55: NSView {
         frozen63=true
         viewer61?.removeGrid61(owner61)
         confirmed62=nil
-        atlas.clear()
+        if let previous = Self.captionPark63, previous !== self {
+            previous.atlas.clear()
+        }
+        Self.captionPark63 = self
+        atlas.clear(keepingCaptions: true)
         lastWindow=[]
     }
     func pause(_ release: Bool) {
@@ -280,7 +286,10 @@ private final class Canvas55: NSView {
         revision &+= 1
         path = nil
         stop()
-        if release { frozen63=false; shown=[]; detach61(); isHidden = true; atlas.clear(); lastWindow=[] }
+        if release {
+            if Self.captionPark63 === self { Self.captionPark63 = nil }
+            frozen63=false; shown=[]; detach61(); isHidden = true; atlas.clear(); lastWindow=[]
+        }
     }
     func expireHold() {
         let ticket=revision
@@ -323,12 +332,15 @@ private final class Canvas55: NSView {
         let oldFolded=first>0
         if m["changed"] as? Bool == true { foldedTop=nil;shown=[] }
         gen=page.generation
+        if Self.captionPark63 === self { Self.captionPark63 = nil }
         frozen63=false
         mounted=true
         photos=Layout(Array(g[0...3])); dirs=Layout(Array(g[4...7]))
         pad=g[8];top=g[9];photoY=g[10];extent=max(bounds.height,g[11])
         total=page.total55;folders=page.count55;first=page.first55
         square=m["square"] as? Bool ?? false
+        photoOverlay = m["photoOverlay"] as? Bool ?? false
+        folderOverlay = m["folderOverlay"] as? Bool ?? false
         captions=m["captions"] as? Bool ?? true
         metadata=m["meta"] as? Bool ?? false
         doc.frame=CGRect(x:0,y:0,width:bounds.width,height:extent)
@@ -418,7 +430,12 @@ private final class Canvas55: NSView {
         if let i=now.first {page.anchor55(i,y,rect(i).minY-y)}
         var cells=(now+warm).compactMap { i -> Cell55? in
             let box=rect(i).offsetBy(dx:0,dy:-y)
-            return page.cell55(i,box,showName:captions,meta:metadata,cover:square||i<folders)
+            guard var cell = page.cell55(i,box,showName:captions,meta:metadata,cover:square||i<folders) else { return nil }
+            if captions && (cell.folder ? folderOverlay : photoOverlay) {
+                cell.caption.origin.y = box.maxY - 21
+                cell.detailRect.origin.y = box.maxY + 6
+            }
+            return cell
         }
         var ids=now.compactMap { i in page.id55(i).map { (i,$0,rect(i).offsetBy(dx:0,dy:-y)) } }
         if let motion,motion.start==nil, CACurrentMediaTime()-motion.since<0.08,
@@ -434,6 +451,14 @@ private final class Canvas55: NSView {
             guard self.accepts(scene),let grid=result, let owner=page.labOwner,
                   owner.isShowingHome,let window=self.window,owner.viewerView.window === window else {return}
             if owner.zoomTransit.returning61 {owner.zoomTransit.waitingGrid61=self;return}
+            // Keep a stationary drawable while the missing captions are built.
+            // Scroll and layout motion still present the latest prepared geometry.
+            if grid.hasDeferredText, self.attempts < max(12, min(48, scene.cells.count)), self.motion == nil, self.path == nil,
+               abs(scene.top - self.topOffset) < 0.5,
+               (self.confirmed62 == nil || abs(scene.top - self.shownTop) < 0.5) {
+                self.retry61(scene.cells.count)
+                return
+            }
             let viewer=owner.viewerView
             let r=self.convert(self.bounds,to:viewer)
             let viewport=CGRect(x:round(r.minX*scene.scale),
@@ -461,7 +486,7 @@ private final class Canvas55: NSView {
     }
     private func record61(_ scene:VisibleGrid60,_ grid:PreparedGrid60,_ page:WebFilePilot) {
             let drawCells=scene.cells,drawIDs=scene.hits,y=scene.top,h=scene.size.height
-            let loaded=grid.readyCount,cost=grid.retainedBytes,moreText=grid.hasDeferredText
+            let loaded=grid.readyCount,cost=grid.retainedBytes
             CATransaction.begin();CATransaction.setDisableActions(true)
             heading.frame=CGRect(x:pad,y:top+photoY-y-24,width:bounds.width-pad,height:19)
             let atPhotos=y>0 && (y>=top+photoY-34 || y+h>=extent-1)
@@ -482,9 +507,15 @@ private final class Canvas55: NSView {
             missing+=max(0,wanted-loaded);expected=wanted;drawn+=wanted
             recent=Array(drawCells.prefix(min(3,drawIDs.count)))
             frames+=1; memory=cost; ready=loaded
-            if attempts<max(12,min(48,drawCells.count)) && (loaded<drawCells.filter({!$0.overlay && $0.jpeg != nil && $0.rect.intersects(bounds)}).count || moreText) {
-                attempts+=1; dirty=true
+            if grid.hasDeferredText ||
+                loaded < drawCells.filter({ !$0.overlay && $0.jpeg != nil && $0.rect.intersects(bounds) }).count {
+                retry61(drawCells.count)
             }
+    }
+    private func retry61(_ cellCount: Int) {
+        guard attempts < max(12, min(48, cellCount)) else { return }
+        attempts += 1
+        dirty = true
     }
     func destination(_ key:String,web:WKWebView) -> [Double]? {
         guard let page, let (i,id,r)=shown.first(where: {page.matches55($0.0,$0.1,key)}) else {return nil}

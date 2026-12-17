@@ -51,6 +51,7 @@ let package = Package(
                                                         .product(name: "MouseClient", package: "MouseService"),
                                                         .product(name: "EverythingCore", package: "EverythingMac"),
                                                         .product(name: "EverythingSearchUI", package: "EverythingMac")],
+                          exclude: ["WebUI/renderer.js"],
                           resources: [.embedInCode("WebUI/start.html"), .embedInCode("WebUI/start.css"), .embedInCode("WebUI/start.js"), .embedInCode("WebUI/viewer.html")]),
         .executableTarget(name: "LoupeBench", dependencies: ["LoupeCore", "LoupeRender", "LoupeInspector", .product(name: "HomeScreenKit", package: "HomeScreenKit"), "CTurboJPEG", "CHeif", "CJXL",
                                                              .product(name: "FilmstripModel", package: "HomeScreenKit"),
