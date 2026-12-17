@@ -38,12 +38,19 @@ fileprivate struct Quad60 {
     var style: SIMD4<Float>
 }
 
+fileprivate struct QuadRun60 {
+    let texture: MTLTexture?
+    let firstQuad: Int
+    var count: Int
+}
+
 struct PreparedGrid60: @unchecked Sendable {
     let size: CGSize
     let readyCount: Int
     let retainedBytes: Int
     let hasDeferredText: Bool
-    fileprivate let quads: [(Quad60, MTLTexture?)]
+    fileprivate let quadBuffer: MTLBuffer?
+    fileprivate let runs: [QuadRun60]
     fileprivate let pipeline: MTLRenderPipelineState
     fileprivate let placeholder: MTLTexture
     fileprivate let visibleCards: [String: CardSurface58]
@@ -69,12 +76,16 @@ struct PreparedGrid60: @unchecked Sendable {
         encoder.setRenderPipelineState(pipeline)
         var pointSize = SIMD2(Float(size.width), Float(size.height))
         encoder.setVertexBytes(&pointSize, length: MemoryLayout<SIMD2<Float>>.stride, index: 1)
-        for (var quad, texture) in quads {
-            if let lifted, texture === lifted { continue }
-            encoder.setVertexBytes(&quad, length: MemoryLayout<Quad60>.stride, index: 0)
-            encoder.setFragmentBytes(&quad, length: MemoryLayout<Quad60>.stride, index: 0)
-            encoder.setFragmentTexture(texture ?? placeholder, index: 0)
-            encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        if let quadBuffer {
+            encoder.setVertexBuffer(quadBuffer, offset: 0, index: 0)
+            encoder.setFragmentBuffer(quadBuffer, offset: 0, index: 0)
+            for run in runs {
+                if let lifted, run.texture === lifted { continue }
+                encoder.setFragmentTexture(run.texture ?? placeholder, index: 0)
+                // The vertex ID carries the first quad's index without rebinding the buffer.
+                encoder.drawPrimitives(type: .triangleStrip, vertexStart: run.firstQuad * 4,
+                                       vertexCount: 4, instanceCount: run.count)
+            }
         }
         if fade>0 {
             var shade=Quad60(box:SIMD4(0,0,pointSize.x,pointSize.y),uv:SIMD4(0,0,1,1),
@@ -199,15 +210,19 @@ private final class AtlasWorker55: @unchecked Sendable {
     #include <metal_stdlib>
     using namespace metal;
     struct Quad { float4 box, uv, fill, style; };
-    struct Vertex { float4 pos [[position]]; float2 uv; };
-    vertex Vertex atlasV(uint i [[vertex_id]], constant Quad &q [[buffer(0)]],
+    struct Vertex { float4 pos [[position]]; float2 uv; uint quadIndex [[flat]]; };
+    vertex Vertex atlasV(uint i [[vertex_id]], uint instance [[instance_id]],
+                         device const Quad *quads [[buffer(0)]],
                          constant float2 &viewport [[buffer(1)]]) {
-        float2 uv = float2(i & 1, i >> 1);
+        uint quadIndex = (i >> 2) + instance;
+        device const Quad &q = quads[quadIndex];
+        float2 uv = float2(i & 1, (i >> 1) & 1);
         float2 position = (q.box.xy + uv * q.box.zw) / viewport;
-        return {float4(position * float2(2,-2) + float2(-1,1), 0, 1), uv};
+        return {float4(position * float2(2,-2) + float2(-1,1), 0, 1), uv, quadIndex};
     }
-    fragment float4 atlasF(Vertex v [[stage_in]], constant Quad &q [[buffer(0)]],
+    fragment float4 atlasF(Vertex v [[stage_in]], device const Quad *quads [[buffer(0)]],
                            texture2d<float> tex [[texture(0)]]) {
+        device const Quad &q = quads[v.quadIndex];
         constexpr sampler filter(coord::normalized, filter::linear, address::clamp_to_edge);
         float4 color = q.fill;
         if (q.style.z == 2) {
@@ -321,8 +336,19 @@ private final class AtlasWorker55: @unchecked Sendable {
 
         frame &+= 1
         let viewport = CGRect(origin: .zero, size: size)
-        var quads: [(Quad60, MTLTexture?)] = []
+        var quads: [Quad60] = []
+        var runs: [QuadRun60] = []
         quads.reserveCapacity(cells.count * (text ? 4 : 1))
+        runs.reserveCapacity(cells.count)
+        func append(_ quad: Quad60, texture: MTLTexture?) {
+            // Maintain painter order, including overlapping decorations and the lifted card.
+            if let last = runs.indices.last, runs[last].texture === texture {
+                runs[last].count += 1
+            } else {
+                runs.append(QuadRun60(texture: texture, firstQuad: quads.count, count: 1))
+            }
+            quads.append(quad)
+        }
         var visibleCards=[String:CardSurface58]()
         var ready = 0
         // Bound cold texture work per interactive frame. Hits do not consume this budget.
@@ -333,8 +359,8 @@ private final class AtlasWorker55: @unchecked Sendable {
         let fullUV = SIMD4<Float>(0, 0, 1, 1)
         func solid(_ rect: CGRect, radius: Float, color: SIMD4<Float>) {
             guard rect.width > 0, rect.height > 0 else { return }
-            quads.append((Quad60(box: box(rect), uv: fullUV, fill: color,
-                               style: SIMD4(radius, 0, 0, Float(scale))), nil))
+            append(Quad60(box: box(rect), uv: fullUV, fill: color,
+                          style: SIMD4(radius, 0, 0, Float(scale))), texture: nil)
         }
         func textTexture(_ key: CaptionKey, required: Bool) -> MTLTexture? {
             cached(.caption(key), build: {
@@ -355,8 +381,8 @@ private final class AtlasWorker55: @unchecked Sendable {
             let textureRect = CGRect(origin: rect.origin, size: CGSize(
                 width: CGFloat(key.width) / scale, height: CGFloat(key.height) / scale
             ))
-            quads.append((Quad60(box: box(textureRect), uv: fullUV, fill: color,
-                               style: SIMD4(0, 0, 2, 1)), texture))
+            append(Quad60(box: box(textureRect), uv: fullUV, fill: color,
+                          style: SIMD4(0, 0, 2, 1)), texture: texture)
         }
         let primary = SIMD4<Float>(0.76, 0.78, 0.82, 1)
         let secondary = SIMD4<Float>(0.37, 0.40, 0.46, 1)
@@ -372,10 +398,10 @@ private final class AtlasWorker55: @unchecked Sendable {
                     ? SIMD4(0.032, 0.046, 0.069, 1) : SIMD4(0.023, 0.024, 0.029, 1)
                 fill.w=cell.opacity
                 let uv = texture.map { imageUV($0, in: media, cover: cell.cover) } ?? fullUV
-                quads.append((Quad60(box: box(media), uv: uv, fill: fill,
-                                   style: SIMD4(7, cell.selected ? 2 : (cell.active ? 1 : 0),
-                                                texture == nil ? 0 : (cell.dimmed ? -1 : 1),
-                                                Float(scale))), texture))
+                append(Quad60(box: box(media), uv: uv, fill: fill,
+                              style: SIMD4(7, cell.selected ? 2 : (cell.active ? 1 : 0),
+                                           texture == nil ? 0 : (cell.dimmed ? -1 : 1),
+                                           Float(scale))), texture: texture)
                 if text && !cell.plain {
                     if cell.folder && texture == nil {
                         let side = min(36, min(media.width, media.height) * 0.5)
@@ -446,8 +472,14 @@ private final class AtlasWorker55: @unchecked Sendable {
             }
         }
         prune()
+        // The immutable grid owns this buffer. Metal also retains it through command completion.
+        let quadBuffer = quads.withUnsafeBytes { data -> MTLBuffer? in
+            guard !data.isEmpty, let address = data.baseAddress else { return nil }
+            return device.makeBuffer(bytes: address, length: data.count, options: .storageModeShared)
+        }
+        guard quads.isEmpty || quadBuffer != nil else { return nil }
         return PreparedGrid60(size: size, readyCount: ready, retainedBytes: bytes,
-                              hasDeferredText: deferred, quads: quads, pipeline: pipeline,
+                              hasDeferredText: deferred, quadBuffer: quadBuffer, runs: runs, pipeline: pipeline,
                               placeholder: placeholder, visibleCards: visibleCards)
     }
 
