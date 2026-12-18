@@ -60,12 +60,30 @@ import WebKit
         return url
     }
 
-    func chapterTarget(from source: URL, step: Int) async -> URL? {
-        guard chapterSource == source else { return nil }
+    struct Sibling: Sendable {
+        let url: URL
+        let ordinal: Int
+        let total: Int
+        let photos: Int?
+        let folders: Int?
+        let bytes: Int64?
+    }
+
+    func chapterTarget(from source: URL, step: Int) async -> Sibling? {
+        guard chapterSource == source, step == -1 || step == 1 else { return nil }
         let ticket = generation
-        let target = await siblingTarget(from: source, step: step)
+        let target = await siblingWindow(around: source, radius: 1)[step]
         guard !Task.isCancelled, generation == ticket, chapterSource == source else { return nil }
         return target
+    }
+
+    func chapterStrip(from source: URL, around center: URL, radius: Int) async -> [Int: URL] {
+        guard chapterSource == source, center.deletingLastPathComponent().quicklyStandardized.path ==
+                source.deletingLastPathComponent().quicklyStandardized.path else { return [:] }
+        let ticket = generation
+        let slice = await siblingWindow(around: center, radius: min(4, max(1, radius)))
+        guard !Task.isCancelled, generation == ticket, chapterSource == source else { return [:] }
+        return slice.mapValues(\.url)
     }
 
     func openChapter(_ target: URL, from source: URL) {
@@ -75,32 +93,34 @@ import WebKit
         host.load(.folder(target))
     }
 
-    private func siblingTarget(from source: URL, step: Int) async -> URL? {
-        guard let folders, step == -1 || step == 1 else { return nil }
+    private func siblingWindow(around source: URL, radius: Int) async -> [Int: Sibling] {
+        guard let folders else { return [:] }
+        let path = source.quicklyStandardized.path
         let parent = source.quicklyStandardized.deletingLastPathComponent()
-        guard parent.path != source.quicklyStandardized.path else { return nil }
-        guard let entries = try? await folders.folders(in: parent), !Task.isCancelled else { return nil }
+        guard parent.path != path,
+              let entries = try? await folders.folders(in: parent), !Task.isCancelled else { return [:] }
         let sort = folders.sort(for: .folder(parent))
-        let ordered = Task.detached(priority: .userInitiated) {
+        let job = Task.detached(priority: .userInitiated) { () -> [Int: Sibling] in
             let sorted = sort.order(entries.filter { $0.kind == .folder })
             guard !Task.isCancelled,
-                  let index = sorted.firstIndex(where: { $0.url.quicklyStandardized.path == source.quicklyStandardized.path }),
-                  sorted.indices.contains(index + step) else { return nil as URL? }
-            return sorted[index + step].url
+                  let center = sorted.firstIndex(where: { $0.url.quicklyStandardized.path == path }) else { return [:] }
+            var result: [Int: Sibling] = [:]
+            for offset in -radius...radius where sorted.indices.contains(center + offset) {
+                let entry = sorted[center + offset]
+                result[offset] = Sibling(url: entry.url, ordinal: center + offset + 1, total: sorted.count,
+                    photos: entry.summary?.photos ?? entry.count, folders: entry.summary?.folders,
+                    bytes: entry.summary?.bytes)
+            }
+            return result
         }
-        return await withTaskCancellationHandler {
-            let target = await ordered.value
-            return Task.isCancelled ? nil : target
-        } onCancel: {
-            ordered.cancel()
-        }
+        return await withTaskCancellationHandler { await job.value } onCancel: { job.cancel() }
     }
 
     private func neighbor(_ step: Int) {
         guard case .folder(let url) = collection.location, step == -1 || step == 1 else { return }
         neighborTask?.cancel()
         neighborTask = Task { [weak self] in
-            guard let self, let target = await siblingTarget(from: url, step: step),
+            guard let self, let target = await siblingWindow(around: url, radius: 1)[step]?.url,
                   !Task.isCancelled, running, collection.location == .folder(url) else { return }
             labOwner?.directFolder?.load(.folder(target))
         }

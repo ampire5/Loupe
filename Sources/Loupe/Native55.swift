@@ -12,6 +12,7 @@ struct Motion56 {
         case descend(CGRect)
         case ascend(String,[Cell55])
         case sideways(CGFloat)
+        case chapter([String:Cell55])
         case layout([String:CGRect])
         case neighbors([String:CGRect])
     }
@@ -94,7 +95,8 @@ private final class Canvas55: NSView {
         guard let x = lastX, let start = downX, let grid else { return }
         let next = e.locationInWindow.x
         guard dragged || abs(start - next) >= 4 else { return }
-        grid.chapterInput(x - next, ended: false, phased: true, fresh: !dragged)
+        if grid.overview { grid.moveOverview(x - next, ended: false, drag: true) }
+        else { grid.chapterInput(x - next, ended: false, phased: true, fresh: !dragged) }
         lastX = next
         dragged = true
     }
@@ -102,11 +104,14 @@ private final class Canvas55: NSView {
         guard lastX != nil else { return }
         lastX = nil
         downX = nil
-        if dragged { grid?.chapterInput(0, ended: true) }
+        if dragged {
+            if grid?.overview == true { grid?.moveOverview(0, ended: true, drag: true) }
+            else { grid?.chapterInput(0, ended: true) }
+        }
         else if grid?.previewingChapter == true {
             if grid?.confirmChapter() != true { grid?.cancelChapter() }
         }
-        else if grid?.overview == true { grid?.leaveOverview() }
+        else if grid?.overview == true { grid?.clickOverview(at: e.locationInWindow) }
     }
     override func rightMouseDown(with e: NSEvent) {
         if grid?.canOverview == true {
@@ -138,6 +143,25 @@ private final class Canvas55: NSView {
     override var isFlipped: Bool { true }
     private let scroller = ChapterScrollView()
     private let chapter = FolderChapter()
+    private let carousel = FolderCarousel()
+    var overviewNeighborCount: Int { carousel.neighborCount }
+    var overviewSelection: URL? { carousel.selected }
+
+    func moveOverview(_ delta: CGFloat, ended: Bool, drag: Bool) {
+        guard overview else { return }
+        carousel.move(delta, width: bounds.width, ended: ended, drag: drag)
+    }
+    fileprivate func clickOverview(at point: CGPoint) {
+        if carousel.click(convert(point, from: nil), size: bounds.size) { openOverviewSelection() }
+    }
+    private func openOverviewSelection() {
+        if let target = carousel.selected, let page, let source = page.chapterSource {
+            page.openChapter(target, from: source)
+        } else { leaveOverview() }
+    }
+    private func startOverview() {
+        if let page, let source = page.chapterSource { carousel.start(page, source: source) }
+    }
     var chapterSamples: Int { chapter.sampleCount }
 
     private(set) var overview = false
@@ -165,12 +189,14 @@ private final class Canvas55: NSView {
         guard canOverview, !chapter.active else { return }
         settlingDepth = nil
         inwardAmount = !overview && inwardID != nil ? min(1, max(0, -distance / 105)) : 0
+        if distance > 4 && !overview { startOverview() }
         overviewDepth = min(2, max(0, (overview ? 1 : 0) + distance / 140))
         invalidateFrame()
     }
 
     private func settleOverview(_ target: CGFloat) {
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || abs(target - overviewDepth) < 0.01 {
+            if target == 0 { carousel.reset() }
             overviewDepth = target
             settlingDepth = nil
         } else {
@@ -196,6 +222,10 @@ private final class Canvas55: NSView {
             settleOverview(0)
             return true
         }
+        if overview && distance <= -70 {
+            openOverviewSelection()
+            return true
+        }
         let wasOverview = overview
         if overview && distance >= 70 {
             leaveOverview()
@@ -203,6 +233,7 @@ private final class Canvas55: NSView {
             return true
         }
         overview = overview ? distance > -70 : distance >= 70
+        if overview { startOverview() }
         settleOverview(overview ? 1 : 0)
         return wasOverview || overview
     }
@@ -210,47 +241,6 @@ private final class Canvas55: NSView {
         cancelChapter()
         overview = false
         settleOverview(0)
-    }
-
-    private func projectOverview(_ cells: inout [Cell55], size: CGSize) {
-        guard overviewDepth > 0, let folder = page?.chapterSource else { return }
-        let p = min(1, overviewDepth)
-        let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        let fade = Float(min(1, 2 - overviewDepth))
-        let margin = max(16, size.width * 0.045)
-        let top = max(66, size.height * 0.16)
-        let viewport = CGRect(origin: .zero, size: size)
-        // Preserve the real visible textures. Never shrink the prefetch rows
-        // into view, and never include them in the overview's geometry.
-        cells.removeAll { !$0.rect.intersects(viewport) }
-        let capacity = min(4, max(2, Int(size.width / 150)))
-        let count = min(cells.count, capacity * 3)
-        let cols = max(1, min(capacity, count))
-        let rows = max(1, (count + cols - 1) / cols)
-        let w = max(1, (size.width - 2 * margin - CGFloat(cols - 1) * 12) / CGFloat(cols))
-        let h = max(1, (size.height - top - 42 - CGFloat(rows - 1) * 12) / CGFloat(rows))
-        for i in cells.indices {
-            if i < count {
-                let target = CGRect(x: margin + CGFloat(i % cols) * (w + 12),
-                                    y: top + CGFloat(i / cols) * (h + 12), width: w, height: h)
-                cells[i].rect = Motion56.mix(cells[i].rect, target, reduced ? (p >= 0.5 ? 1 : 0) : p)
-                cells[i].opacity = fade
-            } else { cells[i].opacity = Float(1 - p) }
-            cells[i].plain = p > 0.12
-        }
-        let title = overviewDepth > 1.5 ? folder.deletingLastPathComponent().lastPathComponent : folder.lastPathComponent
-        var heading = Cell55(key: "overview-heading", jpeg: nil, rect: .zero,
-            caption: CGRect(x: margin, y: top - 54, width: size.width - margin*2, height: 38),
-            title: title, selected: false, folder: false, cover: false)
-        heading.opacity = Float(p)
-        heading.overlay = true
-        cells.append(heading)
-        var hint = heading
-        hint.caption.origin.y = size.height - 31
-        hint.caption.size.height = 20
-        cells.append(Cell55(key: "overview-hint", jpeg: nil, rect: .zero, caption: hint.caption,
-            title: "Scroll or drag to preview folders   ·   Click to return", selected: false,
-            folder: false, cover: false, opacity: Float(p), overlay: true))
     }
 
     @discardableResult
@@ -326,7 +316,13 @@ private final class Canvas55: NSView {
                 var c=cell;c.rect=convert(c.rect,to:nil);return c
             }))
         }
-        if chapter.committing?.quicklyStandardized == new { return nil }
+        if chapter.committing?.quicklyStandardized == new {
+            return Motion56(route: .chapter(chapter.staged.mapValues { card in
+                var c = card
+                c.rect = convert(card.rect, to: nil)
+                return c
+            }))
+        }
         if new.deletingLastPathComponent().path==old.deletingLastPathComponent().path {
             return Motion56(route:.sideways(old.lastPathComponent.localizedStandardCompare(new.lastPathComponent) == .orderedAscending ? 1:-1))
         }
@@ -354,6 +350,20 @@ private final class Canvas55: NSView {
                 } else { cells[i].opacity=Float(p) }
             case .ascend:
                 cells[i].opacity=Float(0.18+0.82*p)
+            case .chapter(let staged):
+                if let card = staged[ids[i].1] {
+                    box = Motion56.mix(convert(card.rect, from: nil), target, p)
+                    if cells[i].jpeg == nil, card.jpeg != nil {
+                        var preview = card
+                        preview.rect = box
+                        preview.plain = true
+                        preview.opacity = Float(1 - p * p)
+                        cells.append(preview)
+                    }
+                } else {
+                    box = target.offsetBy(dx: 0, dy: 24 * (1 - p))
+                    cells[i].opacity = Float(p)
+                }
             case .sideways(let sign):
                 box=target.offsetBy(dx:sign*(1-p)*min(66,bounds.width*0.09),dy:0)
                 cells[i].opacity=Float(0.25+0.75*p)
@@ -373,6 +383,16 @@ private final class Canvas55: NSView {
             if case .layout=plan.route {
                 cells[i].plain=box.width<target.width*0.9
             } else {cells[i].plain=p<0.8}
+        }
+        if case .chapter(let staged) = plan.route {
+            let matched = Set(ids.prefix(n).map { $0.1 })
+            for (id, source) in staged where !matched.contains(id) {
+                var card = source
+                card.rect = convert(source.rect, from: nil).offsetBy(dx: 0, dy: -28 * p)
+                card.plain = true
+                card.opacity = Float(1 - p)
+                cells.append(card)
+            }
         }
         if case .ascend(let id,let outgoing)=plan.route,
            let target=ids.first(where:{$0.1==id})?.2 {
@@ -452,6 +472,7 @@ private final class Canvas55: NSView {
         heading.textColor = .labelColor
         addSubview(heading)
         chapter.grid = self
+        carousel.grid = self
         scroller.grid = self
         scroller.drawsBackground = false
         scroller.hasVerticalScroller = true
@@ -494,6 +515,7 @@ private final class Canvas55: NSView {
     func pause(_ release: Bool) {
         doc.clearPress()
         scroller.resetInput()
+        carousel.reset()
         overview = false
         overviewDepth = 0
         settlingDepth = nil
@@ -540,6 +562,7 @@ private final class Canvas55: NSView {
             chapter.reset()
             doc.clearPress()
             scroller.resetInput()
+            carousel.reset()
             lastPressedCard = nil
             overview = false
             overviewDepth = 0
@@ -679,7 +702,10 @@ private final class Canvas55: NSView {
             let t = min(1, (CACurrentMediaTime() - tween.start) / 0.16)
             overviewDepth = tween.from + (tween.to - tween.from) * t * (2 - t)
             dirty = true
-            if t >= 1 { settlingDepth = nil }
+            if t >= 1 {
+                settlingDepth = nil
+                if tween.to == 0 { carousel.reset() }
+            }
         }
         if chapter.active && chapter.advance(page) { return }
         if working { skipped+=1; return }
@@ -719,7 +745,7 @@ private final class Canvas55: NSView {
                                         dy: -min(5, box.height * 0.04) * inwardAmount)
             cells[n].active = true
         }
-        if overviewDepth > 0 { projectOverview(&cells, size: size) }
+        if overviewDepth > 0 { carousel.project(&cells, size: size, depth: overviewDepth) }
         if chapter.active { chapter.project(&cells, size: size) }
         let scene=VisibleGrid60(generation:gen, revision:revision, top:y, size:size,
                                 scale:window.backingScaleFactor, cells:cells, hits:ids)
@@ -852,8 +878,13 @@ private final class Canvas55: NSView {
             if e.keyCode == 53 { return true }
         }
         if overview {
-            leaveOverview()
-            if e.keyCode == 53 || e.keyCode == 36 { return true }
+            switch e.keyCode {
+            case 53: leaveOverview()
+            case 36, 76: openOverviewSelection()
+            case 123, 124: moveOverview(bounds.width * (e.keyCode == 123 ? -0.54 : 0.54), ended: true, drag: true)
+            default: return false
+            }
+            return true
         }
         let i=page.primary55 ?? visible.first ?? 0
         if e.modifierFlags.contains(.command) && e.keyCode==126 {page.up55();return true}

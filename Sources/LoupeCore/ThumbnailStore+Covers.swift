@@ -88,6 +88,13 @@ extension ThumbnailStore {
         return names.map { folder.appendingPathComponent($0) }
     }
 
+    package func chapterSummary(_ folder: URL) async -> FolderSummary? {
+        let locate = self.locate
+        guard let location = await Self.offActor({ locate(folder.appendingPathComponent("_")) }),
+              !Task.isCancelled else { return nil }
+        return storedSummary(at: location)
+    }
+
     /// Read a chapter preview from the catalog without enrolling the target
     /// in active thumbnail demand or decoding and re-encoding its JPEG.
     package func chapterJPEG(_ url: URL) async -> Data? {

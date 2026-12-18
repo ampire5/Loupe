@@ -1172,28 +1172,32 @@ Atlas55 prepares bounded visible textures, and RenderLoop presents the grid or v
 same drawable. ZoomTransit borrows the selected card until viewer presentation. A logical
 tab change cancels pending navigation and drops the prior transition origin.
 
-In Zoom Lab, ChapterScrollView routes ordinary travel through NSScrollView.
-The first edge encounter arms a direction. A fresh gesture continuing in that
-direction can reveal a sibling. A free-running wheel can never change folders
-on its own. ChapterIntent separates preview from confirmation. FolderChapter
-holds a single candidate and animates on Native55's existing display link.
-A short drag or incomplete wheel gesture retracts. A complete preview stays
-still until click, Return or an upward right-button drag confirms it. Escape
-or reversed travel backs out.
+In Zoom Lab 7.1, FolderChrome67 groups the folder identity on the left
+and view controls on the right. FolderShell67 reflows them on width changes.
+ChapterScrollView routes ordinary travel through NSScrollView. At the edge,
+direct trackpad travel drives a reversible FolderChapter scene on Native55's
+display link. ChapterTravel holds a preview before navigation. A phase-less
+wheel requires a fresh burst after the preview becomes ready. Momentum and
+timers never confirm navigation. Continuing, clicking or pressing Return
+can open the sibling. Escape or reversed travel backs out.
 
-A downward right drag transforms visible grid cells into a single-folder
-overview. Its scroll and drag gestures can start a preview away from the edge.
-An upward right drag in the grid opens the card under the original press
-after checking the generation, identity and scroll position. The photo viewer
-retains its normal right-button zoom and double-click return. See FolderChapterTests.
+A downward right drag scales the current grid into FolderCarousel. Scroll,
+horizontal drag and side clicks move the focus without changing location.
+Click the center, press Return or right-drag up to enter the focused folder.
+A further downward right drag goes to the parent. Outside the carousel an
+upward right drag opens the grid card under the original press after checking
+its identity and position. The viewer retains its own right-button zoom.
 
-WebFilePilot validates location and generation around sibling lookup.
+WebFilePilot validates location and generation around sibling lookups.
 FolderBrowserSource supplies the parent listing, sorted off the main actor.
-Only one neighbor supplies samples. ThumbnailStore.chapterJPEG returns up to
-twelve catalog JPEGs for a multirow preview. Lookup and sequential reads stop
-when the scene is reset. Native55 and Atlas55 compose the title, thumbnails
-and current folder in one frame. DirectFolderHost loads on confirmation.
-Search, recursive results and non-folder sources retain ordinary scrolling.
+The carousel retains up to seven folders and three catalog JPEGs per cover.
+FolderChapter requests one sibling, its summary and up to twelve samples.
+An empty catalog triggers a cancellable background listing for names only.
+Reset cancels the lookups and sequential reads. Native55 and Atlas55 compose
+titles, samples and the grid together. At confirmation DirectFolderHost
+loads the folder and Motion56 matches staged cards to grid cells by path.
+Search, recursive results and non-folder sources keep ordinary scrolling.
+See FolderChapterTests, FolderChromeTests and NativeFolderWindowBench.
 
 TabOverviewController uses cached previews for compositor-driven transitions.
 Motion generation guards prevent a delayed choice after dismissal. Both
