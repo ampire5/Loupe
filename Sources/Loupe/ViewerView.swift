@@ -27,10 +27,17 @@ import UniformTypeIdentifiers
         if showing && NeighborOverview.enabled { neighbors.cancel() }
         renderLoop.browser62(showing)
     }
-    func finishReturn62(_ frame:GridFrame61) {renderLoop.finishReturn62(frame)}
+    func finishReturn62(_ frame: GridFrame61) { renderLoop.finishReturn62(frame) }
     func grid61(_ frame:GridFrame61) {renderLoop.grid61(frame)}
     func removeGrid61(_ owner:UUID) {renderLoop.removeGrid61(owner)}
-    func openScene(_ opening:Opening58?) {renderLoop.openScene(opening)}
+    private static let baselineReturn = CommandLine.arguments.contains("--native-folder-bench") &&
+        ProcessInfo.processInfo.environment["LOUPE_RETURN_BASELINE"] == "1"
+
+    func openScene(_ opening: Opening58?) {
+        let clock = opening?.reverse62 != nil && !Self.baselineReturn
+            ? displayLink(target: renderLoop!, selector: #selector(RenderLoop.tickReturn(_:))) : nil
+        renderLoop.openScene(opening, clock: clock)
+    }
     var zoomPrepared: ((URL) -> Void)?
     var zoomReceipt: (URL, RenderLoop.PhotoPresentationRequest)? {
         didSet {

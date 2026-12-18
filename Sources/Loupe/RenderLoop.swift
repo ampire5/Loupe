@@ -11,17 +11,17 @@ import simd
 struct CardSurface58: @unchecked Sendable {
     let texture: MTLTexture
     let pipeline: MTLRenderPipelineState
-    func encode(_ frame:CGRect, crop:CGRect, target:MTLTexture, commands:MTLCommandBuffer, preserve:Bool=false)->Bool {
+    func encode(_ frame:CGRect, crop:CGRect, target:MTLTexture, commands:MTLCommandBuffer, preserve:Bool=false, opacity: Float = 1, background: MTLClearColor? = nil)->Bool {
         guard target.pixelFormat == .bgra8Unorm_srgb, !frame.isEmpty, !crop.isEmpty else {return false}
         let pass=MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture=target
         pass.colorAttachments[0].loadAction = preserve ? .load : .clear
         pass.colorAttachments[0].storeAction = .store
-        pass.colorAttachments[0].clearColor=MTLClearColorMake(0.007,0.0075,0.0097,1)
+        pass.colorAttachments[0].clearColor=background ?? MTLClearColorMake(0.007,0.0075,0.0097,1)
         guard let encoder=commands.makeRenderCommandEncoder(descriptor:pass) else {return false}
         let quad=[SIMD4<Float>(Float(crop.minX),Float(crop.minY),Float(crop.width),Float(crop.height)),
                   SIMD4<Float>(Float((crop.minX-frame.minX)/frame.width),Float((crop.minY-frame.minY)/frame.height),Float(crop.width/frame.width),Float(crop.height/frame.height)),
-                  SIMD4<Float>(0,0,0,1),SIMD4<Float>(0,0,1,1)]
+                  SIMD4<Float>(0,0,0,opacity),SIMD4<Float>(0,0,1,1)]
         var size=SIMD2(Float(target.width),Float(target.height))
         encoder.setRenderPipelineState(pipeline)
         quad.withUnsafeBytes { raw in
@@ -88,6 +88,7 @@ final class Opening58: Sendable {
     }
     let background62:GridFrame61?
     let reverse62:Double?
+
     private let presented62=OSAllocatedUnfairLock(initialState:0.0)
     func confirm62(_ p:Double) {presented62.withLock { $0=p }}
     var last62:Double {presented62.withLock {$0}}
@@ -343,8 +344,10 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
     private var drawnPhotoTransitionRunning = false
     private var photoTransitions: PhotoTransitionRenderer?
     private var idlePolicy = IdlePolicy()
+    private var returnClock: CADisplayLink?
     /// `pairColorSpace`'s last answer and the two spaces it was for.
     private var pairSpaces: (first: CGColorSpace, second: CGColorSpace, pair: PairColorSpace)?
+    private var openingSpace: (source: CGColorSpace, matrix: simd_float3x3?)?
     private var tagGate = TagGate<CGColorSpace>()
     private var framePeriod = FramePeriod()
     /// Set by the stop block (`stop`): the thread leaves its run loop.
@@ -462,6 +465,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         }
     }
     func finishReturn62(_ frame:GridFrame61) {
+        switchReturnClock(nil)
         change { s in
             s.opening=nil
             if s.browser62 {s.grid61=frame;s.gridRetries61=0;s.gridSerial64 &+= 1}
@@ -483,9 +487,37 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
             return true
         }
     }
-    func openScene(_ opening:Opening58?) {
+    func openScene(_ opening: Opening58?, clock: CADisplayLink?) {
+        if clock != nil || state.withLock({ $0.opening?.reverse62 != nil }) {
+            switchReturnClock(clock)
+        }
         opening?.trace?.mark("enqueue")
         change { if opening != nil { $0.grid61=nil }; $0.opening=opening }
+    }
+
+    /// A CAMetalDisplayLink exclusively owns the layer's drawable queue.
+    /// Release it on its own run loop before taking any direct drawable.
+    /// Cancellation and successful completion both restore the normal driver.
+    private func switchReturnClock(_ clock: CADisplayLink?) {
+        let loop = state.withLockUnchecked { $0.runLoop }
+        if let loop {
+            CFRunLoopPerformBlock(loop, CFRunLoopMode.defaultMode.rawValue) { [self] in
+                guard !finished else { clock?.invalidate(); return }
+                let replacing = returnClock != nil
+                returnClock?.invalidate()
+                returnClock = clock
+                if let clock {
+                    link?.invalidate()
+                    link = nil
+                    clock.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+                    clock.add(to: .current, forMode: .default)
+                } else if replacing {
+                    installMetalClock()
+                    resume()
+                }
+            }
+            CFRunLoopWakeUp(loop)
+        } else { clock?.invalidate() }
     }
     func cancelPhotoPresentation(_ request: PhotoPresentationRequest) {
         state.withLock { s in
@@ -686,12 +718,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
 
     // MARK: Render thread
 
-    private func run() {
-        renderer = TileRenderer(context: context, pixelFormat: layer.pixelFormat)
-        renderer?.log = { DebugLog.log($0) }
-        renderer?.effectWarning = { [weak self] message in
-            Task { @MainActor [weak self] in self?.onEffectWarning?(message) }
-        }
+    private func installMetalClock() {
         let link = CAMetalDisplayLink(metalLayer: layer)
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
         if let latency = RenderTuning.current.frameLatency { link.preferredFrameLatency = Float(latency) }
@@ -699,6 +726,15 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         link.delegate = self
         link.add(to: .current, forMode: .default)
         self.link = link
+    }
+
+    private func run() {
+        renderer = TileRenderer(context: context, pixelFormat: layer.pixelFormat)
+        renderer?.log = { DebugLog.log($0) }
+        renderer?.effectWarning = { [weak self] message in
+            Task { @MainActor [weak self] in self?.onEffectWarning?(message) }
+        }
+        installMetalClock()
         // In the same critical section as `stop`'s check: either it finds the run loop and queues the stop block, or
         // the thread finds `stopped` here and ends at once.
         let stopped = state.withLock { s -> Bool in
@@ -716,6 +752,8 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
     /// The render thread's part of `stop`: the link off the run loop, the renderer and snapshot let go, the loop left
     /// (`CFRunLoopStop` ends the current `run(mode:before:)`, and `finished` the `while` around it).
     private func shutDown() {
+        returnClock?.invalidate()
+        returnClock = nil
         link?.invalidate()
         link = nil
         renderer = nil
@@ -733,11 +771,23 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
             $0.wakeQueued = false
             $0.paused = false
         }
-        link?.isPaused = false
+        if returnClock == nil { link?.isPaused = false }
         DebugLog.log("resume")
     }
 
+    @objc func tickReturn(_ clock: CADisplayLink) {
+        guard returnClock === clock else { return }
+        let snapshot = state.withLock { $0 }
+        guard !snapshot.stopped, let opening = snapshot.opening, opening.reverse62 != nil,
+              snapshot.generation != drawnGeneration || drawnPhotoTransitionRunning else { return }
+        let now = CACurrentMediaTime()
+        guard let drawable = layer.nextDrawable(), state.withLock({ !$0.stopped && $0.opening === opening }) else { return }
+        draw(snapshot, drawable: drawable, timing: (now, CACurrentMediaTime()),
+             photoTime: clock.targetTimestamp, allowTransition: true, directPeriod: clock.targetTimestamp - clock.timestamp)
+    }
+
     func metalDisplayLink(_ link: CAMetalDisplayLink, needsUpdate update: CAMetalDisplayLink.Update) {
+        guard returnClock == nil, link === self.link else { return }
         guard !state.withLock({ $0.stopped }) else { return }   // the stop block is queued behind this callback
         // Late latch: wait (on this dedicated thread) until half a period away from the input phase, but
         // never closer than `latchMargin` to the deadline. The log line carries the callback's own time.
@@ -883,7 +933,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
 
     private func draw(_ snapshot: Snapshot, drawable: CAMetalDrawable,
                       timing: (callback: CFTimeInterval, drawable: CFTimeInterval)?, photoTime: CFTimeInterval,
-                      allowTransition: Bool) {
+                      allowTransition: Bool, directPeriod: Double? = nil) {
         if snapshot.browser62 && (snapshot.opening == nil || !allowTransition) {return}
         previousGrid64=nil
         let viewSize = snapshot.transform.viewSize
@@ -901,7 +951,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         flight?.mark("drawable",seq,timing?.drawable ?? CACurrentMediaTime())
         let pair = pairColorSpace(snapshot.pages)
         let progress62 = snapshot.opening?.fraction(photoTime>0 ? photoTime:CACurrentMediaTime()) ?? 1
-        let mix62 = snapshot.opening?.background62 != nil && progress62<0.38
+        let mix62 = snapshot.opening?.background62 != nil && progress62 < 0.82
         let outputSpace = snapshot.opening != nil && (mix62 || snapshot.photoOwner != snapshot.opening?.owner || snapshot.pages.first.image?.finestResidentLevel == nil)
             ? Self.gridSpace61 : (pair.layer ?? snapshot.pages.leadImage?.colorSpace ?? snapshot.expected ?? Self.noImageColorSpace)
         guard retagIfNeeded(for: outputSpace) else {
@@ -945,12 +995,15 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         if let opening=snapshot.opening,allowTransition {
             let p=progress62
             let reverse=opening.reverse62 != nil
+            if reverse { flight?.mark("reverse",seq) }
             let final=reverse ? p<=0 : p>=1
-            let fade=min(1,p/0.38)
+            // Keep the same projected rectangle as the thumbnail becomes the
+            // viewer image. The surroundings have their own independent fade.
+            let fade = min(1, p / 0.82)
             var composed=false
             if mix62,let grid=opening.background62 {
                 composed=grid.prepared.encode(into:commands,target:target,viewport:grid.viewport,
-                    fade:fade*fade*(3-2*fade),lifted:p==0 ? nil:opening.tile.texture)
+                    fade:fade*fade*(3-2*fade),lifted:p==0 ? nil:opening.tile.texture, background: snapshot.background)
             }
             flight?.mark("target",seq,clock,Int(p*10000))
             let current=snapshot.photoOwner==opening.owner && snapshot.pages.second==nil && snapshot.pages.first.image != nil
@@ -962,14 +1015,27 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
             var live=false
             let level=hasGeometry ? snapshot.pages.first.image?.finestResidentLevel : nil
             flight?.mark("encode",seq,CACurrentMediaTime(),level ?? -1)
-            if !mix62, !snapshot.held, hasGeometry, !clip.isEmpty, level != nil {
-                let picture=drawPage(snapshot.pages.first,first:true,conversion:pair.first,
-                    shared:final ? targetTransform:projected,bypassColour:snapshot.bypassColour,
-                    at:drawTime,into:commands,target:target,openingCrop:final ? nil : clip)
-                live=picture.painted
+            var conversion = pair.first
+            var compatible = true
+            if mix62, let space = snapshot.pages.first.image?.colorSpace, space != Self.gridSpace61 {
+                if openingSpace?.source != space {
+                    openingSpace = (space, PairColorSpace.matrix(from: space, to: Self.gridSpace61))
+                }
+                conversion = openingSpace?.matrix
+                compatible = conversion != nil
+            }
+            let sharpness = min(1, max(0, (p - 0.08) / 0.46))
+            if sharpness > 0, compatible, !snapshot.held, hasGeometry, !clip.isEmpty, level != nil {
+                let picture = drawPage(snapshot.pages.first, first: !composed, conversion: conversion,
+                    shared: final ? targetTransform : projected, bypassColour: snapshot.bypassColour,
+                    at: drawTime, into: commands, target: target, openingCrop: final ? nil : clip)
+                live = picture.painted
                 flight?.mark(picture.detail ? "detail":"page",seq,CACurrentMediaTime(),renderer.encodedLevel ?? -1)
             }
-            if !live && !(composed && p==0) && !opening.tile.encode(frame,crop:clip,target:target,commands:commands,preserve:composed) {
+            let thumbnail = live ? 1 - sharpness * sharpness * (3 - 2 * sharpness) : 1
+            if thumbnail > 0, !(composed && p == 0),
+               !opening.tile.encode(frame, crop: clip, target: target, commands: commands,
+                                    preserve: composed || live, opacity: Float(thumbnail), background: snapshot.background) {
                 commands.commit()
                 DispatchQueue.main.async { opening.shown(true,0,false) }
                 return
@@ -986,6 +1052,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
             drawable.addPresentedHandler { [weak self] d in
                 let time=d.presentedTime
                 flight?.mark("receipt",seq)
+                if time <= 0 { flight?.mark("discarded",seq) }
                 if time>0 {
                     opening.confirm62(p)
                     flight?.mark("present",seq,time)
@@ -1000,7 +1067,13 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
                     }
                 }
             }
-            commands.present(drawable)
+            // Only a directly acquired drawable permits a presentation time.
+            // The offset is relative to this display's period. See bench/zoom70.md.
+            if let period = directPeriod, period > 0, period < 0.05 {
+                commands.present(drawable, atTime: clock + period * 0.88)
+            } else {
+                commands.present(drawable)
+            }
             flight?.mark("commit",seq)
             commands.commit()
             flight?.mark("sent",seq)

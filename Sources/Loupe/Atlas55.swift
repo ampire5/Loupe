@@ -58,7 +58,7 @@ struct PreparedGrid60: @unchecked Sendable {
     func borrow(_ key: String) -> CardSurface58? { visibleCards[key] }
 
     @discardableResult
-    func encode(into buffer: MTLCommandBuffer, target: MTLTexture, viewport: CGRect, fade: Double = 0, lifted: MTLTexture? = nil) -> Bool {
+    func encode(into buffer: MTLCommandBuffer, target: MTLTexture, viewport: CGRect, fade: Double = 0, lifted: MTLTexture? = nil, background: MTLClearColor? = nil) -> Bool {
         guard target.pixelFormat == .bgra8Unorm_srgb else { return false }
         let clip=viewport.intersection(CGRect(x:0,y:0,width:target.width,height:target.height)).integral
         guard !clip.isEmpty, viewport.width>0, viewport.height>0 else {return false}
@@ -66,7 +66,13 @@ struct PreparedGrid60: @unchecked Sendable {
         pass.colorAttachments[0].texture = target
         pass.colorAttachments[0].loadAction = .clear
         pass.colorAttachments[0].storeAction = .store
-        pass.colorAttachments[0].clearColor = MTLClearColorMake(0.007, 0.0075, 0.0097, 1)
+        let grid = MTLClearColorMake(0.007, 0.0075, 0.0097, 1)
+        let backdrop = background ?? grid
+        let strength = min(1, max(0, fade))
+        pass.colorAttachments[0].clearColor = MTLClearColorMake(
+            grid.red + (backdrop.red - grid.red) * strength,
+            grid.green + (backdrop.green - grid.green) * strength,
+            grid.blue + (backdrop.blue - grid.blue) * strength, 1)
         guard let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return false }
         // Metal viewport and scissor use top-left physical pixels.
         encoder.setViewport(MTLViewport(originX:viewport.minX,originY:viewport.minY,
@@ -89,7 +95,7 @@ struct PreparedGrid60: @unchecked Sendable {
         }
         if fade>0 {
             var shade=Quad60(box:SIMD4(0,0,pointSize.x,pointSize.y),uv:SIMD4(0,0,1,1),
-                             fill:SIMD4(0.007,0.0075,0.0097,Float(min(1,fade))),style:SIMD4(0,0,0,1))
+                             fill:SIMD4(Float(backdrop.red),Float(backdrop.green),Float(backdrop.blue),Float(strength)),style:SIMD4(0,0,0,1))
             encoder.setVertexBytes(&shade,length:MemoryLayout<Quad60>.stride,index:0)
             encoder.setFragmentBytes(&shade,length:MemoryLayout<Quad60>.stride,index:0)
             encoder.setFragmentTexture(placeholder,index:0)
@@ -243,7 +249,9 @@ private final class AtlasWorker55: @unchecked Sendable {
             float outline = smoothstep(-q.style.y-aa, -q.style.y+aa, distance);
             color.rgb = mix(color.rgb, q.style.y > 1.5 ? float3(0.10, 0.38, 1.0) : float3(0.32, 0.43, 0.60), outline);
         }
-        return color * coverage * q.fill.a;
+        // Attachment blending is premultiplied. Apply the fade once to
+        // alpha as well as RGB, even when this quad is a solid background.
+        return float4(color.rgb, 1.0) * coverage * q.fill.a;
     }
     """
 
@@ -438,7 +446,7 @@ private final class AtlasWorker55: @unchecked Sendable {
             }
             var titleColor = primary
             titleColor.w = cell.opacity
-            label(cell.title, in: cell.caption, fontSize: cell.overlay && media.isEmpty ? 23 : 12, color: titleColor)
+            label(cell.title, in: cell.caption, fontSize: cell.overlay && media.isEmpty && cell.caption.height >= 32 ? 23 : 12, color: titleColor)
             let detail = cell.detail.isEmpty ? cell.folderCount.map { String($0) } ?? "" : cell.detail
             var detailColor = secondary
             detailColor.w = cell.opacity
