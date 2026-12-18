@@ -62,6 +62,42 @@ import Testing
         #expect(command["folder"] as? Int == 195)
     }
 
+    @Test func folderIdentityAndViewControlsShareWideRowAndReflow() throws {
+        _ = NSApplication.shared
+        let chrome = FolderChrome67()
+        chrome.apply(snapshot: ["gen": 6, "total": 700, "folders": 0, "title": "Archive"])
+        let title = try #require(chrome.header.subviews.compactMap { $0 as? NSTextField }
+            .first { $0.stringValue == "Archive" })
+        let counts = try #require(chrome.header.subviews.compactMap { $0 as? NSTextField }
+            .first { $0.stringValue == "700 photos" })
+        let slider = try #require(chrome.header.subviews.compactMap { $0 as? NSSlider }.first)
+        let sort = try #require(chrome.header.subviews.compactMap { $0 as? NSSegmentedControl }
+            .first { $0.segmentCount == 3 })
+        let icon = try #require(chrome.header.subviews.compactMap { $0 as? NSImageView }.first)
+
+        chrome.header.frame = CGRect(x: 0, y: 0, width: 1140, height: 200)
+        chrome.header.layoutSubtreeIfNeeded()
+        let wideHeight = chrome.headerHeight
+        #expect(title.font?.pointSize == 28)
+        #expect(!icon.isHidden && icon.frame.maxX < title.frame.minX)
+        #expect(counts.frame.minX == title.frame.minX)
+        #expect(counts.frame.minY > title.frame.minY)
+        #expect(sort.frame.minX > title.frame.maxX)
+        #expect(sort.frame.midY == slider.frame.midY)
+        #expect(sort.frame.midY < counts.frame.maxY)
+
+        chrome.header.frame = CGRect(x: 0, y: 0, width: 640, height: 200)
+        chrome.header.layoutSubtreeIfNeeded()
+        #expect(chrome.headerHeight > wideHeight)
+        #expect(sort.frame.minY >= counts.frame.maxY)
+        #expect(slider.frame.minY >= counts.frame.maxY)
+
+        chrome.header.frame = CGRect(x: 0, y: 0, width: 1140, height: 200)
+        chrome.header.layoutSubtreeIfNeeded()
+        #expect(chrome.headerHeight == wideHeight)
+        #expect(sort.frame.minX > title.frame.maxX)
+    }
+
     @Test func footerReservesRoomForSelectionAndFreeSpace() throws {
         _ = NSApplication.shared
         let chrome = FolderChrome67()

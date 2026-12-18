@@ -47,7 +47,7 @@ final class FolderChrome67: NSObject {
     private let bottom = Bar()
     var header: NSView { top }
     var footer: NSView { bottom }
-    private(set) var headerHeight: CGFloat = 82
+    private(set) var headerHeight: CGFloat = 88
     let footerHeight: CGFloat = 28
     var send: (([String: Any]) -> Void)?
     var liveSize: ((CGFloat, CGFloat, Bool) -> Void)?
@@ -57,6 +57,7 @@ final class FolderChrome67: NSObject {
     private static let accent = NSColor(srgbRed: 167/255, green: 210/255, blue: 1, alpha: 1)
 
     private var collection = false
+    private let icon = NSImageView()
     private let title = NSTextField(labelWithString: "")
     private let counts = NSTextField(labelWithString: "")
     private let phase = NSTextField(labelWithString: "")
@@ -101,12 +102,23 @@ final class FolderChrome67: NSObject {
             bar.wantsLayer = true
             bar.layer?.backgroundColor = background.cgColor
         }
+        top.layer?.backgroundColor = NSColor(srgbRed: 28/255, green: 30/255, blue: 36/255, alpha: 1).cgColor
+        bottom.layer?.backgroundColor = NSColor(srgbRed: 32/255, green: 34/255, blue: 40/255, alpha: 1).cgColor
         for divider in [line, folderLine, footerLine] {
             divider.wantsLayer = true
             divider.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.1).cgColor
         }
-        title.font = .systemFont(ofSize: 19, weight: .semibold)
+        icon.wantsLayer = true
+        icon.layer?.cornerRadius = 10
+        icon.layer?.backgroundColor = Self.accent.withAlphaComponent(0.09).cgColor
+        icon.contentTintColor = Self.accent
+        icon.imageScaling = .scaleNone
+        icon.symbolConfiguration = .init(pointSize: 24, weight: .regular)
+        icon.image = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
+        icon.setAccessibilityElement(false)
+        title.font = .systemFont(ofSize: 28, weight: .semibold)
         title.lineBreakMode = .byTruncatingTail
+        title.cell?.truncatesLastVisibleLine = true
         for label in [counts, phase, selection, volume, details] {
             label.font = .systemFont(ofSize: 12)
             label.textColor = Self.muted
@@ -119,6 +131,7 @@ final class FolderChrome67: NSObject {
         cache.toolTip = "JPEG thumbnails in this window. Show diagnostics"
         cache.setAccessibilityLabel("Thumbnail cache diagnostics")
         favorite.setAccessibilityLabel("Favorite folder")
+        favorite.font = .systemFont(ofSize: 18, weight: .medium)
         for (button, label) in [(previousFolder, "Previous folder"), (nextFolder, "Next folder")] {
             button.toolTip = label
             button.setAccessibilityLabel(label)
@@ -165,7 +178,7 @@ final class FolderChrome67: NSObject {
         photoSize.target = self
         photoSize.action = #selector(resize(_:))
         photoSize.finishedTracking = { [weak self] in self?.commitSize() }
-        for view: NSView in [previousFolder, nextFolder, title, favorite, counts, sort, photoSize, inspector, style,
+        for view: NSView in [icon, previousFolder, nextFolder, title, favorite, counts, sort, photoSize, inspector, style,
                               metadata, captions, phase, line, fold, jump, folderLine, details] {
             top.addSubview(view)
         }
@@ -187,7 +200,12 @@ final class FolderChrome67: NSObject {
         let nextPlace = snapshot["place"] as? Int ?? place
         if nextPlace != place { atPhotos = false; folded = false }
         place = nextPlace
-        collection = (snapshot["surface"] as? String ?? "folder") != "folder"
+        let isCollection = (snapshot["surface"] as? String ?? "folder") != "folder"
+        if collection != isCollection {
+            collection = isCollection
+            icon.image = NSImage(systemSymbolName: collection ? "photo.on.rectangle.angled" : "folder",
+                                 accessibilityDescription: nil)
+        }
         total = snapshot["total"] as? Int ?? 0
         folders = snapshot["folders"] as? Int ?? 0
         folded = folders < total && (snapshot["folded"] as? Bool ?? folded)
@@ -235,7 +253,7 @@ final class FolderChrome67: NSObject {
         }
         if let enabled = state["favorite"] as? Bool {
             favorite.title = enabled ? "★" : "☆"
-            favorite.contentTintColor = enabled ? Self.accent : .labelColor
+            favorite.contentTintColor = enabled ? NSColor(srgbRed: 231/255, green: 185/255, blue: 102/255, alpha: 1) : Self.muted
             favorite.setAccessibilityLabel(enabled ? "Remove folder from Favorites" : "Favorite folder")
         }
         if let enabled = state["inspector"] as? Bool { inspector.contentTintColor = enabled ? Self.accent : .labelColor }
@@ -340,54 +358,102 @@ final class FolderChrome67: NSObject {
         guard width > 0 else { return }
         let pad = min(padding(width), width / 2)
         let right = width - pad
-        let available = right - pad
-        var x = pad
-        var y: CGFloat = 14
-        func add(_ view: NSView, width: CGFloat? = nil, gap: CGFloat = 8) {
-            let idealWidth = ceil(width ?? view.intrinsicContentSize.width)
-            let w = max(0, min(idealWidth, available))
-            if x > pad && x + w > right { x = pad; y += 30 }
-            let height = min(26, max(16, view.intrinsicContentSize.height))
-            view.frame = NSRect(x: x, y: y + (26 - height) / 2, width: w, height: height)
-            x += w + gap
-        }
+        let available = max(0, right - pad)
+        let rowHeight: CGFloat = 30
+        let controlGap: CGFloat = 8
+        let smallGap: CGFloat = 3
 
         for button in [previousFolder, nextFolder, favorite, inspector] { button.isHidden = collection }
-        if !collection {
-            add(previousFolder, width: 28, gap: 2)
-            add(nextFolder, width: 28)
-        }
         counts.isHidden = counts.stringValue.isEmpty
-        let countsWidth = counts.isHidden ? 0 : ceil(counts.intrinsicContentSize.width) + 8
-        let titleWidth = min(ceil(title.intrinsicContentSize.width) + 8,
-                             max(0, right - x - 33 - (counts.isHidden ? 0 : countsWidth + 8)))
-        if titleWidth >= 56 {
-            add(title, width: titleWidth)
-            if !collection { add(favorite, width: 25) }
-            if !counts.isHidden { add(counts, width: countsWidth) }
-        } else {
-            // Keep the count and controls intact on very narrow windows.
-            add(title, width: max(56, right - x - 33))
-            if !collection { add(favorite, width: 25) }
-            if !counts.isHidden { add(counts, width: countsWidth) }
+        sort.isHidden = sortKeys.isEmpty
+        phase.isHidden = phase.stringValue.isEmpty
+        let countWidth = counts.isHidden ? 0 : ceil(counts.intrinsicContentSize.width) + 8
+
+        // Keep the real controls mounted. Reflow by groups so the active gesture or
+        // key view never has to move to a different control when the window resizes.
+        let sortWidth = CGFloat(sortKeys.count) * 62
+        let styleWidth: CGFloat = 114
+        let sliderWidth = min(132, max(76, width * 0.11))
+        let toggles = [(metadata, CGFloat(30)), (captions, CGFloat(30))]
+            + (collection ? [] : [(inspector, CGFloat(30))])
+        var groups: [[(NSView, CGFloat)]] = []
+        if !sort.isHidden { groups.append([(sort, sortWidth)]) }
+        groups.append([(style, styleWidth)])
+        groups.append(toggles.map { ($0.0 as NSView, $0.1) })
+        groups.append([(photoSize, sliderWidth)])
+
+        func groupWidth(_ group: [(NSView, CGFloat)]) -> CGFloat {
+            group.reduce(0) { $0 + $1.1 } + CGFloat(max(0, group.count - 1)) * smallGap
+        }
+        let controlsWidth = groups.reduce(0) { $0 + groupWidth($1) }
+            + CGFloat(max(0, groups.count - 1)) * controlGap
+        let iconSize: CGFloat = 44
+        let iconBlock = iconSize + 10
+        let actionWidth = min(28, floor(available / 4))
+        let folderActions: CGFloat = collection ? 0 : 3 * actionWidth + 8
+        let identityMinimum = iconBlock + max(112, countWidth) + folderActions
+        let paired = available >= identityMinimum + controlsWidth + 14
+        let mainHeight: CGFloat = paired ? 88 : 74
+        let identityRight = paired ? right - controlsWidth - 14 : right
+
+        // Folder identity is a fixed-height two-line block. The name can truncate
+        // independently, leaving room for the count and folder navigation.
+        let identityRoom = max(0, identityRight - pad)
+        icon.isHidden = identityRoom < iconBlock + folderActions + max(72, countWidth)
+        let titleLeft = pad + (icon.isHidden ? 0 : iconBlock)
+        let titleEnd = max(titleLeft, identityRight - folderActions)
+        let titleWidth = max(0, titleEnd - titleLeft)
+        if !icon.isHidden {
+            icon.frame = NSRect(x: pad, y: (mainHeight - iconSize) / 2, width: iconSize, height: iconSize)
+        }
+        title.frame = NSRect(x: titleLeft, y: (mainHeight - 52) / 2,
+                             width: titleWidth, height: 34)
+        counts.frame = NSRect(x: titleLeft, y: title.frame.maxY + 1,
+                              width: min(titleWidth, countWidth), height: 17)
+
+        if !collection {
+            let actionY = (mainHeight - rowHeight) / 2
+            let favoriteX = min(max(titleLeft, titleLeft + ceil(title.intrinsicContentSize.width) + 6),
+                                titleEnd + 2)
+            let actionRight = identityRight
+            favorite.frame = NSRect(x: max(pad, min(favoriteX, actionRight - folderActions + 2)),
+                                    y: title.frame.minY + 2, width: actionWidth, height: rowHeight)
+            previousFolder.frame = NSRect(x: actionRight - 2 * actionWidth - 2, y: actionY,
+                                          width: actionWidth, height: rowHeight)
+            nextFolder.frame = NSRect(x: actionRight - actionWidth, y: actionY,
+                                      width: actionWidth, height: rowHeight)
+            // A natural-width name leaves its favorite button immediately adjacent.
+            // Its label frame must end there too so hit-testing and truncation agree.
+            title.frame.size.width = max(0, min(titleWidth, favorite.frame.minX - titleLeft - 2))
         }
 
-        x = pad
-        y += 33
-        sort.isHidden = sortKeys.isEmpty
-        if !sort.isHidden { add(sort, width: CGFloat(sortKeys.count) * 62) }
-        add(style, width: 114)
-        add(metadata, width: 28, gap: 4)
-        add(captions, width: 28, gap: 4)
-        if !collection { add(inspector, width: 28) }
-        let sliderWidth = min(142, max(72, width * 0.16))
-        if x + sliderWidth <= right { x = max(x, right - sliderWidth) }
-        add(photoSize, width: sliderWidth)
-        phase.isHidden = phase.stringValue.isEmpty
-        if !phase.isHidden { add(phase, width: ceil(phase.intrinsicContentSize.width) + 8) }
+        var x = paired ? right - controlsWidth : pad
+        var y = paired ? (mainHeight - rowHeight) / 2 : mainHeight
+        for group in groups {
+            let desired = groupWidth(group)
+            if x > pad && x + desired > right {
+                x = pad
+                y += rowHeight + 6
+            }
+            for (view, ideal) in group {
+                let w = min(ideal, available)
+                if x > pad && x + w > right {
+                    x = pad
+                    y += rowHeight + 6
+                }
+                view.frame = NSRect(x: x, y: y, width: w, height: rowHeight)
+                x += w + smallGap
+            }
+            x += controlGap - smallGap
+        }
+        y = paired ? mainHeight : y + rowHeight + 10
 
-        y += 35
+        if !phase.isHidden {
+            phase.frame = NSRect(x: pad, y: y + 2, width: available, height: 17)
+            y += 24
+        }
         line.frame = NSRect(x: 0, y: y - 1, width: width, height: 1)
+
         fold.isHidden = collection || folders == 0
         fold.isEnabled = total > folders
         jump.isHidden = fold.isHidden || folded || !fold.isEnabled
@@ -395,20 +461,21 @@ final class FolderChrome67: NSObject {
         if !fold.isHidden {
             let foldTitle = (folded ? "▸" : "▾") + "  Folders  \(folders)"
             if fold.title != foldTitle { fold.title = foldTitle }
-            x = pad
-            y += 8
-            add(fold, width: max(106, fold.intrinsicContentSize.width))
+            let foldWidth = min(available, max(106, ceil(fold.intrinsicContentSize.width)))
+            fold.frame = NSRect(x: pad, y: y + 5, width: foldWidth, height: rowHeight)
             if !jump.isHidden {
-                let jumpWidth = max(110, jump.intrinsicContentSize.width)
-                x = max(x, right - jumpWidth)
-                add(jump, width: jumpWidth)
+                let jumpWidth = min(available, max(110, ceil(jump.intrinsicContentSize.width)))
+                let separateRow = foldWidth + jumpWidth + controlGap > available
+                jump.frame = NSRect(x: right - jumpWidth, y: y + 5 + (separateRow ? rowHeight : 0),
+                                    width: jumpWidth, height: rowHeight)
+                if separateRow { y += rowHeight }
             }
-            y += 34
-            folderLine.frame = NSRect(x: 0, y: y - 1, width: width, height: 1)
+            y += 40
+            folderLine.frame = NSRect(x: pad, y: y - 1, width: available, height: 1)
         }
         details.isHidden = !showStats
         if showStats {
-            details.frame = NSRect(x: pad, y: y + 4, width: max(0, right - pad), height: 18)
+            details.frame = NSRect(x: pad, y: y + 4, width: available, height: 18)
             y += 26
         }
         if headerHeight != y {

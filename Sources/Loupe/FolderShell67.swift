@@ -126,6 +126,10 @@ import HomeScreenKit
             return
         }
         let available = max(0, bounds.width - inset)
+        if chrome.header.frame.width != available {
+            chrome.header.setFrameSize(NSSize(width: available, height: chrome.headerHeight))
+            chrome.header.layoutSubtreeIfNeeded()
+        }
         let top = min(bounds.height, chrome.headerHeight)
         let bottom = min(bounds.height - top, chrome.footerHeight)
         chrome.header.frame = CGRect(x: inset, y: 0, width: available, height: top)
