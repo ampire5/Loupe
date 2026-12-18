@@ -443,7 +443,7 @@ import WebKit
             else {
                 // Freeze the last drawable under Viewer until the common cover finishes.
                 let covering = labOwner?.directFolder?.container.coveringViewer == true
-                let crossing = moved && pending56 != nil
+                let crossing = moved && visible && (pending56 != nil || (nativeFolder && native55?.confirmed62 != nil))
                 if tab.phase == .parked && !moved && !covering {
                     native55?.park63()
                 } else {
@@ -962,6 +962,10 @@ import WebKit
                       let action = gridBridge.action(launch, place: placeToken, keyboardFocused: hasGridFocus,
                                                      selectedID: browser.webSelection) else { return }
                 gridBridge.cancelTyping()
+                if PDFFile.matches(url) {
+                    browser.performWebCommand(.card(action.command(multiple: browser.webMultiple), action.id))
+                    return
+                }
                 let live = owner.directFolder?.container
                 owner.zoomTransit.nativeCrop = msg["nativeCrop"] as? Bool
                 owner.zoomTransit.wantsLift = (msg["lift"] as? Bool == true)
@@ -973,7 +977,7 @@ import WebKit
             }
             // The direct host can keep the existing composited surface in place.
             // Only the compatibility host needs a bitmap before navigation.
-            if owner.directFolder != nil || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            if PDFFile.matches(url) || owner.directFolder != nil || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                 deliver(nil)
                 return nil
             }
@@ -1341,7 +1345,7 @@ extension WebFilePilot {
         gridBridge.cancelTyping()
         openTicket &+= 1
         if action.open == .open, let owner = labOwner, let live = owner.directFolder?.container,
-           let entry = tab.cards.entry(id, in: collection), entry.kind == .file {
+           let entry = tab.cards.entry(id, in: collection), entry.kind == .file, !PDFFile.matches(entry.url) {
             let transit = owner.zoomTransit
             transit.input59 = CACurrentMediaTime()
             transit.nativeCrop = cover

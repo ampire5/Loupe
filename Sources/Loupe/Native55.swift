@@ -292,7 +292,9 @@ private final class Canvas55: NSView {
         atlas.clear(keepingCaptions: true)
         lastWindow=[]
     }
+    private var holdDeadline: CFTimeInterval?
     func pause(_ release: Bool) {
+        holdDeadline = nil
         motion=nil;recent=[]
         paused = true
         revision &+= 1
@@ -304,12 +306,21 @@ private final class Canvas55: NSView {
         }
     }
     func expireHold() {
-        let ticket=revision
-        DispatchQueue.main.asyncAfter(deadline:.now()+0.18) { [weak self] in
-            guard let self,revision==ticket,paused else {return}
-            detach61()
-            isHidden=true
-            atlas.clear()
+        // Reuse the existing disconnected-share deadline. No redraw until a thumbnail
+        // arrives or the deadline fires. Stale pixels must never be selectable.
+        shown = []
+        let deadline = CACurrentMediaTime() + 0.18
+        holdDeadline = deadline
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
+            guard let self, holdDeadline == deadline else { return }
+            holdDeadline = nil
+            if paused {
+                detach61()
+                isHidden = true
+                atlas.clear()
+            } else {
+                invalidateFrame()
+            }
         }
     }
     func off() {
@@ -473,6 +484,9 @@ private final class Canvas55: NSView {
             guard self.accepts(scene),let grid=result, let owner=page.labOwner,
                   owner.isShowingHome,let window=self.window,owner.viewerView.window === window else {return}
             if owner.zoomTransit.returning61 {owner.zoomTransit.waitingGrid61=self;return}
+            if let deadline = self.holdDeadline, self.motion == nil, grid.readyCount == 0,
+               CACurrentMediaTime() < deadline { return }
+            self.holdDeadline = nil
             // Keep a stationary drawable while the missing captions are built.
             // Scroll and layout motion still present the latest prepared geometry.
             if grid.hasDeferredText, self.attempts < max(12, min(48, scene.cells.count)), self.motion == nil, self.path == nil,

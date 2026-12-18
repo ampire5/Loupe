@@ -1260,6 +1260,8 @@ import UniformTypeIdentifiers
     private func showPDF(_ url: URL, view: String? = nil, restoring: Bool = false) {
         pausePhotoShowForInput()
         guard !isClosed, let window, let container = window.contentView else { return }
+        zoomTransit.end()
+        zoomTransit.forget62()
         activeViewerContent.remove()?.removeFromSuperview()
         if isShowingHome { hideHome() }
         refreshStandaloneCustomViewerVisibility()
@@ -1606,7 +1608,7 @@ import UniformTypeIdentifiers
     /// title, which is that too, except on Home, where the browser gives the folder's name and the line under it
     /// (`homeWindowText`). Every change of Home, the pending tab or the session ends here.
     private func updateTitle() {
-        if !activatingMission, let sessions = missionSessions, !isShowingHome, let url = session.playlist?.current,
+        if !activatingMission, let sessions = missionSessions, !isShowingHome, let url = pdfReader?.url ?? session.playlist?.current,
            sessions.current.viewer != url {
             sessions.current.preview = nil
             sessions.current.viewer = url
@@ -2612,11 +2614,14 @@ import UniformTypeIdentifiers
         directFolder?.page.beginLogicalTab(anchor: tab.saved?.anchor)
 
         restoreBrowserAt = tab.start || tab.surface != nil ? nil : (tab.folder, tab.saved)
-        showHome(tab: .folders, startPage: tab.start)
+        // Keep the browser parked between viewers. Its saved location is consumed on return.
+        let directViewer = FolderShell67.enabled && directFolder != nil && tab.viewer != nil
+        if !directViewer { showHome(tab: .folders, startPage: tab.start) }
         if !tab.start { directFolder?.webTab.collection.history = tab.history }
         if let url = tab.viewer {
             returnsTo = .folders
-            hideHome()
+            if isShowingHome { hideHome() }
+            clearCustomViewer()
             session.recordsRecent = false
             if PDFFile.matches(url) { showPDF(url, view: tab.view, restoring: true) }
             else { session.openLogicalTab(url, view: tab.view.flatMap(SavedView.init(text:))) }
@@ -2886,6 +2891,15 @@ import UniformTypeIdentifiers
             if returning && host.location == location {
                 if tab == .recent { host.reload() } else { host.sync() }
             } else { host.load(location) }
+        } else if let reveal, PDFFile.matches(reveal), let saved = restoreBrowserAt,
+                  saved.browser?.recursive != true,
+                  saved.folder.quicklyStandardized != reveal.deletingLastPathComponent().quicklyStandardized {
+            // An external PDF can be opened over an unrelated folder. Browse the document's
+            // location after a tab restore, without applying the unrelated selection or filter.
+            restoreBrowserAt = nil
+            let item = BrowseTarget.location(for: reveal)
+            browserTab.cards.lastOpenedID = item.select
+            host.load(item.location, selecting: item.select)
         } else if let saved = restoreBrowserAt {
             restoreBrowserAt = nil
             var anchor = saved.browser?.anchor
@@ -2906,7 +2920,7 @@ import UniformTypeIdentifiers
         else { host.sync() }
         hasShownHome = true
         updateBrowserPanels()
-        if returning, !start, tab == .folders, host.page.running, let url = session.playlist?.current {
+        if returning, !start, tab == .folders, host.page.running, let url = session.playlist?.current, reveal == url {
             zoomTransit.returnToGrid(view: viewerView, web: host.container, url: url, grid: host.page.native55)
         }
         if host.page.running { host.page.focusContent(in: window) } else if host.showsTool { host.tools.focusPage() }
