@@ -67,11 +67,12 @@ import Testing
         #expect(try !route(header, 550, 24, clicks: 1))
         #expect(try !route(header, 550, 24, flags: .control))
         #expect(try !route(strip, 110, 30))
-        #expect(try !route(strip, 650, 2))
+        #expect(try !route(strip, 512, 2))
+        #expect(try route(strip, 650, 2))
         #expect(try !route(root, 650, 100))
         for button in header.subviews.compactMap({ $0 as? NSButton }) where !button.isHidden {
             #expect(try !route(button, button.bounds.midX, button.bounds.midY))
         }
-        #expect(window.zooms == 2)
+        #expect(window.zooms == 3)
     }
 }

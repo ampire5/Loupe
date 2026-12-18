@@ -120,13 +120,15 @@ import Testing
         let strip = MissionTabStrip()
         strip.frame.size = NSSize(width: 840, height: 63)
         strip.layoutSubtreeIfNeeded()
-        let edge = try #require(strip.hitTest(NSPoint(x: 200, y: 3)))
+        let edge = try #require(strip.hitTest(NSPoint(x: 420, y: 3)))
+        #expect(strip.hitTest(NSPoint(x: 200, y: 3)) !== edge)
+        #expect(strip.hitTest(NSPoint(x: 420, y: 9)) !== edge)
         #expect(edge.accessibilityLabel() == "Tab Preview Size")
         var changes: [CGFloat] = []
         strip.onHeight = { changes.append($0) }
 
         func mouse(_ type: NSEvent.EventType, _ y: CGFloat) throws -> NSEvent {
-            try #require(NSEvent.mouseEvent(with: type, location: NSPoint(x: 200, y: y), modifierFlags: [],
+            try #require(NSEvent.mouseEvent(with: type, location: NSPoint(x: 420, y: y), modifierFlags: [],
                                             timestamp: 0, windowNumber: 0, context: nil,
                                             eventNumber: 0, clickCount: 1, pressure: 1))
         }

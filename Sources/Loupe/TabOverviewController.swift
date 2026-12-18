@@ -292,7 +292,7 @@ struct TabOverviewPreviewResult: Sendable {
             root.bottomAnchor.constraint(equalTo: layoutGuide?.bottomAnchor ?? content.bottomAnchor),
         ]
         NSLayoutConstraint.activate(attachmentConstraints)
-        content.layoutSubtreeIfNeeded()
+        // Install the final grid metrics before the first layout of the overlay.
         update(cards: cards, current: current)
         window.makeFirstResponder(search)
         NSAccessibility.post(element: root, notification: .layoutChanged)
@@ -413,7 +413,8 @@ struct TabOverviewPreviewResult: Sendable {
             drag = nil
             filteredIDs = matches
             updatePreferredGridWidth()
-            root.layoutSubtreeIfNeeded()
+            // The first presentation also resolves constraints attaching the backdrop.
+            root.superview?.layoutSubtreeIfNeeded()
             grid.reloadData()
         } else if reconfigure {
             for (id, item) in displayed {
@@ -430,13 +431,13 @@ struct TabOverviewPreviewResult: Sendable {
         focusedID = id
         if let id, let index = filteredIDs.firstIndex(of: id) {
             let path = IndexPath(item: index, section: 0)
-            grid.selectionIndexPaths = [path]
+            if grid.selectionIndexPaths != [path] { grid.selectionIndexPaths = [path] }
             if reveal {
                 grid.layoutSubtreeIfNeeded()
                 grid.scrollToItems(at: [path], scrollPosition: .nearestVerticalEdge)
             }
         } else {
-            grid.selectionIndexPaths = []
+            if !grid.selectionIndexPaths.isEmpty { grid.selectionIndexPaths = [] }
         }
         if changed { NSAccessibility.post(element: grid, notification: .selectedChildrenChanged) }
     }
@@ -1088,6 +1089,8 @@ struct TabOverviewPreviewResult: Sendable {
 @MainActor private final class TabOverviewPicture: NSView {
     private let picture = CALayer()
     private let placeholder = NSImageView()
+    private var symbol: String?
+    private var displayedImage: CGImage?
 
     init() {
         super.init(frame: .zero)
@@ -1119,9 +1122,15 @@ struct TabOverviewPreviewResult: Sendable {
         CATransaction.commit()
     }
 
-    func setSymbol(_ symbol: String) { placeholder.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
+    func setSymbol(_ symbol: String) {
+        guard self.symbol != symbol else { return }
+        self.symbol = symbol
+        placeholder.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+    }
 
     func setImage(_ image: CGImage?) {
+        guard displayedImage !== image else { return }
+        displayedImage = image
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         picture.contents = image

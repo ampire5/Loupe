@@ -197,10 +197,11 @@ public enum BrowserListingSource {
     /// Up from `folder`: its parent; from a volume's root (`/`, `/Volumes/X`, a share mounted elsewhere, as
     /// ~/Volumes/X) the places, so the path starts at the volume as Finder's does.
     public static func parent(of folder: URL, volumeRoots: @autoclosure () -> Set<String> = mountPoints()) -> BrowserLocation {
-        let path = folder.standardizedFileURL.path
-        if path == "/" || folder.standardizedFileURL.deletingLastPathComponent().path == "/Volumes" { return .places }
-        if volumeRoots().contains(path) { return .places }
-        return .folder(folder.standardizedFileURL.deletingLastPathComponent())
+        let normalized = folder.quicklyStandardized
+        let path = normalized.path
+        let parent = normalized.deletingLastPathComponent()
+        if path == "/" || parent.path == "/Volumes" || volumeRoots().contains(path) { return .places }
+        return .folder(parent)
     }
 
     /// The mounted volumes' roots (one `getfsstat`, no read of the volumes themselves).

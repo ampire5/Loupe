@@ -52,9 +52,10 @@ import QuartzCore
             panel.layer?.transform = shown ? CATransform3DIdentity : CATransform3DMakeTranslation(-self.width, 0, 0)
         }
         isHidden = !enabled
+        if modeChanged { window?.invalidateCursorRects(for: self) }
         let rect = pinned ? bounds : bounds.insetBy(dx: 5, dy: 5)
         if panel.frame != rect { panel.frame = rect }
-        let gripRect = CGRect(x: rect.maxX - 6, y: rect.minY, width: 6, height: rect.height)
+        let gripRect = CGRect(x: rect.maxX - 3, y: rect.minY, width: 3, height: rect.height)
         if grip.frame != gripRect {
             grip.frame = gripRect
             window?.invalidateCursorRects(for: self)
@@ -110,7 +111,9 @@ import QuartzCore
     }
 
     override func resetCursorRects() {
-        if enabled && shown { addCursorRect(grip.frame, cursor: .resizeLeftRight) }
+        guard enabled, shown, !isHiddenOrHasHiddenAncestor else { return }
+        let target = grip.frame.intersection(visibleRect)
+        if !target.isEmpty { addCursorRect(target, cursor: .resizeLeftRight) }
     }
     private func clearCursor() {
         if cursorPushed { NSCursor.pop(); cursorPushed = false }

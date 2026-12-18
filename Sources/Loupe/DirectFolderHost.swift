@@ -163,6 +163,7 @@ import WebKit
         for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification] {
             observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
+                    self?.refreshMounts()
                     self?.folders.mountedVolumesChanged()
                     self?.sidebar.refresh()
                     if self?.location == .places { self?.reload() }
@@ -193,6 +194,7 @@ import WebKit
         page = WebFilePilot(home: self, folders: folders)
         if FolderShell67.enabled { installNativeSidebar() }
         page.onSidebarVisibility = { [weak header] in header?.updateSidebar($0) }
+        refreshMounts()
         page.startStore = store
         page.filter = { [weak self] in self?.header.showFilter() }
         sidebar.refresh()
@@ -260,6 +262,7 @@ import WebKit
     func detachWebGrid() { event = nil }
 
     func stop() {
+        mountTask?.cancel()
         onDrop = nil
         header.cancelSiblingMenu()
         folders.onProgress = nil
@@ -403,12 +406,23 @@ import WebKit
         selectionChanged()
     }
 
+    private var volumeRoots = Set<String>()
+    private var mountTask: Task<Void, Never>?
+    private func refreshMounts() {
+        mountTask?.cancel()
+        mountTask = Task { [weak self] in
+            let roots = await Task.detached(priority: .utility) {
+                LoupeCore.BrowserListingSource.mountPoints()
+            }.value
+            guard !Task.isCancelled, let self, roots != volumeRoots else { return }
+            volumeRoots = roots
+            if webTab.phase == .visible { refreshHeader() }
+        }
+    }
+
     private func refreshHeader() {
         var path: [(String, BrowserLocation)] = []
         var current = location
-        // Share one mount snapshot across the ancestors, never across refreshes.
-        // parent() skips it for / and immediate children of /Volumes.
-        lazy var volumeRoots = LoupeCore.BrowserListingSource.mountPoints()
         while case .folder(let url) = current, path.count < 64 {
             path.append((url.lastPathComponent.isEmpty ? "/" : url.lastPathComponent, current))
             let parent = LoupeCore.BrowserListingSource.parent(of: url, volumeRoots: volumeRoots)

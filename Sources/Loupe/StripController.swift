@@ -420,13 +420,33 @@ extension Notification.Name {
         update()
     }
 
-    /// These controls are siblings of the strip and would stay in the key loop behind Home.
+    /// Home and the tab overview own the window while covering the viewer.
     func setControlsCovered(_ covered: Bool) {
+        guard controlsCovered != covered else { return }
         controlsCovered = covered
-        if covered { cancelUnseenNavigation() }
+        if covered {
+            cancelUnseenNavigation()
+            view.cancelResize()
+            endMotion()
+            positionPopover?.close()
+            mouseNearBottom = false
+            mouseOverStrip = false
+            mouseOverSlot = false
+            pointerPastBottom = false
+            pointerOutsideWindow = false
+            pointerButtonDown = false
+            buttonHoldsStrip = false
+            capsuleHeld = false
+            capsuleRelease?.cancel()
+            capsuleRelease = nil
+        }
         tools.isHidden = covered
         reveal.isHidden = covered
+        update(hideAtOnce: true)
         updateCoverageVisibility()
+        if !covered, let container, let window = container.window {
+            trackPointer(at: container.convert(window.mouseLocationOutsideOfEventStream, from: nil))
+        }
     }
 
     /// The window closes: no timers, no more notifications.
@@ -748,6 +768,18 @@ extension Notification.Name {
     /// for `hideAtOnce`), any other at once. Then the capsule and the reveal chevron follow.
     private func update(hideAtOnce: Bool = false) {
         guard !closed else { return }
+        if controlsCovered {
+            hideTask?.cancel()
+            hideTask = nil
+            hide(immediately: true)
+            toolsShown = false
+            tools.layer?.removeAnimation(forKey: StripVisibilityMotion.key)
+            tools.setShown(false, animated: false)
+            revealShown = false
+            reveal.setShown(false, animated: false)
+            updatePointerMonitors()
+            return
+        }
         view.isOverlay = floats
         let p = placement
         let wasShown = isShown
@@ -792,7 +824,12 @@ extension Notification.Name {
         onShownChange?()
     }
 
-    private func hide() {
+    private func hide(immediately: Bool = false) {
+        if immediately {
+            view.layer?.removeAnimation(forKey: StripVisibilityMotion.key)
+            view.alphaValue = 0
+            view.isHidden = true
+        }
         guard isShown else { return }
         if files.first.flatMap(PhotosLocation.asset(in:)) != nil {
             loads.values.forEach { $0.cancel() }
@@ -811,9 +848,11 @@ extension Notification.Name {
         // Hidden once the fade ends (or at once without one): its tracking areas stop too, so no arrow cursor
         // over an invisible strip.
         view.alphaValue = 0
-        StripVisibilityMotion.animate(view, from: start, shown: false, slides: floats, duration: fadeOut) { [weak self] in
-            guard let self, self.visibilityGeneration == generation, !self.isShown, !self.closed else { return }
-            self.view.isHidden = true
+        if !immediately {
+            StripVisibilityMotion.animate(view, from: start, shown: false, slides: floats, duration: fadeOut) { [weak self] in
+                guard let self, self.visibilityGeneration == generation, !self.isShown, !self.closed else { return }
+                self.view.isHidden = true
+            }
         }
         sendVisible()
         onShownChange?()
@@ -948,7 +987,7 @@ extension Notification.Name {
     }
 
     private func trackPointer(at p: NSPoint) {
-        guard let container else { return }
+        guard !controlsCovered, let container else { return }
         let inside = container.bounds.contains(p)
         let buttonDown = NSEvent.pressedMouseButtons & 0b11111 != 0
         if inside, let slotOverlayArea, !slotOverlayArea.isHidden, slotOverlayArea.hitTest(p) != nil {
@@ -1025,7 +1064,7 @@ extension Notification.Name {
 
     /// Watch mouse buttons in the active floating strip. Follow the pointer outside only for an overshoot or a press.
     private func updatePointerMonitors() {
-        let watchLocal = !closed && floats && isShown && !pinned && container?.window != nil
+        let watchLocal = !closed && !controlsCovered && floats && isShown && !pinned && container?.window != nil
         let watchOutside = watchLocal && pointerOutsideWindow && (pointerPastBottom || buttonHoldsStrip)
         if watchLocal, localPointerMonitor == nil {
             localPointerMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDown, .rightMouseDown,
@@ -1707,7 +1746,7 @@ extension Notification.Name {
 
     private func hover(_ file: Int?) {
         // Moves seen while fading out (or before a show) must not leave a label to resurface on the next show.
-        if file != nil, !isShown || isMoving || settle != nil {
+        if file != nil, controlsCovered || !isShown || isMoving || settle != nil {
             view.endHover()
             return
         }
