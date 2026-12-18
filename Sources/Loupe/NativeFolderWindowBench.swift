@@ -46,6 +46,7 @@ import ImageIO
             folderSettings: FolderSettings(database: nil), recent: nil)
         let registry = WindowRegistry()
         registry.add(viewer)
+        registry.onTabOverviewVisibilityChange = { $0.setTabOverviewVisible($1) }
         let window = try require(viewer.window)
         defer { registry.isQuitting = true; window.close() }
         viewer.missionSessions = MissionTabSessions(folder: folder)
@@ -68,10 +69,10 @@ import ImageIO
             try check(condition(), "Timeout at \(label), count \(page.total55), frames \(page.native55?.frames ?? 0), ready \(page.native55?.ready ?? 0), visible \(window.occlusionState.contains(.visible))")
         }
         print("Starting listing"); fflush(nil)
-        try await wait("listing") { page.ready && page.total55 == 260 }
+        try await wait("listing") { page.total55 == 260 }
         try await wait("Metal") { page.native55?.confirmed62 != nil && (page.native55?.ready ?? 0) > 0 }
         let grid = try require(page.native55)
-        _ = try await page.web.evaluateJavaScript("layout=()=>{throw Error('DOM layout')};render=()=>{};void 0")
+        try check(!page.requestedDocument, "Unexpected web document load")
         try await wait("key window") { window.isKeyWindow }
         grid.focus()
         try check(page.hasGridFocus)
@@ -88,6 +89,49 @@ import ImageIO
         try await wait("sidebar toggle") { abs(grid.bounds.width - originalWidth) > 100 }
         page.toggleSide()
         try await wait("sidebar return") { grid.bounds.width == originalWidth && page.sidebarVisible == sidebarWasVisible }
+        for _ in 0..<3 {
+            let before = grid.frames
+            viewer.browserVisibilityChanged(false)
+            try check(grid.frozen63 && grid.confirmed62 != nil && !grid.isHidden, "Lost parked surface")
+            viewer.browserVisibilityChanged(true)
+            try await wait("window activation") { grid.frames > before && grid.confirmed62 != nil && !grid.frozen63 }
+        }
+        print("Window activation PASS")
+        let secondViewer = ViewerWindowController(cache: ImageCache(loader: MetalPyramidLoader(), reader: reader),
+            thumbnails: thumbnails, thumbnailsReady: nil, positions: FolderPositions(database: nil),
+            folderSettings: FolderSettings(database: nil), recent: nil)
+        registry.add(secondViewer)
+        let secondWindow = try require(secondViewer.window)
+        secondViewer.missionSessions = MissionTabSessions(folder: folder)
+        secondViewer.webFilePilotEnabled = true
+        secondViewer.useDirectFolders = true
+        secondWindow.level = .floating
+        secondWindow.setFrame(window.frame.offsetBy(dx: 45, dy: -25), display: true)
+        secondWindow.makeKeyAndOrderFront(nil)
+        secondViewer.startBrowsing(folder)
+        secondViewer.browserVisibilityChanged(true)
+        try await wait("second grid") {
+            secondViewer.directFolder?.page.native55?.confirmed62 != nil &&
+            (secondViewer.directFolder?.page.native55?.ready ?? 0) > 0
+        }
+        let otherGrid = try require(secondViewer.directFolder?.page.native55)
+        for step in 0..<4 {
+            let toFirst = step.isMultiple(of: 2)
+            let outgoing = toFirst ? secondViewer : viewer
+            let incoming = toFirst ? viewer : secondViewer
+            let target = toFirst ? grid : otherGrid
+            outgoing.browserVisibilityChanged(false)
+            incoming.window?.makeKeyAndOrderFront(nil)
+            incoming.browserVisibilityChanged(true)
+            try check(target.confirmed62 != nil && !target.isHidden, "Cleared incoming frame")
+            try await wait("active grid") { incoming.window?.isKeyWindow == true && !target.frozen63 }
+            try await Task.sleep(for: .milliseconds(120))
+        }
+        secondWindow.close()
+        window.makeKeyAndOrderFront(nil)
+        viewer.browserVisibilityChanged(true)
+        try await wait("first grid active") { window.isKeyWindow && !grid.frozen63 && grid.confirmed62 != nil }
+        print("Two windows PASS")
         let beforeResize = grid.bounds.width
         window.setContentSize(NSSize(width: 1140, height: 720))
         try await wait("native resize") { grid.bounds.width > beforeResize + 70 }
@@ -107,8 +151,7 @@ import ImageIO
         grid.activate(0, double: false)
         try await wait("selection") { page.primary55 != nil }
         try check(page.peakWindow <= 240)
-        let dom = try await page.web.evaluateJavaScript("cards.size") as? Int
-        try check(dom == 0 && page.webFolderRanges == 0, "Unexpected web demand")
+        try check(!page.requestedDocument && page.webFolderRanges == 0, "Unexpected web demand")
         for index in 1...3 {
             try await wait("ready for opening") { grid.confirmed62 != nil && grid.ready > 0 }
             let transit = viewer.zoomTransit
@@ -122,10 +165,12 @@ import ImageIO
             let frames = grid.frames
             viewer.browseFolder(nil)
             try await wait("return") { viewer.isShowingHome && !transit.returning61 && grid.frames > frames }
+            try check(viewer.filmstripHidden, "Viewer filmstrip over grid")
             try check(transit.back == "metal", "Missing Metal return")
             print("Return", index, transit.back, "round trip ms", Int((CACurrentMediaTime()-start)*1000))
             try await Task.sleep(for: .milliseconds(160))
         }
+        try await checkZoom(viewer, folder: folder)
         let sessions = try require(viewer.missionSessions)
         let first = sessions.selected
         grid.seek(0.65)
@@ -135,6 +180,8 @@ import ImageIO
         let second = viewer.missionAdd(folder, start: true)
         try await wait("start page") { page.showsStart && !host.gridMount.local }
         try check(sessions.selected == second && page.native55 == nil)
+        try await checkStart(viewer, registry: registry, folder: folder)
+        try check(!page.requestedDocument, "Start required WebKit")
         viewer.missionSelect(first)
         try await wait("restored tab") {
             host.gridMount.local && page.native55?.confirmed62 != nil && page.native55?.ready ?? 0 > 0
@@ -172,6 +219,15 @@ import ImageIO
             try await Task.sleep(for: .milliseconds(120))
         }
         try await checkPDF(viewer, folder: folder)
-        print("Native grid PASS", "peak", page.peakWindow, "frames", grid.frames, "DOM", dom ?? -1, "web ranges", page.webFolderRanges)
+        try check(!page.requestedDocument, "Folder or Start loaded the collection document")
+        viewer.showHome(tab: .folders)
+        host.load(.places)
+        try await wait("collection document") { page.requestedDocument && page.ready && !page.web.isHidden }
+        let sidebarHidden = try await page.web.evaluateJavaScript("['#sidebar', '#fileView > header'].every(s => getComputedStyle(document.querySelector(s)).display === 'none')") as? Bool
+        try check(sidebarHidden == true && host.gridMount.chrome?.header.isHidden == false, "Missing or duplicate collection controls")
+        host.load(MissionStartPage.location)
+        try await wait("native after web") { page.showsStart && page.web.isHidden && host.gridMount.startPage?.isHidden == false }
+        print("Web collection round trip PASS")
+        print("Native grid PASS", "peak", page.peakWindow, "frames", grid.frames, "web loaded", page.requestedDocument, "web ranges", page.webFolderRanges)
     }
 }

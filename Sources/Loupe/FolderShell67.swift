@@ -31,9 +31,10 @@ import HomeScreenKit
         addSubview(view)
     }
 
-    func configure(local: Bool, pinned: Bool) {
-        guard local != self.local || pinned != self.pinned else { return }
-        if local && chrome == nil {
+    private(set) var collectionHeader = false
+    func configure(local: Bool, pinned: Bool, collection: Bool = false) {
+        guard local != self.local || pinned != self.pinned || collectionHeader != collection else { return }
+        if (local || collection) && chrome == nil {
             let controls = FolderChrome67()
             chrome = controls
             controls.onHeightChange = { [weak self] in self?.needsLayout = true }
@@ -49,10 +50,22 @@ import HomeScreenKit
         }
         self.local = local
         self.pinned = pinned
-        chrome?.header.isHidden = !local
+        collectionHeader = collection
+        chrome?.header.isHidden = !local && !collection
         chrome?.footer.isHidden = !local
         viewport.isHidden = !local
         previousBounds = .null
+        needsLayout = true
+    }
+
+    private(set) var startPage: NativeStart69?
+    func showStart(_ visible: Bool) {
+        if visible && startPage == nil {
+            let page = NativeStart69(frame: .zero)
+            startPage = page
+            addSubview(page, positioned: .below, relativeTo: edge)
+        }
+        startPage?.isHidden = !visible
         needsLayout = true
     }
 
@@ -104,8 +117,12 @@ import HomeScreenKit
         let inset = pinned ? width : 0
         edge?.update(in: self, pinned: pinned, width: width, enabled: sidebarActive)
         guard local, let chrome else {
-            let content = CGRect(x: inset, y: 0, width: bounds.width - inset, height: bounds.height)
-            if document.frame != content { document.frame = content }
+            let height = collectionHeader ? min(bounds.height, chrome?.headerHeight ?? 0) : 0
+            if collectionHeader { chrome?.header.frame = CGRect(x: inset, y: 0, width: bounds.width - inset, height: height) }
+            let content = CGRect(x: inset, y: height, width: bounds.width - inset, height: bounds.height - height)
+            if let startPage, !startPage.isHidden {
+                if startPage.frame != content { startPage.frame = content }
+            } else if document.frame != content { document.frame = content }
             return
         }
         let available = max(0, bounds.width - inset)

@@ -14,6 +14,7 @@ import LoupeCore
         var viewer: URL?
         var view: String?
         var start = false
+        var startState = NativeStart69.State()
         var surface: BrowserLocation?
         var preview: CGImage?
         var surfaceTitle: String?

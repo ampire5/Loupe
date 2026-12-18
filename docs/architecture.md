@@ -125,7 +125,7 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
    New Tab (⌘T and the native plus) opens `MissionStartPage` through `WindowRegistry.newTab`.
    Folder opens, new windows and session restoration keep their own routes. The retained page
    is a browser destination. The native fallback shows up to three recent collections.
-   Pilot builds present this destination with PilotStartPage in the same WKWebView as the grid.
+   The web pilot uses PilotStartPage. Zoom Lab 6.9 uses NativeStart69 in the retained window shell.
    Both cancel cover work when hidden and resume on return. `MissionTabStrip` observes the native tab group and reuses
    prepared pictures from `CompactTabPreview`. Home reserves the strip's height inside its
    split panes to keep the system titlebar above the File View controls.
@@ -805,7 +805,7 @@ sort fields to its provider. Local ranking, name and path comparison happen befo
 Everything receives the requested name, path or modified-date order in its first request.
 The page waits for the matching search ID before accepting rows after a sort change.
 
-Start and folder presentation share the same local document and sidebar. The native Start view
+In the compatibility pilot, Start and folder presentation share the same local document and sidebar. The native Start view
 keeps the existing browser route and suspends its controls, accessibility and image requests.
 PilotStartPage builds each category on its first visit. WebFilePilot validates the Start revision
 and indices before forwarding actions to navigateFromStart or recentChosen. It rechecks recent
@@ -1119,6 +1119,9 @@ Hiding the tab or leaving search releases the search document and preserves the 
 and its cursor. The reader also releases the search document after completing its work. Find or
 Next results resumes with a fresh worker document at the verified revision. Both opening paths
 check the file revision before and after the synchronous PDFKit open.
+On SMB, a read can change ctime. PDFPageCoverage.Revision therefore compares device,
+inode, size and nanosecond modification time there. Local files also compare ctime.
+An in-place SMB rewrite preserving both size and mtime can escape detection.
 A new query clears the list. Document and request generations reject stale callbacks.
 Closing also cancels loading and drops the PDFKit document. Passwords are used only in memory.
 The reader records the first search origin before showing results. Return to Reading cancels search
@@ -1174,14 +1177,31 @@ in-memory JPEG window, hit testing and geometry. It replaces filmstrip demand wh
 coalesces thumbnail notifications, and submits a GridFrame61 to the viewer render loop.
 Release, Escape, loss of focus and tab changes cancel pending work, remove only this
 owner’s frame and restore filmstrip demand. Selecting another photo uses the strip scrub path.
+Arrow keys move a separate focus and Return opens it. Command-Up or a second
+pinch inward goes from persistent neighbors to the folder. The transition carries
+only visible rectangles in window coordinates keyed by path. Native55 maps them
+into its viewport when presenting the destination. NavigationPinch commits one
+level per completed gesture. Pinching on the local grid goes up or opens the
+card under the initial pointer if the generation and hit map are still valid.
 For local folders DirectFolderHost mounts FolderShell67. Its AppKit viewport, header
 and status bar own the available space. FolderChrome67 previews slider changes locally
 and commits through the existing host actions. DirectFolderHost retains one HomeScreenKit
 HomeSidebar in FolderShell67 and applies SidebarNavigation presentations to it.
 SidebarEdge68 handles resizing, edge tracking and overlay animation. Hiding the
-browser suspends the panel’s search and stops pointer monitoring. Start and
-collection content still use WebKit. The local folder viewport, sidebar and
-thumbnail demand operate independently of document readiness.
+browser suspends the panel’s search and stops pointer monitoring. The tab strip resize target is centered on its grip.
+The header shares a mount snapshot refreshed off the main thread at creation
+and after mount notifications.
+
+NativeStart69 owns the five Start categories and recycles StartCard69 buttons.
+The logical tab keeps the category, offsets and selected recent in memory.
+WebFilePilot validates the current Start revision, handles actions and supplies
+CGImage covers from ThumbnailStore. Leaving Start cancels the serial worker.
+The host still creates BrowserDocument but defers loading HTML until the first
+web collection. The tab overview uses the existing AppKit collection view.
+FolderChrome67 provides one native toolbar for both local and web grids.
+Sizing uses one slider. Collection cards and their status remain web content.
+The viewer uses its release toolbar. StripController hides the filmstrip and
+suspends its pointer monitors while the browser or overview covers the viewer.
 
 When switching folders Native55 clears the hit map and keeps the previous
 drawable during the existing 180 ms share timeout. New demand proceeds while
@@ -1195,7 +1215,8 @@ FolderGridLayout in LoupeCore derives both sections in constant space. Native55 
 scrolling, visible indices, hit testing and keyboard focus. GridRenameEditor owns the
 transient AppKit field. BrowserGridBridge and BrowserImageStore are Swift types shared
 with the web presentation. Local folder demand uses resident JPEG bytes directly.
-Atlas55 retains the last parked caption masks and batches adjacent quads using the
+One parked Native55 retains the last confirmed Metal frame and caption masks.
+Parking another grid releases that frame. Atlas55 batches adjacent quads using the
 same texture into an immutable buffer, preserving painter order.
 
 ZoomTransit retains the browser card ID separately from the normalized playlist URL.
@@ -1206,5 +1227,7 @@ only while the render loop still owns that transition. See [6.7 measurements](be
 
 Exercise FolderGridLayoutTests, FolderChromeTests and GridCaptionTests. On an active Mac
 display run the lab bundle with --native-folder-bench and LOUPE_TRACE59=1 for timing.
-The fixture disables DOM rendering and layout after mount and checks focus, resize,
-thumbnail delivery, transitions and navigation. Use a disposable configuration directory.
+The fixture checks native navigation before any document load, window activation,
+Start categories, tab overview, PDFKit, and a round trip through a web collection.
+Set LOUPE_BENCH_PDF to a local or mounted PDF for an additional reader check.
+Use a disposable configuration directory. See [6.9 measurements](bench/zoom69.md).

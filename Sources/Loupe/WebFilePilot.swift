@@ -72,10 +72,15 @@ import WebKit
         return labOwner?.directFolder?.gridMount
     }
     private var nativeFolder: Bool { shell?.local == true }
-    private var gridReady: Bool { nativeFolder || ready }
+    private var nativeStart: NativeStart69? { showsStart ? shell?.startPage : nil }
+    private var gridReady: Bool { nativeFolder || nativeStart != nil || ready }
     private var focusOnMount = false
 
     func focusContent(in window: NSWindow) {
+        if let nativeStart {
+            window.makeFirstResponder(nativeStart)
+            return
+        }
         if nativeFolder {
             if let grid = native55, !grid.isHidden {
                 grid.focus()
@@ -91,12 +96,16 @@ import WebKit
 
     private func configureShell(_ folder: Bool) {
         guard let shell else { return }
-        shell.configure(local: folder, pinned: sidebarVisible)
+        shell.configure(local: folder, pinned: sidebarVisible, collection: !folder && currentSurface != nil)
         if !folder { focusOnMount = false }
-        guard folder else { return }
+        guard folder || shell.collectionHeader else { return }
         shell.changed = { [weak self] in self?.presentFolderGrid() }
         shell.chrome?.send = { [weak self] message in _ = self?.receive(message) }
         shell.chrome?.liveSize = { [weak self] photo, folder, linked in
+            if let self, self.shell?.collectionHeader == true {
+                document.send("previewWidth", ["photo": Int(photo), "folder": 195, "linked": true])
+                return
+            }
             self?.liveTargets = (photo, folder, linked)
             self?.presentFolderGrid()
         }
@@ -104,6 +113,7 @@ import WebKit
     private var liveTargets: (photo: CGFloat, folder: CGFloat, linked: Bool)?
     private var nativeAnchor: BrowserAnchor?
     private(set) var nativePlaceChanged = true
+    private(set) var retainedGridRevision = false
     private let editor = GridRenameEditor()
 
     // The shell owns the viewport even before the Start document loads.
@@ -116,7 +126,7 @@ import WebKit
         let preferences = FolderGridLayout.Preferences(
             photoTarget: liveTargets?.photo ?? home.webSize.rounded(),
             folderTarget: liveTargets?.folder ?? CGFloat((110...310).contains(saved) ? saved : 195),
-            linked: liveTargets?.linked ?? !Self.preferences.bool(forKey: "SeparateFolderScale"),
+            linked: true,
             folderStyle: .init(rawValue: style?.folderStyle.rawValue ?? "") ?? .posters,
             square: style?.style.rawValue == "square",
             captionPlacement: .init(rawValue: style?.names.rawValue ?? "") ?? .below,
@@ -229,7 +239,7 @@ import WebKit
     }
     private func gridSizes(_ browser: any WebFileWindowHost) -> [String: Any] {
         let defaults = Self.preferences
-        let separate = defaults.bool(forKey: "SeparateFolderScale")
+        let separate = shell == nil && defaults.bool(forKey: "SeparateFolderScale")
         let folder = defaults.integer(forKey: "FolderThumbnailWidth")
         return ["photo": Int(browser.webSize.rounded()), "linked": !separate,
                 "folder": (110...310).contains(folder) ? folder : 0]
@@ -282,7 +292,7 @@ import WebKit
     })
     var onSidebarVisibility: ((Bool) -> Void)?
     private(set) var sidebarVisible = true {
-        didSet { if oldValue != sidebarVisible { shell?.configure(local: nativeFolder, pinned: sidebarVisible); onSidebarVisibility?(sidebarVisible) } }
+        didSet { if oldValue != sidebarVisible { configureShell(nativeFolder); onSidebarVisibility?(sidebarVisible) } }
     }
     private var stopped = false
 
@@ -302,7 +312,8 @@ import WebKit
         self.home = home
         self.folders = folders
         sidebarVisible = home.isSidebarVisible
-        let page = BrowserDocument(startFragment: PilotStartPage.fragment, itemName: "photo",
+        let nativeShell = FolderShell67.enabled && home is DirectFolderHost
+        let page = BrowserDocument(startFragment: nativeShell ? "" : PilotStartPage.fragment, itemName: "photo",
                                    itemsName: "photos", globalSearchName: "Everything")
         document = page
         gridBridge = BrowserGridBridge(tab: home.webTab, images: page.images)
@@ -334,10 +345,14 @@ import WebKit
             if case .folder = self.collection.location { onFolderPictureChange?() }
             patchQueue.mark(i)
         }
-        DispatchQueue.main.async { [weak self] in if let self, !self.stopped { self.load() } }
+        if !nativeShell {
+            DispatchQueue.main.async { [weak self] in if let self, !self.stopped { self.load() } }
+        }
     }
 
+    private(set) var requestedDocument = false
     private func load() {
+        requestedDocument = true
         documentEpoch &+= 1
         invalidateEditFocus()
         ready = false
@@ -387,7 +402,14 @@ import WebKit
             guard let page = entry.page, !page.running else { return true }
             guard bytes + page.images.bytes <= images.budget,
                   count + page.images.ranks.count <= BrowserImageStore.maxItems else {
-                page.discardPage()
+                if page.native55?.frozen63 == true {
+                    let token = page.generation
+                    DispatchQueue.main.async { [weak page] in
+                        guard let page, !page.running, !page.stopped, page.generation == token,
+                              page.tab.phase == .parked, !Self.parked.contains(where: { $0.page === page }) else { return }
+                        page.discardPage()
+                    }
+                } else { page.discardPage() }
                 return true
             }
             bytes += page.images.bytes
@@ -427,6 +449,7 @@ import WebKit
             browser.webGrid = grid
         }
         guard next != running || location != collection.location else {
+            if next && start && !startPublished { refreshStart(force: true) }
             if !next && !keepWindow && !images.ranks.isEmpty { leavePool(); discardPage() }
             return
         }
@@ -438,6 +461,8 @@ import WebKit
         }
         location = collection.location
         configureShell(folder)
+        shell?.showStart(start)
+        if next && shell != nil && !start && !folder && !requestedDocument { load() }
         invalidateEditFocus()
         if !next || moved {
             if !folder { labOwner?.scene55.detach(self) }
@@ -462,7 +487,7 @@ import WebKit
         #endif
         home?.pilotSidebarActive = running
         shell?.setSidebarActive(running)
-        web.isHidden = nativeFolder || !running && labOwner?.directFolder?.container.coveringViewer != true
+        web.isHidden = nativeFolder || (shell != nil && start) || !running && labOwner?.directFolder?.container.coveringViewer != true
             && native55?.frozen63 != true && !(tab.phase == .parked && start && startPublished)
         startWork?.cancel()
         startWork = nil
@@ -483,7 +508,7 @@ import WebKit
             browser.webPaused = true
             if active { folders.isPaused = true } else if visible { folders.isPaused = false }
             sidebarSearch.setPaused(true)
-            if keepWindow && !moved && ready && (!images.ranks.isEmpty || startPublished) { parkWindow() }
+            if keepWindow && !moved && (nativeFolder || ready) && (!images.ranks.isEmpty || startPublished || native55?.frozen63 == true) { parkWindow() }
             else { discardPage() }
         }
     }
@@ -563,7 +588,7 @@ import WebKit
     }
 
     func refreshStart(force: Bool = false) {
-        guard showsStart, ready, let startStore else { return }
+        guard showsStart, gridReady, let startStore else { return }
         let roots = navigation.presentation.startRoots
         let recent = recents()
         let changed = !startPublished || recent != startEntries
@@ -573,20 +598,35 @@ import WebKit
             clearWindow()
             startEntries = recent
             let slots = Array(0..<(recent.count * 3))
-            images.retain(slots, visible: slots.count)
+            if nativeStart == nil { images.retain(slots, visible: slots.count) }
         }
         if changed || rootsChanged { startRevision += 1 }
         startFavorites = roots.favorites
         startPlaces = roots.places
         startPublished = true
-        let rows = recent.map { entry in
-            var detail = ((entry.path as NSString).deletingLastPathComponent as NSString).lastPathComponent
-            if let index = entry.index, let count = entry.count { detail += " · \(index + 1) / \(count)" }
-            else if let file = entry.file { detail = file }
-            return ["title": entry.displayTitle, "detail": detail]
+        if let page = nativeStart {
+            let revision = startRevision
+            page.action = { [weak self] action, i, view in
+                self?.handleStart(["action": action, "i": i, "gen": revision], sender: view)
+            }
+            page.search = { [weak self] in self?.focusSearch($0) }
+            page.resized = { [weak self] size in
+                guard let self, showsStart, let home else { return }
+                commitSize(["surface": "start", "value": size], browser: home)
+            }
+            page.update(recent, places: startPlaces, favorites: startFavorites, size: startSize)
+            finishReveal()
+        } else {
+            let rows = recent.map { entry in
+                var detail = ((entry.path as NSString).deletingLastPathComponent as NSString).lastPathComponent
+                if let index = entry.index, let count = entry.count { detail += " · \(index + 1) / \(count)" }
+                else if let file = entry.file { detail = file }
+                return ["title": entry.displayTitle, "detail": detail]
+            }
+            send("start", ["size": startSize, "gen": startRevision, "keepCards": !changed, "entries": rows, "favorites": startFavorites.map(\.title),
+                           "places": startPlaces.map(\.title)])
+
         }
-        send("start", ["size": startSize, "gen": startRevision, "keepCards": !changed, "entries": rows, "favorites": startFavorites.map(\.title),
-                       "places": startPlaces.map(\.title)])
 
         guard startWork == nil, !recent.isEmpty else { return }
         let token = generation
@@ -596,20 +636,20 @@ import WebKit
                 for (i, entry) in recent.enumerated() where entry.gallery == nil {
                     guard !Task.isCancelled, self?.generation == token, self?.showsStart == true else { return }
                     let base = i * 3
-                    if pass == 0, let url = entry.coverURL, self?.images.src(base) == nil {
+                    if pass == 0, let url = entry.coverURL, self?.hasStartPicture(base) == false {
                         var image = await startStore.catalogThumbnail(url, maxPixel: 384)
                         if image == nil, !Task.isCancelled { image = await startStore.cover(url, maxPixel: 384) }
                         guard !Task.isCancelled, self?.generation == token else { return }
-                        if let image { self?.images.image(image, at: base) }
-                    } else if pass == 1, entry.kind == .folder, self?.images.src(base + 2) == nil {
+                        if let image { self?.putStartPicture(image, at: base) }
+                    } else if pass == 1, entry.kind == .folder, self?.hasStartPicture(base + 2) == false {
                         let samples = await startStore.folderSamples(entry.url, limit: 3)
                         var part = entry.coverURL == nil ? 0 : 1
                         for url in samples where url != entry.coverURL && part < 3 {
                             guard !Task.isCancelled, self?.generation == token else { return }
-                            if self?.images.src(base + part) != nil { part += 1; continue }
+                            if self?.hasStartPicture(base + part) == true { part += 1; continue }
                             if let image = await startStore.catalogThumbnail(url, maxPixel: 192) {
                                 guard !Task.isCancelled, self?.generation == token else { return }
-                                self?.images.image(image, at: base + part)
+                                self?.putStartPicture(image, at: base + part)
                                 part += 1
                             }
                         }
@@ -619,14 +659,32 @@ import WebKit
         }
     }
 
-    private func handleStart(_ message: [String: Any]) {
+    private func hasStartPicture(_ slot: Int) -> Bool {
+        if let nativeStart { return nativeStart.hasPicture(slot) }
+        return images.src(slot) != nil
+    }
+
+    private func putStartPicture(_ image: CGImage, at slot: Int) {
+        if let nativeStart { nativeStart.put(image, at: slot) }
+        else { images.image(image, at: slot) }
+    }
+
+    private func handleStart(_ message: [String: Any], sender: NSView? = nil) {
         guard startPublished, collection.location == MissionStartPage.location,
               message["gen"] as? Int == startRevision, let action = message["action"] as? String else { return }
         let i = message["i"] as? Int ?? -1
         switch action {
         case "menu":
-            guard startEntries.indices.contains(i), let x = message["x"] as? Double, let y = message["y"] as? Double,
-                  (0...web.bounds.width).contains(x), (0...web.bounds.height).contains(y) else { return }
+            guard startEntries.indices.contains(i) else { return }
+            let anchor = sender ?? web
+            let point: NSPoint
+            if let sender, let window = sender.window {
+                point = sender.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+            } else {
+                guard let x = message["x"] as? Double, let y = message["y"] as? Double,
+                      (0...web.bounds.width).contains(x), (0...web.bounds.height).contains(y) else { return }
+                point = NSPoint(x: x, y: web.isFlipped ? y : web.bounds.height - y)
+            }
             let revision = startRevision
             DispatchQueue.main.async { [weak self] in
                 guard let self, showsStart, startPublished, startRevision == revision else { return }
@@ -637,7 +695,7 @@ import WebKit
                     item.tag = tag
                     item.representedObject = [revision, i]
                 }
-                menu.popUp(positioning: nil, at: NSPoint(x: x, y: web.isFlipped ? y : web.bounds.height - y), in: web)
+                menu.popUp(positioning: nil, at: point, in: anchor)
             }
         case "open", "newTab":
             guard startEntries.indices.contains(i) else { return }
@@ -700,6 +758,7 @@ import WebKit
                 restore = nil
             }
             let retain = !moved && gridBridge.advanceIfUnchanged()
+            retainedGridRevision = retain
             if !retain { clearWindow(samePlace: !moved) }
             let phase = status.phase.rawValue
             if phases.last != phase { phases = Array((phases + [phase]).suffix(16)) }
@@ -777,6 +836,10 @@ import WebKit
     }
 
     private func send(_ method: String, _ value: Any) {
+        if let shell, shell.collectionHeader, let state = value as? [String: Any] {
+            if method == "reset" { shell.chrome?.apply(snapshot: state) }
+            if method == "appearance" { shell.chrome?.appearance(state) }
+        }
         if nativeFolder, let shell {
             switch method {
             case "reset":
@@ -895,7 +958,7 @@ import WebKit
     fileprivate func receive(_ msg: [String: Any]) -> Any? {
         guard running, gridReady, let browser = home, let op = msg["op"] as? String else { return nil }
         if op == "zoomWindow" {
-            guard !showsStart, msg["gen"] as? Int == generation, !web.isHiddenOrHasHiddenAncestor,
+            guard !showsStart, msg["gen"] as? Int == generation, (nativeFolder || !web.isHiddenOrHasHiddenAncestor),
                   let window = web.window, window.isKeyWindow else { return nil }
             MissionTitleAction.zoom(window)
             return nil
@@ -1116,7 +1179,11 @@ import WebKit
         guard let view = panel.window?.firstResponder as? NSView else { return false }
         return view === panel || view.isDescendant(of: panel)
     }
-    var ownsInput: Bool { sidebarFocused || native55?.focused == true || document.ownsInput }
+    var ownsInput: Bool {
+        if let page = nativeStart, let view = page.window?.firstResponder as? NSView,
+           view === page || view.isDescendant(of: page) { return true }
+        return sidebarFocused || native55?.focused == true || document.ownsInput
+    }
     func focusSearch(_ global: Bool) {
         focusOnMount = false
         if let shell, let panel = shell.panel {
@@ -1146,7 +1213,7 @@ import WebKit
             guard let self else { return }
             sideQueued = false
             guard running, let home else { return }
-            if showsStart && ready { refreshStart() }
+            if showsStart && gridReady { refreshStart() }
             if let panel = shell?.panel {
                 panel.currentLocation = collection.location
                 panel.install(navigation.presentation)
@@ -1246,10 +1313,10 @@ import WebKit
     }
 
     private func processTerminated() {
-        if nativeFolder {
-            guard !stopped, !restarting else { return }
-            restarting = true
-            load()
+        if nativeFolder || nativeStart != nil {
+            documentEpoch &+= 1
+            requestedDocument = false
+            ready = false
             return
         }
         labOwner?.zoomTransit.end()

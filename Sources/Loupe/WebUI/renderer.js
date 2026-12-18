@@ -2,8 +2,9 @@
 (() => {
     if (window.pilot.folderSidebar) return
     const sheet = document.createElement('style')
-    sheet.textContent = '#sidebar, #sideTongue {display:none !important}'
+    sheet.textContent = '#sidebar, #sideTongue, #fileView > header {display:none !important}'
     document.head.append(sheet)
+    window.pilot.previewWidth = sizes => syncSizes(sizes)
     window.pilot.folderSidebar = ({gen}) => {
         if (gen < model.gen || parked) return
         window.pilot.park({gen, retain:false})

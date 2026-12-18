@@ -13,6 +13,7 @@ struct Motion56 {
         case ascend(String,[Cell55])
         case sideways(CGFloat)
         case layout([String:CGRect])
+        case neighbors([String:CGRect])
     }
     var route:Route
     var since=CACurrentMediaTime()
@@ -116,6 +117,12 @@ private final class Canvas55: NSView {
         viewer61=nil
         layer?.backgroundColor = NSColor(calibratedWhite: 0.085, alpha: 1).cgColor
     }
+    private func pixelViewport(in viewer: ViewerView, scale: CGFloat) -> CGRect {
+        let r = convert(bounds, to: viewer)
+        return CGRect(x: round(r.minX * scale),
+                      y: round((viewer.isFlipped ? r.minY : viewer.bounds.height - r.maxY) * scale),
+                      width: round(bounds.width * scale), height: round(bounds.height * scale))
+    }
     private func expose61() {
         guard layer?.backgroundColor != nil else { return }
         CATransaction.begin()
@@ -169,6 +176,10 @@ private final class Canvas55: NSView {
             case .sideways(let sign):
                 box=target.offsetBy(dx:sign*(1-p)*min(66,bounds.width*0.09),dy:0)
                 cells[i].opacity=Float(0.25+0.75*p)
+            case .neighbors(let frames):
+                if let source = frames[ids[i].1] {
+                    box = Motion56.mix(convert(source, from: nil), target, p)
+                } else { cells[i].opacity = Float(p) }
             case .layout(let previous):
                 if let r=previous[ids[i].1] {box=Motion56.mix(r,target,p)}
                 else {cells[i].opacity=Float(p)}
@@ -271,9 +282,7 @@ private final class Canvas55: NSView {
         NotificationCenter.default.addObserver(self,selector:#selector(changed),name:NSView.boundsDidChangeNotification,object:scroller.contentView)
     }
     required init?(coder: NSCoder) { fatalError() }
-    // The parked window already owns its last presented drawable. Leave the
-    // aperture intact, stop demand, and release the snapshot and image textures.
-    // Retain bounded caption masks for the first frame when the tab returns.
+    // Only the latest parked window keeps a confirmed frame and its caption masks.
     private static weak var captionPark63: Native55?
     private(set) var frozen63=false
     func park63() {
@@ -283,10 +292,16 @@ private final class Canvas55: NSView {
         }
         pause(false)
         frozen63=true
-        viewer61?.removeGrid61(owner61)
-        confirmed62=nil
+        // Keep a single warm parked surface across windows. The compositor may
+        // discard a drawable on occlusion, so a rendered frame must survive too.
         if let previous = Self.captionPark63, previous !== self {
-            previous.atlas.clear()
+            // The outgoing window can park before the incoming window receives
+            // its visibility callback. Give it the same turn to reclaim its frame.
+            DispatchQueue.main.async { [weak previous] in
+                guard let previous, previous.frozen63, Self.captionPark63 !== previous else { return }
+                previous.detach61()
+                previous.atlas.clear()
+            }
         }
         Self.captionPark63 = self
         atlas.clear(keepingCaptions: true)
@@ -339,8 +354,16 @@ private final class Canvas55: NSView {
             (photos.w != layout.photos.width || photos.h != layout.photos.media ||
              dirs.w != layout.folders.width || dirs.h != layout.folders.media)
         presentation = input
-        if frozen63 && (changed || page.generation != gen && page.total55 != total) {
-            pause(true)
+        if frozen63 {
+            if !changed, (page.generation == gen || page.retainedGridRevision),
+               page.total55 == total, bounds == input.bounds, let frame = confirmed62,
+               let viewer61, let window, let parentView = superview, parentView === parent,
+               frame.viewport == pixelViewport(in: viewer61, scale: window.backingScaleFactor) {
+                viewer61.grid61(frame)
+                expireHold()
+            } else {
+                pause(true)
+            }
         }
         if let pending=page.pending56 {
             motion=pending
@@ -562,6 +585,15 @@ private final class Canvas55: NSView {
     }
     func borrow(_ key:String)->CardSurface58? {atlas.borrow(key)}
     func selectedRect(_ key:String)->CGRect? {shown.first{$0.1==key}?.2}
+    func navigate(_ direction: NavigationPinch.Direction, at windowPoint: CGPoint) {
+        guard active, let page, gen == page.generation, motion == nil else { return }
+        if direction == .inward { page.up55(); return }
+        let point = convert(windowPoint, from: nil)
+        guard let index = shown.firstIndex(where: { $0.2.contains(point) }),
+              valid62(shown[index].1) else { return }
+        activate(index, double: true)
+    }
+
     func testPick(){
         if let n=shown.firstIndex(where:{$0.2.midY>0 && $0.2.midY<bounds.height}){activate(n,double:true)}
     }

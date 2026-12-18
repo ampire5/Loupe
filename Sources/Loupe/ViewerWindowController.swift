@@ -47,6 +47,7 @@ import UniformTypeIdentifiers
     private let viewerTrailing: NSLayoutConstraint
     private var slotInsets = ViewerSlotLayout.Insets.zero
     private let strip: StripController
+    var filmstripHidden: Bool { strip.view.isHiddenOrHasHiddenAncestor && !strip.isShown }
     private let loadingIndicator = LoadingIndicator()
     /// Over the viewer while the photo navigated to cannot be shown yet (`switch-preview`, `ViewerSession.standIn`).
     private let standInView = SwitchStandInView()
@@ -618,7 +619,12 @@ import UniformTypeIdentifiers
         window.onCancelCoverageDrag = { [weak strip] in strip?.cancelCoverageDrag() ?? false }
         window.onFileViewKey = { [weak self] in self?.fileViewKey($0) ?? false }
         window.onPhotoShowInput = { [weak self] in self?.pausePhotoShowForInput() }
+        if NeighborOverview.enabled {
+            viewerView.neighbors.onBrowseFolder = { [weak self] in self?.browseFromNeighbors() }
+        }
         window.onViewerInput = { [weak self] event in
+            if let self, event.type == .magnify, NeighborOverview.enabled,
+               handleLevelPinch(event) { return true }
             if let self, NeighborOverview.enabled, !self.isShowingHome, !self.hasCustomViewer,
                !self.isTabOverviewVisible, !(self.window?.firstResponder is NSTextInputClient),
                self.viewerView.neighbors.handle(event) { return true }
@@ -2577,6 +2583,7 @@ import UniformTypeIdentifiers
             tab.viewer = nil
             tab.view = nil
             tab.start = host.location == MissionStartPage.location
+            if tab.start, let page = host.gridMount.startPage { tab.startState = page.state }
             tab.surface = nil
             tab.surfaceTitle = nil
             tab.history = host.webTab.collection.history
@@ -2602,6 +2609,7 @@ import UniformTypeIdentifiers
     func activateMission() {
         guard !activatingMission, let tab = missionSessions?.current else { return }
         activatingMission = true
+        levelPinch.cancel()
         defer { activatingMission = false }
         dropOpen?.cancel()
         dropOpen = nil
@@ -2617,6 +2625,7 @@ import UniformTypeIdentifiers
         // Keep the browser parked between viewers. Its saved location is consumed on return.
         let directViewer = FolderShell67.enabled && directFolder != nil && tab.viewer != nil
         if !directViewer { showHome(tab: .folders, startPage: tab.start) }
+        if tab.start && !directViewer { directFolder?.gridMount.startPage?.restore(tab.startState) }
         if !tab.start { directFolder?.webTab.collection.history = tab.history }
         if let url = tab.viewer {
             returnsTo = .folders
@@ -2920,7 +2929,7 @@ import UniformTypeIdentifiers
         else { host.sync() }
         hasShownHome = true
         updateBrowserPanels()
-        if returning, !start, tab == .folders, host.page.running, let url = session.playlist?.current, reveal == url {
+        if returning, !leavingNeighbors, !start, tab == .folders, host.page.running, let url = session.playlist?.current, reveal == url {
             zoomTransit.returnToGrid(view: viewerView, web: host.container, url: url, grid: host.page.native55)
         }
         if host.page.running { host.page.focusContent(in: window) } else if host.showsTool { host.tools.focusPage() }
@@ -3165,6 +3174,66 @@ import UniformTypeIdentifiers
     // MARK: Folders (file browser spec §4)
 
     /// Return or double click (`browse`) returns a web image to its search or selects a local photo in Folders.
+    private var levelPinch = NavigationPinch()
+    private var pinchStart = CGPoint.zero
+    private var pinchInGrid = false
+    private var startedInward = false
+    private var pinchGeneration = 0
+    private var leavingNeighbors = false
+
+    private func handleLevelPinch(_ event: NSEvent) -> Bool {
+        let began = event.phase.contains(.began)
+        if began { levelPinch.cancel() }
+        guard !hasCustomViewer, !isTabOverviewVisible, window?.attachedSheet == nil,
+              event.window === window else { levelPinch.cancel(); return false }
+        if began {
+            pinchStart = event.locationInWindow
+            pinchInGrid = isShowingHome
+            startedInward = false
+            if pinchInGrid {
+                guard let page = directFolder?.page, let grid = page.native55,
+                      let root = window?.contentView, let hit = root.hitTest(pinchStart),
+                      hit === grid || hit.isDescendant(of: grid) else { return false }
+                pinchGeneration = page.generation
+            } else {
+                guard viewerView.neighbors.canZoomOut,
+                      viewerView.bounds.contains(viewerView.convert(pinchStart, from: nil)) else { return false }
+            }
+        }
+        guard began || levelPinch.isActive else { return false }
+        guard pinchInGrid == isShowingHome else { levelPinch.cancel(); return true }
+        // Let the existing continuous neighbor-to-photo gesture handle positive travel.
+        if !pinchInGrid && !startedInward {
+            if event.magnification > 0 { levelPinch.cancel(); return false }
+            startedInward = event.magnification < 0
+        }
+        let direction = levelPinch.update(Double(event.magnification), began: began,
+                                          ended: event.phase.contains(.ended),
+                                          cancelled: event.phase.contains(.cancelled))
+        if let direction {
+            if pinchInGrid, let page = directFolder?.page, page.generation == pinchGeneration {
+                page.native55?.navigate(direction, at: pinchStart)
+            } else if !pinchInGrid, viewerView.neighbors.canZoomOut {
+                if direction == .inward { browseFromNeighbors() }
+                else { viewerView.neighbors.cancel() }
+            }
+        }
+        return true
+    }
+
+    private func browseFromNeighbors() {
+        guard viewerView.neighbors.isActive, !isShowingHome else { return }
+        let frames = viewerView.neighbors.windowRects
+        leavingNeighbors = true
+        defer { leavingNeighbors = false }
+        zoomTransit.forget62()
+        browseFolder(nil)
+        if let page = directFolder?.page, page.running,
+           !frames.isEmpty, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            page.pending56 = Motion56(route: .neighbors(frames))
+        }
+    }
+
     @objc func browseFolder(_ sender: Any?) {
         if !isShowingHome, let current = session.playlist?.current, WebImageLocation.owns(current) {
             goBack(sender)

@@ -38,4 +38,56 @@ import Testing
             }
         }
     }
+    @Test func headerKeepsPhotoCountAndSingleSizeControl() throws {
+        _ = NSApplication.shared
+        let chrome = FolderChrome67()
+        chrome.apply(snapshot: ["gen": 6, "total": 700, "folders": 0,
+                                "title": String(repeating: "Long folder name ", count: 10)])
+        let counts = try #require(chrome.header.subviews.compactMap { $0 as? NSTextField }
+            .first { $0.stringValue == "700 photos" })
+        let sliders = chrome.header.subviews.compactMap { $0 as? NSSlider }
+        #expect(sliders.count == 1)
+
+        for width: CGFloat in [390, 580, 1040] {
+            chrome.header.frame = CGRect(x: 0, y: 0, width: width, height: 400)
+            chrome.header.layoutSubtreeIfNeeded()
+            #expect(counts.frame.width >= ceil(counts.intrinsicContentSize.width) + 8)
+            #expect(counts.frame.maxX <= width)
+        }
+        let slider = try #require(sliders.first)
+        var command: [String: Any] = [:]
+        chrome.send = { command = $0 }
+        _ = slider.sendAction(slider.action, to: slider.target)
+        #expect(command["linked"] as? Bool == true)
+        #expect(command["folder"] as? Int == 195)
+    }
+
+    @Test func footerReservesRoomForSelectionAndFreeSpace() throws {
+        _ = NSApplication.shared
+        let chrome = FolderChrome67()
+        chrome.apply(snapshot: ["gen": 6, "total": 38, "selectedCount": 1,
+                                "volume": "≈ 240 GB free of 1 TB"])
+        chrome.status(["gen": 6, "cached": 990, "jpegKB": 12345])
+        let labels = chrome.footer.subviews.compactMap { $0 as? NSTextField }
+        let selection = try #require(labels.first { $0.stringValue == "1 of 38 selected" })
+        let volume = try #require(labels.first { $0.stringValue.contains("free") })
+        let cache = try #require(chrome.footer.subviews.compactMap { $0 as? NSButton }.first)
+
+        for width: CGFloat in [310, 390, 670, 1040] {
+            chrome.footer.frame = CGRect(x: 0, y: 0, width: width, height: chrome.footerHeight)
+            chrome.footer.layoutSubtreeIfNeeded()
+            #expect(selection.frame.width >= ceil(selection.intrinsicContentSize.width) + 8)
+            #expect(volume.frame.width >= ceil(volume.intrinsicContentSize.width) + 8)
+            #expect(selection.frame.maxX <= volume.frame.minX)
+            if !cache.isHidden {
+                #expect(selection.frame.maxX <= cache.frame.minX)
+                #expect(cache.frame.maxX <= volume.frame.minX)
+            }
+            for view in chrome.footer.subviews where !view.isHidden {
+                #expect(view.frame.minX >= 0 && view.frame.maxX <= width)
+            }
+            if width == 310 { #expect(cache.isHidden) }
+            if width == 1040 { #expect(!cache.isHidden) }
+        }
+    }
 }
