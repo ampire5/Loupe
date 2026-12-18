@@ -15,13 +15,14 @@ public struct FolderGridLayout: Equatable, Sendable {
         public var linked: Bool
         public var folderStyle: FolderStyle
         public var square: Bool
+        public var independentFolderCoverAspect: Bool
         public var captionPlacement: CaptionPlacement
         public var metadata: Bool
         public var namesBelowFrom: CGFloat
 
         public init(
             photoTarget: CGFloat = 177, folderTarget: CGFloat = 195, linked: Bool = true,
-            folderStyle: FolderStyle = .posters, square: Bool = false,
+            folderStyle: FolderStyle = .posters, square: Bool = false, independentFolderCoverAspect: Bool = false,
             captionPlacement: CaptionPlacement = .below, metadata: Bool = false,
             namesBelowFrom: CGFloat = 160
         ) {
@@ -30,6 +31,7 @@ public struct FolderGridLayout: Equatable, Sendable {
             self.linked = linked
             self.folderStyle = folderStyle
             self.square = square
+            self.independentFolderCoverAspect = independentFolderCoverAspect
             self.captionPlacement = captionPlacement
             self.metadata = metadata
             self.namesBelowFrom = namesBelowFrom
@@ -71,7 +73,9 @@ public struct FolderGridLayout: Equatable, Sendable {
         let folderMetrics: Metrics
         switch preferences.folderStyle {
         case .posters:
-            folderMetrics = Self.measurePosters(available: available, target: folderTarget, preferences: preferences)
+            var folderPreferences = preferences
+            if preferences.independentFolderCoverAspect { folderPreferences.square = false }
+            folderMetrics = Self.measurePosters(available: available, target: folderTarget, preferences: folderPreferences)
         case .cards, .list:
             let normal: CGFloat = preferences.linked ? 177 : 195
             let minimum: CGFloat = preferences.linked ? 60 : 110

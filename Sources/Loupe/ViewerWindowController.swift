@@ -261,9 +261,11 @@ import UniformTypeIdentifiers
     private var compactPictureTask: Task<Void, Never>?
     private var compactPictureRequest: CompactPictureRequest?
     private var compactPictureRefreshScheduled = false
+    private var nativeTabPreview = NativeTabPreview()
 
     private enum CompactPictureRequest: Equatable, Sendable {
         case pilot(String)
+        case folder(URL, fallback: String?)
         case files([URL], applyingOrientation: Bool)
     }
     func setTabPinned(_ pinned: Bool) {
@@ -794,6 +796,7 @@ import UniformTypeIdentifiers
         flushCardSize()
         compactPictureTask?.cancel()
         compactPictureTask = nil
+        nativeTabPreview.reset()
         compactTab.stop()
         homeSources?.home.startPage?.pause()
         photoShow.stop()
@@ -1677,11 +1680,30 @@ import UniformTypeIdentifiers
         }
         let url = URL(fileURLWithPath: path, isDirectory: folder)
         let pinned = compactTab.pinned
-        guard let picture = await thumbnails.restoredTabCover(url, folder: folder, maxPixel: 202,
-                                                              allowPinnedJPEGMiss: pinned),
+        let restored = if folder && FolderShell67.enabled {
+            await CompactPictureRasterizer.shared.picture(store: thumbnails, request: .folder(url, fallback: nil), pilotJPEG: nil)
+        } else {
+            await thumbnails.restoredTabCover(url, folder: folder, maxPixel: 202, allowPinnedJPEGMiss: pinned)
+        }
+        guard let picture = restored,
               pending == tab, !isClosed, !isTerminating, !Task.isCancelled,
               !pinned || compactTab.pinned else { return }
         presentCompactPicture(picture, id: url.absoluteString + (folder ? "#" : ""), symbol: text.symbol)
+    }
+
+    func receiveNativeTabGrid(_ scene: VisibleGrid60) {
+        guard !isClosed, !isTerminating, isShowingHome, let host = directFolder,
+              case .folder(let folder) = host.location else { return }
+        let tabID = missionSessions?.selected
+        let selection = host.webSelection
+        let id = folder.absoluteString + "#" + (selection ?? "")
+        nativeTabPreview.submit(scene, identity: id, tab: tabID) { [weak self] image in
+            guard let self, !self.isClosed, self.isShowingHome,
+                  self.missionSessions?.selected == tabID,
+                  self.directFolder?.location == .folder(folder),
+                  self.directFolder?.webSelection == selection else { return }
+            self.presentCompactPicture(image, id: id, symbol: "folder")
+        }
     }
 
     private func updateCompactTab() {
@@ -1693,9 +1715,14 @@ import UniformTypeIdentifiers
             }
             let id = folder.absoluteString + "#" + (host.webSelection ?? "")
             presentCompactPicture(nil, id: id, symbol: "folder")
-            if compactTab.picture == nil, let key = host.page.overviewPreview(for: folder),
-               let url = URL(string: key), let data = host.page.images.data(for: url) {
-                loadCompactPicture(.pilot(key), id: id, symbol: "folder", pilotJPEG: data)
+            if compactTab.picture == nil {
+                let key = host.page.overviewPreview(for: folder)
+                let data = key.flatMap(URL.init(string:)).flatMap { host.page.images.data(for: $0) }
+                if FolderShell67.enabled {
+                    loadCompactPicture(.folder(folder, fallback: key), id: id, symbol: "folder", pilotJPEG: data)
+                } else if let key, let data {
+                    loadCompactPicture(.pilot(key), id: id, symbol: "folder", pilotJPEG: data)
+                }
             }
         } else if isShowingHome, let browser = homeView?.browser {
             let symbol = shownTab == .folders ? "folder" : "house"
@@ -1768,6 +1795,19 @@ import UniformTypeIdentifiers
             switch request {
             case .pilot:
                 return pilotJPEG.flatMap { ThumbnailMaker.decodeCell($0, maxPixel: Self.maxPixel) }
+            case .folder(let folder, _):
+                let samples = await store.folderSamples(folder, limit: 4)
+                var images: [CGImage] = []
+                for url in samples {
+                    guard !Task.isCancelled else { return nil }
+                    if let image = await store.catalogThumbnail(url, maxPixel: Self.maxPixel) { images.append(image) }
+                }
+                guard !Task.isCancelled else { return nil }
+                if let cover = AdaptiveFolderCover.make(images, size: CGSize(width: 101, height: 72), scale: 2) {
+                    return cover
+                }
+                if let pilotJPEG { return ThumbnailMaker.decodeCell(pilotJPEG, maxPixel: Self.maxPixel) }
+                return await store.restoredTabCover(folder, folder: true, maxPixel: Self.maxPixel)
             case .files(let urls, let applyingOrientation):
                 for url in urls {
                     guard !Task.isCancelled else { return nil }
@@ -2610,6 +2650,7 @@ import UniformTypeIdentifiers
     func activateMission() {
         guard !activatingMission, let tab = missionSessions?.current else { return }
         activatingMission = true
+        nativeTabPreview.reset()
         levelPinch.cancel()
         defer { activatingMission = false }
         dropOpen?.cancel()

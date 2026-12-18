@@ -17,6 +17,15 @@ final class FolderGridLayoutTests: XCTestCase {
         XCTAssertEqual(layout.extent, 899)
     }
 
+    func testNativeFolderCoverAspectDoesNotFollowPhotoSquareMode() {
+        let layout = FolderGridLayout(
+            viewportSize: CGSize(width: 800, height: 400), totalCount: 17, folderCount: 5, folded: false,
+            preferences: .init(square: true, independentFolderCoverAspect: true)
+        )
+        XCTAssertEqual(layout.photos.media, layout.photos.width, accuracy: 0.001)
+        XCTAssertEqual(layout.folders.media, layout.folders.width / 1.5, accuracy: 0.001)
+    }
+
     func testFoldedFoldersDoNotAffectLayoutExtent() {
         let layout = FolderGridLayout(viewportSize: CGSize(width: 800, height: 600),
                                       totalCount: 10_003, folderCount: 10_000, folded: true, preferences: .init())

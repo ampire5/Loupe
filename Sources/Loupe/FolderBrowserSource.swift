@@ -118,6 +118,12 @@ extension Notification.Name {
     private var cards = CoverCards(limitBytes: CoverCards.limit(cards: 0, pixels: 0))
     /// The cards' size in points and the screen's scale, as last asked.
     private var coverSize: (width: CGFloat, scale: CGFloat, aspect: CGFloat)?
+
+    /// Native card geometry is independent of the photo display preference.
+    func setPilotCoverAspect(_ aspect: CGFloat) {
+        guard aspect.isFinite, aspect > 0, let target = sourceTarget as? BrowserTabSourceTarget else { return }
+        target.folderCoverAspect = aspect
+    }
     /// The last call to the cover queue sent: each goes after it, so the queue sees them in order.
     private var coverSend: Task<Void, Never>?
     /// The share the folder on screen is on (`ThumbnailStore.networkVolume`, from the mount table, off the main
@@ -1247,7 +1253,8 @@ extension Notification.Name {
         let ahead = subfolders
         let layout = shownCoverLayout, side = size.width, scale = size.scale, aspect = size.aspect
         let compact = sourceTarget?.shownStyle == .cards   // board B: the layout kept at 76 pt
-        let cellPixels = layout.cellPixels(width: side, scale: scale)
+        let adaptive = FolderShell67.enabled && sourceTarget is BrowserTabSourceTarget
+        let cellPixels = adaptive ? Int((side * scale).rounded()) : layout.cellPixels(width: side, scale: scale)
         let thumbnails = self.thumbnails, history = fileViewHistory
         /// The card as it is when its work starts (a want sent before the complete listing runs after it too): its
         /// entry (with its folder's date once the listing is complete), its remembered photo (a zip's entry name is
@@ -1292,8 +1299,9 @@ extension Notification.Name {
             return true
         }
         let mosaic: @Sendable ([CGImage]) -> CGImage? = { images in
-            HomeMosaic.make(images, size: CGSize(width: side, height: side / aspect), layout: layout, scale: scale,
-                            compact: compact)
+            let size = CGSize(width: side, height: side / aspect)
+            if adaptive { return AdaptiveFolderCover.make(images, size: size, scale: scale) }
+            return HomeMosaic.make(images, size: size, layout: layout, scale: scale, compact: compact)
         }
         let showPreview: @MainActor (CardNow, CGImage) -> Void = { [weak self] card, picture in
             let id = card.entry.id

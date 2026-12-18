@@ -58,7 +58,17 @@ import AppKit
         if let picture {
             NSGraphicsContext.saveGraphicsState()
             NSBezierPath(roundedRect: bounds, xRadius: 4, yRadius: 4).addClip()
-            NSGraphicsContext.current?.cgContext.draw(picture, in: bounds)
+            let rect: CGRect
+            if symbol == "folder", FolderShell67.enabled {
+                let size = CGSize(width: picture.width, height: picture.height)
+                let factor = max(bounds.width / size.width, bounds.height / size.height)
+                let drawn = CGSize(width: size.width * factor, height: size.height * factor)
+                rect = CGRect(x: bounds.midX - drawn.width / 2, y: bounds.midY - drawn.height / 2,
+                              width: drawn.width, height: drawn.height)
+            } else {
+                rect = bounds
+            }
+            NSGraphicsContext.current?.cgContext.draw(picture, in: rect)
             NSGraphicsContext.restoreGraphicsState()
         }
         if picture == nil || pinned {
