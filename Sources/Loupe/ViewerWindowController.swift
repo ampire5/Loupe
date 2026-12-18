@@ -630,7 +630,8 @@ import UniformTypeIdentifiers
                self.viewerView.neighbors.handle(event) { return true }
             if event.type == .scrollWheel, self?.strip.isCoveragePressed == true { return true }
             if let reader = self?.pdfReader { return reader.handle(event) }
-            return self?.windowPlaybackInput(event) ?? false
+            if self?.windowPlaybackInput(event) == true { return true }
+            return self?.continuePhotoClicks(event) ?? false
         }
         strip.view.onScroll = { [weak viewerView] in viewerView?.scrollWheel(with: $0) }
         viewerView.isStripPressed = { [weak strip] in strip?.isPressed ?? false }
@@ -4934,6 +4935,38 @@ import UniformTypeIdentifiers
         case .action: return false
         case .ignoredRepeat: break                                      // a held F: not typed into Home's names
         case .unbound: return false
+        }
+        return true
+    }
+
+    // A single AppKit multi-click sequence can span two presentation owners.
+    // Re-hit-test the third and subsequent presses instead of letting the grid
+    // that handled the first pair retain the rest of the mouse sequence.
+    private weak var clickRecipient: NSView?
+
+    private func continuePhotoClicks(_ event: NSEvent) -> Bool {
+        switch event.type {
+        case .leftMouseDown:
+            clickRecipient = nil
+            guard event.clickCount >= 3, NeighborOverview.enabled, !hasCustomViewer,
+                  !isTabOverviewVisible, !viewerView.neighbors.isActive,
+                  let window, window.attachedSheet == nil, let root = window.contentView,
+                  let hit = root.hitTest(root.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow),
+                  let host = directFolder else { return false }
+            if isShowingHome {
+                guard hit === host.page.native55?.inputView67 else { return false }
+            } else {
+                guard hit === viewerView else { return false }
+            }
+            clickRecipient = hit
+            hit.mouseDown(with: event)
+        case .leftMouseDragged, .leftMouseUp:
+            guard let recipient = clickRecipient else { return false }
+            if event.type == .leftMouseUp { clickRecipient = nil }
+            guard recipient.window === window, !recipient.isHiddenOrHasHiddenAncestor else { return true }
+            if event.type == .leftMouseDragged { recipient.mouseDragged(with: event) }
+            else { recipient.mouseUp(with: event) }
+        default: return false
         }
         return true
     }

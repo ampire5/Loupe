@@ -1793,7 +1793,7 @@ import UniformTypeIdentifiers
 
     override func mouseUp(with event: NSEvent) {
         if endHeldTrackpadPress(event) { return }
-        let browse = primaryClickGestures.mouseUp(at: clickPoint(event), interval: NSEvent.doubleClickInterval, systemPair: event.clickCount == 2)
+        let browse = primaryClickGestures.mouseUp(at: clickPoint(event), interval: NSEvent.doubleClickInterval, systemPair: event.clickCount > 0 && event.clickCount.isMultiple(of: 2))
         let wasDragging = dragPoint != nil
         validateSubjectPanOwner()
         let held = subjectPanEnabled ? subjectPan.endMouse() : []

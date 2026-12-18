@@ -59,3 +59,29 @@ import Testing
     _ = input.pressure(stage: 2)
     #expect(input.mouseUp(at: b, interval: 0.5, systemPair: true) == false)
 }
+
+@Test func repeatedPhysicalClicksFormIndependentPairsAfterNavigation() {
+    let a = CGPoint(x: 20, y: 20), b = CGPoint(x: 25, y: 20)
+    var viewer = PrimaryClickGestures()
+    // The grid received clicks 1 and 2. Only clicks 3 through 6 reach the viewer.
+    for count in 3...6 {
+        let point = count.isMultiple(of: 2) ? b : a
+        viewer.mouseDown(at: point, time: Double(count) * 0.1, touching: false)
+        #expect(viewer.mouseUp(at: point, interval: 0.5, systemPair: count.isMultiple(of: 2)) == count.isMultiple(of: 2))
+    }
+}
+
+@Test func systemMultipleClickCannotCompleteAnUnpairedOrDraggedPress() {
+    let a = CGPoint(x: 20, y: 20), b = CGPoint(x: 25, y: 20)
+    var viewer = PrimaryClickGestures()
+    // The viewer must not browse from click 4 alone, even with the system's pairing tolerance.
+    viewer.mouseDown(at: a, time: 1, touching: false)
+    #expect(viewer.mouseUp(at: a, interval: 0.5, systemPair: true) == false)
+    viewer.mouseDown(at: a, time: 1.1, touching: false)
+    viewer.mouseDragged(to: b)
+    #expect(viewer.mouseUp(at: a, interval: 0.5, systemPair: true) == false)
+    viewer.mouseDown(at: a, time: 1.2, touching: false)
+    #expect(viewer.mouseUp(at: a, interval: 0.5, systemPair: true) == false)
+    viewer.mouseDown(at: b, time: 1.3, touching: false)
+    #expect(viewer.mouseUp(at: b, interval: 0.5, systemPair: true) == true)
+}
