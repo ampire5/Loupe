@@ -1,9 +1,10 @@
 import AppKit
 import QuartzCore
+import HomeScreenKit
 
 @MainActor final class SidebarEdge68: NSView {
     private let panel: NSView
-    private let grip = NSView()
+    private let grip: NSView
     private var area: NSTrackingArea?
     private var monitor: Any?
     private var hideTask: Task<Void, Never>?
@@ -16,7 +17,7 @@ import QuartzCore
     private var width: CGFloat = 264
     private var dragOrigin: CGFloat = 0
     private var dragWidth: CGFloat = 0
-    private var cursorPushed = false
+    private let pointer: MissionResizeCursor
     private var transition = 0
 
     var onResize: ((CGFloat, Bool) -> Void)?
@@ -25,6 +26,8 @@ import QuartzCore
 
     init(panel: NSView) {
         self.panel = panel
+        grip = NSView()
+        pointer = MissionResizeCursor(grip: grip, cursor: .resizeLeftRight)
         super.init(frame: .zero)
         wantsLayer = true
         panel.wantsLayer = true
@@ -52,13 +55,11 @@ import QuartzCore
             panel.layer?.transform = shown ? CATransform3DIdentity : CATransform3DMakeTranslation(-self.width, 0, 0)
         }
         isHidden = !enabled
-        if modeChanged { window?.invalidateCursorRects(for: self) }
         let rect = pinned ? bounds : bounds.insetBy(dx: 5, dy: 5)
         if panel.frame != rect { panel.frame = rect }
         let gripRect = CGRect(x: rect.maxX - 3, y: rect.minY, width: 3, height: rect.height)
         if grip.frame != gripRect {
             grip.frame = gripRect
-            window?.invalidateCursorRects(for: self)
         }
         layer?.shadowOpacity = pinned ? 0 : 0.24
         layer?.shadowRadius = 8
@@ -94,8 +95,7 @@ import QuartzCore
         dragging = true
         dragOrigin = event.locationInWindow.x
         dragWidth = width
-        NSCursor.resizeLeftRight.push()
-        cursorPushed = true
+        pointer.begin(event)
     }
     override func mouseDragged(with event: NSEvent) {
         guard dragging else { return }
@@ -105,18 +105,9 @@ import QuartzCore
     override func mouseUp(with event: NSEvent) {
         guard dragging else { return }
         dragging = false
-        clearCursor()
+        pointer.end(event)
         onResize?(width, true)
         pointerChanged()
-    }
-
-    override func resetCursorRects() {
-        guard enabled, shown, !isHiddenOrHasHiddenAncestor else { return }
-        let target = grip.frame.intersection(visibleRect)
-        if !target.isEmpty { addCursorRect(target, cursor: .resizeLeftRight) }
-    }
-    private func clearCursor() {
-        if cursorPushed { NSCursor.pop(); cursorPushed = false }
     }
 
     func reveal() {
@@ -170,6 +161,7 @@ import QuartzCore
         let token = transition
         shown = visible
         armed = false
+        if !visible { pointer.cancel() }
         grip.isHidden = !visible
         let from = layer.presentation()?.transform ?? layer.transform
         let fromOpacity = layer.presentation()?.opacity ?? layer.opacity
@@ -189,7 +181,6 @@ import QuartzCore
             layer.removeAnimation(forKey: "sidebarMovement")
             layer.removeAnimation(forKey: "sidebarFade")
             CATransaction.commit()
-            window?.invalidateCursorRects(for: self)
             return
         }
         let move: CABasicAnimation
@@ -213,7 +204,6 @@ import QuartzCore
         fade.toValue = layer.opacity
         layer.add(fade, forKey: "sidebarFade")
         CATransaction.commit()
-        window?.invalidateCursorRects(for: self)
     }
 
     func stop() {
@@ -221,7 +211,7 @@ import QuartzCore
         cancelHide()
         if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
         dragging = false
-        clearCursor()
+        pointer.cancel()
         panel.layer?.removeAllAnimations()
         waitForEntry = false
     }

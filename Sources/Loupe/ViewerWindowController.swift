@@ -6503,8 +6503,13 @@ private final class ViewerWindow: NSWindow {
             }
             return
         }
-        if event.type == .leftMouseDown, event.clickCount == 2,
-           MissionTitleAction.handle(event, in: self) { return }
+        if event.type == .leftMouseDown {
+            if MissionTitleAction.handle(event, in: self) { return }
+            if MissionTitleAction.canDrag(event, in: self) {
+                performDrag(with: event)
+                return
+            }
+        }
         pausePhotoShow(for: event)
         if cancelCoverageDrag(with: event) { return }
         if onFileViewKey?(event) == true { return }

@@ -83,7 +83,7 @@ enum MissionToolbarStyle: String, CaseIterable {
         var view: NSView? = hit
         while let item = view {
             if let strip = item as? MissionTabStrip { return strip.isTitleBackground(hit) }
-            if item is MissionNavigationBar { return true }
+            if item is MissionNavigationBar || item is MissionTabMount || FolderChrome67.isHeader(item) { return true }
             if let label = item as? NSTextField {
                 if label.isEditable || label.isSelectable { return false }
             } else if item is NSControl || item is NSTextView { return false }
@@ -93,7 +93,18 @@ enum MissionToolbarStyle: String, CaseIterable {
     }
 
     static func handle(_ event: NSEvent, in window: NSWindow) -> Bool {
-        guard event.type == .leftMouseDown, event.clickCount == 2,
+        guard event.type == .leftMouseDown, event.clickCount == 2, accepts(event, in: window) else { return false }
+        return zoom(window)
+    }
+
+    static func canDrag(_ event: NSEvent, in window: NSWindow) -> Bool {
+        event.type == .leftMouseDown && event.clickCount == 1 && window.isMovable &&
+        !window.styleMask.contains(.fullScreen) && window.attachedSheet == nil &&
+        !window.inLiveResize && accepts(event, in: window)
+    }
+
+    private static func accepts(_ event: NSEvent, in window: NSWindow) -> Bool {
+        guard event.window === window,
               event.modifierFlags.intersection([.shift, .control, .option, .command]).isEmpty,
               let root = window.contentView, let parent = root.superview,
               let hit = root.hitTest(parent.convert(event.locationInWindow, from: nil)),
@@ -102,7 +113,7 @@ enum MissionToolbarStyle: String, CaseIterable {
             if let button = window.standardWindowButton(type), !button.isHiddenOrHasHiddenAncestor,
                button.bounds.contains(button.convert(event.locationInWindow, from: nil)) { return false }
         }
-        return zoom(window)
+        return true
     }
 
     @discardableResult static func zoom(_ window: NSWindow) -> Bool {

@@ -724,7 +724,9 @@ history stacks survive an in-process move. Relaunch restores the current locatio
 The HomeView adapter and native viewer controls remain required for unsupported routes,
 failure recovery and command state. Do not infer parity from the one-view grid benchmark.
 
-MissionTitleAction routes custom title and tab background double-clicks to window zoom.
+ViewerWindow uses MissionTitleAction to route unmodified single presses on empty
+navigation, folder header and tab strip backgrounds to AppKit window dragging.
+Double-clicks on those same backgrounds zoom the window.
 Native controls, resize edges and the system title bar keep their input. The file header
 validates its current generation and the viewer validates the active command panel before
 forwarding zoomWindow. ViewerCommandPanel sizes More from the measured tray and closes
@@ -1189,6 +1191,8 @@ and commits through the existing host actions. DirectFolderHost retains one Home
 HomeSidebar in FolderShell67 and applies SidebarNavigation presentations to it.
 SidebarEdge68 handles resizing, edge tracking and overlay animation. Hiding the
 browser suspends the panel’s search and stops pointer monitoring. The tab strip resize target is centered on its grip.
+Both grips use HomeScreenKit MissionResizeCursor with tracking clipped to the
+actual hit target. Only a drag retains the cursor outside that target.
 The header shares a mount snapshot refreshed off the main thread at creation
 and after mount notifications.
 

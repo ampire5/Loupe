@@ -3,6 +3,8 @@ import AppKit
 /// Controls and status for the native local-folder surface.
 @MainActor
 final class FolderChrome67: NSObject {
+    static func isHeader(_ view: NSView) -> Bool { (view as? Bar)?.doubleClick != nil }
+
     private final class Bar: NSView {
         var arrange: (() -> Void)?
         var doubleClick: (() -> Void)?
