@@ -52,6 +52,7 @@ import QuartzCore
         return true
     }
     private var serial = 0
+    private var visitStarted = false
     private var source = CGRect.zero
     private var clip = CGRect.zero
     private var started: CFTimeInterval = 0
@@ -84,8 +85,8 @@ import QuartzCore
         back = "idle"
         geometry = "none"
         result = "no-snapshot"
-        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
-              live != nil || shot != nil, let host = view.superview, let window = view.window, web.window === window,
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        guard live != nil || shot != nil, let host = view.superview, let window = view.window, web.window === window,
               web.superview != nil else { return }
         let target: (CGRect, CGRect)
         if let grid, let nativeRect {
@@ -110,8 +111,23 @@ import QuartzCore
             veil = shield
         }
         result = "awaiting"
+        view.zoomVisitChanged = { [weak self, weak view] in
+            guard let self, self.serial == ticket, let view else { return }
+            if view.session.playlist?.current == url {
+                self.visitStarted = true
+            } else if self.visitStarted {
+                self.result = "superseded"
+                self.end()
+                return
+            }
+            if view.session.entry?.url == url, view.session.entry?.failure != nil {
+                self.result = "failed"
+                self.end()
+            }
+        }
         frames58=0;live58=0;first58=0
-        if live != nil,let cell,let tile=grid?.borrow(cell.key),view.bounds.width>0,view.bounds.height>0 {
+        if !reduceMotion, !view.session.spreadRules(url).on,
+           live != nil,let cell,let tile=grid?.borrow(cell.key),view.bounds.width>0,view.bounds.height>0 {
             func normalized(_ r:CGRect)->CGRect {
                 let size=view.bounds.size
                 return CGRect(x:r.minX/size.width,y:(size.height-r.maxY)/size.height,width:r.width/size.width,height:r.height/size.height)
@@ -141,10 +157,6 @@ import QuartzCore
             scale62=window.backingScaleFactor
             self.opening=opening
             view.openScene(opening)
-            DispatchQueue.main.asyncAfter(deadline:.now()+1.2) { [weak self] in
-                guard let self,self.serial==ticket else {return}
-                result="timeout";end()
-            }
             return
         }
         view.zoomPrepared = { [weak self] preparedURL in
@@ -156,13 +168,13 @@ import QuartzCore
                     self.result = "superseded"; self.end(); return
                 }
                 // An active window can still present its first detailed drawable. Keep
-                // the cover until that receipt or the existing hard deadline.
+                // the cover until that receipt.
                 if view.window?.occlusionState.contains(.visible) == true { return }
                 self.result = "texture-ready"
                 self.reveal(ticket, view.session.transform, url)
             }
         }
-        view.zoomReceipt = (url, RenderLoop.PhotoPresentationRequest(requiresFit: false, zoomDetail: true,
+        view.zoomReceipt = (url, RenderLoop.PhotoPresentationRequest(requiresFit: false, zoomDetail: false,
             zoomFrame: { [weak self] transform, time in
                 guard let self, ticket == serial, result == "awaiting", let view = self.view else { return }
                 guard view.session.playlist?.current == url, view.session.entry?.url == url,
@@ -171,10 +183,6 @@ import QuartzCore
                 receiptMS = Int((time - started) * 1000)
                 reveal(ticket, transform, url)
             }, resolved: { _ in }))
-        DispatchQueue.main.asyncAfter(deadline:.now()+0.85) { [weak self] in
-            guard let self, self.serial == ticket, result == "awaiting" else { return }
-            result = "timeout"; end()
-        }
     }
 
     private static func target(_ values: [Double], _ web: NSView, _ view: ViewerView) -> (CGRect, CGRect)? {
@@ -307,7 +315,11 @@ import QuartzCore
 
     private func reveal(_ ticket: Int, _ transform: ViewTransform, _ url: URL) {
         guard let view, let cover = browserLayer ?? veil?.layer else { end(); return }
-        let reversible = animate(view, transform, reverse: false)
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            end()
+            return
+        }
+        let reversible = view.session.shownLayout == nil && animate(view, transform, reverse: false)
         let direct = live != nil
         if !reversible { geometry = "fade" }
         let fade = CABasicAnimation(keyPath: "opacity")
@@ -335,8 +347,10 @@ import QuartzCore
             result = "cancelled"
         }
         serial &+= 1
+        visitStarted = false
         opening?.trace?.finish()
         if opening != nil {view?.openScene(nil);opening=nil}
+        view?.zoomVisitChanged = nil
         view?.zoomPrepared = nil
         view?.zoomReceipt = nil
         CATransaction.begin()

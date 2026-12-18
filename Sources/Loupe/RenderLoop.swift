@@ -257,7 +257,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         let epoch: UInt64
 
         func matches(_ snapshot: Snapshot) -> Bool {
-            snapshot.photoOwner == owner && snapshot.pages.first.image.map(ObjectIdentifier.init) == image
+            snapshot.photoOwner == owner && snapshot.pages.leadImage.map(ObjectIdentifier.init) == image
                 && snapshot.transform == transform && snapshot.transitionEpoch == epoch
         }
     }
@@ -1037,7 +1037,15 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
                !opening.tile.encode(frame, crop: clip, target: target, commands: commands,
                                     preserve: composed || live, opacity: Float(thumbnail), background: snapshot.background) {
                 commands.commit()
-                DispatchQueue.main.async { opening.shown(true,0,false) }
+                if reverse {
+                    DispatchQueue.main.async { opening.shown(true,0,false) }
+                } else {
+                    // A failed thumbnail encoding must not expose an empty viewer.
+                    // Keep the last drawable and retry on the next image update.
+                    drawnGeneration = snapshot.generation
+                    drawnPhotoTransitionRunning = false
+                    drawnColorRunning = false
+                }
                 return
             }
             if let flight {
@@ -1188,9 +1196,11 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         if allowTransition, motion == nil, transform == snapshot.transform,
            let presentation = snapshot.requestedPhotoPresentation, !presentation.finished, !presentation.inFlight,
            (!presentation.request.zoomDetail || pictures.detail),
-           !snapshot.held, let owner = snapshot.photoOwner, let image = snapshot.pages.first.image,
-           snapshot.pages.second == nil, photoPixelsVisible(snapshot.pages.first, pictureDrawn: pictures.first,
-                                                           transform: transform, within: nil) {
+           !snapshot.held, let owner = snapshot.photoOwner, let image = snapshot.pages.leadImage,
+           (snapshot.pages.second == nil || presentation.request.zoomFrame != nil),
+           (photoPixelsVisible(snapshot.pages.first, pictureDrawn: pictures.first, transform: transform, within: nil)
+            || snapshot.pages.second.map { photoPixelsVisible($0, pictureDrawn: pictures.second,
+                                                               transform: transform, within: nil) } == true) {
             let frame = PhotoPresentationFrame(registration: presentation.registration, owner: owner,
                 image: ObjectIdentifier(image), transform: transform, epoch: snapshot.transitionEpoch)
             observePhotoPresentation(presentation.request, frame: frame, commands: commands, drawable: drawable)
@@ -1351,7 +1361,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
                 }
                 // A resize between submission and presentation can invalidate even
                 // a successful drawable. Re-arm only this visit, within the same retry budget.
-                if request.zoomDetail && eligibility.current && !eligibility.geometry {
+                if request.zoomFrame != nil && eligibility.current && !eligibility.geometry {
                     changeIfNeeded { s in
                         guard !s.held, s.photoOwner == frame.owner, var pending = s.requestedPhotoPresentation,
                               pending.registration == frame.registration, pending.request === request,

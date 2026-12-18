@@ -38,6 +38,7 @@ import UniformTypeIdentifiers
             ? displayLink(target: renderLoop!, selector: #selector(RenderLoop.tickReturn(_:))) : nil
         renderLoop.openScene(opening, clock: clock)
     }
+    var zoomVisitChanged: (() -> Void)?
     var zoomPrepared: ((URL) -> Void)?
     var zoomReceipt: (URL, RenderLoop.PhotoPresentationRequest)? {
         didSet {
@@ -412,6 +413,7 @@ import UniformTypeIdentifiers
     /// Pushes the session's image, its orientation and the transform to the render thread when the image, its resident
     /// levels (`revision`), the orientation or the transform changed; called on every session change.
     func sessionDidChange() {
+        zoomVisitChanged?()
         if NeighborOverview.enabled { neighbors.validate() }
         guard !didTearDown else { return }
         _ = validateCinematicOwner()
@@ -552,7 +554,8 @@ import UniformTypeIdentifiers
                 let pages = RenderPages(first: left, second: right)
                 releaseCinematicAppearance()
                 cancelPhotoShowPresentation()
-                renderLoop.update(pages: pages, transform: transform, photoOwner: primaryURL, replacing: transition)
+                renderLoop.update(pages: pages, transform: transform, photoOwner: primaryURL, replacing: transition,
+                                  photoPresentation: zoomReceipt?.0 == primaryURL ? zoomReceipt?.1 : nil)
                 panIndicatorsView.show(pages, transform: transform)
                 subjectOverlayView.show(session.entry?.url, transform: transform)   // two pages: the source says so
             } else {
