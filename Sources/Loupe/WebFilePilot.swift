@@ -47,18 +47,62 @@ import WebKit
     var showsStart: Bool { running && location == MissionStartPage.location }
     var native: (() -> Void)?
     var pending56: Motion56?
-    private var neighborTask:Task<Void,Never>?
-    private func neighbor(_ step:Int) {
-        guard let folders,case .folder(let url)=collection.location,abs(step)==1 else {return}
-        let parent=url.quicklyStandardized.deletingLastPathComponent()
-        guard parent.path != url.path else {return}
+    private var neighborTask: Task<Void, Never>?
+
+    /// Only the visible, unsearched and nonrecursive File View participates in edge navigation.
+    var chapterSource: URL? {
+        guard running, nativeFolder, tab.phase == .visible, !resetQueued,
+              lastGrid == collection.location, !searching, !collection.filter.isActive,
+              let owner = labOwner, owner.isShowingHome, let host = owner.directFolder,
+              host.page === self, !host.target.includesSubfolders,
+              case .folder(let url) = collection.location, url.isFileURL,
+              ArchivePath.split(url) == nil else { return nil }
+        return url
+    }
+
+    func chapterTarget(from source: URL, step: Int) async -> URL? {
+        guard chapterSource == source else { return nil }
+        let ticket = generation
+        let target = await siblingTarget(from: source, step: step)
+        guard !Task.isCancelled, generation == ticket, chapterSource == source else { return nil }
+        return target
+    }
+
+    func openChapter(_ target: URL, from source: URL) {
+        guard chapterSource == source, target != source,
+              target.quicklyStandardized.deletingLastPathComponent() == source.quicklyStandardized.deletingLastPathComponent(),
+              let host = labOwner?.directFolder, host.page === self else { return }
+        host.load(.folder(target))
+    }
+
+    private func siblingTarget(from source: URL, step: Int) async -> URL? {
+        guard let folders, step == -1 || step == 1 else { return nil }
+        let parent = source.quicklyStandardized.deletingLastPathComponent()
+        guard parent.path != source.quicklyStandardized.path else { return nil }
+        guard let entries = try? await folders.folders(in: parent), !Task.isCancelled else { return nil }
+        let sort = folders.sort(for: .folder(parent))
+        let ordered = Task.detached(priority: .userInitiated) {
+            let sorted = sort.order(entries.filter { $0.kind == .folder })
+            guard !Task.isCancelled,
+                  let index = sorted.firstIndex(where: { $0.url.quicklyStandardized.path == source.quicklyStandardized.path }),
+                  sorted.indices.contains(index + step) else { return nil as URL? }
+            return sorted[index + step].url
+        }
+        return await withTaskCancellationHandler {
+            let target = await ordered.value
+            return Task.isCancelled ? nil : target
+        } onCancel: {
+            ordered.cancel()
+        }
+    }
+
+    private func neighbor(_ step: Int) {
+        guard case .folder(let url) = collection.location, step == -1 || step == 1 else { return }
         neighborTask?.cancel()
-        neighborTask=Task { [weak self] in
-            guard let entries=try? await folders.folders(in:parent),!Task.isCancelled else {return}
-            let ordered=await Task.detached(priority:.userInitiated) { BrowserSort.standard.order(entries.filter{$0.kind == .folder}) }.value
-            guard let self,!Task.isCancelled,running,collection.location == .folder(url),
-                  let i=ordered.firstIndex(where:{$0.url.quicklyStandardized.path==url.quicklyStandardized.path}), ordered.indices.contains(i+step) else {return}
-            labOwner?.directFolder?.load(.folder(ordered[i+step].url))
+        neighborTask = Task { [weak self] in
+            guard let self, let target = await siblingTarget(from: url, step: step),
+                  !Task.isCancelled, running, collection.location == .folder(url) else { return }
+            labOwner?.directFolder?.load(.folder(target))
         }
     }
     private var openTicket = 0

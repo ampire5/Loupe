@@ -226,7 +226,7 @@ private final class AtlasWorker55: @unchecked Sendable {
         constexpr sampler filter(coord::normalized, filter::linear, address::clamp_to_edge);
         float4 color = q.fill;
         if (q.style.z == 2) {
-            float alpha = tex.sample(filter, v.uv).r;
+            float alpha = tex.sample(filter, v.uv).r * q.fill.a;
             return float4(color.rgb * alpha, alpha);
         }
         float radius = min(q.style.x, min(q.box.z, q.box.w) * 0.5);
@@ -357,9 +357,12 @@ private final class AtlasWorker55: @unchecked Sendable {
         var captionAttempts = 0
         var deferred = false
         let fullUV = SIMD4<Float>(0, 0, 1, 1)
+        var decorationOpacity: Float = 1
         func solid(_ rect: CGRect, radius: Float, color: SIMD4<Float>) {
             guard rect.width > 0, rect.height > 0 else { return }
-            append(Quad60(box: box(rect), uv: fullUV, fill: color,
+            var adjusted = color
+            adjusted.w *= decorationOpacity
+            append(Quad60(box: box(rect), uv: fullUV, fill: adjusted,
                           style: SIMD4(radius, 0, 0, Float(scale))), texture: nil)
         }
         func textTexture(_ key: CaptionKey, required: Bool) -> MTLTexture? {
@@ -387,6 +390,7 @@ private final class AtlasWorker55: @unchecked Sendable {
         let primary = SIMD4<Float>(0.76, 0.78, 0.82, 1)
         let secondary = SIMD4<Float>(0.37, 0.40, 0.46, 1)
         for cell in cells {
+            decorationOpacity = cell.opacity
             let media = cell.rect
             if media.width > 0, media.height > 0, media.intersects(viewport) {
                 let texture = cell.jpeg == nil ? nil : cached(.image(cell.key)) { nil }
@@ -432,9 +436,13 @@ private final class AtlasWorker55: @unchecked Sendable {
             if !cell.caption.isEmpty && media.intersects(cell.caption) && !cell.title.isEmpty {
                 solid(cell.caption.insetBy(dx: 0, dy: -2), radius: 3, color: SIMD4(0.005, 0.006, 0.01, 0.76))
             }
-            label(cell.title, in: cell.caption, fontSize: 12, color: primary)
+            var titleColor = primary
+            titleColor.w = cell.opacity
+            label(cell.title, in: cell.caption, fontSize: cell.overlay && media.isEmpty ? 23 : 12, color: titleColor)
             let detail = cell.detail.isEmpty ? cell.folderCount.map { String($0) } ?? "" : cell.detail
-            label(detail, in: cell.detailRect, fontSize: 10, color: secondary)
+            var detailColor = secondary
+            detailColor.w = cell.opacity
+            label(detail, in: cell.detailRect, fontSize: 10, color: detailColor)
             guard media.width >= 42, media.height >= 26, media.intersects(viewport) else { continue }
             var y = media.minY + 5
             let badgeWidth = min(104, media.width - (cell.unseen ? 24 : 10))
@@ -442,7 +450,7 @@ private final class AtlasWorker55: @unchecked Sendable {
                 guard y + 14 <= media.maxY - (cell.progress > 0 ? 10 : 4) else { return }
                 let rect = CGRect(x: media.minX + 5, y: y, width: min(badgeWidth, width), height: 14)
                 solid(rect, radius: 4, color: color)
-                label(title, in: rect, fontSize: 9, color: SIMD4(0.91, 0.93, 0.97, 1))
+                label(title, in: rect, fontSize: 9, color: SIMD4(0.91, 0.93, 0.97, cell.opacity))
                 y += 16
             }
             if cell.last { badge("Last viewed", width: 58, color: SIMD4(0.07, 0.24, 0.62, 1)) }

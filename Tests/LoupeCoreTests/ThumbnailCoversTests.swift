@@ -135,6 +135,9 @@ import Testing
         let fresh = ThumbnailStore(directory: dir, reader: reader, thumbSize: 32, limitBytes: 1 << 30,
                                    locate: locate, idleDelay: .zero, commitDelay: .seconds(3600))
         let reads = reader.readCount(samples[0])
+        #expect(await fresh.chapterJPEG(samples[0])?.isEmpty == false)
+        #expect(await fresh.chapterJPEG(folder.appendingPathComponent("missing.jpg")) == nil)
+        #expect(reader.readCount(samples[0]) == reads)
         #expect(await fresh.catalogThumbnail(samples[0], maxPixel: 64) != nil)
         #expect(reader.readCount(samples[0]) == reads)
         #expect(await fresh.catalogThumbnail(URL(fileURLWithPath: "/photos/a/zz.jpg"), maxPixel: 64) == nil)

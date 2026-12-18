@@ -72,15 +72,46 @@ private final class Canvas55: NSView {
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
     weak var grid: Native55?
+    private var press: NSEvent?
+    private var lastX: CGFloat?
     override func mouseDown(with e: NSEvent) {
         window?.makeFirstResponder(self)
+        if grid?.overview == true {
+            if e.clickCount == 2 { grid?.leaveOverview() }
+            else { lastX = e.locationInWindow.x }
+            return
+        }
         grid?.pick(convert(e.locationInWindow,from:nil),e)
     }
     override func otherMouseDown(with e: NSEvent) {
         if e.buttonNumber == 2 { grid?.pick(convert(e.locationInWindow,from:nil),e) }
         else { super.otherMouseDown(with:e) }
     }
-    override func rightMouseDown(with e: NSEvent) { grid?.pick(convert(e.locationInWindow,from:nil),e) }
+    override func mouseDragged(with e: NSEvent) {
+        guard let x = lastX, let grid, grid.overview else { return }
+        lastX = e.locationInWindow.x
+        grid.chapterInput(x - e.locationInWindow.x, ended: false, phased: true)
+    }
+    override func mouseUp(with e: NSEvent) {
+        if lastX != nil { grid?.chapterInput(0, ended: true); lastX = nil }
+    }
+    override func rightMouseDown(with e: NSEvent) {
+        if grid?.canOverview == true { press = e }
+        else { grid?.pick(convert(e.locationInWindow,from:nil),e) }
+    }
+    override func rightMouseDragged(with e: NSEvent) {
+        guard let press else { return }
+        grid?.previewOverview(press.locationInWindow.y - e.locationInWindow.y)
+    }
+    override func rightMouseUp(with e: NSEvent) {
+        guard let down = press else { return }
+        press = nil
+        let delta = down.locationInWindow.y - e.locationInWindow.y
+        if grid?.finishOverview(delta) == false && abs(delta) < 4 {
+            grid?.pick(convert(down.locationInWindow,from:nil),down)
+        }
+    }
+    func clearPress() { press = nil; lastX = nil }
     override func keyDown(with e: NSEvent) {
         if grid?.key(e) != true { super.keyDown(with:e) }
     }
@@ -88,7 +119,76 @@ private final class Canvas55: NSView {
 
 @MainActor final class Native55: NSView {
     override var isFlipped: Bool { true }
-    private let scroller = NSScrollView()
+    private let scroller = ChapterScrollView()
+    private let chapter = FolderChapter()
+    var chapterSamples: Int { chapter.sampleCount }
+
+    private(set) var overview = false
+    private var overviewDepth: CGFloat = 0
+    fileprivate var canOverview: Bool {
+        NeighborOverview.enabled && active && page?.chapterSource != nil && !chapter.active
+    }
+
+    fileprivate func previewOverview(_ distance: CGFloat) {
+        guard canOverview else { return }
+        overviewDepth = min(2, max(0, (overview ? 1 : 0) + distance / 140))
+        invalidateFrame()
+    }
+    fileprivate func finishOverview(_ distance: CGFloat) -> Bool {
+        guard canOverview else { leaveOverview(); return true }
+        let wasOverview = overview
+        if overview && distance >= 70 {
+            leaveOverview()
+            page?.up55()
+            return true
+        }
+        overview = overview ? distance > -70 : distance >= 70
+        overviewDepth = overview ? 1 : 0
+        invalidateFrame()
+        return wasOverview || overview
+    }
+    fileprivate func leaveOverview() {
+        cancelChapter()
+        overview = false
+        overviewDepth = 0
+        invalidateFrame()
+    }
+
+    private func projectOverview(_ cells: inout [Cell55], size: CGSize) {
+        guard overviewDepth > 0, let folder = page?.chapterSource else { return }
+        let p = min(1, overviewDepth)
+        let k = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 1 : 1 - overviewDepth * 0.21
+        let dx = size.width * (1 - k) / 2
+        let dy = size.height * (1 - k) / 2
+        for i in cells.indices {
+            let box = cells[i].rect
+            cells[i].rect = CGRect(x: box.minX*k+dx, y: box.minY*k+dy, width: box.width*k, height: box.height*k)
+            cells[i].plain = true
+            cells[i].opacity = Float(min(1, 2 - overviewDepth))
+        }
+        var heading = Cell55(key: "overview-heading", jpeg: nil, rect: .zero,
+            caption: CGRect(x: max(16,dx), y: max(4,dy-42), width: size.width - 2*max(16,dx), height: 36),
+            title: folder.lastPathComponent, selected: false, folder: false, cover: false)
+        heading.opacity = Float(p)
+        heading.overlay = true
+        cells.append(heading)
+    }
+
+    @discardableResult
+    func chapterInput(_ delta: CGFloat, ended: Bool, phased: Bool = false) -> Bool {
+        guard active, let page, gen == page.generation,
+              overview || chapter.active || (delta > 0 ? topOffset + scroller.contentSize.height >= extent - 1 : topOffset <= 1),
+              let source = page.chapterSource else { return false }
+        return chapter.input(delta, ended: ended, phased: phased, page: page, source: source, height: bounds.height)
+    }
+
+    func cancelChapter() {
+        guard chapter.active else { return }
+        chapter.reset()
+        revision &+= 1
+        invalidateFrame()
+    }
+
     private let doc = Canvas55()
     private let owner61=UUID()
     private(set) var confirmed62:GridFrame61?
@@ -146,6 +246,7 @@ private final class Canvas55: NSView {
                 var c=cell;c.rect=convert(c.rect,to:nil);return c
             }))
         }
+        if chapter.committing?.quicklyStandardized == new { return nil }
         if new.deletingLastPathComponent().path==old.deletingLastPathComponent().path {
             return Motion56(route:.sideways(old.lastPathComponent.localizedStandardCompare(new.lastPathComponent) == .orderedAscending ? 1:-1))
         }
@@ -270,6 +371,8 @@ private final class Canvas55: NSView {
         heading.font = .systemFont(ofSize:13,weight:.semibold)
         heading.textColor = .labelColor
         addSubview(heading)
+        chapter.grid = self
+        scroller.grid = self
         scroller.drawsBackground = false
         scroller.hasVerticalScroller = true
         scroller.scrollerStyle = .overlay
@@ -309,6 +412,11 @@ private final class Canvas55: NSView {
     }
     private var holdDeadline: CFTimeInterval?
     func pause(_ release: Bool) {
+        doc.clearPress()
+        scroller.resetInput()
+        overview = false
+        overviewDepth = 0
+        chapter.reset()
         holdDeadline = nil
         motion=nil;recent=[]
         paused = true
@@ -345,6 +453,14 @@ private final class Canvas55: NSView {
     func configure(_ input: FolderGridPresentation, _ parent: NSView) -> Bool {
         guard let page, input.bounds.width > 1, input.bounds.height > 1 else { return false }
         if active && input == presentation && superview === parent { return true }
+        if gen != input.generation || bounds.size != input.bounds.size {
+            chapter.reset()
+            doc.clearPress()
+            scroller.resetInput()
+            lastPressedCard = nil
+            overview = false
+            overviewDepth = 0
+        }
         let options = input.preferences
         let layout = FolderGridLayout(viewportSize: input.bounds.size, totalCount: input.count,
                                       folderCount: input.folders, folded: input.folded,
@@ -467,6 +583,7 @@ private final class Canvas55: NSView {
             scroll(p.from+(p.to-p.from)*t)
             if t>=1 {path=nil}
         }
+        if chapter.active && chapter.advance(page) { return }
         if working { skipped+=1; return }
         if !dirty { if path==nil {stop()};return }
         dirty=false
@@ -497,6 +614,8 @@ private final class Canvas55: NSView {
         if let motion,motion.start==nil, CACurrentMediaTime()-motion.since<0.08,
            cells.prefix(ids.count).allSatisfy({$0.jpeg==nil}) {dirty=true;return}
         project(&cells,&ids)
+        if overviewDepth > 0 { projectOverview(&cells, size: size) }
+        if chapter.active { chapter.project(&cells, size: size) }
         let scene=VisibleGrid60(generation:gen, revision:revision, top:y, size:size,
                                 scale:window.backingScaleFactor, cells:cells, hits:ids)
         working=true
@@ -512,7 +631,7 @@ private final class Canvas55: NSView {
             self.holdDeadline = nil
             // Keep a stationary drawable while the missing captions are built.
             // Scroll and layout motion still present the latest prepared geometry.
-            if grid.hasDeferredText, self.attempts < max(12, min(48, scene.cells.count)), self.motion == nil, self.path == nil,
+            if !self.chapter.active, grid.hasDeferredText, self.attempts < max(12, min(48, scene.cells.count)), self.motion == nil, self.path == nil,
                abs(scene.top - self.topOffset) < 0.5,
                (self.confirmed62 == nil || abs(scene.top - self.shownTop) < 0.5) {
                 self.retry61(scene.cells.count)
@@ -548,6 +667,7 @@ private final class Canvas55: NSView {
             let drawCells=scene.cells,drawIDs=scene.hits,y=scene.top,h=scene.size.height
             let loaded=grid.readyCount,cost=grid.retainedBytes
             CATransaction.begin();CATransaction.setDisableActions(true)
+            heading.alphaValue = max(0, 1 - chapter.progress - overviewDepth)
             heading.frame=CGRect(x:pad,y:top+photoY-y-24,width:bounds.width-pad,height:19)
             let atPhotos=y>0 && (y>=top+photoY-34 || y+h>=extent-1)
             if previousSection != atPhotos || !statusPending {
@@ -603,7 +723,9 @@ private final class Canvas55: NSView {
         guard page?.id55(i)==key else {return}
         page?.pick55(i,r,cover:square,double:double,flags:flags,menu:menu,middle:middle)
     }
+    private var lastPressedCard: String?
     func pick(_ point:CGPoint,_ event:NSEvent) {
+        if chapter.active { cancelChapter(); return }
         let p=CGPoint(x:point.x,y:point.y-topOffset)
         if let n=shown.firstIndex(where:{ item in
             let layout=item.0<folders ? dirs:photos
@@ -611,11 +733,19 @@ private final class Canvas55: NSView {
             hit.size.height=max(hit.height,layout.row-10)
             return hit.contains(p)
         }) {
-            activate(n,double:event.clickCount==2,flags:event.modifierFlags,menu:event.type == .rightMouseDown || event.modifierFlags.contains(.control), middle:event.type == .otherMouseDown)
+            let plain = event.type == .leftMouseDown && event.modifierFlags.intersection([.control,.command,.shift,.option]).isEmpty
+            let paired = event.clickCount == 2 || (event.clickCount > 2 && event.clickCount.isMultiple(of: 2) && lastPressedCard == shown[n].1)
+            lastPressedCard = plain && !paired ? shown[n].1 : nil
+            activate(n,double:paired,flags:event.modifierFlags,menu:event.type == .rightMouseDown || event.modifierFlags.contains(.control), middle:event.type == .otherMouseDown)
         }
     }
     func key(_ e:NSEvent)->Bool {
         guard let page else {return false}
+        if chapter.active { cancelChapter(); if e.keyCode == 53 { return true } }
+        if overview {
+            leaveOverview()
+            if e.keyCode == 53 || e.keyCode == 36 { return true }
+        }
         let i=page.primary55 ?? visible.first ?? 0
         if e.modifierFlags.contains(.command) && e.keyCode==126 {page.up55();return true}
         if e.keyCode==36 || e.keyCode==76 || (e.keyCode==125 && e.modifierFlags.contains(.command)),let n=shown.firstIndex(where:{$0.0==i}){activate(n,double:true);return true}

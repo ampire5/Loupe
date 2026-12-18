@@ -88,6 +88,17 @@ extension ThumbnailStore {
         return names.map { folder.appendingPathComponent($0) }
     }
 
+    /// Read a chapter preview from the catalog without enrolling the target
+    /// in active thumbnail demand or decoding and re-encoding its JPEG.
+    package func chapterJPEG(_ url: URL) async -> Data? {
+        if let memory = made[url] { return memory.jpeg }
+        let locate = self.locate
+        guard let location = await Self.offActor({ locate(url) }), !Task.isCancelled,
+              let row = perform("catalog", { try $0.file(at: location) }) ?? nil,
+              let stored = perform("catalog", { try $0.thumbnail(row.id) }) ?? nil else { return nil }
+        return stored.jpeg
+    }
+
     /// The stored thumbnail of `url` decoded to fill a cell of `maxPixel` (`decodeFillCell`), from the catalog alone:
     /// no stat and no read of the file (a folder card's mosaic on a slow share). Nil when the catalog has none; it may
     /// be older than the file, which only a folder card can afford.
