@@ -6,8 +6,8 @@ extension WindowRegistry {
         guard !isQuitting, hasViewer(owner), let sessions = owner.missionSessions,
               let window = owner.window, window.contentView != nil,
               (window.tabGroup?.selectedWindow ?? window) === window else { return }
-        if tabOverview(in: window) != nil {
-            dismissTabOverview(restoreFocus: true)
+        if let active = tabOverview(in: window) {
+            active.requestAnimatedCancel()
             return
         }
         dismissTabOverview(restoreFocus: true)

@@ -284,8 +284,8 @@ import StashKitUI
 
     /// The window-taking entry point also lets the debug bench run in an occluded WindowServer session.
     func showTabOverview(in window: NSWindow) {
-        if tabOverview(in: window) != nil {
-            dismissTabOverview()
+        if let active = tabOverview(in: window) {
+            active.requestAnimatedCancel()
             return
         }
         guard !isQuitting, let anchor = entries.first(where: { $0.controller.window === window })?.controller,

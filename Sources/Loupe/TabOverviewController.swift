@@ -148,6 +148,14 @@ struct TabOverviewPreviewResult: Sendable {
     private var onMove: ((Int, Int, [Int]) -> Bool)?
     private var requestPreview: ((TabOverviewCard, Int) async -> TabOverviewPreviewResult)?
     private var isPreviewSourceCurrent: ((TabOverviewCard) -> Bool)?
+    private var motionGeneration = 0
+    private var isExiting = false
+    private var transitionPicture: TabOverviewTransitionPicture?
+
+    private var canAnimate: Bool {
+        window?.occlusionState.contains(.visible) == true &&
+            !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -296,11 +304,104 @@ struct TabOverviewPreviewResult: Sendable {
         update(cards: cards, current: current)
         window.makeFirstResponder(search)
         NSAccessibility.post(element: root, notification: .layoutChanged)
+        if canAnimate {
+            root.alphaValue = 0.18
+            animateBackdrop(to: 1, duration: 0.18)
+        }
+    }
+
+    /// External lifecycle changes use dismiss directly so a closing or deselected window never waits for motion.
+    func requestAnimatedCancel() {
+        guard window != nil else { return }
+        if isExiting {
+            reverseExit()
+            return
+        }
+        finishWithMotion(toward: currentID) { [weak self] in self?.onCancel?() }
+    }
+
+    private func choose(_ id: Int) {
+        guard !isExiting else { return }
+        finishWithMotion(toward: id) { [weak self] in self?.onChoose?(id) }
+    }
+
+    private func animateBackdrop(to opacity: CGFloat, duration: TimeInterval) {
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = duration
+            context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            root.animator().alphaValue = opacity
+        }
+    }
+
+    private func finishWithMotion(toward id: Int?, action: @escaping () -> Void) {
+        guard canAnimate, let host = root.superview else { action(); return }
+        // Only already available previews are used. A switch never waits for a thumbnail or snapshots a live view.
+        transitionPicture?.removeFromSuperview()
+        transitionPicture = nil
+        let duration = 0.23
+        isExiting = true
+        motionGeneration += 1
+        let generation = motionGeneration
+        if let id, let item = displayed[id], let images = previews[id], images.contains(where: { $0 != nil }) {
+            let source = host.convert(item.pictureFrame, from: item.view)
+            let destination = host.convert(root.bounds, from: root)
+            let clip = host.convert(scroll.contentView.bounds, from: scroll.contentView)
+            if !source.isEmpty, clip.contains(source), !destination.isEmpty {
+                let picture = TabOverviewTransitionPicture(images: images)
+                picture.frame = source
+                host.addSubview(picture, positioned: .above, relativeTo: root)
+                transitionPicture = picture
+                picture.expand(from: source, to: destination, duration: duration)
+            }
+        }
+        animateBackdrop(to: transitionPicture == nil ? 0.05 : 0.35, duration: duration)
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self] in
+            guard let self, self.motionGeneration == generation, self.window != nil else { return }
+            self.isExiting = false
+            // Let the selected tab draw underneath the last preview before releasing it.
+            let cover = self.transitionPicture
+            self.transitionPicture = nil
+            action()
+            if let cover {
+                if self.window == nil {
+                    NSAnimationContext.runAnimationGroup { context in
+                        context.duration = 0.11
+                        cover.animator().alphaValue = 0
+                    } completionHandler: { [weak cover] in
+                        MainActor.assumeIsolated { cover?.removeFromSuperview() }
+                    }
+                } else { self.transitionPicture = cover }
+            }
+            // If the target disappeared during motion, the registry can leave the overview open.
+            if self.window != nil { self.reverseExit() }
+        }
+    }
+
+    private func reverseExit() {
+        motionGeneration += 1
+        isExiting = false
+        let generation = motionGeneration
+        let duration = 0.16
+        if let picture = transitionPicture {
+            picture.contract(duration: duration)
+            DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self, weak picture] in
+                guard let self, self.motionGeneration == generation else { return }
+                picture?.removeFromSuperview()
+                self.transitionPicture = nil
+            }
+        }
+        animateBackdrop(to: 1, duration: duration)
     }
 
     func dismiss(restoreFocus: Bool) {
         guard let window else { return }
         self.window = nil
+        motionGeneration += 1
+        isExiting = false
+        transitionPicture?.removeFromSuperview()
+        transitionPicture = nil
+        root.layer?.removeAllAnimations()
+        root.alphaValue = 1
         originalGroup = nil
         if Self.onscreen === self { Self.onscreen = nil }
         let focus = previousResponder, textSelection = previousTextSelection
@@ -380,7 +481,7 @@ struct TabOverviewPreviewResult: Sendable {
         applyFilter(reconfigure: true, revealFocus: focusedID == nil)
     }
 
-    @objc private func cancel() { onCancel?() }
+    @objc private func cancel() { requestAnimatedCancel() }
 
     func controlTextDidChange(_ obj: Notification) { applySearch() }
 
@@ -443,6 +544,7 @@ struct TabOverviewPreviewResult: Sendable {
     }
 
     @objc private func changeThumbnailSize(_ sender: NSSlider) {
+        guard !isExiting else { return }
         let width = sender.integerValue
         guard CGFloat(width) != preferredCardWidth else { return }
         preferredCardWidth = CGFloat(width)
@@ -499,6 +601,10 @@ struct TabOverviewPreviewResult: Sendable {
     /// Let the search field handle text editing and marked text. The overlay owns bare navigation keys everywhere.
     func handle(_ event: NSEvent) -> Bool {
         guard let window, event.type == .keyDown else { return false }
+        if isExiting {
+            if event.keyCode == 53, !event.isARepeat { reverseExit() }
+            return true
+        }
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
         let responder = window.firstResponder
         let editor = responder as? NSTextView
@@ -536,7 +642,7 @@ struct TabOverviewPreviewResult: Sendable {
                 if !event.isARepeat { cancel() }
                 return true
             case 36, 76:
-                if !event.isARepeat, let id = focusedID { onChoose?(id) }
+                if !event.isARepeat, let id = focusedID { choose(id) }
                 return true
             case 123: move = .left
             case 124: move = .right
@@ -570,14 +676,14 @@ struct TabOverviewPreviewResult: Sendable {
         item.setPreviewHeight(previewHeight)
         item.show(card, current: card.id == currentID, previews: previews[card.id],
                   closeUnavailableReason: closeUnavailableReason(for: card),
-                  choose: { [weak self] in self?.onChoose?(card.id) },
+                  choose: { [weak self] in self?.choose(card.id) },
                   close: { [weak self] in self?.requestClose(card.id) },
                   togglePin: { [weak self] in self?.togglePin(card.id) },
                   drag: { [weak self] view, event in self?.beginDrag(card.id, from: view, with: event) })
     }
 
     private func togglePin(_ id: Int) {
-        guard filteredIDs.contains(id), let onTogglePin else { return }
+        guard !isExiting, filteredIDs.contains(id), let onTogglePin else { return }
         onTogglePin(id)
         if window != nil, filteredIDs.contains(id) { setFocus(id, reveal: true) }
     }
@@ -589,7 +695,7 @@ struct TabOverviewPreviewResult: Sendable {
     }
 
     private func requestClose(_ id: Int) {
-        guard let card = byID[id], closeUnavailableReason(for: card) == nil else { return }
+        guard !isExiting, let card = byID[id], closeUnavailableReason(for: card) == nil else { return }
         onClose?(id)
     }
 
@@ -863,6 +969,86 @@ struct TabOverviewPreviewResult: Sendable {
     }
 }
 
+/// A single bounded layer tree, backed by the same card previews already held by the overview.
+@MainActor private final class TabOverviewTransitionPicture: NSView {
+    private let pictures: [CALayer]
+    private var sourcePosition = CGPoint.zero
+    private var sourceTransform = CATransform3DIdentity
+
+    init(images: [CGImage?]) {
+        pictures = images.map { image in
+            let picture = CALayer()
+            picture.contents = image
+            picture.contentsGravity = .resizeAspect
+            return picture
+        }
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.black.withAlphaComponent(0.95).cgColor
+        layer?.cornerRadius = 5
+        layer?.masksToBounds = true
+        pictures.forEach { layer?.addSublayer($0) }
+        setAccessibilityElement(false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let width = bounds.width / CGFloat(max(1, pictures.count))
+        for (index, picture) in pictures.enumerated() {
+            picture.frame = CGRect(x: width * CGFloat(index), y: 0, width: width, height: bounds.height)
+        }
+        CATransaction.commit()
+    }
+
+    func expand(from source: NSRect, to destination: NSRect, duration: TimeInterval) {
+        // Lay out at the destination's aspect ratio. Compositor transforms interpolate only this layer tree.
+        frame = destination
+        layoutSubtreeIfNeeded()
+        guard let layer else { return }
+        sourcePosition = CGPoint(x: source.minX + source.width * layer.anchorPoint.x,
+                                 y: source.minY + source.height * layer.anchorPoint.y)
+        sourceTransform = CATransform3DMakeScale(source.width / destination.width,
+                                                source.height / destination.height, 1)
+        animate(from: sourcePosition, transform: sourceTransform, opacity: 1,
+                to: layer.position, transform: CATransform3DIdentity, opacity: 1, duration: duration)
+    }
+
+    func contract(duration: TimeInterval) {
+        guard let layer else { return }
+        let visible = layer.presentation() ?? layer
+        animate(from: visible.position, transform: visible.transform, opacity: visible.opacity,
+                to: sourcePosition, transform: sourceTransform, opacity: 0, duration: duration)
+    }
+
+    private func animate(from start: CGPoint, transform startTransform: CATransform3D, opacity startOpacity: Float,
+                         to end: CGPoint, transform endTransform: CATransform3D, opacity endOpacity: Float,
+                         duration: TimeInterval) {
+        let position = CABasicAnimation(keyPath: "position")
+        position.fromValue = NSValue(point: start)
+        position.toValue = NSValue(point: end)
+        let scale = CABasicAnimation(keyPath: "transform")
+        scale.fromValue = NSValue(caTransform3D: startTransform)
+        scale.toValue = NSValue(caTransform3D: endTransform)
+        let opacity = CABasicAnimation(keyPath: "opacity")
+        opacity.fromValue = startOpacity
+        opacity.toValue = endOpacity
+        let animation = CAAnimationGroup()
+        animation.animations = [position, scale, opacity]
+        animation.duration = duration
+        animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        animation.fillMode = .forwards
+        animation.isRemovedOnCompletion = false
+        layer?.add(animation, forKey: "overviewExpansion")
+    }
+}
+
 @MainActor private final class TabOverviewBackdrop: NSVisualEffectView {
     private let veil = NSView()
 
@@ -1001,6 +1187,8 @@ struct TabOverviewPreviewResult: Sendable {
         right.isHidden = card.preview.slots < 2
         setPreviews(previews)
     }
+
+    var pictureFrame: NSRect { view.convert(previewStack.bounds, from: previewStack) }
 
     func setPreviewHeight(_ height: CGFloat) {
         _ = view
