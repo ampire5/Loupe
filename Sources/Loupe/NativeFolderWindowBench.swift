@@ -205,7 +205,14 @@ import ImageIO
             print("Inward PASS")
             try drag(110)
             try check(grid.overview, "Right drag missed overview")
-            try await Task.sleep(for: .milliseconds(90))
+            try await wait("overview neighbors") { grid.overviewNeighborCount >= 1 }
+            grid.moveOverview(500, ended: false, drag: true)
+            grid.moveOverview(0, ended: true, drag: true)
+            try await wait("overview neighbor selection") { grid.overviewSelection?.lastPathComponent == sibling.lastPathComponent }
+            try check(host.location == originalLocation && grid.overview, "Overview selection opened a folder")
+            grid.moveOverview(-500, ended: false, drag: true)
+            grid.moveOverview(0, ended: true, drag: true)
+            try await wait("overview current selection") { grid.overviewSelection == nil }
             try drag(-110)
             try check(!grid.overview && host.location == originalLocation, "Overview failed to restore grid")
             print("Chapter overview PASS")
@@ -252,8 +259,11 @@ import ImageIO
                 for _ in 0..<12 { grid.chapterInput(80 * direction, ended: false) }
                 try await Task.sleep(for: .milliseconds(450))
                 try check(host.location == beforeCommit && grid.chapterReady, "Wheel coast changed folder")
-                if direction > 0 { try drag(-110) }
-                else { try check(grid.confirmChapter(), "Preview confirmation failed") }
+                for step in 1...4 {
+                    _ = grid.chapterInput(70 * direction, ended: false, phased: true, fresh: step == 1)
+                    try await Task.sleep(for: .milliseconds(45))
+                }
+                _ = grid.chapterInput(0, ended: true, phased: true)
                 let expected = direction > 0 ? 3 : 260
                 try await wait("chapter destination") {
                     page.total55 == expected && grid.frames > fromFrames && grid.ready > 0 &&
