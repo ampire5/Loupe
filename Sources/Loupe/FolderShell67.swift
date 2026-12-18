@@ -1,6 +1,7 @@
 import AppKit
+import HomeScreenKit
 
-/// The mount belongs to the window. Only the left column is a web document in folder mode.
+/// The mount belongs to the window. The sidebar stays mounted across folder and document changes.
 @MainActor final class FolderShell67: NSView {
     static let enabled = Bundle.main.object(forInfoDictionaryKey: "LoupeNativeFolderShell") as? Bool == true
     override var isFlipped: Bool { true }
@@ -14,7 +15,9 @@ import AppKit
     private(set) var chrome: FolderChrome67?
     private(set) var local = false
     private var pinned = true
-    private var peeking = false
+    private(set) var panel: HomeSidebar?
+    private var edge: SidebarEdge68?
+    private var sidebarActive = false
     private var preferredWidth: CGFloat = 264
     private var previousBounds = CGRect.null
     var changed: (() -> Void)?
@@ -46,7 +49,6 @@ import AppKit
         }
         self.local = local
         self.pinned = pinned
-        peeking = false
         chrome?.header.isHidden = !local
         chrome?.footer.isHidden = !local
         viewport.isHidden = !local
@@ -54,10 +56,34 @@ import AppKit
         needsLayout = true
     }
 
-    func sidebar(width: CGFloat, peek: Bool) {
-        guard width.isFinite else { return }
-        preferredWidth = min(440, max(188, width))
-        peeking = !pinned && peek
+    func installSidebar(_ panel: HomeSidebar) {
+        self.panel = panel
+        let edge = SidebarEdge68(panel: panel)
+        self.edge = edge
+        edge.keepOpen = { [weak panel] in panel?.hasSearchFocus == true }
+        edge.onResize = { [weak self] width, commit in
+            guard let self, width.isFinite else { return }
+            preferredWidth = min(440, max(188, width))
+            needsLayout = true
+            if commit {
+                Settings.shared.saveAsDefault(["home-sidebar-width": String(Int(preferredWidth.rounded()))])
+            }
+        }
+        addSubview(edge, positioned: .above, relativeTo: nil)
+        panel.suspendPresentation()
+        needsLayout = true
+    }
+
+    func revealSidebar() { edge?.reveal() }
+
+    func setSidebarActive(_ active: Bool) {
+        guard sidebarActive != active else { return }
+        sidebarActive = active
+        if active { panel?.resumePresentation() }
+        else {
+            panel?.suspendPresentation()
+            edge?.stop()
+        }
         needsLayout = true
     }
 
@@ -74,15 +100,14 @@ import AppKit
     override func layout() {
         super.layout()
         guard Self.enabled, let document else { return }
-        guard local, let chrome else {
-            if document.frame != bounds { document.frame = bounds }
-            return
-        }
         let width = min(preferredWidth, floor(bounds.width * 0.65))
         let inset = pinned ? width : 0
-        let panelWidth = pinned ? width : peeking ? min(bounds.width, width + 10) : min(3, bounds.width)
-        let side = CGRect(x: 0, y: 0, width: panelWidth, height: bounds.height)
-        if document.frame != side { document.frame = side }
+        edge?.update(in: self, pinned: pinned, width: width, enabled: sidebarActive)
+        guard local, let chrome else {
+            let content = CGRect(x: inset, y: 0, width: bounds.width - inset, height: bounds.height)
+            if document.frame != content { document.frame = content }
+            return
+        }
         let available = max(0, bounds.width - inset)
         let top = min(bounds.height, chrome.headerHeight)
         let bottom = min(bounds.height - top, chrome.footerHeight)

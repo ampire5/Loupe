@@ -75,8 +75,12 @@ import ImageIO
         try await wait("key window") { window.isKeyWindow }
         grid.focus()
         try check(page.hasGridFocus)
-        let sidebarActive = try await page.web.evaluateJavaScript("document.documentElement.classList.contains('folderSidebar')") as? Bool
-        try check(sidebarActive == true, "Sidebar document")
+        let panel = try require(host.gridMount.panel)
+        try check(panel.window === window && page.web.isHidden, "Native sidebar")
+        page.focusSearch(false)
+        try check(panel.hasSearchFocus, "Native search")
+        _ = panel.endSearch(restoreFocus: true)
+        grid.focus()
         try check(grid.superview === host.gridMount.viewport && page.web.layer?.mask == nil)
         let sidebarWasVisible = page.sidebarVisible
         let originalWidth = grid.bounds.width
@@ -137,6 +141,37 @@ import ImageIO
         }
         try await wait("restored anchor") { host.webAnchor?.id == anchor.id && host.webSelection == selected }
         print("Tab restore PASS", anchor.index, page.native55?.topOffset ?? -1)
+        try check(host.gridMount.panel === panel, "Sidebar rebuilt")
+        let other = folder.deletingLastPathComponent().appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: other) }
+        try await Task.detached(priority: .utility) {
+            try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+            for i in 0..<16 {
+                let name = "photo\(i).jpg"
+                try FileManager.default.copyItem(at: folder.appendingPathComponent(name), to: other.appendingPathComponent(name))
+            }
+        }.value
+        let liveGrid = try require(page.native55)
+        let controls = try require(host.gridMount.chrome)
+        var otherID: Int?
+        for i in 0..<6 {
+            let frames = liveGrid.frames
+            let started = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+            if let otherID { viewer.missionSelect(i.isMultiple(of: 2) ? otherID : first) }
+            else { otherID = viewer.missionAdd(other) }
+            window.contentView?.layoutSubtreeIfNeeded()
+            let cost = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - started) / 1e6
+            try check(host.gridMount.panel === panel && host.gridMount.chrome === controls
+                      && !controls.header.isHiddenOrHasHiddenAncestor && !liveGrid.isHiddenOrHasHiddenAncestor
+                      && liveGrid.confirmed62 != nil, "Lost panel or drawable during tab switch")
+            try await wait("destination frame") {
+                page.total55 == (i.isMultiple(of: 2) ? 16 : 260) && liveGrid.frames > frames &&
+                liveGrid.ready > 0 && host.webAnchor != nil && liveGrid.confirmed62 != nil
+            }
+            print("Folder switch CPU ms", i, cost)
+            try await Task.sleep(for: .milliseconds(120))
+        }
+        try await checkPDF(viewer, folder: folder)
         print("Native grid PASS", "peak", page.peakWindow, "frames", grid.frames, "DOM", dom ?? -1, "web ranges", page.webFolderRanges)
     }
 }

@@ -191,6 +191,7 @@ import WebKit
         container.translatesAutoresizingMaskIntoConstraints = false
         container.appearance = NSAppearance(named: .darkAqua)
         page = WebFilePilot(home: self, folders: folders)
+        if FolderShell67.enabled { installNativeSidebar() }
         page.onSidebarVisibility = { [weak header] in header?.updateSidebar($0) }
         page.startStore = store
         page.filter = { [weak self] in self?.header.showFilter() }
@@ -267,6 +268,7 @@ import WebKit
         observers.removeAll()
         if tools.superview != nil { tools.park() }
         webTab.transition(to: .closed)
+        gridMount.setSidebarActive(false)
         page.stop()
         inspector.loader.isActive = false
         collections.stopRecent()
@@ -563,5 +565,61 @@ import WebKit
     }
     @objc private func chooseSource(_ sender: NSMenuItem) {
         if let destination = sender.representedObject as? BrowserLocation { load(destination) }
+    }
+}
+
+extension DirectFolderHost {
+    private func installNativeSidebar() {
+        let panel = HomeSidebar()
+        panel.contentTopInset = 0
+        panel.compactIndent = Settings.shared.config.homeSidebarCompact
+        panel.sourceTitle = { [weak self] location in
+            guard let self, location == self.location else { return nil }
+            return locationTitle
+        }
+        panel.searchEnabled = true
+        panel.searchSortEnabled = true
+        panel.sortedGlobalSearch = page.sidebarLookup
+        panel.onPresentSources = { [weak self] in self?.showPilotSources(in: $0, at: $1) }
+        var chosenRoot: SidebarTree.Root?
+        panel.onChooseRoot = { chosenRoot = $0 }
+        panel.onOpen = { [weak self] place in
+            defer { chosenRoot = nil }
+            self?.load(place, root: chosenRoot)
+        }
+        panel.onExpand = { [weak self] in self?.webTab.sidebar.expand($0) }
+        panel.onCollapse = { [weak self] in self?.webTab.sidebar.collapse($0) }
+        panel.onToggleSection = { [weak self] in self?.webTab.sidebar.toggleSection($0) }
+        panel.onFoldFolders = { [weak self] in self?.webTab.sidebar.foldAll() }
+        panel.onLocateFolder = { [weak self, weak panel] in
+            guard let self else { return }
+            sidebar.follow(location)
+            panel?.revealCurrentFolder()
+        }
+        panel.onToggleVisibility = { [weak self] in self?.page.toggleSide() }
+        panel.onOpenFolder = { [weak self] in self?.onChoose?() }
+        panel.onMoveFavorite = { [weak self] in self?.sidebar.moveFavorite($0, before: $1) }
+        panel.canOpenInNewTab = { [weak self] row in
+            guard case .folder = row.location else { return false }
+            return row.expandable && !row.isDimmed && self?.onNewTab != nil
+        }
+        panel.menuItems = { [weak self, weak panel] row in
+            var items = self?.folders.sidebarMenu(for: row) ?? []
+            if panel?.canOpenInNewTab?(row) == true { items.insert(HomeSidebar.openInNewTabItem, at: 0) }
+            return items
+        }
+        panel.onMenu = { [weak self] id, row in
+            if id == HomeSidebar.openInNewTabItem.id, case .folder(let folder) = row.location {
+                self?.onNewTab?(folder)
+            } else {
+                self?.folders.performSidebar(id, on: row)
+            }
+        }
+        panel.onEndKeys = { [weak self] in
+            guard let self, let window = container.window else { return }
+            page.focusContent(in: window)
+        }
+        panel.onClickKeys = panel.onEndKeys
+        gridMount.installSidebar(panel)
     }
 }

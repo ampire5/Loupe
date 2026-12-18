@@ -1176,11 +1176,19 @@ Release, Escape, loss of focus and tab changes cancel pending work, remove only 
 owner’s frame and restore filmstrip demand. Selecting another photo uses the strip scrub path.
 For local folders DirectFolderHost mounts FolderShell67. Its AppKit viewport, header
 and status bar own the available space. FolderChrome67 previews slider changes locally
-and commits through the existing host actions. The sidebar remains a separate WebKit
-column. WebUI/renderer.js switches the document between sidebar-only mode and the
-full web presentation used for Start and other collections. The sidebar reports its
-own width and whether it is peeking. A floating sidebar does not resize the grid.
-Folder listings and thumbnail demand can run before the document is ready.
+and commits through the existing host actions. DirectFolderHost retains one HomeScreenKit
+HomeSidebar in FolderShell67 and applies SidebarNavigation presentations to it.
+SidebarEdge68 handles resizing, edge tracking and overlay animation. Hiding the
+browser suspends the panel’s search and stops pointer monitoring. Start and
+collection content still use WebKit. The local folder viewport, sidebar and
+thumbnail demand operate independently of document readiness.
+
+When switching folders Native55 clears the hit map and keeps the previous
+drawable during the existing 180 ms share timeout. New demand proceeds while
+empty thumbnail results wait for an image or the deadline. A revision check
+discards stale receipts. Viewer-to-viewer navigation defers folder restoration
+until the browser returns. PDFKit bypasses photo transitions and owns the
+current document URL and reading position. See [6.8 measurements](bench/zoom68.md).
 
 WebFilePilot coordinates the Swift listing, preferences and anchor with WindowScene55.
 FolderGridLayout in LoupeCore derives both sections in constant space. Native55 owns

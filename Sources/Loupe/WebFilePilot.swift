@@ -106,7 +106,7 @@ import WebKit
     private(set) var nativePlaceChanged = true
     private let editor = GridRenameEditor()
 
-    // The shell owns the viewport, including when the sidebar document is still loading.
+    // The shell owns the viewport even before the Start document loads.
     @discardableResult private func presentFolderGrid() -> Bool {
         guard let shell, shell.local, running, !resetQueued, !showsStart,
               lastGrid == collection.location, case .folder = collection.location,
@@ -265,9 +265,7 @@ import WebKit
     var indexedSearch: @MainActor (String, SearchSort) async throws -> [URL] = {
         try await IndexedFolderSearch.folders(matching: $0, sort: $1)
     }
-    private lazy var sidebarSearch = SidebarSearch(presentation: { [weak self] in
-        self?.navigation.presentation
-    }, indexedLookup: { [weak self] query, field, ascending in
+    lazy var sidebarLookup: SidebarSearch.IndexedLookup = { [weak self] query, field, ascending in
         let key: String
         switch field {
         case .name: key = "name"
@@ -276,7 +274,10 @@ import WebKit
         }
         guard let lookup = self?.indexedSearch else { return [] }
         return try await lookup(query, SearchSort(field: key, ascending: ascending))
-    }, didChange: { [weak self] in
+    }
+    private lazy var sidebarSearch = SidebarSearch(presentation: { [weak self] in
+        self?.navigation.presentation
+    }, indexedLookup: sidebarLookup, didChange: { [weak self] in
         self?.scheduleSide()
     })
     var onSidebarVisibility: ((Bool) -> Void)?
@@ -460,7 +461,8 @@ import WebKit
         document.pauseLiveUI(!running)
         #endif
         home?.pilotSidebarActive = running
-        web.isHidden = !running && labOwner?.directFolder?.container.coveringViewer != true
+        shell?.setSidebarActive(running)
+        web.isHidden = nativeFolder || !running && labOwner?.directFolder?.container.coveringViewer != true
             && native55?.frozen63 != true && !(tab.phase == .parked && start && startPublished)
         startWork?.cancel()
         startWork = nil
@@ -1089,6 +1091,7 @@ import WebKit
     }
 
     func routeNavigation(_ event: NSEvent) -> Bool {
+        if sidebarFocused { return false }
         guard running, gridReady, !showsStart, !resetQueued, currentSurface != nil,
               tab.phase == .visible, lastGrid == collection.location else { return false }
         if let native55 {
@@ -1107,9 +1110,21 @@ import WebKit
         }
     }
 
-    var ownsInput: Bool { native55?.focused == true || document.ownsInput }
+    private var sidebarFocused: Bool {
+        guard let panel = shell?.panel else { return false }
+        if panel.hasSearchFocus { return true }
+        guard let view = panel.window?.firstResponder as? NSView else { return false }
+        return view === panel || view.isDescendant(of: panel)
+    }
+    var ownsInput: Bool { sidebarFocused || native55?.focused == true || document.ownsInput }
     func focusSearch(_ global: Bool) {
         focusOnMount = false
+        if let shell, let panel = shell.panel {
+            shell.layoutSubtreeIfNeeded()
+            shell.revealSidebar()
+            _ = panel.focusSearch(global: global)
+            return
+        }
         sidebarVisible = true
         scheduleSide()
         web.window?.makeFirstResponder(web)
@@ -1130,8 +1145,14 @@ import WebKit
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             sideQueued = false
-            guard running, ready, let home else { return }
-            if showsStart { refreshStart() }
+            guard running, let home else { return }
+            if showsStart && ready { refreshStart() }
+            if let panel = shell?.panel {
+                panel.currentLocation = collection.location
+                panel.install(navigation.presentation)
+                return
+            }
+            guard ready else { return }
             let count = searching ? sidebarSearch.matches.count + (searchIssue == nil ? 0 : 1) : navigation.presentation.count
             let payload: [String: Any] = [
                 "rev": sidebarRevision, "total": count, "current": searching ? -1 : (navigation.presentation.currentLine ?? -1),
@@ -1148,10 +1169,7 @@ import WebKit
         switch action {
         case "context":
             if msg["rev"] as? Int == sidebarRevision { menu(msg, inSidebar: true) }
-        case "panelSize":
-            if let width = msg["width"] as? Double, let peek = msg["peek"] as? Bool {
-                shell?.sidebar(width: width, peek: peek)
-            }
+        case "focusNative": focusSearch(msg["global"] as? Bool == true)
         case "endResize":
             if let window = web.window, window.isKeyWindow,
                web.bounds.contains(web.convert(window.mouseLocationOutsideOfEventStream, from: nil)) {
