@@ -16,8 +16,11 @@ import ImageIO
         func check(_ value: Bool, _ label: String = "", line: Int = #line) throws {
             if !value { throw Failure.check(line, label) }
         }
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
+        let chapterBench = ProcessInfo.processInfo.environment["LOUPE_CHAPTER_BENCH"] == "1"
+        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let folder = chapterBench ? fixture.appendingPathComponent("A", isDirectory: true) : fixture
+        let sibling = fixture.appendingPathComponent("B", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: fixture) }
         try await Task.detached {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let data = NSMutableData()
@@ -34,9 +37,28 @@ import ImageIO
             CGImageDestinationAddImage(output, image, nil)
             guard CGImageDestinationFinalize(output) else { throw Failure.check(#line, "JPEG") }
             for index in 0..<260 { try (data as Data).write(to: folder.appendingPathComponent("photo\(index).jpg")) }
+            if chapterBench {
+                try FileManager.default.createDirectory(at: sibling, withIntermediateDirectories: true)
+                for index in 0..<3 {
+                    try (data as Data).write(to: sibling.appendingPathComponent("photo\(index).jpg"))
+                }
+            }
         }.value
         let reader = FileReader(threads: 1)
-        let thumbnails = ThumbnailStore(directory: nil, reader: reader, thumbSize: 320, limitBytes: 0)
+        let thumbnails: ThumbnailStore
+        if chapterBench {
+            thumbnails = ThumbnailStore(directory: fixture.appendingPathComponent(".catalog"), reader: reader,
+                thumbSize: 320, limitBytes: 1 << 28, locate: { url in
+                    ThumbnailLocation(volume: "test", folder: url.deletingLastPathComponent().path,
+                                      name: url.lastPathComponent)
+                })
+            for i in 0..<3 {
+                let url = sibling.appendingPathComponent("photo\(i).jpg")
+                _ = await thumbnails.cover(url, maxPixel: 160)
+            }
+        } else {
+            thumbnails = ThumbnailStore(directory: nil, reader: reader, thumbSize: 320, limitBytes: 0)
+        }
         // Match the application notification path, including images generated after demand.
         await thumbnails.setOnThumbnail { url in
             Task { @MainActor in NotificationCenter.default.post(name: .thumbnailChanged, object: url) }
@@ -77,81 +99,218 @@ import ImageIO
         grid.focus()
         try check(page.hasGridFocus)
         let panel = try require(host.gridMount.panel)
-        try check(panel.window === window && page.web.isHidden, "Native sidebar")
-        page.focusSearch(false)
-        try check(panel.hasSearchFocus, "Native search")
-        _ = panel.endSearch(restoreFocus: true)
-        grid.focus()
-        try check(grid.superview === host.gridMount.viewport && page.web.layer?.mask == nil)
-        let sidebarWasVisible = page.sidebarVisible
-        let originalWidth = grid.bounds.width
-        page.toggleSide()
-        try await wait("sidebar toggle") { abs(grid.bounds.width - originalWidth) > 100 }
-        page.toggleSide()
-        try await wait("sidebar return") { grid.bounds.width == originalWidth && page.sidebarVisible == sidebarWasVisible }
-        for _ in 0..<3 {
-            let before = grid.frames
-            viewer.browserVisibilityChanged(false)
-            try check(grid.frozen63 && grid.confirmed62 != nil && !grid.isHidden, "Lost parked surface")
+        let rapid = ProcessInfo.processInfo.environment["LOUPE_RAPID_PAIRS"] == "1"
+        // Focus-sensitive input probes must run independently of window switching.
+        let zoomProbe = ProcessInfo.processInfo.environment["LOUPE_RMB_PROBE"] == "1"
+        if !chapterBench && !rapid && !zoomProbe {
+            try check(panel.window === window && page.web.isHidden, "Native sidebar")
+            page.focusSearch(false)
+            try check(panel.hasSearchFocus, "Native search")
+            _ = panel.endSearch(restoreFocus: true)
+            grid.focus()
+            try check(grid.superview === host.gridMount.viewport && page.web.layer?.mask == nil)
+            let sidebarWasVisible = page.sidebarVisible
+            let originalWidth = grid.bounds.width
+            page.toggleSide()
+            try await wait("sidebar toggle") { abs(grid.bounds.width - originalWidth) > 100 }
+            page.toggleSide()
+            try await wait("sidebar return") { grid.bounds.width == originalWidth && page.sidebarVisible == sidebarWasVisible }
+            for _ in 0..<3 {
+                let before = grid.frames
+                viewer.browserVisibilityChanged(false)
+                try check(grid.frozen63 && grid.confirmed62 != nil && !grid.isHidden, "Lost parked surface")
+                viewer.browserVisibilityChanged(true)
+                try await wait("window activation") { grid.frames > before && grid.confirmed62 != nil && !grid.frozen63 }
+            }
+            print("Window activation PASS")
+            let secondViewer = ViewerWindowController(cache: ImageCache(loader: MetalPyramidLoader(), reader: reader),
+                thumbnails: thumbnails, thumbnailsReady: nil, positions: FolderPositions(database: nil),
+                folderSettings: FolderSettings(database: nil), recent: nil)
+            registry.add(secondViewer)
+            let secondWindow = try require(secondViewer.window)
+            secondViewer.missionSessions = MissionTabSessions(folder: folder)
+            secondViewer.webFilePilotEnabled = true
+            secondViewer.useDirectFolders = true
+            secondWindow.level = .floating
+            secondWindow.setFrame(window.frame.offsetBy(dx: 45, dy: -25), display: true)
+            secondWindow.makeKeyAndOrderFront(nil)
+            secondViewer.startBrowsing(folder)
+            secondViewer.browserVisibilityChanged(true)
+            try await wait("second grid") {
+                secondViewer.directFolder?.page.native55?.confirmed62 != nil &&
+                (secondViewer.directFolder?.page.native55?.ready ?? 0) > 0
+            }
+            let otherGrid = try require(secondViewer.directFolder?.page.native55)
+            for step in 0..<4 {
+                let toFirst = step.isMultiple(of: 2)
+                let outgoing = toFirst ? secondViewer : viewer
+                let incoming = toFirst ? viewer : secondViewer
+                let target = toFirst ? grid : otherGrid
+                outgoing.browserVisibilityChanged(false)
+                incoming.window?.makeKeyAndOrderFront(nil)
+                incoming.browserVisibilityChanged(true)
+                try check(target.confirmed62 != nil && !target.isHidden, "Cleared incoming frame")
+                try await wait("active grid") { incoming.window?.isKeyWindow == true && !target.frozen63 }
+                try await Task.sleep(for: .milliseconds(120))
+            }
+            secondWindow.close()
+            window.makeKeyAndOrderFront(nil)
             viewer.browserVisibilityChanged(true)
-            try await wait("window activation") { grid.frames > before && grid.confirmed62 != nil && !grid.frozen63 }
+            try await wait("first grid active") { window.isKeyWindow && !grid.frozen63 && grid.confirmed62 != nil }
+            print("Two windows PASS")
+            let beforeResize = grid.bounds.width
+            window.setContentSize(NSSize(width: 1140, height: 720))
+            try await wait("native resize") { grid.bounds.width > beforeResize + 70 }
+            try check(host.gridMount.chrome?.header.window === window && host.gridMount.chrome?.footer.window === window)
+            for fraction in [0.8, 0.2, 0.95, 0.0] {
+                let previous = grid.frames
+                let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                grid.seek(fraction)
+                print("Native seek CPU µs", Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1000)
+                fflush(nil)
+                try await wait("scroll") { grid.frames > previous && grid.ready > 0 && (grid.report["lag"] as? Double ?? 1) < 1 }
+            }
+            let before = grid.frames
+            host.webSize = host.webSize > 180 ? 120 : 250
+            try await wait("scale") { grid.frames > before && grid.ready > 0 && (grid.report["lag"] as? Double ?? 1) < 1 }
+            try await Task.sleep(for: .milliseconds(100))
         }
-        print("Window activation PASS")
-        let secondViewer = ViewerWindowController(cache: ImageCache(loader: MetalPyramidLoader(), reader: reader),
-            thumbnails: thumbnails, thumbnailsReady: nil, positions: FolderPositions(database: nil),
-            folderSettings: FolderSettings(database: nil), recent: nil)
-        registry.add(secondViewer)
-        let secondWindow = try require(secondViewer.window)
-        secondViewer.missionSessions = MissionTabSessions(folder: folder)
-        secondViewer.webFilePilotEnabled = true
-        secondViewer.useDirectFolders = true
-        secondWindow.level = .floating
-        secondWindow.setFrame(window.frame.offsetBy(dx: 45, dy: -25), display: true)
-        secondWindow.makeKeyAndOrderFront(nil)
-        secondViewer.startBrowsing(folder)
-        secondViewer.browserVisibilityChanged(true)
-        try await wait("second grid") {
-            secondViewer.directFolder?.page.native55?.confirmed62 != nil &&
-            (secondViewer.directFolder?.page.native55?.ready ?? 0) > 0
-        }
-        let otherGrid = try require(secondViewer.directFolder?.page.native55)
-        for step in 0..<4 {
-            let toFirst = step.isMultiple(of: 2)
-            let outgoing = toFirst ? secondViewer : viewer
-            let incoming = toFirst ? viewer : secondViewer
-            let target = toFirst ? grid : otherGrid
-            outgoing.browserVisibilityChanged(false)
-            incoming.window?.makeKeyAndOrderFront(nil)
-            incoming.browserVisibilityChanged(true)
-            try check(target.confirmed62 != nil && !target.isHidden, "Cleared incoming frame")
-            try await wait("active grid") { incoming.window?.isKeyWindow == true && !target.frozen63 }
-            try await Task.sleep(for: .milliseconds(120))
-        }
-        secondWindow.close()
-        window.makeKeyAndOrderFront(nil)
-        viewer.browserVisibilityChanged(true)
-        try await wait("first grid active") { window.isKeyWindow && !grid.frozen63 && grid.confirmed62 != nil }
-        print("Two windows PASS")
-        let beforeResize = grid.bounds.width
-        window.setContentSize(NSSize(width: 1140, height: 720))
-        try await wait("native resize") { grid.bounds.width > beforeResize + 70 }
-        try check(host.gridMount.chrome?.header.window === window && host.gridMount.chrome?.footer.window === window)
-        for fraction in [0.8, 0.2, 0.95, 0.0] {
-            let previous = grid.frames
-            let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
-            grid.seek(fraction)
-            print("Native seek CPU µs", Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1000)
-            fflush(nil)
-            try await wait("scroll") { grid.frames > previous && grid.ready > 0 && (grid.report["lag"] as? Double ?? 1) < 1 }
-        }
-        let before = grid.frames
-        host.webSize = host.webSize > 180 ? 120 : 250
-        try await wait("scale") { grid.frames > before && grid.ready > 0 && (grid.report["lag"] as? Double ?? 1) < 1 }
-        try await Task.sleep(for: .milliseconds(100))
         grid.activate(0, double: false)
         try await wait("selection") { page.primary55 != nil }
         try check(page.peakWindow <= 240)
         try check(!page.requestedDocument && page.webFolderRanges == 0, "Unexpected web demand")
+        if chapterBench {
+            let originalLocation = host.location
+            let center = grid.convert(CGPoint(x: grid.bounds.midX, y: grid.bounds.midY), to: nil)
+            func drag(_ delta: CGFloat) throws {
+                for type in [NSEvent.EventType.rightMouseDown, .rightMouseDragged, .rightMouseUp] {
+                    let y = center.y - (type == .rightMouseDown ? 0 : delta)
+                    let event = try require(NSEvent.mouseEvent(with: type, location: CGPoint(x: center.x, y: y),
+                        modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                        windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+                    window.sendEvent(event)
+                }
+            }
+            try drag(110)
+            try check(grid.overview, "Right drag missed overview")
+            try await Task.sleep(for: .milliseconds(90))
+            try drag(-110)
+            try check(!grid.overview && host.location == originalLocation, "Overview failed to restore grid")
+            print("Chapter overview PASS")
+            let previous = grid.frames
+            grid.seek(1)
+            try await wait("chapter bottom") {
+                grid.frames > previous && grid.topOffset > 0 && grid.ready > 0 &&
+                (grid.report["lag"] as? Double ?? 1) < 1
+            }
+            let offset = grid.topOffset
+            let started = CACurrentMediaTime()
+            let reversalFrames = grid.frames
+            try check(grid.chapterInput(90, ended: false, phased: true), "Chapter preview rejected")
+            try await wait("chapter cache") { grid.chapterSamples == 3 }
+            print("Chapter catalog PASS", grid.chapterSamples)
+            try await Task.sleep(for: .milliseconds(120))
+            _ = grid.chapterInput(-90, ended: true)
+            try await wait("chapter reversal") {
+                host.location == originalLocation && page.total55 == 260 &&
+                abs(grid.topOffset - offset) < 1 && grid.ready > 0 && grid.confirmed62 != nil
+            }
+            try await Task.sleep(for: .milliseconds(300))
+            try check(host.location == originalLocation, "Reversal switched folder")
+            print("Chapter reversal PASS", "wall ms", (CACurrentMediaTime() - started) * 1000,
+                  "frames", grid.frames - reversalFrames)
+
+            for direction in [1.0, -1.0] {
+                let fromFrames = grid.frames
+                let began = CACurrentMediaTime()
+                for step in 1...5 {
+                    let cpu = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                    _ = grid.chapterInput(70 * direction, ended: false)
+                    print("Chapter input", direction, "step", step, "CPU ms",
+                          Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - cpu) / 1e6,
+                          "frames", grid.frames - fromFrames)
+                    try await Task.sleep(for: .milliseconds(45))
+                }
+                _ = grid.chapterInput(0, ended: true)
+                let expected = direction > 0 ? 3 : 260
+                try await wait("chapter destination") {
+                    page.total55 == expected && grid.frames > fromFrames && grid.ready > 0 &&
+                    grid.confirmed62 != nil && (grid.report["lag"] as? Double ?? 1) < 1
+                }
+                try check(host.location != originalLocation || direction < 0, "Forward chapter did not leave A")
+                try check(direction > 0 || host.location == originalLocation, "Backward chapter did not restore A")
+                print("Chapter commit PASS", direction, "count", expected,
+                      "wall ms", (CACurrentMediaTime() - began) * 1000, "frames", grid.frames - fromFrames)
+                if direction > 0 {
+                    grid.seek(0)
+                    try await wait("chapter top") { grid.topOffset < 1 && (grid.report["lag"] as? Double ?? 1) < 1 }
+                }
+            }
+            fflush(nil)
+            return
+        }
+        if zoomProbe {
+            grid.testPick()
+            try await wait("stable viewer") { !viewer.isShowingHome && viewer.session.image != nil && viewer.zoomTransit.result == "presented" }
+            let photo = viewer.viewerView
+            let start = photo.convert(CGPoint(x: photo.bounds.midX,y: photo.bounds.midY), to: nil)
+            let original = viewer.session.transform.scale
+            var costs = [Double]()
+            for i in 0...41 {
+                let type: NSEvent.EventType = i == 0 ? .rightMouseDown : (i == 41 ? .rightMouseUp : .rightMouseDragged)
+                let event = try require(NSEvent.mouseEvent(with: type, location: CGPoint(x: start.x, y: start.y + CGFloat(min(i,40))*3),
+                    modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: i, clickCount: 1, pressure: 1))
+                let cpu = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                window.sendEvent(event)
+                costs.append(Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - cpu)/1e6)
+                try await Task.sleep(for: .milliseconds(9))
+            }
+            print("RMB scale",original,viewer.session.transform.scale,"CPU ms median",costs.sorted()[21],"p95",costs.sorted()[39],"max",costs.max() ?? 0)
+            try check(viewer.session.transform.scale > original && !viewer.isShowingHome,"RMB scale unchanged")
+            print("RMB PASS")
+            return
+        }
+        if rapid {
+            let transit = viewer.zoomTransit
+            for spacing in [60, 100, 140] {
+                try await wait("rapid grid ready") { grid.confirmed62 != nil && grid.ready > 0 }
+                try await Task.sleep(for: .milliseconds(600))
+                let selection = try require(page.primary55)
+                let card = try require(page.id55(selection))
+                let rect = try require(grid.selectedRect(card))
+                let point = grid.convert(CGPoint(x: rect.midX, y: rect.midY), to: nil)
+                let initialOffset = grid.topOffset
+                let frames = grid.frames
+                for click in 1...4 {
+                    let hit = window.contentView?.hitTest(point)
+                    print("Rapid hit", click, String(describing: hit.map { type(of: $0) }), point)
+                    let began = CACurrentMediaTime()
+                    let cpu = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                    for type: NSEvent.EventType in [.leftMouseDown, .leftMouseUp] {
+                        let event = try require(NSEvent.mouseEvent(with: type, location: CGPoint(x: point.x + (click == 4 && spacing == 100 ? 5 : 0), y: point.y),
+                            modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                            windowNumber: window.windowNumber, context: nil, eventNumber: click,
+                            clickCount: click, pressure: type == .leftMouseDown ? 1 : 0))
+                        window.sendEvent(event)
+                    }
+                    let cost = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - cpu) / 1e6
+                    print("Rapid pairs", spacing, "click", click, "mode", viewer.isShowingHome ? "grid" : "viewer",
+                          "CPU ms", cost, "wall ms", (CACurrentMediaTime() - began) * 1000,
+                          "transition", transit.result, transit.back)
+                    fflush(nil)
+                    if click < 4 { try await Task.sleep(for: .milliseconds(spacing)) }
+                }
+                try await wait("rapid return") {
+                    viewer.isShowingHome && !transit.returning61 && grid.frames > frames &&
+                    page.native55 === grid && grid.confirmed62 != nil && grid.ready > 0 &&
+                    page.primary55 == selection && abs(grid.topOffset - initialOffset) < 1
+                }
+                print("Rapid pairs PASS", spacing)
+                fflush(nil)
+            }
+            return
+        }
         for index in 1...3 {
             try await wait("ready for opening") { grid.confirmed62 != nil && grid.ready > 0 }
             let transit = viewer.zoomTransit

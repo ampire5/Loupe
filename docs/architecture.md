@@ -1172,6 +1172,28 @@ Atlas55 prepares bounded visible textures, and RenderLoop presents the grid or v
 same drawable. ZoomTransit borrows the selected card until viewer presentation. A logical
 tab change cancels pending navigation and drops the prior transition origin.
 
+In Zoom Lab the native folder viewport uses ChapterScrollView to distinguish
+ordinary scrolling from direct travel beyond the first or last row. FolderChapter
+collects signed travel, holds one candidate and schedules settling on Native55's
+existing display link. Momentum cannot begin a transition. A right drag down
+on the canvas exposes a single centered grid. Wheel, horizontal trackpad input
+and a primary drag can then move to another folder without finding an edge.
+The photo viewer retains its vertical right-button zoom. Contextual clicks on
+the grid are resolved on release so a drag never opens a menu.
+
+WebFilePilot validates the source and generation around sibling lookup.
+FolderBrowserSource supplies the parent listing, sorted off the main actor.
+Only the selected neighbor's catalog samples are read. ThumbnailStore.chapterJPEG
+returns encoded bytes directly to Atlas55, with no file decoding on the main
+thread. The current grid, incoming title and cover samples share one Metal frame.
+Reversing travel, leaving the tab or changing generation invalidates the preview.
+The normal DirectFolderHost load only occurs on commit. Search, recursive
+results and non-folder sources keep their existing scroll behavior.
+
+The [native input probes](bench/zoom692.md) in NativeFolderWindowBench run independently with
+LOUPE_CHAPTER_BENCH=1, LOUPE_RAPID_PAIRS=1 or LOUPE_RMB_PROBE=1 alongside
+--native-folder-bench. They require an active display and use temporary fixtures.
+
 NeighborOverview uses the session playlist and ThumbnailStore directly. The grid button
 toggles the persistent view. Hold Option for a temporary view, or pinch down from Fit.
 NeighborZoom owns the detent and gesture state. NeighborOverview owns the visible indices,
