@@ -10,17 +10,22 @@ import LoupeCore
     private var generation = 0
     private var revision = 0
     private var folders: [Int: URL] = [:]
-    private var covers: [URL: [(URL, Data)]] = [:]
+    private var covers: [URL: [(URL, Data, CGFloat)]] = [:]
     private var counts: [URL: Int] = [:]
     private var request: Task<Void, Never>?
     private var idle: Task<Void, Never>?
     private var requestCenter = 0
+    private var dragOrigin: CGFloat?
+    private var lastMove = 0.0
+    private var speed: CGFloat = 0
+    private var requested: CGFloat?
+    private var availableRange: ClosedRange<Int>?
     private var position: CGFloat = 0
     private var motion: (from: CGFloat, to: CGFloat, start: CFTimeInterval)?
 
     /// The original folder is represented by nil so opening it preserves the grid.
     var selected: URL? {
-        let index = Int(position.rounded())
+        let index = Int(motion?.to ?? position.rounded())
         return index == 0 ? nil : folders[index]
     }
 
@@ -49,6 +54,10 @@ import LoupeCore
         counts.removeAll()
         position = 0
         motion = nil
+        requested = nil
+        availableRange = nil
+        dragOrigin = nil
+        speed = 0
         requestCenter = 0
     }
 
@@ -68,8 +77,15 @@ import LoupeCore
             let strip = await page.chapterStrip(from: source, around: anchor, radius: 3)
             guard let self, !Task.isCancelled, revision == ticket, valid() else { return }
             guard !strip.isEmpty else { return }
-            let window = Dictionary(uniqueKeysWithValues: strip.map { (index + $0.key, $0.value) })
+            guard let center = strip[0] else { return }
+            availableRange = (index + 1 - center.ordinal)...(index + center.total - center.ordinal)
+            let window = Dictionary(uniqueKeysWithValues: strip.map { (index + $0.key, $0.value.url) })
             folders = window
+            if let goal = requested {
+                let capped = min(CGFloat(window.keys.max()!), max(CGFloat(window.keys.min()!), goal))
+                if capped == goal || abs(capped - CGFloat(index)) < 3 { requested = nil }
+                snap(to: capped)
+            }
             let allowed = Set(window.values)
             covers = covers.filter { allowed.contains($0.key) }
             counts = counts.filter { allowed.contains($0.key) }
@@ -82,9 +98,14 @@ import LoupeCore
                 guard offset != 0, let folder = window[offset], covers[folder] == nil else { continue }
                 let samples = await store.folderSamples(folder, limit: 3)
                 guard !Task.isCancelled, revision == ticket, valid() else { return }
-                var pictures: [(URL, Data)] = []
+                var pictures: [(URL, Data, CGFloat)] = []
                 for url in samples {
-                    if let jpeg = await store.chapterJPEG(url) { pictures.append((url, jpeg)) }
+                    if let jpeg = await store.chapterJPEG(url) {
+                        let aspect = await Task.detached(priority: .utility) {
+                            AdaptiveFolderCover.aspect(ofJPEG: jpeg)
+                        }.value
+                        pictures.append((url, jpeg, aspect))
+                    }
                     guard !Task.isCancelled, revision == ticket, valid() else { return }
                 }
                 covers[folder] = pictures
@@ -104,20 +125,49 @@ import LoupeCore
         if abs(nearest - requestCenter) >= 2 { load(around: nearest) }
     }
 
+    // Discrete wheel events retarget a single animation, including during a flight.
+    func step(_ sign: Int) {
+        guard valid(), sign != 0 else { return }
+        idle?.cancel()
+        dragOrigin = nil
+        let raw = (requested ?? motion?.to ?? position.rounded()) + CGFloat(sign)
+        let goal = availableRange.map { max(CGFloat($0.lowerBound), min(CGFloat($0.upperBound), raw)) } ?? raw
+        guard let low = folders.keys.min(), let high = folders.keys.max() else { return }
+        let target = min(CGFloat(high), max(CGFloat(low), goal))
+        requested = target != goal ? goal : nil
+        snap(to: target)
+        if abs(Int(target) - requestCenter) >= 2 { load(around: Int(target)) }
+    }
+
     func move(_ delta: CGFloat, width: CGFloat, ended: Bool, drag: Bool) {
         guard valid() else { return }
         idle?.cancel()
+        requested = nil
+        let now = CACurrentMediaTime()
+        let pitch = max(1, width * 0.54)
         if delta != 0 {
             motion = nil
-            updatePosition(position + delta / max(1, width * 0.54))
+            if dragOrigin == nil { dragOrigin = position.rounded() }
+            let dt = now - lastMove
+            speed = dt > 0 && dt < 0.1 ? 0.4 * speed + 0.6 * delta / dt / pitch : 0
+            lastMove = now
+            updatePosition(position + delta / pitch)
             grid?.invalidateFrame()
         }
         if ended {
-            snap(to: position.rounded())
+            let projected = now - lastMove < 0.085 ? min(1.4, max(-1.4, speed * 0.14)) : 0
+            var target = (position + projected).rounded()
+            if let origin = dragOrigin, target == origin, abs(position-origin)*pitch > 80 {
+                target += position > origin ? 1 : -1
+            }
+            dragOrigin = nil
+            speed = 0
+            snap(to: target)
         } else if !drag {
             idle = Task { [weak self] in
-                do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
+                do { try await Task.sleep(for: .milliseconds(140)) } catch { return }
                 guard let self, valid() else { return }
+                dragOrigin = nil
                 snap(to: position.rounded())
             }
         }
@@ -207,18 +257,8 @@ import LoupeCore
                 backdrop.plain = !(covers[folder]?.isEmpty ?? true)
                 cells.append(backdrop)
                 let pictures = covers[folder] ?? []
-                let inset = box.insetBy(dx: 3, dy: 3)
-                for i in pictures.indices {
-                    let rect: CGRect
-                    if pictures.count == 1 { rect = inset }
-                    else if i == 0 {
-                        rect = CGRect(x: inset.minX, y: inset.minY, width: inset.width * 2 / 3 - 1, height: inset.height)
-                    } else {
-                        let sideWidth = inset.width / 3 - 1
-                        let sideHeight = pictures.count == 2 ? inset.height : (inset.height - 2) / 2
-                        rect = CGRect(x: inset.maxX - sideWidth, y: inset.minY + CGFloat(i - 1) * (sideHeight + 2),
-                                      width: sideWidth, height: sideHeight)
-                    }
+                let rects = AdaptiveFolderCover.cells(aspects: pictures.map { $0.2 }, in: box)
+                for (i, rect) in rects.enumerated() where i < pictures.count {
                     var photo = Cell55(key: "carousel-\(pictures[i].0.path)", jpeg: pictures[i].1, rect: rect,
                         caption: .zero, title: "", selected: false, folder: false, cover: true)
                     photo.opacity = opacity

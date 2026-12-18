@@ -1,5 +1,6 @@
 import AppKit
 import LoupeCore
+import HomeScreenModel
 
 /// Only a deliberate continuation at an edge can begin a chapter. Never let
 /// the momentum tail from the previous listing enter a second folder.
@@ -47,11 +48,15 @@ import LoupeCore
         let y = horizontal ? -event.scrollingDeltaX : -event.scrollingDeltaY
         if captured || ((horizontal || abs(y) > abs(event.scrollingDeltaX)) &&
             event.modifierFlags.intersection([.shift,.command,.option,.control]).isEmpty) {
-            let delta = event.hasPreciseScrollingDeltas ? y : y * 36
+            let delta = event.hasPreciseScrollingDeltas ? y : y * verticalLineScroll
             let fresh = freshGesture
             if delta != 0 { freshGesture = false }
             if grid.overview {
-                grid.moveOverview(delta, ended: end, drag: horizontal && !event.phase.isEmpty)
+                if !horizontal && event.phase.isEmpty && delta != 0 {
+                    grid.stepOverview(delta > 0 ? 1 : -1)
+                } else {
+                    grid.moveOverview(delta, ended: end, drag: !event.phase.isEmpty)
+                }
                 captured = !end && !event.phase.isEmpty
                 coast = true
                 return
@@ -67,313 +72,204 @@ import LoupeCore
     }
 }
 
+/// Scroll distance stays in viewport points. The initial wheel burst can
+/// expose the divider but only subsequent input may enter the next listing.
+struct ChapterTravel {
+    static let header: CGFloat = 94
+    private(set) var distance: CGFloat = 0
+    private var continuing = false
+
+    mutating func move(_ delta: CGFloat, height: CGFloat, phased: Bool, fresh: Bool, ready: Bool) -> CGFloat {
+        if fresh { continuing = ready && delta > 0 }
+        if delta < 0 { continuing = false }
+        let limit = ready && (phased || continuing) ? height + Self.header : max(Self.header, distance)
+        distance = min(limit, max(0, distance + delta))
+        return distance
+    }
+}
+
 @MainActor final class FolderChapter {
     weak var grid: Native55?
     private var source: URL?
     private var destination: URL?
-    private var samples: [(String, Data?)] = []
-    private(set) var staged: [String: Cell55] = [:]
-    private var lookup: Task<Void, Never>?
-    private var retract: Task<Void, Never>?
-    private var expectedSamples = 0
     private var facts = ""
-    private var timeline = ChapterTravel()
-    private var revealStart: CFTimeInterval?
-    private var intent = ChapterIntent()
-    private var direction = 0
+    private var lookup: Task<Void, Never>?
+    private var content: Task<Void, Never>?
     private var sequence = 0
-    private var settle: (start: Double, from: CGFloat, to: CGFloat)?
-    private(set) var progress: CGFloat = 0
+    private var direction = 0
+    private var travel = ChapterTravel()
+    private var distance: CGFloat = 0
+    private var target: CGFloat = 0
+    private var lastTick: CFTimeInterval?
+    private var finishing = false
+    private var loaded = false
+    private var cards: [Cell55] = []
+    private var paths: [String] = []
+    private(set) var staged: [String: Cell55] = [:]
     var active: Bool { source != nil }
-    var sampleCount: Int { samples.count }
-    var committing: URL? { settle?.to == 1 ? destination : nil }
-    var canConfirm: Bool { destination != nil && intent.held && progress >= 0.54 && settle?.to != 1 }
-    func disarm() { if !active { intent.reset() } }
-
-    @discardableResult
-    func confirm() -> Bool {
-        guard canConfirm else { return false }
-        settle = (CACurrentMediaTime(), progress, 1)
-        grid?.invalidateFrame()
-        return true
-    }
+    var sampleCount: Int { cards.count }
+    var committing: URL? { finishing ? destination : nil }
+    var canConfirm: Bool { destination != nil && travel.distance >= ChapterTravel.header && !finishing }
+    var progress: CGFloat { min(1, distance / max(1, grid?.bounds.height ?? 1)) }
+    var shift: CGFloat { -CGFloat(direction) * distance }
 
     func reset() {
         sequence &+= 1
         lookup?.cancel(); lookup = nil
-        retract?.cancel(); retract = nil
-        intent.reset()
-        source = nil
-        destination = nil
-        samples.removeAll()
-        staged.removeAll()
-        expectedSamples = 0
-        settle = nil
-        progress = 0
-        direction = 0
-        facts = ""
-        timeline = ChapterTravel()
-        revealStart = nil
+        content?.cancel(); content = nil
+        source = nil; destination = nil; facts = ""
+        travel = ChapterTravel()
+        distance = 0; target = 0; lastTick = nil
+        finishing = false; loaded = false
+        cards.removeAll(); paths.removeAll(); staged.removeAll()
+    }
+
+    @discardableResult func confirm() -> Bool {
+        guard canConfirm, let grid, let page = grid.chapterPage else { return false }
+        loadContent(page)
+        target = grid.bounds.height + ChapterTravel.header
+        finishing = true
+        grid.invalidateFrame()
+        return true
     }
 
     func input(_ delta: CGFloat, ended: Bool, phased: Bool, page: WebFilePilot, source folder: URL,
-               height: CGFloat, fresh: Bool = false, bypassEdge: Bool = false) -> Bool {
+               height: CGFloat, fresh: Bool) -> Bool {
         if source != nil && source != folder { reset() }
-        guard settle?.to != 1 else { return true }
         if !active {
-            guard delta != 0, !ended else { return false }
-            // A direct gesture is allowed to continue straight through the edge.
-            // An already spinning wheel can reveal the preview but cannot leave it.
-            guard phased || fresh || intent.begin(delta: delta, fresh: fresh, ended: ended, folder: folder, bypassEdge: bypassEdge)
-                else { return true }
+            guard !ended, delta != 0 else { return false }
+            guard phased || fresh else { return true }
             direction = delta > 0 ? 1 : -1
             source = folder
-        }
-        retract?.cancel()
-        retract = nil
-        if ended && delta == 0 {
-            settle = (CACurrentMediaTime(), progress, intent.held ? ChapterTravel.stop : 0)
-            timeline.rest(held: intent.held)
-            grid?.invalidateFrame()
-            return true
-        }
-        let signed = delta * CGFloat(direction)
-        let ready = canConfirm
-        let value = timeline.move(signed, height: height, phased: phased, fresh: fresh, ready: ready)
-        if value >= 1 && ready { return confirm() }
-        if value == 0 {
-            reset()
-            grid?.invalidateFrame()
-            return true
-        }
-        intent.update(progress: value)
-        // Wheel notches are eased by the grid's own display link. A trackpad
-        // follows the finger directly. A stop never fires a delayed navigation.
-        let target = min(0.94, value)
-        if phased {
-            settle = nil
-            progress = target
-        } else if settle?.to != target {
-            settle = (CACurrentMediaTime(), progress, target)
-        }
-        if !phased && !intent.held {
-            retract = Task { [weak self] in
-                do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
-                guard let self, active, !intent.held else { return }
-                settle = (CACurrentMediaTime(), progress, 0)
-                grid?.invalidateFrame()
-            }
-        }
-        if lookup == nil {
             let ticket = sequence, step = direction
             lookup = Task { [weak self, weak page] in
                 guard let page else { return }
-                let candidate = await page.chapterTarget(from: folder, step: step)
-                guard !Task.isCancelled, self?.sequence == ticket, page.chapterSource == folder else { return }
-                guard let sibling = candidate else {
-                    self?.reset()
-                    self?.grid?.invalidateFrame()
-                    return
-                }
-                let target = sibling.url
-                self?.destination = target
-                self?.revealStart = CACurrentMediaTime()
-                let ordinal = String(sibling.ordinal) + " / " + String(sibling.total) + "   ·   " + folder.deletingLastPathComponent().lastPathComponent
-                self?.facts = ordinal
-                self?.grid?.invalidateFrame()
-                guard let store = page.startStore else { return }
-                // Catalog bytes go straight to Atlas55, using a bounded sample.
-                let urls = await store.folderSamples(target, limit: 12)
-                guard !Task.isCancelled, self?.sequence == ticket else { return }
-                let summary = await store.chapterSummary(target)
-                guard !Task.isCancelled, self?.sequence == ticket else { return }
-                var details = [ordinal]
-                if let photos = summary?.photos ?? sibling.photos { details.append(String(photos) + (photos == 1 ? " photo" : " photos")) }
-                else if !urls.isEmpty { details.append(String(urls.count) + " cached previews") }
-                if let folders = summary?.folders ?? sibling.folders, folders > 0 { details.append(String(folders) + (folders == 1 ? " folder" : " folders")) }
-                if let bytes = summary?.bytes ?? sibling.bytes {
-                    details.append(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
-                }
-                self?.facts = details.joined(separator: "   ·   ")
-                guard !Task.isCancelled, self?.sequence == ticket else { return }
-                if urls.isEmpty {
-                    // Only after a deliberate preview. A cold folder can show real
-                    // names without reading full-size originals just for navigation.
-                    do { try await Task.sleep(for: .milliseconds(175)) } catch { return }
-                    guard self?.sequence == ticket, self?.active == true else { return }
-                    let job = Task.detached(priority: .utility) { () -> [String] in
-                        var first: [String] = []
-                        let all = try? BrowserListingSource.names(target, archives: false, partEvery: 12,
-                            partAfter: .zero) { part in
-                                first = part.prefix(12).map { $0.url.path }
-                                return false
-                            }
-                        return all?.prefix(12).map { $0.url.path } ?? first
-                    }
-                    let names = await withTaskCancellationHandler { await job.value } onCancel: { job.cancel() }
-                    guard !Task.isCancelled, self?.sequence == ticket else { return }
-                    self?.samples = names.map { ($0, nil) }
-                    self?.expectedSamples = names.count
-                    self?.grid?.invalidateFrame()
-                    return
-                }
-                self?.expectedSamples = urls.count
-                self?.grid?.invalidateFrame()
-                for url in urls {
-                    guard !Task.isCancelled, self?.sequence == ticket else { return }
-                    guard let data = await store.chapterJPEG(url), !Task.isCancelled,
-                          self?.sequence == ticket else { continue }
-                    self?.samples.append((url.path, data))
-                    self?.grid?.invalidateFrame()
-                }
+                let sibling = await page.chapterTarget(from: folder, step: step)
+                guard !Task.isCancelled, let self, sequence == ticket, page.chapterSource == folder else { return }
+                guard let sibling else { reset(); grid?.invalidateFrame(); return }
+                destination = sibling.url
+                var fields = [String(sibling.ordinal) + " / " + String(sibling.total)]
+                if let count = sibling.photos { fields.append(String(count) + (count == 1 ? " photo" : " photos")) }
+                if let count = sibling.folders, count > 0 { fields.append(String(count) + (count == 1 ? " folder" : " folders")) }
+                if let bytes = sibling.bytes { fields.append(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)) }
+                facts = fields.joined(separator: "   ·   ")
+                grid?.invalidateFrame()
             }
         }
+        if delta == 0 { return true }
+        let signed = delta * CGFloat(direction)
+        if finishing && signed >= 0 { return true }
+        if signed < 0 { finishing = false }
+        target = travel.move(signed, height: height, phased: phased, fresh: fresh, ready: canConfirm)
+        if target == 0 { reset(); grid?.invalidateFrame(); return true }
+        if target > ChapterTravel.header { loadContent(page) }
+        if target >= height + ChapterTravel.header { finishing = true }
+        if phased { distance = loaded ? target : min(target, ChapterTravel.header) }
         grid?.invalidateFrame()
         return true
     }
 
-    /// Called on the grid display link, which stops when idle.
+    // The catalog is enough for a warm directory. Cold enumeration and sorting
+    // never run on the UI thread. Only the entering viewport crosses back.
+    private func loadContent(_ page: WebFilePilot) {
+        guard content == nil, let url = destination, let input = grid?.chapterPresentation else { return }
+        let ticket = sequence, tail = direction < 0
+        let sort = page.chapterSort(url), store = page.startStore
+        content = Task { [weak self] in
+            let cached = await store?.storedListing(url)
+            guard !Task.isCancelled else { return }
+            let job = Task.detached(priority: .utility) { () -> [(URL, Cell55)] in
+                let list = cached ?? (try? BrowserListingSource.names(url, archives: true)) ?? []
+                guard !Task.isCancelled else { return [] }
+                let items = sort.order(list)
+                let count = items.prefix { !$0.isFile }.count
+                let layout = FolderGridLayout(viewportSize: input.bounds.size, totalCount: items.count,
+                    folderCount: count, folded: false, preferences: input.preferences, referenceWidth: input.referenceWidth)
+                let y = tail ? max(0, layout.extent - input.bounds.height) : 0
+                var result: [(URL, Cell55)] = []
+                let indices = tail ? stride(from: items.count-1, through: 0, by: -1) : stride(from: 0, through: items.count-1, by: 1)
+                for i in indices {
+                    guard !Task.isCancelled, result.count < 240 else { break }
+                    let folder = i < count, m = folder ? layout.folders : layout.photos
+                    let n = folder ? i : i-count
+                    let rect = CGRect(x: layout.pad + CGFloat(n % m.columns) * (m.width + FolderGridLayout.gap),
+                        y: layout.top + (folder ? 0 : layout.photoY) + CGFloat(n / m.columns) * m.row - y,
+                        width: m.width, height: m.media)
+                    if tail ? rect.maxY < -m.row : rect.minY >= input.bounds.height { break }
+                    let entry = items[i]
+                    let caption = CGRect(x: rect.minX, y: rect.maxY + (m.overlay ? -21 : 6), width: rect.width, height: 18)
+                    let card = Cell55(key: "chapter-" + entry.url.path, jpeg: nil, rect: rect,
+                        caption: input.preferences.captionPlacement == .off ? .zero : caption, title: entry.name,
+                        selected: false, folder: folder, cover: folder || input.preferences.square, overlay: true)
+                    result.append((entry.url,card))
+                }
+                return result
+            }
+            let rows = await withTaskCancellationHandler { await job.value } onCancel: { job.cancel() }
+            guard let self, sequence == ticket, !Task.isCancelled else { return }
+            cards = rows.map { $0.1 }
+            paths = rows.map { $0.0.path }
+            loaded = true
+            grid?.invalidateFrame()
+            guard let store else { return }
+            for (i, pair) in rows.enumerated() {
+                guard !Task.isCancelled, sequence == ticket else { return }
+                let sample = pair.1.folder ? await store.folderSamples(pair.0, limit: 1).first : pair.0
+                guard let sample else { continue }
+                if let jpeg = await store.chapterJPEG(sample) {
+                    guard !Task.isCancelled, sequence == ticket else { return }
+                    cards[i].jpeg = jpeg
+                } else if !pair.1.folder && !Task.isCancelled {
+                    let made = await store.cover(sample, maxPixel: Int(max(1, pair.1.rect.width)))
+                    guard !Task.isCancelled, sequence == ticket else { return }
+                    cards[i].mosaic = made
+                }
+                grid?.invalidateFrame()
+            }
+        }
+    }
+
     func advance(_ page: WebFilePilot) -> Bool {
-        guard let settle else { return false }
-        // Avoid waiting for an animation that has no distance left to travel.
-        let duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : max(0.10, 0.20 * abs(settle.to - settle.from))
-        let t = duration > 0 ? min(1, (CACurrentMediaTime() - settle.start) / duration) : 1
-        progress = settle.from + (settle.to - settle.from) * t * (2 - t)
-        guard t >= 1 else { grid?.invalidateFrame(); return false }
-        if settle.to == 1, let source, let destination, source == page.chapterSource {
-            page.openChapter(destination, from: source)
+        let now = CACurrentMediaTime()
+        let dt = max(0, min(0.05, now - (lastTick ?? now - 1.0/60)))
+        lastTick = now
+        let goal = loaded ? target : min(target, ChapterTravel.header)
+        if abs(distance-goal) > 0.5 && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            distance += (goal-distance) * (1-exp(-dt*32))
+            grid?.invalidateFrame()
+        } else if finishing && loaded, let source, let destination, source == page.chapterSource {
+            page.openChapter(destination, from: source, fromEnd: direction < 0)
             reset()
             return true
-        }
-        if settle.to == 0 { reset() }
-        else { self.settle = nil }
+        } else { distance = goal; lastTick = nil }
         return false
     }
 
     func project(_ cells: inout [Cell55], size: CGSize) {
-        guard progress > 0 else { return }
-        let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        let sign = CGFloat(direction)
-        var p = destination == nil ? min(0.10, progress) : progress
-        if let start = revealStart, !reduced {
-            let reveal = min(1, (CACurrentMediaTime() - start) / 0.16)
-            p = min(p, 0.10 + reveal * 0.90)
-            if reveal < 1 { grid?.invalidateFrame() } else { revealStart = nil }
-        }
-        let entrance = min(1, p / ChapterTravel.stop)
-        let exit = max(0, (p - ChapterTravel.stop) / (1 - ChapterTravel.stop))
-        let dy = reduced ? 0 : -sign * entrance * size.height * 0.56
+        let dy = shift
         for i in cells.indices {
             cells[i].rect.origin.y += dy
             cells[i].caption.origin.y += dy
             cells[i].detailRect.origin.y += dy
-            cells[i].opacity *= Float((1 - entrance) * (1 - entrance))
         }
-        guard let destination else { return }
-        let margin = max(16, size.width * 0.045)
-        let titleY = max(8, size.height * 0.055)
-        let slide = reduced ? 0 : sign * (1 - entrance) * size.height * 0.88 - exit * 50
-        let title = CGRect(x: margin, y: titleY + slide, width: size.width - 2 * margin, height: 42)
-        var label = Cell55(key: "chapter-title", jpeg: nil, rect: .zero, caption: title,
-            title: destination.lastPathComponent, selected: false, folder: false, cover: false)
-        label.overlay = true
-        label.opacity = Float(min(1, entrance * 3) * (1 - exit))
-        cells.append(label)
-        let count = min(samples.count, 12)
-        let capacity = min(4, max(2, Int(size.width / 150)))
-        let columns = max(1, min(capacity, expectedSamples))
-        let rows = max(1, (expectedSamples + columns - 1) / columns)
-        let hintText = facts
-        var hint = Cell55(key: "chapter-hint", jpeg: nil, rect: .zero,
-            caption: CGRect(x: margin, y: titleY + 36 + slide, width: size.width - 2 * margin, height: 24),
-            title: hintText, selected: false, folder: false, cover: false)
-        hint.overlay = true
-        hint.opacity = label.opacity
-        cells.append(hint)
-        let prompt = direction > 0 ? "Scroll down to open" : "Scroll up to open"
-        cells.append(Cell55(key: "chapter-direction", jpeg: nil, rect: .zero,
-            caption: CGRect(x: margin, y: size.height - 30, width: size.width - 2 * margin, height: 20),
-            title: prompt + "   ·   Esc to cancel", selected: false, folder: false, cover: false,
-            opacity: Float(entrance * (1 - exit)), overlay: true))
-        if expectedSamples == 0 || samples.isEmpty {
-            let side = min(150, size.height * 0.32)
-            var fallback = Cell55(key: "chapter-folder", jpeg: nil,
-                rect: CGRect(x: (size.width - side) / 2, y: (size.height - side) / 2 + slide, width: side, height: side),
-                caption: .zero, title: "", selected: false, folder: true, cover: false)
-            fallback.opacity = label.opacity
-            fallback.overlay = true
-            cells.append(fallback)
+        let height = ChapterTravel.header
+        let top = (direction > 0 ? size.height : -height) + dy
+        let x: CGFloat = 26
+        let label = destination?.lastPathComponent ?? "…"
+        let detail = facts + (content == nil ? "    ·    Scroll to continue" : loaded ? "" : "    ·    Loading…")
+        for (text, y, h) in [(label, top+12, CGFloat(36)), (detail, top+50, CGFloat(22))] {
+            cells.append(Cell55(key: "chapter-label-" + String(Int(h)), jpeg: nil, rect: .zero,
+                caption: CGRect(x:x,y:y,width:max(1,size.width-2*x),height:h), title:text,
+                selected:false,folder:false,cover:false,overlay:true))
         }
-        let gap: CGFloat = 12
-        let contentTop = titleY + 76
-        let width = max(1, (size.width - 2 * margin - CGFloat(capacity - 1) * gap) / CGFloat(capacity))
-        let contentWidth = CGFloat(columns) * width + CGFloat(columns - 1) * gap
-        let leading = (size.width - contentWidth) / 2
-        let height = max(1, (size.height - contentTop - 42 - CGFloat(rows - 1) * gap) / CGFloat(rows))
+        let offset = direction > 0 ? top + height : top - size.height
         staged.removeAll(keepingCapacity: true)
-        for i in 0..<count {
-            let phase = min(1, max(0, (entrance - 0.12 - CGFloat(i) * 0.033) * 2.0))
-            let offset = reduced ? 0 : sign * (1 - phase) * size.height * 0.46 - exit * 44
-            let box = CGRect(x: leading + CGFloat(i % columns) * (width + gap),
-                             y: contentTop + CGFloat(i / columns) * (height + gap) + offset,
-                             width: width, height: height)
-            let path = samples[i].0
-            let caption = CGRect(x: box.minX + 8, y: box.maxY - 23, width: max(1, box.width - 16), height: 19)
-            var card = Cell55(key: "chapter-" + path, jpeg: samples[i].1, rect: box,
-                              caption: caption, title: (path as NSString).lastPathComponent,
-                              selected: false, folder: false, cover: true)
-            card.opacity = Float(phase * phase * (3 - 2 * phase))
-            card.overlay = true
-            card.plain = phase < 0.8 || box.height < 36
-            staged[path] = card
+        for i in cards.indices {
+            var card = cards[i]
+            card.rect.origin.y += offset
+            card.caption.origin.y += offset
+            staged[paths[i]] = card
             cells.append(card)
         }
-    }
-}
-
-/// Signed physical travel on a pinned, reversible scene. A phase-less
-/// device must start a second burst after the preview is visible.
-struct ChapterTravel {
-    static let stop: CGFloat = 0.68
-    private var offset: CGFloat = 0
-    private var continuing = false
-    mutating func rest(held: Bool) {
-        offset = held ? Self.stop : 0
-        continuing = false
-    }
-    mutating func move(_ delta: CGFloat, height: CGFloat, phased: Bool, fresh: Bool, ready: Bool) -> CGFloat {
-        if fresh { continuing = ready && delta > 0 }
-        if delta < 0 { continuing = false }
-        let extent = min(820, max(480, height * 1.1))
-        let gain: CGFloat = phased ? 1 : 1.6
-        let limit: CGFloat = ready && (phased || continuing) ? 1 : Self.stop
-        offset = min(limit, max(0, offset + delta * gain / extent))
-        return offset
-    }
-}
-
-/// Edge input and preview state are independent of the navigation request.
-struct ChapterIntent {
-    private var edgeFolder: URL?
-    private var edgeSide = 0
-    private(set) var held = false
-
-    mutating func begin(delta: CGFloat, fresh: Bool, ended: Bool, folder: URL, bypassEdge: Bool = false) -> Bool {
-        guard delta != 0, !ended else { return false }
-        let side = delta > 0 ? 1 : -1
-        let start = fresh && (bypassEdge || (edgeFolder == folder && edgeSide == side))
-        edgeFolder = folder
-        edgeSide = side
-        return start
-    }
-
-    mutating func update(progress: CGFloat) {
-        held = progress >= 0.52
-    }
-
-    mutating func reset() {
-        edgeFolder = nil
-        edgeSide = 0
-        held = false
     }
 }

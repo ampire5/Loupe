@@ -77,20 +77,23 @@ import WebKit
         return target
     }
 
-    func chapterStrip(from source: URL, around center: URL, radius: Int) async -> [Int: URL] {
+    func chapterStrip(from source: URL, around center: URL, radius: Int) async -> [Int: Sibling] {
         guard chapterSource == source, center.deletingLastPathComponent().quicklyStandardized.path ==
                 source.deletingLastPathComponent().quicklyStandardized.path else { return [:] }
         let ticket = generation
         let slice = await siblingWindow(around: center, radius: min(4, max(1, radius)))
         guard !Task.isCancelled, generation == ticket, chapterSource == source else { return [:] }
-        return slice.mapValues(\.url)
+        return slice
     }
 
-    func openChapter(_ target: URL, from source: URL) {
+    func chapterSort(_ folder: URL) -> BrowserSort { folders?.sort(for: .folder(folder)) ?? .standard }
+    private var chapterEnd: URL?
+    func openChapter(_ target: URL, from source: URL, fromEnd: Bool = false) {
         guard chapterSource == source, target != source,
               target.quicklyStandardized.deletingLastPathComponent() == source.quicklyStandardized.deletingLastPathComponent(),
               let host = labOwner?.directFolder, host.page === self else { return }
-        host.load(.folder(target))
+        chapterEnd = fromEnd ? target : nil
+        host.load(.folder(target), rememberingViewport: false)
     }
 
     private func siblingWindow(around source: URL, radius: Int) async -> [Int: Sibling] {
@@ -192,7 +195,7 @@ import WebKit
             folderTarget: liveTargets?.folder ?? CGFloat((110...310).contains(saved) ? saved : 195),
             linked: true,
             folderStyle: .init(rawValue: style?.folderStyle.rawValue ?? "") ?? .posters,
-            square: style?.style.rawValue == "square",
+            square: style?.style.rawValue == "square", independentFolderCoverAspect: true,
             captionPlacement: .init(rawValue: style?.names.rawValue ?? "") ?? .below,
             metadata: style?.metadata ?? false, namesBelowFrom: GridMetrics().namesBelowFrom)
         let input = FolderGridPresentation(bounds: shell.viewport.bounds, preferences: preferences, generation: generation,
@@ -203,7 +206,10 @@ import WebKit
             if window.firstResponder === window || window.firstResponder == nil { native55?.focus() }
         }
         nativePlaceChanged = false
-        if let anchor = nativeAnchor, let index = anchor.target(count: total55, index: collection.index(of:)) {
+        if let end = chapterEnd, collection.location == .folder(end), total55 > 0 {
+            native55?.seek(1)
+            chapterEnd = nil
+        } else if let anchor = nativeAnchor, let index = anchor.target(count: total55, index: collection.index(of:)) {
             native55?.reveal(index, offset: anchor.offset)
         }
         nativeAnchor = nil
@@ -257,8 +263,18 @@ import WebKit
         invalidate()
     }
     #endif
-    private var byID: [String: Int] { gridBridge.byID }
-    private var ids: [Int: String] { gridBridge.ids }
+    // Borrow the existing cover raster until it leaves the demand window.
+    // Never re-encode a native mosaic just to decode it again in Atlas55.
+    var benchEncodeCovers = false
+    private var expandedIDs: [Int:String]?
+    private var expandedRanks: [String:Int]?
+    private var nativeCovers: [String: (image: CGImage, key: String)] = [:]
+    private var coverRevision: UInt64 = 0
+    private var coverBytes: Int {
+        nativeCovers.values.reduce(0) { $0 + $1.image.bytesPerRow * $1.image.height }
+    }
+    private var byID: [String: Int] { expandedRanks ?? gridBridge.byID }
+    private var ids: [Int: String] { expandedIDs ?? gridBridge.ids }
     private lazy var patchQueue = BrowserGridPatches(
         isReady: { [weak self] in self?.running == true && self?.gridReady == true },
         isResident: { [weak self] index in self?.ids[index] != nil },
@@ -460,11 +476,11 @@ import WebKit
                 previous.folders?.trimParkedImages()
             }
         }
-        var bytes = images.bytes
+        var bytes = images.bytes + coverBytes
         var count = images.ranks.count
         Self.parked.removeAll { entry in
             guard let page = entry.page, !page.running else { return true }
-            guard bytes + page.images.bytes <= images.budget,
+            guard bytes + page.images.bytes + page.coverBytes <= images.budget,
                   count + page.images.ranks.count <= BrowserImageStore.maxItems else {
                 if page.native55?.frozen63 == true {
                     let token = page.generation
@@ -476,7 +492,7 @@ import WebKit
                 } else { page.discardPage() }
                 return true
             }
-            bytes += page.images.bytes
+            bytes += page.images.bytes + page.coverBytes
             count += page.images.ranks.count
             return false
         }
@@ -618,7 +634,15 @@ import WebKit
             if id.isEmpty { patchQueue.mark(contentsOf: ids.keys) }
             else if let i = byID[id] { patchQueue.mark(i) }
         case let .image(id, image):
-            if running, let i = byID[id] { images.image(image, at: i) }
+            guard running, let i = byID[id] else { return }
+            if nativeFolder, !benchEncodeCovers, i < count55 {
+                if let image {
+                    if nativeCovers[id]?.image === image { return }
+                    coverRevision &+= 1
+                    nativeCovers[id] = (image, "cover-\(coverRevision)")
+                } else { nativeCovers.removeValue(forKey: id) }
+                native55?.invalidateFrame()
+            } else { images.image(image, at: i) }
         }
     }
 
@@ -642,6 +666,8 @@ import WebKit
         startEntries.removeAll()
         startFavorites.removeAll()
         startPlaces.removeAll()
+        expandedIDs = nil; expandedRanks = nil
+        nativeCovers.removeAll()
         gridBridge.reset(samePlace: samePlace)
         patchQueue.reset()
     }
@@ -1410,12 +1436,13 @@ extension WebFilePilot {
         guard let entry=tab.cards.entry(id,in:collection) else {return nil}
         let marks=tab.cards.marks(id,in:collection)
         let resident=images.residentJPEG(at:i)
-        let textureKey=resident.map { "jpeg-\($0.revision)" } ?? id
+        let mosaic = nativeCovers[id]
+        let textureKey=mosaic?.key ?? resident.map { "jpeg-\($0.revision)" } ?? id
         let folder=i<count55
         let caption=CGRect(x:box.minX,y:box.maxY+6,width:box.width,height:18)
         let detail=CGRect(x:box.minX,y:caption.minY+(showName ? 18 : 0),width:box.width,height:16)
         let info = meta || folder ? BrowserGridCard.item(index:i,entry:entry,marks:marks,isCollection:false,imageSource:nil) : [:]
-        return Cell55(key:textureKey,jpeg:resident?.data,rect:box,caption:showName ? caption:.zero,
+        var cell = Cell55(key:textureKey,jpeg:resident?.data,rect:box,caption:showName ? caption:.zero,
                       title:showName ? entry.name:"",selected:marks.selected,folder:folder,cover:cover || folder,
                       detail:meta ? info["detail"] as? String ?? "":"",
                       detailRect:meta || (folder && showName) ? detail:.zero,
@@ -1424,6 +1451,8 @@ extension WebFilePilot {
                       progress:entry.summary?.viewed ?? entry.progress ?? 0,
                       active:marks.selected && collection.selection.primaryID==id,
                       folderCount:folder ? entry.summary?.photos ?? entry.count:nil)
+        cell.mosaic = mosaic?.image
+        return cell
     }
     func sceneStatus(_ atPhotos:Bool) {
         send("sceneStatus",["gen":generation,"atPhotos":atPhotos,"cached":images.count,
@@ -1433,11 +1462,30 @@ extension WebFilePilot {
     func anchor55(_ i:Int,_ top:Double,_ delta:Double) {
         gridBridge.scroll(["gen":generation,"anchor":i,"top":top,"offset":delta])
     }
-    func demand55(_ indices:[Int],_ visible:Int,_ width:Double,_ cover:Double) {
+    func demand55(_ indices:[Int],_ visible:Int,_ width:Double,_ cover:Double,_ aspect:CGFloat) {
         guard running,!resetQueued,let home else {return}
+        folders?.setPilotCoverAspect(aspect)
         seq55+=1
-        gridBridge.demand(generation:generation,sequence:seq55,indices:indices,visible:visible,
-                          width:ceil(width),coverWidth:ceil(cover),requestImages:home.webRequestsImages)
+        let extended = indices.count > BrowserImageStore.maxItems
+        let entries = collection.entries
+        guard indices.allSatisfy({ entries.indices.contains($0) }) else { return }
+        if extended {
+            expandedIDs = Dictionary(uniqueKeysWithValues: indices.map { ($0, entries[$0].id) })
+            expandedRanks = Dictionary(indices.map { (entries[$0].id, $0) }, uniquingKeysWith: { a, _ in a })
+        } else {
+            expandedIDs = nil; expandedRanks = nil
+        }
+        let folderCount = count55
+        let slots = extended ? Array(indices.filter { $0 >= folderCount }.prefix(BrowserImageStore.maxItems)) : indices
+        let visibleSlots = extended ? indices.prefix(visible).filter { $0 >= folderCount }.count : visible
+        guard gridBridge.demand(generation:generation,sequence:seq55,indices:slots,visible:min(visibleSlots,slots.count),
+                               width:ceil(width),coverWidth:ceil(cover),requestImages:!extended && home.webRequestsImages) else { return }
+        if extended && home.webRequestsImages {
+            tab.requestImages(indices.map { entries[$0].id }, visible: visible, width: ceil(width), coverWidth: ceil(cover))
+        }
+        if !nativeCovers.isEmpty {
+            nativeCovers = nativeCovers.filter { byID[$0.key] != nil }
+        }
         patchQueue.trimToResident()
     }
     func isAvailable(_ index: Int) -> Bool {

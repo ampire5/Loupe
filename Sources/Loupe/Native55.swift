@@ -147,6 +147,9 @@ private final class Canvas55: NSView {
     var overviewNeighborCount: Int { carousel.neighborCount }
     var overviewSelection: URL? { carousel.selected }
 
+    func stepOverview(_ sign: Int) { if overview { carousel.step(sign) } }
+    var chapterPresentation: FolderGridPresentation? { presentation }
+
     func moveOverview(_ delta: CGFloat, ended: Bool, drag: Bool) {
         guard overview else { return }
         carousel.move(delta, width: bounds.width, ended: ended, drag: drag)
@@ -248,7 +251,7 @@ private final class Canvas55: NSView {
         guard active, let page, gen == page.generation,
               overview || chapter.active || (delta > 0 ? topOffset + scroller.contentSize.height >= extent - 1 : topOffset <= 1),
               let source = page.chapterSource else { return false }
-        return chapter.input(delta, ended: ended, phased: phased, page: page, source: source, height: bounds.height, fresh: fresh, bypassEdge: overview)
+        return chapter.input(delta, ended: ended, phased: phased, page: page, source: source, height: bounds.height, fresh: fresh)
     }
 
     func cancelChapter() {
@@ -353,7 +356,7 @@ private final class Canvas55: NSView {
             case .chapter(let staged):
                 if let card = staged[ids[i].1] {
                     box = Motion56.mix(convert(card.rect, from: nil), target, p)
-                    if cells[i].jpeg == nil, card.jpeg != nil {
+                    if !cells[i].hasImage, card.hasImage {
                         var preview = card
                         preview.rect = box
                         preview.plain = true
@@ -382,7 +385,8 @@ private final class Canvas55: NSView {
             cells[i].detailRect=cells[i].detailRect.offsetBy(dx:dx,dy:dy)
             if case .layout=plan.route {
                 cells[i].plain=box.width<target.width*0.9
-            } else {cells[i].plain=p<0.8}
+            } else if case .chapter = plan.route { cells[i].plain = false }
+            else {cells[i].plain=p<0.8}
         }
         if case .chapter(let staged) = plan.route {
             let matched = Set(ids.prefix(n).map { $0.1 })
@@ -412,6 +416,7 @@ private final class Canvas55: NSView {
     func jump() {scroll(previousSection==true ? 0:max(0,top+photoY-32));invalidateFrame()}
 
     private let atlas = Atlas55()
+    var chapterPage: WebFilePilot? { page }
     private weak var page: WebFilePilot?
     private var display: CADisplayLink?
     private var revision = 0, attempts = 0
@@ -456,6 +461,7 @@ private final class Canvas55: NSView {
     private let receipts = OSAllocatedUnfairLock(initialState: [Double]())
     private var path: (start:Double, from:Double, to:Double, duration:Double)?
     var topOffset: Double { scroller.contentView.bounds.minY }
+    private(set) var confirmedVisibleFolderCovers = (visible: 0, ready: 0)
     var report: [String:Any] {
         let times = receipts.withLock { $0 }
         return ["transitions":played,"moving":motion != nil,"mode":"RenderLoop61","total":total,"first":visible.first ?? -1,"n":visible.count,"ready":ready,"top":topOffset,
@@ -670,7 +676,7 @@ private final class Canvas55: NSView {
         guard active else { return }
         if motion != nil && abs(motionTop-topOffset) > 0.5 { motion = nil; revision &+= 1 }
         // A scrollbar, keyboard jump or accessibility scroll starts a new edge visit.
-        if !overview && !chapter.active { chapter.disarm() }
+        if chapter.active && !paused { cancelChapter() }
         invalidateFrame()
     }
     func invalidateFrame() {
@@ -712,22 +718,27 @@ private final class Canvas55: NSView {
         if !dirty { if path==nil {stop()};return }
         dirty=false
         let y=topOffset, h=bounds.height, size=bounds.size
-        let now=Array(indices(y,y+h).prefix(240))
+        // BrowserImageDemand accepts up to 512 IDs. Native mosaics do not
+        // consume the 240 encoded photo slots, including on wide displays.
+        let visibleIndices = indices(y,y+h)
+        let folderSlots = visibleIndices.prefix { $0 < folders }.count
+        let limit = min(512, 240 + folderSlots)
+        let now = Array(visibleIndices.prefix(limit))
         let prior=Set(now)
         let ahead=y>=shownTop ? indices(y+h,y+h*2) : indices(y-h,y).reversed().map{$0}
-        let warm=Array(ahead.filter{!prior.contains($0)}.prefix(240-now.count))
+        let warm=Array(ahead.filter{!prior.contains($0)}.prefix(limit-now.count))
         let soon=Set(warm)
         let extra=warm+indices(y-h,y+h*2).filter{!prior.contains($0) && !soon.contains($0)}
-        let demand=now+extra.prefix(240-now.count)
+        let demand=now+extra.prefix(limit-now.count)
         if demand != lastWindow || visible != now {
             lastWindow=Array(demand)
             visible=now
-            page.demand55(lastWindow,now.count+warm.count,photos.w,dirs.w)
+            page.demand55(lastWindow,now.count,photos.w,dirs.w,dirs.w/max(1,dirs.h))
         }
         if let i=now.first {page.anchor55(i,y,rect(i).minY-y)}
         var cells=(now+warm).compactMap { i -> Cell55? in
             let box=rect(i).offsetBy(dx:0,dy:-y)
-            guard var cell = page.cell55(i,box,showName:captions,meta:metadata,cover:square||i<folders) else { return nil }
+            guard var cell = page.cell55(i,box,showName:captions,meta:metadata,cover:i<folders || square) else { return nil }
             if captions && (cell.folder ? folderOverlay : photoOverlay) {
                 cell.caption.origin.y = box.maxY - 21
                 cell.detailRect.origin.y = box.maxY + 6
@@ -736,7 +747,7 @@ private final class Canvas55: NSView {
         }
         var ids=now.compactMap { i in page.id55(i).map { (i,$0,rect(i).offsetBy(dx:0,dy:-y)) } }
         if let motion,motion.start==nil, CACurrentMediaTime()-motion.since<0.08,
-           cells.prefix(ids.count).allSatisfy({$0.jpeg==nil}) {dirty=true;return}
+           cells.prefix(ids.count).allSatisfy({!$0.hasImage}) {dirty=true;return}
         project(&cells,&ids)
         if inwardAmount > 0, let id = inwardID, let n = ids.firstIndex(where: { $0.1 == id }),
            cells.indices.contains(n), !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
@@ -785,10 +796,17 @@ private final class Canvas55: NSView {
                     self.confirmed62=GridFrame61(owner:self.owner61,prepared:grid,viewport:viewport,
                         presented:{_ in},gpu:{_ in})
                     self.atlas.accept(grid)
+                    if self.folders > 0 {
+                        let covers = scene.cells.filter { $0.folder && !$0.overlay && $0.rect.intersects(self.bounds) }
+                        self.confirmedVisibleFolderCovers = (covers.count, covers.filter { grid.borrow($0.key) != nil }.count)
+                    }
                     self.shown=hits
                     self.shownTop=offset
                     self.receipts.withLock { if $0.count>=600 {$0.removeFirst(300)};$0.append(time) }
                     self.expose61()
+                    if !self.chapter.active && self.overviewDepth == 0 && self.motion == nil {
+                        self.page?.labOwner?.receiveNativeTabGrid(scene)
+                    }
                     self.page?.nativeFramePresented()
                 },gpu:{ [weak self] ms in self?.gpuMS += ms }))
             self.record61(scene,grid,page)
@@ -799,7 +817,7 @@ private final class Canvas55: NSView {
             let loaded=grid.readyCount,cost=grid.retainedBytes
             CATransaction.begin();CATransaction.setDisableActions(true)
             heading.alphaValue = max(0, 1 - chapter.progress - overviewDepth)
-            heading.frame=CGRect(x:pad,y:top+photoY-y-24,width:bounds.width-pad,height:19)
+            heading.frame=CGRect(x:pad,y:top+photoY-y-24+chapter.shift,width:bounds.width-pad,height:19)
             let atPhotos=y>0 && (y>=top+photoY-34 || y+h>=extent-1)
             if previousSection != atPhotos || !statusPending {
                 previousSection=atPhotos
@@ -814,12 +832,12 @@ private final class Canvas55: NSView {
             CATransaction.commit()
             let wanted=drawCells.filter{!$0.overlay && $0.rect.intersects(bounds)}.count
             peakLag=max(peakLag,abs(y-topOffset))
-            jpegFrames+=drawCells.filter{!$0.overlay && $0.jpeg != nil && $0.rect.intersects(bounds)}.count
+            jpegFrames+=drawCells.filter{!$0.overlay && $0.hasImage && $0.rect.intersects(bounds)}.count
             missing+=max(0,wanted-loaded);expected=wanted;drawn+=wanted
             recent=Array(drawCells.prefix(min(3,drawIDs.count)))
             frames+=1; memory=cost; ready=loaded
             if grid.hasDeferredText ||
-                loaded < drawCells.filter({ !$0.overlay && $0.jpeg != nil && $0.rect.intersects(bounds) }).count {
+                loaded < drawCells.filter({ !$0.overlay && $0.hasImage && $0.rect.intersects(bounds) }).count {
                 retry61(drawCells.count)
             }
     }

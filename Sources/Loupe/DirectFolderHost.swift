@@ -326,7 +326,7 @@ import WebKit
 
     func load(_ place: BrowserLocation, selecting: String? = nil, anchor: BrowserAnchor? = nil,
               root: SidebarTree.Root? = nil, keepFilter: Bool = false,
-              restoring saved: SessionSnapshot.Browser? = nil) {
+              restoring saved: SessionSnapshot.Browser? = nil, rememberingViewport: Bool = true) {
         header.cancelSiblingMenu()
         let photos: Bool
         if case .source(let id) = place { photos = PhotosLocation.owns(id) } else { photos = false }
@@ -348,7 +348,7 @@ import WebKit
         }
         let filter = keepFilter ? collection.filter : saved?.filter ?? BrowserFilter()
         let bookmark = keepFilter ? collection.selectionBookmark : saved?.selectedItems
-        pendingAnchor = anchor
+        pendingAnchor = anchor ?? (rememberingViewport && place != old ? collection.history.anchor(for: place) : nil)
         pendingSelection = selecting
         sidebar.follow(place, root: root)
         if place == MissionStartPage.location || DirectToolPage.supports(place) {
@@ -372,6 +372,10 @@ import WebKit
             guard let self, self.location == place else { return }
             self.sync()
             self.publish()
+        }
+        if !rememberingViewport {
+            webTab.rememberViewport(anchor, offset: 0)
+            if selecting == nil { collection.select(.clear) }
         }
         sync()
         refreshHeader()

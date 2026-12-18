@@ -1172,32 +1172,42 @@ Atlas55 prepares bounded visible textures, and RenderLoop presents the grid or v
 same drawable. ZoomTransit borrows the selected card until viewer presentation. A logical
 tab change cancels pending navigation and drops the prior transition origin.
 
-In Zoom Lab 7.1, FolderChrome67 groups the folder identity on the left
-and view controls on the right. FolderShell67 reflows them on width changes.
-ChapterScrollView routes ordinary travel through NSScrollView. At the edge,
-direct trackpad travel drives a reversible FolderChapter scene on Native55's
-display link. ChapterTravel holds a preview before navigation. A phase-less
-wheel requires a fresh burst after the preview becomes ready. Momentum and
-timers never confirm navigation. Continuing, clicking or pressing Return
-can open the sibling. Escape or reversed travel backs out.
+In Zoom Lab 7.2, ChapterScrollView routes ordinary travel through NSScrollView.
+At the edge FolderChapter translates the current cells by the signed scroll distance
+on Native55's display link. The first 94 points expose the sibling name and known
+metadata. A wheel needs a fresh burst to continue. Momentum never confirms navigation.
+Further travel starts a cancellable lookup of the sorted listing, from the catalog
+or a background names pass. Only the first or last viewport enters the scene.
+Its layout uses FolderGridLayout. Reversing to zero or pressing Escape cancels
+the work and leaves the current grid intact. Once the divider passes the viewport,
+DirectFolderHost opens the sibling at the matching edge. Ordinary directory
+revisits use the BrowserHistory anchor. Search and recursive results retain
+ordinary scrolling.
 
-A downward right drag scales the current grid into FolderCarousel. Scroll,
-horizontal drag and side clicks move the focus without changing location.
-Click the center, press Return or right-drag up to enter the focused folder.
-A further downward right drag goes to the parent. Outside the carousel an
-upward right drag opens the grid card under the original press after checking
-its identity and position. The viewer retains its own right-button zoom.
+A downward right drag scales the current grid into FolderCarousel. Each discrete
+wheel event retargets the same flight by one folder. Horizontal and phased input
+track displacement. Clicking the center, Return and a right drag up open the
+focused folder. WebFilePilot validates the generation and location around
+sibling lookup. The carousel keeps a moving window of up to seven folders
+and three catalog JPEGs per cover. A second right drag down goes up a level.
 
-WebFilePilot validates location and generation around sibling lookups.
-FolderBrowserSource supplies the parent listing, sorted off the main actor.
-The carousel retains up to seven folders and three catalog JPEGs per cover.
-FolderChapter requests one sibling, its summary and up to twelve samples.
-An empty catalog triggers a cancellable background listing for names only.
-Reset cancels the lookups and sequential reads. Native55 and Atlas55 compose
-titles, samples and the grid together. At confirmation DirectFolderHost
-loads the folder and Motion56 matches staged cards to grid cells by path.
-Search, recursive results and non-folder sources keep ordinary scrolling.
-See FolderChapterTests, FolderChromeTests and NativeFolderWindowBench.
+AdaptiveFolderCover compares row and column partitions using actual image
+proportions. Vertical cropping costs more. FolderBrowserSource, FolderCarousel
+and tab previews fill their respective bounds independently of photo square
+mode. NativeTabPreview coalesces presented frames into small previews from
+resident visible JPEGs, preferring selected photos. Tab changes invalidate
+pending delivery. ZoomTransit retains the borrowed tile or live cover until
+the viewer presents actual image content. Failed or superseded visits and
+window teardown cancel the wait. See FolderChapterTests, AdaptiveFolderCoverTests,
+NativeFolderWindowBench and NativeColdOpeningBench.
+
+Native folder mosaics travel as CGImage references from FolderBrowserSource
+through WebFilePilot to Atlas55. The pilot retains the current demand window
+and reuses a texture key when the very same raster arrives again. Visible
+cards outrank prefetch. On dense grids folders can use the remaining native
+BrowserImageDemand capacity up to 512 IDs while encoded photo slots remain
+bounded at 240. Each parked page accounts for the borrowed cover rasters.
+The legacy JPEG route is available for the isolated [cover benchmark](bench/zoom72.md).
 
 TabOverviewController uses cached previews for compositor-driven transitions.
 Motion generation guards prevent a delayed choice after dismissal. Both

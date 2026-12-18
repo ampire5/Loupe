@@ -9,7 +9,7 @@ import QuartzCore
 
 struct Cell55: Sendable {
     let key: String
-    let jpeg: Data?
+    var jpeg: Data?
     var rect: CGRect
     var caption: CGRect
     let title: String
@@ -29,6 +29,8 @@ struct Cell55: Sendable {
     var opacity:Float = 1
     var plain=false
     var overlay=false
+    var mosaic: CGImage? = nil
+    var hasImage: Bool { jpeg != nil || mosaic != nil }
 }
 
 fileprivate struct Quad60 {
@@ -178,10 +180,11 @@ private final class AtlasWorker55: @unchecked Sendable {
     }
     private final class Upload: @unchecked Sendable {
         let key:TextureKey
-        let jpeg:Data
+        let jpeg:Data?
+        let mosaic:CGImage?
         var ready=false
         var texture:MTLTexture?
-        init(_ key:TextureKey,_ data:Data) {self.key=key;self.jpeg=data}
+        init(_ key:TextureKey,_ cell:Cell55) {self.key=key;self.jpeg=cell.jpeg;self.mosaic=cell.mosaic}
     }
     private func prepare(_ cells:[Cell55]) {
         var keys: Set<TextureKey> = []
@@ -190,8 +193,8 @@ private final class AtlasWorker55: @unchecked Sendable {
         var batch:[Upload]=[]
         for cell in cells {
             let key=TextureKey.image(cell.key)
-            guard entries[key]==nil, let jpeg=cell.jpeg, keys.insert(key).inserted else {continue}
-            batch.append(Upload(key,jpeg))
+            guard entries[key]==nil, cell.hasImage, keys.insert(key).inserted else {continue}
+            batch.append(Upload(key,cell))
             if batch.count==16 {break}
         }
         let todo=batch
@@ -203,7 +206,8 @@ private final class AtlasWorker55: @unchecked Sendable {
             for i in stride(from:lane,to:todo.count,by:width) {
                 if i>=width && CACurrentMediaTime()>=deadline {break}
                 let job=todo[i]
-                job.texture=image(job.jpeg)
+                if let mosaic = job.mosaic { job.texture = upload(mosaic) }
+                else if let jpeg = job.jpeg { job.texture = image(jpeg) }
                 job.ready=true
             }
         }
@@ -401,7 +405,7 @@ private final class AtlasWorker55: @unchecked Sendable {
             decorationOpacity = cell.opacity
             let media = cell.rect
             if media.width > 0, media.height > 0, media.intersects(viewport) {
-                let texture = cell.jpeg == nil ? nil : cached(.image(cell.key)) { nil }
+                let texture = !cell.hasImage ? nil : cached(.image(cell.key)) { nil }
                 if let texture,!cell.overlay {
                     visibleCards[cell.key]=CardSurface58(texture:texture,pipeline:pipeline)
                     ready+=1
@@ -571,8 +575,14 @@ private final class AtlasWorker55: @unchecked Sendable {
         ] as CFDictionary
         guard let source = CGImageSourceCreateWithData(jpeg as CFData, decode),
               let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else { return nil }
+        return upload(thumbnail)
+    }
+
+    private func upload(_ thumbnail: CGImage) -> MTLTexture? {
         // Normalize ImageIO channel order and profile before sampling on the sRGB surface.
-        let w=thumbnail.width, h=thumbnail.height
+        let factor = min(1, 512 / CGFloat(max(thumbnail.width, thumbnail.height)))
+        let w = max(1, Int((CGFloat(thumbnail.width) * factor).rounded()))
+        let h = max(1, Int((CGFloat(thumbnail.height) * factor).rounded()))
         let format=CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
         guard let space=CGColorSpace(name:CGColorSpace.sRGB),
               let context=CGContext(data:nil,width:w,height:h,bitsPerComponent:8,bytesPerRow:w*4,space:space,bitmapInfo:format),
