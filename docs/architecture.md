@@ -1172,27 +1172,39 @@ Atlas55 prepares bounded visible textures, and RenderLoop presents the grid or v
 same drawable. ZoomTransit borrows the selected card until viewer presentation. A logical
 tab change cancels pending navigation and drops the prior transition origin.
 
-In Zoom Lab the native folder viewport uses ChapterScrollView to distinguish
-ordinary scrolling from direct travel beyond the first or last row. FolderChapter
-collects signed travel, holds one candidate and schedules settling on Native55's
-existing display link. Momentum cannot begin a transition. A right drag down
-on the canvas exposes a single centered grid. Wheel, horizontal trackpad input
-and a primary drag can then move to another folder without finding an edge.
-The photo viewer retains its vertical right-button zoom. Contextual clicks on
-the grid are resolved on release so a drag never opens a menu.
+In Zoom Lab, ChapterScrollView routes ordinary travel through NSScrollView.
+The first edge encounter arms a direction. A fresh gesture continuing in that
+direction can reveal a sibling. A free-running wheel can never change folders
+on its own. ChapterIntent separates preview from confirmation. FolderChapter
+holds a single candidate and animates on Native55's existing display link.
+A short drag or incomplete wheel gesture retracts. A complete preview stays
+still until click, Return or an upward right-button drag confirms it. Escape
+or reversed travel backs out.
 
-WebFilePilot validates the source and generation around sibling lookup.
+A downward right drag transforms visible grid cells into a single-folder
+overview. Its scroll and drag gestures can start a preview away from the edge.
+An upward right drag in the grid opens the card under the original press
+after checking the generation, identity and scroll position. The photo viewer
+retains its normal right-button zoom and double-click return. See FolderChapterTests.
+
+WebFilePilot validates location and generation around sibling lookup.
 FolderBrowserSource supplies the parent listing, sorted off the main actor.
-Only the selected neighbor's catalog samples are read. ThumbnailStore.chapterJPEG
-returns encoded bytes directly to Atlas55, with no file decoding on the main
-thread. The current grid, incoming title and cover samples share one Metal frame.
-Reversing travel, leaving the tab or changing generation invalidates the preview.
-The normal DirectFolderHost load only occurs on commit. Search, recursive
-results and non-folder sources keep their existing scroll behavior.
+Only one neighbor supplies samples. ThumbnailStore.chapterJPEG returns up to
+twelve catalog JPEGs for a multirow preview. Lookup and sequential reads stop
+when the scene is reset. Native55 and Atlas55 compose the title, thumbnails
+and current folder in one frame. DirectFolderHost loads on confirmation.
+Search, recursive results and non-folder sources retain ordinary scrolling.
 
-The [native input probes](bench/zoom692.md) in NativeFolderWindowBench run independently with
+TabOverviewController uses cached previews for compositor-driven transitions.
+Motion generation guards prevent a delayed choice after dismissal. Both
+logical and window tab groups go through the same cancellation path. External
+teardown is immediate. Reduce Motion bypasses the expansion.
+
+The [native input probes](bench/zoom692.md) run separately with
 LOUPE_CHAPTER_BENCH=1, LOUPE_RAPID_PAIRS=1 or LOUPE_RMB_PROBE=1 alongside
---native-folder-bench. They require an active display and use temporary fixtures.
+--native-folder-bench. The chapter probe also checks inward activation,
+unconfirmed wheel travel, overview cancellation and switching logical tabs.
+See [7.0 presentation measurements](bench/zoom70.md) for the return probe.
 
 NeighborOverview uses the session playlist and ThumbnailStore directly. The grid button
 toggles the persistent view. Hold Option for a temporary view, or pinch down from Fit.
@@ -1247,6 +1259,14 @@ same texture into an immutable buffer, preserving painter order.
 
 ZoomTransit retains the browser card ID separately from the normalized playlist URL.
 Return validates that exact card, generation, display scale and window geometry.
+Opening58 maps one source rectangle and crop to the current ViewTransform.
+RenderLoop composites a resident viewer image under the fading thumbnail
+using the same geometry, converting to the grid color space during overlap.
+PreparedGrid60 independently fades surrounding cards into the viewer background.
+For the reverse flight, renderer ownership stays on the render thread. RenderLoop
+invalidates the Metal display link before acquiring drawables directly on a
+view display link. It restores the normal driver on completion and cancellation,
+and invalidates both drivers on shutdown. The main thread never waits for a drawable.
 During movement RenderLoop uses bilinear sampling for the live page and restores the
 viewer filters at rest. A dropped final presentation can retry up to three times,
 only while the render loop still owns that transition. See [6.7 measurements](bench/zoom67.md).

@@ -102,7 +102,8 @@ import ImageIO
         let rapid = ProcessInfo.processInfo.environment["LOUPE_RAPID_PAIRS"] == "1"
         // Focus-sensitive input probes must run independently of window switching.
         let zoomProbe = ProcessInfo.processInfo.environment["LOUPE_RMB_PROBE"] == "1"
-        if !chapterBench && !rapid && !zoomProbe {
+        let returns = min(40, max(0, Int(ProcessInfo.processInfo.environment["LOUPE_RETURN_COUNT"] ?? "") ?? 0))
+        if !chapterBench && !rapid && !zoomProbe && returns == 0 {
             try check(panel.window === window && page.web.isHidden, "Native sidebar")
             page.focusSearch(false)
             try check(panel.hasSearchFocus, "Native search")
@@ -182,7 +183,8 @@ import ImageIO
         if chapterBench {
             let originalLocation = host.location
             let center = grid.convert(CGPoint(x: grid.bounds.midX, y: grid.bounds.midY), to: nil)
-            func drag(_ delta: CGFloat) throws {
+            func drag(_ delta: CGFloat, at point: CGPoint? = nil) throws {
+                let center = point ?? center
                 for type in [NSEvent.EventType.rightMouseDown, .rightMouseDragged, .rightMouseUp] {
                     let y = center.y - (type == .rightMouseDown ? 0 : delta)
                     let event = try require(NSEvent.mouseEvent(with: type, location: CGPoint(x: center.x, y: y),
@@ -191,6 +193,16 @@ import ImageIO
                     window.sendEvent(event)
                 }
             }
+            let selection = try require(page.primary55)
+            let id = try require(page.id55(selection))
+            let rect = try require(grid.selectedRect(id))
+            let card = grid.convert(CGPoint(x: rect.midX, y: rect.midY), to: nil)
+            try drag(-110, at: card)
+            try await wait("inward opens pressed photo") { !viewer.isShowingHome && viewer.zoomTransit.result == "presented" }
+            try check(viewer.session.playlist?.current.path == id, "Different card opened")
+            viewer.browseFolder(nil)
+            try await wait("inward return") { viewer.isShowingHome && !viewer.zoomTransit.returning61 && grid.ready > 0 }
+            print("Inward PASS")
             try drag(110)
             try check(grid.overview, "Right drag missed overview")
             try await Task.sleep(for: .milliseconds(90))
@@ -206,11 +218,13 @@ import ImageIO
             let offset = grid.topOffset
             let started = CACurrentMediaTime()
             let reversalFrames = grid.frames
-            try check(grid.chapterInput(90, ended: false, phased: true), "Chapter preview rejected")
+            for _ in 0..<30 { grid.chapterInput(80, ended: false) }
+            try check(!grid.previewingChapter && host.location == originalLocation, "Wheel coast opened a preview")
+            try check(grid.chapterInput(90, ended: false, phased: true, fresh: true), "Chapter preview rejected")
             try await wait("chapter cache") { grid.chapterSamples == 3 }
             print("Chapter catalog PASS", grid.chapterSamples)
             try await Task.sleep(for: .milliseconds(120))
-            _ = grid.chapterInput(-90, ended: true)
+            _ = grid.chapterInput(-90, ended: false, phased: true)
             try await wait("chapter reversal") {
                 host.location == originalLocation && page.total55 == 260 &&
                 abs(grid.topOffset - offset) < 1 && grid.ready > 0 && grid.confirmed62 != nil
@@ -223,15 +237,23 @@ import ImageIO
             for direction in [1.0, -1.0] {
                 let fromFrames = grid.frames
                 let began = CACurrentMediaTime()
+                _ = grid.chapterInput(30 * direction, ended: false)
                 for step in 1...5 {
                     let cpu = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
-                    _ = grid.chapterInput(70 * direction, ended: false)
+                    _ = grid.chapterInput(70 * direction, ended: false, phased: true, fresh: step == 1)
                     print("Chapter input", direction, "step", step, "CPU ms",
                           Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - cpu) / 1e6,
                           "frames", grid.frames - fromFrames)
                     try await Task.sleep(for: .milliseconds(45))
                 }
                 _ = grid.chapterInput(0, ended: true)
+                let beforeCommit = host.location
+                try await wait("stable preview") { grid.chapterReady }
+                for _ in 0..<12 { grid.chapterInput(80 * direction, ended: false) }
+                try await Task.sleep(for: .milliseconds(450))
+                try check(host.location == beforeCommit && grid.chapterReady, "Wheel coast changed folder")
+                if direction > 0 { try drag(-110) }
+                else { try check(grid.confirmChapter(), "Preview confirmation failed") }
                 let expected = direction > 0 ? 3 : 260
                 try await wait("chapter destination") {
                     page.total55 == expected && grid.frames > fromFrames && grid.ready > 0 &&
@@ -246,6 +268,35 @@ import ImageIO
                     try await wait("chapter top") { grid.topOffset < 1 && (grid.report["lag"] as? Double ?? 1) < 1 }
                 }
             }
+            let sessions = try require(viewer.missionSessions)
+            let original = sessions.selected
+            let next = viewer.missionAdd(sibling)
+            try await wait("second tab") { page.total55 == 3 && grid.ready > 0 }
+            viewer.missionSelect(original)
+            try await wait("restored first tab") { page.total55 == 260 && grid.ready > 0 }
+            viewer.missionOverview()
+            try await wait("overview open") { registry.tabOverview(in: window) != nil }
+            try await Task.sleep(for: .milliseconds(250))
+            viewer.missionOverview()
+            try await wait("overview cancel") { registry.tabOverview(in: window) == nil }
+            try check(sessions.selected == original, "Cancel selected another tab")
+            viewer.missionOverview()
+            let overview = try require(registry.tabOverview(in: window))
+            try await Task.sleep(for: .milliseconds(350))
+            func key(_ code: UInt16) throws {
+                let event = try require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code))
+                try check(overview.handle(event), "Unhandled overview key")
+            }
+            try key(124)
+            if overview.focusedID != next { try key(123) }
+            try check(overview.focusedID == next, "Overview focus lost")
+            try key(36)
+            try await wait("overview select") {
+                registry.tabOverview(in: window) == nil && sessions.selected == next && page.total55 == 3 && grid.ready > 0
+            }
+            print("Tab overview motion PASS")
             fflush(nil)
             return
         }
@@ -311,7 +362,7 @@ import ImageIO
             }
             return
         }
-        for index in 1...3 {
+        for index in 1...max(returns, 3) {
             try await wait("ready for opening") { grid.confirmed62 != nil && grid.ready > 0 }
             let transit = viewer.zoomTransit
             let start = CACurrentMediaTime()
@@ -328,6 +379,11 @@ import ImageIO
             try check(transit.back == "metal", "Missing Metal return")
             print("Return", index, transit.back, "round trip ms", Int((CACurrentMediaTime()-start)*1000))
             try await Task.sleep(for: .milliseconds(160))
+        }
+        if returns > 0 {
+            try await Task.sleep(for: .milliseconds(220))
+            print("Return series PASS", returns)
+            return
         }
         try await checkZoom(viewer, folder: folder)
         let sessions = try require(viewer.missionSessions)
