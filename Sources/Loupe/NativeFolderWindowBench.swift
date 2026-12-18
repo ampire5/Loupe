@@ -8,6 +8,94 @@ import ImageIO
 @MainActor enum NativeFolderWindowBench {
     private enum Failure: Error { case check(Int, String) }
 
+    private static func checkFolderCovers(_ grid: Native55, page: WebFilePilot, total: Int) async throws {
+        let destinations: [(String, Double)] = [("top", 0), ("middle", 0.5), ("bottom", 1),
+                                                ("reverse-middle", 0.45), ("reverse-top", 0)]
+        for (label, fraction) in destinations {
+            let before = grid.frames
+            let travel = label == "top" ? 0.0 : 0.35
+            grid.seek(fraction, seconds: travel)
+            let start = ContinuousClock.now
+            let stop = start + .seconds(travel)
+            let deadline = stop + .seconds(25)
+            var firstVisibleAt: Duration?
+            var lastReady = -1
+            var targetFirst = -1
+            var targetLast = -1
+            var complete = false
+            while ContinuousClock.now < deadline {
+                let report = grid.report
+                let first = report["first"] as? Int ?? -1
+                let count = report["n"] as? Int ?? 0
+                let last = first + count - 1
+                let visible = grid.confirmedVisibleFolderCovers
+                let settled = (report["lag"] as? Double ?? 1) < 1
+                if .now >= stop && grid.frames > before && settled && first >= 0 && count > 0 && visible.visible > 0 {
+                    if fraction == 0 && first != 0 || fraction == 1 && last != total - 1 {
+                        try await Task.sleep(for: .milliseconds(25))
+                        continue
+                    }
+                    if firstVisibleAt == nil {
+                        firstVisibleAt = stop.duration(to: .now)
+                        targetFirst = first
+                        targetLast = last
+                    }
+                    if visible.ready != lastReady {
+                        lastReady = visible.ready
+                        print("Folder covers \(label) \(visible.ready)/\(visible.visible) after stop \(stop.duration(to: .now))")
+                        fflush(nil)
+                    }
+                    let resident = (first...last).allSatisfy { index in
+                        page.cell55(index, .zero, showName: false, meta: false, cover: true)?.hasImage == true
+                    }
+                    if visible.ready == visible.visible && resident && first == targetFirst && last == targetLast {
+                        print("Folder covers PASS \(label) indices \(first)...\(last) first frame \(firstVisibleAt!) all visible after stop \(stop.duration(to: .now))")
+                        fflush(nil)
+                        complete = true
+                        break
+                    }
+                }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            guard complete else {
+                throw Failure.check(#line, "Folder covers stopped at \(label): \(grid.confirmedVisibleFolderCovers), report \(grid.report)")
+            }
+        }
+    }
+
+    // Exercise real directory demand and Metal texture readiness independently
+    // of window occlusion. This does not assert drawable presentation.
+    private static func checkCoverTextures(_ page: WebFilePilot, total: Int, legacy: Bool) async throws {
+        let atlas = Atlas55()
+        page.benchEncodeCovers = legacy
+        let size = CGSize(width: 744, height: 467)
+        let cols = 4, visible = 16
+        for (name, start, step) in [("top",0,1), ("middle",40,1), ("bottom",total-visible,1),
+                                     ("reverse",36,-1), ("start",0,-1)] {
+            let now = Array(start..<(start+visible))
+            let warm = (0..<visible).map { step == 1 ? start + visible + $0 : start - 1 - $0 }
+                .filter { $0 >= 0 && $0 < total }
+            let begin = ContinuousClock.now
+            page.demand55(now + warm, legacy ? now.count + warm.count : now.count, 165, 165, 1.5)
+            var ready = 0
+            while ContinuousClock.now < begin + .seconds(12) {
+                var cells: [Cell55] = []
+                for (n, i) in now.enumerated() {
+                    let box = CGRect(x: (n % cols) * 180, y: (n / cols) * 145, width: 165, height: 110)
+                    if let cell = page.cell55(i, box, showName: false, meta: false, cover: true) { cells.append(cell) }
+                }
+                let frame = await atlas.prepare(size: size, scale: 2, cells: cells, text: false)
+                ready = frame?.readyCount ?? 0
+                if ready == visible { break }
+                try await Task.sleep(for: .milliseconds(16))
+            }
+            print("Cover textures", name, ready, "/", visible, begin.duration(to: .now), "encoded", page.images.encoded)
+            fflush(nil)
+            guard ready == visible else { throw Failure.check(#line, "Stopped cover demand at " + name) }
+        }
+        print("Cover textures PASS")
+    }
+
     static func run() async throws {
         func require<T>(_ value: T?, line: Int = #line) throws -> T {
             guard let value else { throw Failure.check(line, "Missing value") }
@@ -16,9 +104,13 @@ import ImageIO
         func check(_ value: Bool, _ label: String = "", line: Int = #line) throws {
             if !value { throw Failure.check(line, label) }
         }
+        let coldBench = ProcessInfo.processInfo.environment["LOUPE_COLD_OPENING_BENCH"] == "1"
         let chapterBench = ProcessInfo.processInfo.environment["LOUPE_CHAPTER_BENCH"] == "1"
+        let coverBench = ProcessInfo.processInfo.environment["LOUPE_FOLDER_COVER_BENCH"] == "1"
+        let folderCount = 96
         let fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        let folder = chapterBench ? fixture.appendingPathComponent("A", isDirectory: true) : fixture
+        let folder = coverBench ? fixture.appendingPathComponent("folders", isDirectory: true)
+            : chapterBench ? fixture.appendingPathComponent("A", isDirectory: true) : fixture
         let sibling = fixture.appendingPathComponent("B", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: fixture) }
         try await Task.detached {
@@ -36,7 +128,17 @@ import ImageIO
             guard let image = context.makeImage() else { throw Failure.check(#line, "Fixture") }
             CGImageDestinationAddImage(output, image, nil)
             guard CGImageDestinationFinalize(output) else { throw Failure.check(#line, "JPEG") }
-            for index in 0..<260 { try (data as Data).write(to: folder.appendingPathComponent("photo\(index).jpg")) }
+            if coverBench {
+                for index in 0..<folderCount {
+                    let child = folder.appendingPathComponent(String(format: "Folder %03d", index), isDirectory: true)
+                    try FileManager.default.createDirectory(at: child, withIntermediateDirectories: true)
+                    for photo in 0..<3 {
+                        try (data as Data).write(to: child.appendingPathComponent("photo\(photo).jpg"))
+                    }
+                }
+            } else {
+                for index in 0..<260 { try (data as Data).write(to: folder.appendingPathComponent("photo\(index).jpg")) }
+            }
             if chapterBench {
                 try FileManager.default.createDirectory(at: sibling, withIntermediateDirectories: true)
                 for index in 0..<3 {
@@ -46,15 +148,17 @@ import ImageIO
         }.value
         let reader = FileReader(threads: 1)
         let thumbnails: ThumbnailStore
-        if chapterBench {
+        if chapterBench || coverBench {
             thumbnails = ThumbnailStore(directory: fixture.appendingPathComponent(".catalog"), reader: reader,
                 thumbSize: 320, limitBytes: 1 << 28, locate: { url in
                     ThumbnailLocation(volume: "test", folder: url.deletingLastPathComponent().path,
                                       name: url.lastPathComponent)
                 })
-            for i in 0..<3 {
-                let url = sibling.appendingPathComponent("photo\(i).jpg")
-                _ = await thumbnails.cover(url, maxPixel: 160)
+            if chapterBench {
+                for i in 0..<3 {
+                    let url = sibling.appendingPathComponent("photo\(i).jpg")
+                    _ = await thumbnails.cover(url, maxPixel: 160)
+                }
             }
         } else {
             thumbnails = ThumbnailStore(directory: nil, reader: reader, thumbSize: 320, limitBytes: 0)
@@ -63,7 +167,8 @@ import ImageIO
         await thumbnails.setOnThumbnail { url in
             Task { @MainActor in NotificationCenter.default.post(name: .thumbnailChanged, object: url) }
         }
-        let viewer = ViewerWindowController(cache: ImageCache(loader: MetalPyramidLoader(), reader: reader),
+        let cacheReader: any FileReading = coldBench ? ColdOpeningReader(base: reader) : reader
+        let viewer = ViewerWindowController(cache: ImageCache(loader: MetalPyramidLoader(), reader: cacheReader),
             thumbnails: thumbnails, thumbnailsReady: nil, positions: FolderPositions(database: nil),
             folderSettings: FolderSettings(database: nil), recent: nil)
         let registry = WindowRegistry()
@@ -91,7 +196,18 @@ import ImageIO
             try check(condition(), "Timeout at \(label), count \(page.total55), frames \(page.native55?.frames ?? 0), ready \(page.native55?.ready ?? 0), visible \(window.occlusionState.contains(.visible))")
         }
         print("Starting listing"); fflush(nil)
-        try await wait("listing") { page.total55 == 260 }
+        try await wait("listing") { page.total55 == (coverBench ? folderCount : 260) }
+        if coverBench {
+            if let mode = ProcessInfo.processInfo.environment["LOUPE_COVER_TEXTURES"], !mode.isEmpty {
+                try await checkCoverTextures(page, total: folderCount, legacy: mode == "legacy")
+                return
+            }
+            try await wait("folder presentation") { page.native55?.confirmed62 != nil }
+            let grid = try require(page.native55)
+            try check(page.count55 == folderCount && !page.requestedDocument, "Native folder-only fixture")
+            try await checkFolderCovers(grid, page: page, total: folderCount)
+            return
+        }
         try await wait("Metal") { page.native55?.confirmed62 != nil && (page.native55?.ready ?? 0) > 0 }
         let grid = try require(page.native55)
         try check(!page.requestedDocument, "Unexpected web document load")
@@ -99,6 +215,10 @@ import ImageIO
         grid.focus()
         try check(page.hasGridFocus)
         let panel = try require(host.gridMount.panel)
+        if coldBench {
+            try await checkColdOpening(viewer, grid: grid, host: host)
+            return
+        }
         let rapid = ProcessInfo.processInfo.environment["LOUPE_RAPID_PAIRS"] == "1"
         // Focus-sensitive input probes must run independently of window switching.
         let zoomProbe = ProcessInfo.processInfo.environment["LOUPE_RMB_PROBE"] == "1"
@@ -228,10 +348,15 @@ import ImageIO
             for _ in 0..<30 { grid.chapterInput(80, ended: false) }
             try check(!grid.previewingChapter && host.location == originalLocation, "Wheel coast opened a preview")
             try check(grid.chapterInput(90, ended: false, phased: true, fresh: true), "Chapter preview rejected")
+            try await wait("chapter divider") { grid.previewingChapter }
+            try check(grid.chapterSamples == 0, "Divider requested thumbnails early")
+            _ = grid.chapterInput(4, ended: false, phased: true)
+            try await wait("chapter metadata") { grid.chapterReady }
+            _ = grid.chapterInput(36, ended: false, phased: true)
             try await wait("chapter cache") { grid.chapterSamples == 3 }
             print("Chapter catalog PASS", grid.chapterSamples)
             try await Task.sleep(for: .milliseconds(120))
-            _ = grid.chapterInput(-90, ended: false, phased: true)
+            _ = grid.chapterInput(-130, ended: false, phased: true)
             try await wait("chapter reversal") {
                 host.location == originalLocation && page.total55 == 260 &&
                 abs(grid.topOffset - offset) < 1 && grid.ready > 0 && grid.confirmed62 != nil
@@ -259,7 +384,8 @@ import ImageIO
                 for _ in 0..<12 { grid.chapterInput(80 * direction, ended: false) }
                 try await Task.sleep(for: .milliseconds(450))
                 try check(host.location == beforeCommit && grid.chapterReady, "Wheel coast changed folder")
-                for step in 1...4 {
+                for step in 1...Int(ceil((grid.bounds.height + 94) / 70)) {
+                    if host.location != beforeCommit { break }
                     _ = grid.chapterInput(70 * direction, ended: false, phased: true, fresh: step == 1)
                     try await Task.sleep(for: .milliseconds(45))
                 }
@@ -271,6 +397,7 @@ import ImageIO
                 }
                 try check(host.location != originalLocation || direction < 0, "Forward chapter did not leave A")
                 try check(direction > 0 || host.location == originalLocation, "Backward chapter did not restore A")
+                if direction < 0 { try check(grid.topOffset > 0, "Previous folder opened at start") }
                 print("Chapter commit PASS", direction, "count", expected,
                       "wall ms", (CACurrentMediaTime() - began) * 1000, "frames", grid.frames - fromFrames)
                 if direction > 0 {
