@@ -27,15 +27,20 @@ package struct PDFPageCoverage: Equatable, Sendable {
             guard url.withUnsafeFileSystemRepresentation({ path in
                 path.map { stat($0, &info) == 0 } ?? false
             }) else { return nil }
-            self.init(info)
+            // On SMB a read alone can advance ctime on every open, even between
+            // the two metadata checks for the same PDFKit document.
+            var fs = statfs()
+            let smb = statfs(url.path, &fs) == 0 && ThumbnailLocation.string(from: &fs.f_fstypename) == "smbfs"
+            self.init(info, smb: smb)
         }
 
-        init(_ info: stat) {
+        init(_ info: stat, smb: Bool = false) {
             let modified = info.st_mtimespec
             let changed = info.st_ctimespec
             moveIdentity = MoveIdentity(device: info.st_dev, inode: info.st_ino, size: info.st_size,
                                         modifiedSeconds: modified.tv_sec, modifiedNanoseconds: modified.tv_nsec)
-            storageKey = "\(info.st_dev):\(info.st_ino):\(info.st_size):\(modified.tv_sec):\(modified.tv_nsec):\(changed.tv_sec):\(changed.tv_nsec)"
+            let identity = "\(info.st_dev):\(info.st_ino):\(info.st_size):\(modified.tv_sec):\(modified.tv_nsec)"
+            storageKey = smb ? identity + ":smb" : identity + ":\(changed.tv_sec):\(changed.tv_nsec)"
         }
 
         package static func == (lhs: Self, rhs: Self) -> Bool { lhs.storageKey == rhs.storageKey }

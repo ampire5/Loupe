@@ -105,5 +105,16 @@ extension NativeFolderWindowBench {
                 viewer.directFolder?.container.isHidden == true && viewer.session.playlist?.current.quicklyStandardized == photo
         }
         print("Viewer switch PASS")
+        if let path = ProcessInfo.processInfo.environment["LOUPE_BENCH_PDF"], !path.isEmpty {
+            let external = URL(fileURLWithPath: path)
+            let start = ContinuousClock.now
+            viewer.open(external)
+            try await wait("external PDF") {
+                guard let reader = viewer.pdfReader, reader.url == external,
+                      let document = reader.canvas.document else { return false }
+                return document.pageCount > 0 && reader.canvas.currentPage != nil && !reader.canvas.isHiddenOrHasHiddenAncestor
+            }
+            print("External PDF PASS", viewer.pdfReader?.canvas.document?.pageCount ?? 0, start.duration(to: .now))
+        }
     }
 }

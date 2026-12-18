@@ -3,6 +3,24 @@ import Testing
 @testable import LoupeCore
 
 struct PDFPageCoverageTests {
+    @Test func smbReadCanChangeMetadataWithoutReplacingDocument() {
+        var file = stat()
+        file.st_size = 42
+        let local = PDFPageCoverage.Revision(file)
+        let remote = PDFPageCoverage.Revision(file, smb: true)
+        file.st_ctimespec.tv_nsec += 1
+        #expect(local != PDFPageCoverage.Revision(file))
+        #expect(remote == PDFPageCoverage.Revision(file, smb: true))
+        var replacement = file
+        replacement.st_ino += 1
+        #expect(remote != PDFPageCoverage.Revision(replacement, smb: true))
+        file.st_mtimespec.tv_nsec += 1
+        #expect(remote != PDFPageCoverage.Revision(file, smb: true))
+        file.st_mtimespec.tv_nsec -= 1
+        file.st_size += 1
+        #expect(remote != PDFPageCoverage.Revision(file, smb: true))
+    }
+
     @Test func countDistinct() {
         #expect(PDFPageCoverage.merging([0, 5], visible: [5, 9, 10], count: 10) == IndexSet([0, 5, 9]))
         #expect(PDFPageCoverage.merging([0, 12], visible: [9], count: 10) == IndexSet([0, 9]))
