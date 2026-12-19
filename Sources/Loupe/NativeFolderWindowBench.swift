@@ -410,6 +410,31 @@ import ImageIO
             try await checkFolderCovers(grid, page: page, total: folderCount)
             return
         }
+        if CommandLine.arguments.contains("--grid-cell-probe") {
+            try await Task.sleep(for: .milliseconds(350))
+            let indices = Array(0..<96)
+            let box = CGRect(x: 0, y: 0, width: 144, height: 144)
+            var costs = [Double]()
+            for _ in 0..<800 {
+                if page.id55(95) == nil { page.demand55(indices, 48, 144, 144, 1) }
+                let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                for i in indices {
+                    let cell = page.cell55(i, box, showName: true, meta: true, cover: true, overlayName: true)
+                    try check(cell?.title.isEmpty == false && cell?.detail == "")
+                }
+                costs.append(Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1e6)
+                await Task.yield()
+            }
+            costs.sort()
+            print("Grid cells", indices.count, "CPU ms median", costs[400], "p95", costs[760])
+            // A wide viewport can include identities beyond the JPEG slot limit.
+            page.demand55(Array(0..<260), 48, 144, 144, 1)
+            page.anchor55(250, 400, -5)
+            try check(host.browserTab.anchor?.index == 250 && host.browserTab.scrollOffset == 400)
+            page.anchor55(251, .infinity, 0)
+            try check(host.browserTab.anchor?.index == 250)
+            return
+        }
         try await wait("Metal") { page.native55?.confirmed62 != nil && (page.native55?.ready ?? 0) > 0 }
         let grid = try require(page.native55)
         if CommandLine.arguments.contains("--tab-resize-probe") {

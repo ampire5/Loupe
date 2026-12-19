@@ -236,7 +236,7 @@ import HomeScreenModel
             let free = ByteCountFormatter.string(fromByteCount: capacity.free, countStyle: .file)
             let total = ByteCountFormatter.string(fromByteCount: capacity.total, countStyle: .file)
             space = "≈ \(free) free of \(total)"
-            send("volume", space)
+            shell?.chrome?.status(["volume": space])
         }
     }
 
@@ -270,14 +270,6 @@ import HomeScreenModel
     }
     private var byID: [String: Int] { expandedRanks ?? gridBridge.byID }
     private var ids: [Int: String] { expandedIDs ?? gridBridge.ids }
-    private lazy var patchQueue = BrowserGridPatches(
-        isReady: { [weak self] in self?.running == true && self?.gridReady == true },
-        isResident: { [weak self] index in self?.ids[index] != nil },
-        send: { [weak self] slots, finish in
-            guard let self else { finish(); return }
-            native55?.invalidateFrame()
-            finish()
-        })
     private var location: BrowserLocation?
     private var lastURL: URL?
     private var lastGrid: BrowserLocation?
@@ -368,7 +360,7 @@ import HomeScreenModel
         images.changed = { [weak self] index in
             guard let self, running else { return }
             if case .folder = collection.location { onFolderPictureChange?() }
-            patchQueue.mark(index)
+            if ids[index] != nil { native55?.invalidateFrame() }
         }
     }
 
@@ -494,7 +486,6 @@ import HomeScreenModel
         }
         if running {
             browser.presentationPaused = false
-            patchQueue.schedule()
             folders.isPaused = false
             if !moved { restore = browser.browserAnchor }
             if start { refreshStart(force: true) } else { invalidate() }
@@ -540,8 +531,7 @@ import HomeScreenModel
             else if let native55 { native55.reveal(i) }
         case .patch(let id):
             guard running else { return }
-            if id.isEmpty { patchQueue.mark(contentsOf: ids.keys) }
-            else if let i = byID[id] { patchQueue.mark(i) }
+            if id.isEmpty || byID[id] != nil { native55?.invalidateFrame() }
         case let .image(id, image):
             guard running, let i = byID[id] else { return }
             if nativeGrid, !benchEncodeCovers, i < count55 || currentSurface != "folder" {
@@ -580,7 +570,6 @@ import HomeScreenModel
         expandedIDs = nil; expandedRanks = nil
         nativeCovers.removeAll()
         gridBridge.reset()
-        patchQueue.reset()
     }
 
     func refreshStart(force: Bool = false) {
@@ -751,11 +740,12 @@ import HomeScreenModel
                 space = ""
                 if let url { readSpace(url) }
             }
-            var message = gridBridge.snapshot(title: title, place: placeToken, moved: moved,
-                                              retaining: retain, anchor: anchor, phase: phase, surface: surface)
-            message["selection"] = browser.browserSelection.flatMap(collection.index(of:)) ?? -1
-            message["keyboardAvailability"] = true
-            message["multiple"] = browser.allowsMultipleSelection
+            var message: [String: Any] = [
+                "gen": generation, "title": title, "place": placeToken, "surface": surface,
+                "selectedCount": collection.visibleSelectionCount, "folded": collection.visibleStart > 0,
+                "total": total55, "folders": surface == "folder" ? collection.containerCount : 0,
+                "phase": phase, "retain": retain
+            ]
             message["sourceNoun"] = ["places": "place", "sessions": "session", "recent": "item", "favorites": "favorite"][surface] ?? "collection"
             message["waiting"] = status.isWaiting
             message["failureReason"] = status.failureReason
@@ -763,9 +753,6 @@ import HomeScreenModel
             message["sizes"] = gridSizes(browser)
             message["options"] = gridAppearance?(collection.location).message
             message["sortKeys"] = surface == "favorites" ? [] : browser.sortKeys.map(\.rawValue)
-            message["sections"] = surface == "recent" ? (collection.dateSections ?? []).map {
-                ["title": $0.title, "count": $0.count] as [String: Any]
-            } : []
             message["emptyHint"] = status.emptyMessage ?? (surface == "recent" ? "Recently opened items will appear here." :
                 (surface == "favorites" ? "Control-click a folder and choose Add to Favorites." : "No files"))
             if let photos = browser.photosInfo {
@@ -778,43 +765,23 @@ import HomeScreenModel
             if nativeGrid {
                 if let anchor { nativeAnchor = anchor }
                 if total55 == 0 && !status.isWaiting { labOwner?.scene55.detach(self) }
+                shell?.apply(message)
+                if total55 == 0 { finishReveal() }
             }
-            send("reset", message)
             updateAppearance()
         }
     }
 
     func updateAppearance() {
         guard running, let browser = home, currentSurface != nil else { return }
+        guard nativeGrid else { return }
         presentFolderGrid()
         let favorite = browser.isFavorite
         var state: [String: Any] = ["favorite": favorite, "sizes": gridSizes(browser),
             "inspector": browser.inspectorVisible, "sort": collection.sortChoice.current.key.rawValue,
             "ascending": collection.sortChoice.current.ascending]
         state["options"] = gridAppearance?(collection.location).message
-        send("appearance", state)
-    }
-
-    private func send(_ method: String, _ value: Any) {
-        if nativeGrid, let shell {
-            switch method {
-            case "reset":
-                guard let snapshot = value as? [String: Any] else { return }
-                shell.apply(snapshot)
-                if total55 == 0 { finishReveal() }
-                return
-            case "volume":
-                shell.chrome?.status(["volume": value])
-                return
-            case "appearance", "sceneStatus", "patch":
-                if let state = value as? [String: Any] {
-                    if method == "appearance" { shell.chrome?.appearance(state) }
-                    else { shell.chrome?.status(state) }
-                }
-                return
-            default: break
-            }
-        }
+        shell?.chrome?.appearance(state)
     }
 
     var metrics: [String: Any] {
@@ -823,10 +790,9 @@ import HomeScreenModel
          "dropped": images.dropped, "ranges": ranges]
     }
 
-    private func typeName(_ msg: [String: Any]) {
-        guard let key = msg["key"] as? String else { return }
+    private func typeName(_ key: String, overviewKey: Bool) {
         let epoch = focusEpoch
-        gridBridge.typeName(key, overviewKey: msg["overview"] as? Bool == true,
+        gridBridge.typeName(key, overviewKey: overviewKey,
                             at: ProcessInfo.processInfo.systemUptime, overview: { self.overview?() }) { [weak self] id, index in
             guard let self, self.hasGridFocus, self.focusEpoch == epoch else { return }
             self.home?.performFolderCommand(.card(BrowserCardCommand(multiple: false, middle: false, command: false, shift: false, double: false), id))
@@ -835,7 +801,7 @@ import HomeScreenModel
     }
 
     private struct RenameRequest {
-        let token = UUID().uuidString
+        let token = UUID()
         let id: String
         let revision: Int
         let generation: Int
@@ -852,17 +818,16 @@ import HomeScreenModel
                 guard let self, let browser = home, renameRequest?.token == request.token else { return }
                 guard let name else { renameRequest = nil; return }
                 grid?.focus()
-                finishRename(["token": request.token, "name": name], in: browser)
+                finishRename(request, name: name, in: browser)
             }
             return
         }
         renameRequest = nil
     }
 
-    private func finishRename(_ msg: [String: Any], in browser: DirectFolderHost) {
-        guard let request = renameRequest, msg["token"] as? String == request.token else { return }
+    private func finishRename(_ request: RenameRequest, name: String, in browser: DirectFolderHost) {
+        guard renameRequest?.token == request.token else { return }
         renameRequest = nil
-        guard let name = msg["name"] as? String else { return }
         guard request.generation == generation, ownsInput, contentWindow?.isKeyWindow == true,
               contentWindow?.attachedSheet == nil, !name.contains("\0") else {
             return
@@ -906,7 +871,7 @@ import HomeScreenModel
             if let folded = msg["folded"] as? Bool, collection.setFoldersFolded(folded) {
                 shell?.chrome?.status(["folded": folded])
                 presentFolderGrid()
-                patchQueue.mark(contentsOf: ids.keys)
+                native55?.invalidateFrame()
             }
         case "sort":
             if let key = msg["key"] as? String, let field = BrowserSort.Key(rawValue: key),
@@ -1042,35 +1007,40 @@ extension NativeFolderPresentation {
         let folder = i < count55 || (collectionCard && entry.isContainer)
         let caption=CGRect(x:box.minX,y:box.maxY+6,width:box.width,height:18)
         let detail=CGRect(x:box.minX,y:caption.minY+(showName ? 18 : 0),width:box.width,height:16)
-        let info = meta || folder ? BrowserGridCard.item(index:i,entry:entry,marks:marks,isCollection:collectionCard,imageSource:nil) : [:]
+        let inline = !collectionCard && cover && (!showName || overlayName)
+        let info = meta || folder
+            ? GridCardText.make(entry: entry, isCollection: collectionCard, includeDetail: meta && (folder || !inline))
+            : (detail: "", state: entry.badge ?? "")
         var cell = Cell55(key:textureKey,jpeg:resident?.data,rect:box,caption:showName ? caption:.zero,
                       title:showName ? entry.name:"",selected:marks.selected,folder:folder,cover:cover || folder,
-                      detail:meta ? info["detail"] as? String ?? "":"",
+                      detail:info.detail,
                       detailRect:meta || (folder && showName) ? detail:.zero,
                       unseen:marks.unseen,last:marks.lastOpened,paired:marks.paired,
-                      state:info["state"] as? String ?? entry.badge ?? "",dimmed:entry.isDimmed || marks.unavailable,
+                      state:info.state,dimmed:entry.isDimmed || marks.unavailable,
                       progress:entry.summary?.viewed ?? entry.progress ?? 0,
                       active:marks.selected && collection.selection.primaryID==id,
                       folderCount:folder ? entry.summary?.photos ?? entry.count:nil)
         if !folder && meta {
-            let inline = !collectionCard && cover && (!showName || overlayName)
             cell.mediaBadges = Self.photoBadges(entry.facts, format: entry.url.pathExtension, inline: inline)
-            if inline { cell.detail = ""; cell.detailRect = .zero }
+            if inline { cell.detailRect = .zero }
         }
-        if collectionCard, let image = mosaic?.image, let url = tab.cards.entry(id, in: collection)?.url,
-           FolderArtwork.shared.image(url) === image {
+        if collectionCard, let image = mosaic?.image,
+           FolderArtwork.shared.image(entry.url) === image {
             cell.rect = FolderArtwork.fitted(image, in: box)
         }
         cell.mosaic = mosaic?.image
         return cell
     }
     func sceneStatus(_ atPhotos:Bool) {
-        send("sceneStatus",["gen":generation,"atPhotos":atPhotos,"cached":images.count,
+        shell?.chrome?.status(["gen":generation,"atPhotos":atPhotos,"cached":images.count,
                             "jpegKB":images.bytes/1024,"selectedCount":collection.visibleSelectionCount])
     }
     func up55() { home?.performFolderCommand(.up) }
     func anchor55(_ i:Int,_ top:Double,_ delta:Double) {
-        gridBridge.scroll(["gen":generation,"anchor":i,"top":top,"offset":delta])
+        // Dense grids can anchor on a mosaic outside the compressed photo slots.
+        guard tab.phase == .visible, let id = ids[i], collection.index(of: id) == i,
+              top.isFinite, delta.isFinite else { return }
+        tab.rememberViewport(BrowserAnchor(id: id, offset: delta, index: i), offset: top)
     }
     func demand55(_ indices:[Int],_ visible:Int,_ width:Double,_ cover:Double,_ aspect:CGFloat) {
         guard running,!resetQueued,let home else {return}
@@ -1096,7 +1066,6 @@ extension NativeFolderPresentation {
         if !nativeCovers.isEmpty {
             nativeCovers = nativeCovers.filter { byID[$0.key] != nil }
         }
-        patchQueue.trimToResident()
     }
     func isAvailable(_ index: Int) -> Bool {
         collection.entries.indices.contains(index) && !tab.cards.isUnavailable(collection.entries[index])
@@ -1130,7 +1099,7 @@ extension NativeFolderPresentation {
         guard flags.isSubset(of: .shift), let key = event.characters, key.count == 1,
               let scalar = key.unicodeScalars.first, scalar.value >= 33, scalar.value < 0xf700 else { return false }
         if key == "/" || key == "?" { focusSearch(flags.contains(.shift)); return true }
-        if !event.isARepeat { typeName(["key": key, "overview": flags.isEmpty && event.keyCode == 17]) }
+        if !event.isARepeat { typeName(key, overviewKey: flags.isEmpty && event.keyCode == 17) }
         return true
     }
 

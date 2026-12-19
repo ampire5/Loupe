@@ -123,8 +123,7 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
    New Tab (⌘T and the native plus) opens `MissionStartPage` through `WindowRegistry.newTab`.
    Folder opens, new windows and session restoration keep their own routes. The retained page
    is a browser destination. The native fallback shows up to three recent collections.
-   The web pilot uses PilotStartPage. Zoom Lab 6.9 uses NativeStart69 in the retained window shell.
-   Both cancel cover work when hidden and resume on return. `MissionTabStrip` observes logical tab state and reuses
+   The retained window shell uses NativeStart69. Leaving Start cancels cover work and returning resumes it. `MissionTabStrip` observes logical tab state and reuses
    prepared pictures from `CompactTabPreview`. Home reserves the strip's height inside its
    split panes to keep the system titlebar above the File View controls.
    See `NewTabRoutingTests`, `MissionTabStripTests` and `RecentNavigationTests`.
@@ -726,8 +725,11 @@ viewport anchor, listing loader and image demand. The loader chooses direct or
 recursive streams and rejects superseded responses, reconciling cached listings
 with verification, partial updates and failures. `BrowserGridBridge` in HomeScreenKit
 keeps generations, resident identities and the bounded demand window. It retains
-unchanged visible revisions during verification. `BrowserGridPatches` coalesces
-image updates into native frame invalidation. The native grid checks its hit map
+unchanged visible revisions during verification. Resident image and mark changes invalidate
+`Native55` directly. Its single display link coalesces changes and stops when clean.
+`NativeFolderPresentation` records the viewport anchor from the full demand window,
+including folder mosaics outside the JPEG slots. `GridCardText` formats state and
+optional detail for Metal. See [grid measurements](bench/2026-12-20-native-grid.md). The native grid checks its hit map
 against the current listing before accepting an action. Type-ahead searches a
 cancellable snapshot off the main actor and rejects stale hits. F2 opens
 `GridRenameEditor` with the selected name and selection length, and the commit
@@ -826,7 +828,7 @@ See [tab resize measurements](bench/2026-12-20-tab-resize.md).
 The strip resolves dragged logical IDs against the live registry. Reordering and transfers update the
 window's tab snapshots and preserve the selected identity and pin order. See `NewTabRoutingTests` for routing. The compact picture also backs the titlebar tab strip. `CompactTabPreview` downscales an already displayed
 browser card, strip cell or PDF preview on a shared serial actor. The controller can
-also read a resident pilot JPEG or an existing thumbnail cell. A visible pilot viewer includes the current item in normal thumbnail demand even with the filmstrip hidden. The shared raster is 202 × 144 pixels for the largest preview at 2x. Each tab keeps the latest pending
+also read a resident grid JPEG or an existing thumbnail cell. A visible viewer with the direct browser includes the current item in normal thumbnail demand even with the filmstrip hidden. The shared raster is 202 × 144 pixels for the largest preview at 2x. Each tab keeps the latest pending
 source and one small raster. Changing the represented item clears the previous picture, and closing
 cancels the conversion. The accessory never participates in hit testing. The registry updates its pin.
 `WindowRegistry.snapshot()` records pin indices in each saved window after excluding
@@ -855,7 +857,7 @@ ordered ahead of unpinned tabs. Filtering disables drag reordering when it hides
 button and File menu close the focused logical tab through the registry, retaining close confirmation
 and Reopen Closed Tab behavior.
 Visible cells request one preview at a time from ready thumbnail data or a resident PDF page.
-For pilot folders the registry first uses an opaque resident JPEG slot, preferring the selection.
+For native folders the registry first uses an opaque resident JPEG slot, preferring the selection.
 The preview decodes off-main and validates the slot and folder before publishing.
 The overview drops results after reuse or dismissal and releases its byte-bounded cache on memory
 pressure. Thumbnail lookup cannot read the original. The overlay suspends photo history
@@ -1075,7 +1077,7 @@ window teardown cancel the wait. See FolderChapterTests, AdaptiveFolderCoverTest
 NativeFolderWindowBench and NativeColdOpeningBench.
 
 Native folder mosaics travel as CGImage references from FolderBrowserSource
-through NativeFolderPresentation to Atlas55. The pilot retains the current demand window
+through NativeFolderPresentation to Atlas55. The presentation retains the current demand window
 and reuses a texture key when the very same raster arrives again. Visible
 cards outrank prefetch. On dense grids folders can use the remaining native
 BrowserImageDemand capacity up to 512 IDs while encoded photo slots remain
@@ -1159,8 +1161,8 @@ current document URL and reading position. See [6.8 measurements](bench/zoom68.m
 NativeFolderPresentation coordinates the Swift listing, preferences and anchor with WindowScene55.
 FolderGridLayout in LoupeCore derives both sections in constant space. Native55 owns
 scrolling, visible indices, hit testing and keyboard focus. GridRenameEditor owns the
-transient AppKit field. BrowserGridBridge and BrowserImageStore are Swift types shared
-with the web presentation. Local folder demand uses resident JPEG bytes directly.
+transient AppKit field. BrowserGridBridge maps the viewport to card identities.
+BrowserImageStore supplies resident JPEG bytes and texture revisions directly.
 One parked Native55 retains the last confirmed Metal frame and caption masks.
 Parking another grid releases that frame. Atlas55 batches adjacent quads using the
 same texture into an immutable buffer, preserving painter order.
