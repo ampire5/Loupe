@@ -1176,7 +1176,9 @@ In Zoom Lab 7.2, ChapterScrollView routes ordinary travel through NSScrollView.
 At the edge FolderChapter translates the current cells by the signed scroll distance
 on Native55's display link. The first 94 points expose the sibling name and known
 metadata. A wheel needs a fresh burst to continue. Momentum never confirms navigation.
-Further travel starts a cancellable lookup of the sorted listing, from the catalog
+Travel beyond the divider during sibling lookup is limited to half a viewport
+and starts a preview when the listing arrives. A fresh event is needed to
+finish that delayed transition. Further travel starts a cancellable lookup of the sorted listing, from the catalog
 or a background names pass. Only the first or last viewport enters the scene.
 Its layout uses FolderGridLayout. Reversing to zero or pressing Escape cancels
 the work and leaves the current grid intact. Once the divider passes the viewport,
@@ -1251,10 +1253,22 @@ NativeStart69 owns the five Start categories and recycles StartCard69 buttons.
 The logical tab keeps the category, offsets and selected recent in memory.
 WebFilePilot validates the current Start revision, handles actions and supplies
 CGImage covers from ThumbnailStore. Leaving Start cancels the serial worker.
-The host still creates BrowserDocument but defers loading HTML until the first
-web collection. The tab overview uses the existing AppKit collection view.
+In Zoom Lab 7.6 DirectFolderHost.attachShell installs the native shell and
+event sink without mounting a web view. WebFilePilot uses BrowserDocument
+for image storage but creates and mounts the WKWebView only at the first
+web collection. FolderShell67 owns layout and focus can use its window
+before the first web view exists. NativeFolderWindowBench checks this before
+opening Places. After that the document is retained and hidden on native pages.
+The optional debug live editor explicitly requests a web view. The tab overview uses the existing AppKit collection view.
 FolderChrome67 provides one native toolbar for both local and web grids.
-Sizing uses one slider. Collection cards and their status remain web content.
+History belongs to MissionNavigationBar. The folder title opens that same bar’s
+sibling menu on demand. Sorting and thumbnail shape use single-selection AppKit
+segments. Sizing uses one slider. Collection cards and their status remain web content.
+For local photos FolderGridLayout resolves automatic labels onto square tiles
+and below fitted images. WebFilePilot reads BrowserCardState facts, reuses
+FileFactsText badges and passes original pixel dimensions to Atlas55. The Metal
+pass uses the existing caption texture cache. It never probes a file or measures
+the original from its thumbnail. Metadata and filename visibility are independent.
 The viewer uses its release toolbar. StripController hides the filmstrip and
 suspends its pointer monitors while the browser or overview covers the viewer.
 

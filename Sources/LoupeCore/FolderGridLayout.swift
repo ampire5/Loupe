@@ -69,7 +69,7 @@ public struct FolderGridLayout: Equatable, Sendable {
         let photoTarget = Self.target(preferences.photoTarget, min: 60, normal: 177, max: 480)
         let folderTarget = preferences.linked
             ? photoTarget : Self.target(preferences.folderTarget, min: 110, normal: 195, max: 310)
-        photos = Self.measurePosters(available: available, target: photoTarget, preferences: preferences)
+        photos = Self.measurePosters(available: available, target: photoTarget, preferences: preferences, photo: true)
         let folderMetrics: Metrics
         switch preferences.folderStyle {
         case .posters:
@@ -124,13 +124,13 @@ public struct FolderGridLayout: Equatable, Sendable {
         return (columns, width)
     }
 
-    private static func measurePosters(available: CGFloat, target: CGFloat, preferences: Preferences) -> Metrics {
+    private static func measurePosters(available: CGFloat, target: CGFloat, preferences: Preferences, photo: Bool = false) -> Metrics {
         let (columns, width) = columnsAndWidth(available: available, target: target)
         let media = width / (preferences.square ? 1 : 1.5)
         let placement = preferences.captionPlacement
-        let overlay = placement == .photo || (placement == .auto && width < preferences.namesBelowFrom)
+        let overlay = placement == .photo || (placement == .auto && (photo ? preferences.square : width < preferences.namesBelowFrom))
         let caption: CGFloat = placement != .off && !overlay ? 18 : 0
-        let detail: CGFloat = preferences.metadata ? 17 : 0
+        let detail: CGFloat = preferences.metadata && !(photo && preferences.square && placement != .below) ? 17 : 0
         return Metrics(columns: columns, width: width, media: media, row: media + 6 + caption + detail + 16,
                        overlay: overlay)
     }

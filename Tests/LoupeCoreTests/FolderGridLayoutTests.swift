@@ -43,7 +43,20 @@ final class FolderGridLayoutTests: XCTestCase {
         XCTAssertEqual(layout.photos.width, 132)
         XCTAssertEqual(layout.photos.media, 132)
         XCTAssertTrue(layout.photos.overlay)
-        XCTAssertEqual(layout.photos.row, 171)
+        XCTAssertEqual(layout.photos.row, 154)
+    }
+
+    func testPhotoModeRespectsExplicitNamePlacementAndIndependentMetadata() {
+        func metrics(_ square: Bool, _ names: FolderGridLayout.CaptionPlacement, _ metadata: Bool) -> FolderGridLayout.Metrics {
+            FolderGridLayout(viewportSize: CGSize(width: 850, height: 500), totalCount: 20,
+                folderCount: 0, folded: false, preferences: .init(square: square, captionPlacement: names, metadata: metadata)).photos
+        }
+        XCTAssertTrue(metrics(true, .auto, true).overlay)
+        XCTAssertFalse(metrics(false, .auto, true).overlay)
+        XCTAssertFalse(metrics(true, .below, true).overlay)
+        XCTAssertTrue(metrics(false, .photo, true).overlay)
+        XCTAssertEqual(metrics(true, .off, true).row, metrics(true, .off, false).row)
+        XCTAssertEqual(metrics(false, .off, true).row, metrics(false, .off, false).row + 17)
     }
 
     func testUnlinkedFolderCardsAndListResizeIndependently() {

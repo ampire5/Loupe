@@ -2,6 +2,7 @@ import AppKit
 import EverythingCore
 import LoupeCore
 import HomeScreenKit
+import HomeScreenModel
 import HomeScreenWeb
 import WebKit
 
@@ -1441,7 +1442,14 @@ extension WebFilePilot {
     var first55: Int {collection.visibleStart}
     var primary55: Int? {collection.selection.primaryID.flatMap(collection.index(of:))}
     func id55(_ i:Int)->String? {ids[i]}
-    func cell55(_ i:Int,_ box:CGRect,showName:Bool,meta:Bool,cover:Bool)->Cell55? {
+    static func photoBadges(_ facts: FileFacts?, format: String, inline: Bool) -> [String] {
+        var badges = FileFactsText.badges(facts, format: format).map { $0.text }
+        if inline, let w = facts?.width, let h = facts?.height, w > 0, h > 0 {
+            badges.append("\(w) × \(h)")
+        }
+        return badges
+    }
+    func cell55(_ i:Int,_ box:CGRect,showName:Bool,meta:Bool,cover:Bool,overlayName:Bool = false)->Cell55? {
         guard let id=ids[i],collection.index(of:id)==i else {return nil}
         guard let entry=tab.cards.entry(id,in:collection) else {return nil}
         let marks=tab.cards.marks(id,in:collection)
@@ -1461,6 +1469,11 @@ extension WebFilePilot {
                       progress:entry.summary?.viewed ?? entry.progress ?? 0,
                       active:marks.selected && collection.selection.primaryID==id,
                       folderCount:folder ? entry.summary?.photos ?? entry.count:nil)
+        if !folder && meta {
+            let inline = cover && (!showName || overlayName)
+            cell.mediaBadges = Self.photoBadges(entry.facts, format: entry.url.pathExtension, inline: inline)
+            if inline { cell.detail = ""; cell.detailRect = .zero }
+        }
         cell.mosaic = mosaic?.image
         return cell
     }

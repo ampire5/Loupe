@@ -16,6 +16,7 @@ struct Cell55: Sendable {
     let selected: Bool
     let folder: Bool
     let cover: Bool
+    var mediaBadges: [String] = []
     var detail: String = ""
     var detailRect: CGRect = .zero
     var unseen: Bool = false
@@ -458,8 +459,28 @@ private final class AtlasWorker55: @unchecked Sendable {
             guard media.width >= 42, media.height >= 26, media.intersects(viewport) else { continue }
             var y = media.minY + 5
             let badgeWidth = min(104, media.width - (cell.unseen ? 24 : 10))
+            if !cell.mediaBadges.isEmpty {
+                let right = media.maxX - (cell.unseen ? 20 : 6)
+                let bottom = cell.caption.intersects(media) ? cell.caption.minY - 4 : media.maxY - 10
+                var x = media.minX + 6
+                let first = y
+                for value in cell.mediaBadges {
+                    let width = CGFloat(value.count * 6 + 9)
+                    if x + width > right, x > media.minX + 6 {
+                        x = media.minX + 6
+                        y += 19
+                    }
+                    guard x + width <= right, y + 16 <= bottom else { continue }
+                    let rect = CGRect(x: x, y: y, width: width, height: 16)
+                    solid(rect, radius: 4, color: SIMD4(0.007, 0.007, 0.008, 0.82))
+                    label(value, in: rect.insetBy(dx: 1, dy: 0), fontSize: 10,
+                          color: SIMD4(0.8, 0.82, 0.85, cell.opacity))
+                    x += width + 4
+                }
+                if x > media.minX + 6 || y != first { y += 19 }
+            }
             func badge(_ title: String, width: CGFloat, color: SIMD4<Float>) {
-                guard y + 14 <= media.maxY - (cell.progress > 0 ? 10 : 4) else { return }
+                guard y + 14 <= (cell.caption.intersects(media) ? cell.caption.minY - 3 : media.maxY - (cell.progress > 0 ? 10 : 4)) else { return }
                 let rect = CGRect(x: media.minX + 5, y: y, width: min(badgeWidth, width), height: 14)
                 solid(rect, radius: 4, color: color)
                 label(title, in: rect, fontSize: 9, color: SIMD4(0.91, 0.93, 0.97, cell.opacity))

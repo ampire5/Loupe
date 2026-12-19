@@ -752,7 +752,7 @@ private final class Canvas55: NSView {
         if let i=now.first {page.anchor55(i,y,rect(i).minY-y)}
         var cells=(now+warm).compactMap { i -> Cell55? in
             let box=rect(i).offsetBy(dx:0,dy:-y)
-            guard var cell = page.cell55(i,box,showName:captions,meta:metadata,cover:i<folders || square) else { return nil }
+            guard var cell = page.cell55(i,box,showName:captions,meta:metadata,cover:i<folders || square,overlayName:photoOverlay) else { return nil }
             if captions && (cell.folder ? folderOverlay : photoOverlay) {
                 cell.caption.origin.y = box.maxY - 21
                 cell.detailRect.origin.y = box.maxY + 6

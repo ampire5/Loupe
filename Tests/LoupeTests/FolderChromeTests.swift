@@ -1,8 +1,19 @@
 import AppKit
+import HomeScreenModel
 import Testing
 @testable import Loupe
 
 @MainActor struct FolderChromeTests {
+    @Test func releaseBadgesUseSourceDimensionsOnlyOnce() {
+        let photo = FileFacts(width: 6000, height: 4000)
+        let mp = "24\u{a0}MP"
+        #expect(WebFilePilot.photoBadges(photo, format: "jpg", inline: true) == [mp, "6000 × 4000"])
+        #expect(WebFilePilot.photoBadges(photo, format: "jpg", inline: false) == [mp])
+        #expect(WebFilePilot.photoBadges(nil, format: "jpg", inline: true).isEmpty)
+        let video = FileFacts(width: 3840, height: 2160, fps: 30)
+        #expect(WebFilePilot.photoBadges(video, format: "mov", inline: true) == ["UHD", "30p", "3840 × 2160"])
+    }
+
     @Test func nativeControlsKeepSelectionAndRejectStaleStatus() throws {
         _ = NSApplication.shared
         let chrome = FolderChrome67()
@@ -22,6 +33,24 @@ import Testing
         #expect(command["gen"] as? Int == 6)
         #expect(command["place"] as? Int == 12)
         #expect(command["op"] as? String == "favorite")
+    }
+
+    @Test func folderControlsExposeCurrentSortAndOneSiblingMenu() throws {
+        _ = NSApplication.shared
+        let chrome = FolderChrome67()
+        chrome.apply(snapshot: ["gen": 1, "total": 12, "title": "Mountains", "sort": "date", "ascending": false])
+        let controls = chrome.header.subviews
+        let sort = try #require(controls.compactMap { $0 as? NSSegmentedControl }.first { $0.segmentCount == 3 })
+        #expect(sort.selectedSegment == 1)
+        #expect(sort.label(forSegment: 1) == "Date ↓")
+        #expect(sort.segmentStyle == .automatic)
+        let buttons = controls.compactMap { $0 as? NSButton }
+        #expect(!buttons.contains { $0.title == "‹" || $0.title == "›" })
+        let menu = try #require(buttons.first { $0.toolTip == "Sibling folders" })
+        var hits = 0
+        chrome.showSiblings = { _ in hits += 1 }
+        menu.performClick(nil)
+        #expect(hits == 1)
     }
 
     @Test func controlsWrapInsideTheHeader() {
