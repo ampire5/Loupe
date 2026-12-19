@@ -43,7 +43,7 @@ final class FolderGridLayoutTests: XCTestCase {
         XCTAssertEqual(layout.photos.width, 132)
         XCTAssertEqual(layout.photos.media, 132)
         XCTAssertTrue(layout.photos.overlay)
-        XCTAssertEqual(layout.photos.row, 154)
+        XCTAssertEqual(layout.photos.row, 136)
     }
 
     func testPhotoModeRespectsExplicitNamePlacementAndIndependentMetadata() {
@@ -51,7 +51,11 @@ final class FolderGridLayoutTests: XCTestCase {
             FolderGridLayout(viewportSize: CGSize(width: 850, height: 500), totalCount: 20,
                 folderCount: 0, folded: false, preferences: .init(square: square, captionPlacement: names, metadata: metadata)).photos
         }
-        XCTAssertTrue(metrics(true, .auto, true).overlay)
+        let square = metrics(true, .auto, true)
+        XCTAssertTrue(square.overlay)
+        XCTAssertEqual(square.row - square.media, FolderGridLayout.squareGap)
+        XCTAssertEqual(square.width, square.media)
+        XCTAssertGreaterThan(metrics(true, .below, true).row, square.row)
         XCTAssertFalse(metrics(false, .auto, true).overlay)
         XCTAssertFalse(metrics(true, .below, true).overlay)
         XCTAssertTrue(metrics(false, .photo, true).overlay)

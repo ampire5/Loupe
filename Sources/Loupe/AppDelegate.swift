@@ -1133,6 +1133,10 @@ import UniformTypeIdentifiers
         let view = NSMenu(title: "View")
         let appearance = MissionToolbarMenu.shared.make()
         view.addItem(withTitle: appearance.title, action: nil, keyEquivalent: "").submenu = appearance
+        if FolderShell67.enabled {
+            let text = GridTextMenu.shared.make()
+            view.addItem(withTitle: text.title, action: nil, keyEquivalent: "").submenu = text
+        }
         let pilot = view.addItem(withTitle: "WebKit File View (Pilot)", action: #selector(toggleWebFilePilot(_:)), keyEquivalent: "w")
         pilot.keyEquivalentModifierMask = [.control, .option, .command]
         view.addItem(.separator())

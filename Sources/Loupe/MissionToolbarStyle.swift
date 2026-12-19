@@ -123,3 +123,51 @@ enum MissionToolbarStyle: String, CaseIterable {
         return true
     }
 }
+
+/// Point sizes shared by native folder chrome and Metal text masks.
+enum GridTextSize: String, CaseIterable, Sendable {
+    case compact, standard, large
+
+    var nameSize: CGFloat {
+        switch self {
+        case .compact: 11
+        case .standard: 12
+        case .large: 14
+        }
+    }
+    var detailSize: CGFloat { nameSize - 2 }
+    var badgeSize: CGFloat { self == .large ? 11 : nameSize - 2 }
+    static let changed = Notification.Name("Loupe.gridTextSizeChanged")
+    private static let key = "mission-grid-text-size"
+    @MainActor static var current = Self(rawValue: UserDefaults.standard.string(forKey: key) ?? "") ?? .standard {
+        didSet {
+            guard current != oldValue else { return }
+            UserDefaults.standard.set(current.rawValue, forKey: key)
+            NotificationCenter.default.post(name: changed, object: nil)
+        }
+    }
+}
+
+@MainActor final class GridTextMenu: NSObject, NSMenuDelegate {
+    static let shared = GridTextMenu()
+    func make() -> NSMenu {
+        let menu = NSMenu(title: "Grid Text Size")
+        menu.delegate = self
+        for size in GridTextSize.allCases {
+            let item = menu.addItem(withTitle: size.rawValue.capitalized, action: #selector(choose(_:)), keyEquivalent: "")
+            item.representedObject = size.rawValue
+            item.target = self
+        }
+        menuNeedsUpdate(menu)
+        return menu
+    }
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        for item in menu.items {
+            item.state = item.representedObject as? String == GridTextSize.current.rawValue ? .on : .off
+        }
+    }
+    @objc private func choose(_ item: NSMenuItem) {
+        guard let key = item.representedObject as? String, let size = GridTextSize(rawValue: key) else { return }
+        GridTextSize.current = size
+    }
+}

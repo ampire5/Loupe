@@ -47,6 +47,7 @@ public struct FolderGridLayout: Equatable, Sendable {
     }
 
     public static let gap: CGFloat = 12
+    public static let squareGap: CGFloat = 4
     public let photos: Metrics
     public let folders: Metrics
     public let pad: CGFloat
@@ -117,7 +118,7 @@ public struct FolderGridLayout: Equatable, Sendable {
         value.isFinite ? min(maximum, max(minimum, value)) : normal
     }
 
-    private static func columnsAndWidth(available: CGFloat, target: CGFloat) -> (Int, CGFloat) {
+    private static func columnsAndWidth(available: CGFloat, target: CGFloat, gap: CGFloat = Self.gap) -> (Int, CGFloat) {
         let count = floor((available + gap) / (target + gap))
         let columns = max(1, Int(min(count, CGFloat(Int.max / 2))))
         let width = max(1, (available - CGFloat(columns - 1) * gap) / CGFloat(columns))
@@ -125,13 +126,14 @@ public struct FolderGridLayout: Equatable, Sendable {
     }
 
     private static func measurePosters(available: CGFloat, target: CGFloat, preferences: Preferences, photo: Bool = false) -> Metrics {
-        let (columns, width) = columnsAndWidth(available: available, target: target)
+        let compact = photo && preferences.square
+        let (columns, width) = columnsAndWidth(available: available, target: target, gap: compact ? squareGap : gap)
         let media = width / (preferences.square ? 1 : 1.5)
         let placement = preferences.captionPlacement
         let overlay = placement == .photo || (placement == .auto && (photo ? preferences.square : width < preferences.namesBelowFrom))
         let caption: CGFloat = placement != .off && !overlay ? 18 : 0
         let detail: CGFloat = preferences.metadata && !(photo && preferences.square && placement != .below) ? 17 : 0
-        return Metrics(columns: columns, width: width, media: media, row: media + 6 + caption + detail + 16,
+        return Metrics(columns: columns, width: width, media: media, row: media + (compact && caption == 0 ? squareGap : 6 + caption + detail + 16),
                        overlay: overlay)
     }
 }

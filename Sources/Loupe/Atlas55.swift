@@ -119,7 +119,7 @@ struct PreparedGrid60: @unchecked Sendable {
     func prepare(size: CGSize, scale: CGFloat, cells: [Cell55], text: Bool) async -> PreparedGrid60? {
         let ticket = generation
         let grid: PreparedGrid60? = await withCheckedContinuation { continuation in
-            worker.enqueue(size: size, scale: scale, cells: cells, text: text) { grid, _ in
+            worker.enqueue(size: size, scale: scale, cells: cells, text: text, type: GridTextSize.current) { grid, _ in
                 continuation.resume(returning: grid)
             }
         }
@@ -295,11 +295,11 @@ private final class AtlasWorker55: @unchecked Sendable {
 
     private let mailbox = OSAllocatedUnfairLock(initialState: Mailbox())
 
-    func enqueue(size: CGSize, scale: CGFloat, cells: [Cell55], text: Bool,
+    func enqueue(size: CGSize, scale: CGFloat, cells: [Cell55], text: Bool, type: GridTextSize,
                  completion: @escaping @Sendable (PreparedGrid60?, Int) -> Void) {
         let request = Pending(run: { [self] in
             autoreleasepool {
-                let grid = makeGrid(size: size, scale: scale, cells: cells, text: text)
+                let grid = makeGrid(size: size, scale: scale, cells: cells, text: text, type: type)
                 completion(grid, bytes)
             }
         }, discard: { completion(nil, 0) })
@@ -343,7 +343,7 @@ private final class AtlasWorker55: @unchecked Sendable {
     }
 
     private func makeGrid(size: CGSize, scale: CGFloat, cells: [Cell55],
-                          text: Bool) -> PreparedGrid60? {
+                          text: Bool, type: GridTextSize) -> PreparedGrid60? {
         guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0,
               scale.isFinite, scale > 0, let pipeline = renderPipeline(), let placeholder else { return nil }
 
@@ -416,7 +416,7 @@ private final class AtlasWorker55: @unchecked Sendable {
                 fill.w=cell.opacity
                 let uv = texture.map { imageUV($0, in: media, cover: cell.cover) } ?? fullUV
                 append(Quad60(box: box(media), uv: uv, fill: fill,
-                              style: SIMD4(7, cell.selected ? 2 : (cell.active ? 1 : 0),
+                              style: SIMD4(!cell.folder && cell.cover && !cell.overlay ? 5 : 7, cell.selected ? 2 : (cell.active ? 1 : 0),
                                            texture == nil ? 0 : (cell.dimmed ? -1 : 1),
                                            Float(scale))), texture: texture)
                 if text && !cell.plain {
@@ -446,26 +446,33 @@ private final class AtlasWorker55: @unchecked Sendable {
                 }
             }
             guard text && !cell.plain else { continue }
-            if !cell.caption.isEmpty && media.intersects(cell.caption) && !cell.title.isEmpty {
-                solid(cell.caption.insetBy(dx: 0, dy: -2), radius: 3, color: SIMD4(0.005, 0.006, 0.01, 0.76))
+            let onImage = !cell.caption.isEmpty && media.intersects(cell.caption)
+            // Keep the scrim clear of the rounded selection stroke on every side.
+            let titleHeight = type.nameSize + 6
+            let titleRect = onImage ? CGRect(x: media.minX + 6, y: media.maxY - titleHeight - (cell.progress > 0 ? 13 : 7),
+                                              width: max(0, media.width - 12), height: titleHeight) : cell.caption
+            if onImage && !cell.title.isEmpty && media.height >= 38 {
+                solid(titleRect, radius: 5, color: SIMD4(0.005, 0.006, 0.01, 0.74))
             }
-            var titleColor = primary
+            var titleColor = onImage ? SIMD4<Float>(0.97, 0.97, 0.98, 1) : primary
             titleColor.w = cell.opacity
-            label(cell.title, in: cell.caption, fontSize: cell.overlay && media.isEmpty && cell.caption.height >= 32 ? 23 : 12, color: titleColor)
+            if !onImage || media.height >= 38 {
+                label(cell.title, in: titleRect, fontSize: cell.overlay && media.isEmpty && cell.caption.height >= 32 ? 23 : type.nameSize, color: titleColor)
+            }
             let detail = cell.detail.isEmpty ? cell.folderCount.map { String($0) } ?? "" : cell.detail
             var detailColor = secondary
             detailColor.w = cell.opacity
-            label(detail, in: cell.detailRect, fontSize: 10, color: detailColor)
+            label(detail, in: cell.detailRect, fontSize: type.detailSize, color: detailColor)
             guard media.width >= 42, media.height >= 26, media.intersects(viewport) else { continue }
-            var y = media.minY + 5
+            var y = media.minY + 6
             let badgeWidth = min(104, media.width - (cell.unseen ? 24 : 10))
             if !cell.mediaBadges.isEmpty {
                 let right = media.maxX - (cell.unseen ? 20 : 6)
-                let bottom = cell.caption.intersects(media) ? cell.caption.minY - 4 : media.maxY - 10
+                let bottom = onImage ? titleRect.minY - 4 : media.maxY - 10
                 var x = media.minX + 6
                 let first = y
                 for value in cell.mediaBadges {
-                    let width = CGFloat(value.count * 6 + 9)
+                    let width = ceil(CGFloat(value.count) * type.badgeSize * 0.62) + 9
                     if x + width > right, x > media.minX + 6 {
                         x = media.minX + 6
                         y += 19
@@ -473,21 +480,21 @@ private final class AtlasWorker55: @unchecked Sendable {
                     guard x + width <= right, y + 16 <= bottom else { continue }
                     let rect = CGRect(x: x, y: y, width: width, height: 16)
                     solid(rect, radius: 4, color: SIMD4(0.007, 0.007, 0.008, 0.82))
-                    label(value, in: rect.insetBy(dx: 1, dy: 0), fontSize: 10,
+                    label(value, in: rect.insetBy(dx: 1, dy: 0), fontSize: type.badgeSize,
                           color: SIMD4(0.8, 0.82, 0.85, cell.opacity))
                     x += width + 4
                 }
                 if x > media.minX + 6 || y != first { y += 19 }
             }
             func badge(_ title: String, width: CGFloat, color: SIMD4<Float>) {
-                guard y + 14 <= (cell.caption.intersects(media) ? cell.caption.minY - 3 : media.maxY - (cell.progress > 0 ? 10 : 4)) else { return }
+                guard y + 14 <= (onImage ? titleRect.minY - 3 : media.maxY - (cell.progress > 0 ? 10 : 4)) else { return }
                 let rect = CGRect(x: media.minX + 5, y: y, width: min(badgeWidth, width), height: 14)
                 solid(rect, radius: 4, color: color)
-                label(title, in: rect, fontSize: 9, color: SIMD4(0.91, 0.93, 0.97, cell.opacity))
+                label(title, in: rect, fontSize: type.badgeSize, color: SIMD4(0.91, 0.93, 0.97, cell.opacity))
                 y += 16
             }
-            if cell.last { badge("Last viewed", width: 58, color: SIMD4(0.07, 0.24, 0.62, 1)) }
-            if cell.paired { badge("Paired", width: 37, color: SIMD4(0.24, 0.13, 0.44, 1)) }
+            if cell.last { badge("Last viewed", width: 72, color: SIMD4(0.07, 0.24, 0.62, 1)) }
+            if cell.paired { badge("Paired", width: 44, color: SIMD4(0.24, 0.13, 0.44, 1)) }
             if cell.dimmed || !cell.state.isEmpty {
                 badge(cell.state.isEmpty ? "Unavailable" : cell.state, width: badgeWidth,
                       color: cell.dimmed ? SIMD4(0.34, 0.14, 0.055, 1) : SIMD4(0.09, 0.12, 0.17, 1))
@@ -501,12 +508,12 @@ private final class AtlasWorker55: @unchecked Sendable {
                 guard captionAttempts < 16, bytes < byteLimit, entries.count < entryLimit,
                       captionDeadline.map({ CACurrentMediaTime() < $0 }) ?? true else { break }
                 if !cell.caption.intersects(viewport),
-                   let key = captionKey(cell.title, in: cell.caption, viewport: nearby, scale: scale, fontSize: 12) {
+                   let key = captionKey(cell.title, in: cell.caption, viewport: nearby, scale: scale, fontSize: type.nameSize) {
                     _ = textTexture(key, required: false)
                 }
                 if !cell.detailRect.intersects(viewport) {
                     let detail = cell.detail.isEmpty ? cell.folderCount.map { String($0) } ?? "" : cell.detail
-                    if let key = captionKey(detail, in: cell.detailRect, viewport: nearby, scale: scale, fontSize: 10) {
+                    if let key = captionKey(detail, in: cell.detailRect, viewport: nearby, scale: scale, fontSize: type.detailSize) {
                         _ = textTexture(key, required: false)
                     }
                 }
