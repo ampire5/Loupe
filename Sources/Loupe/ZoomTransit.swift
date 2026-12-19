@@ -149,6 +149,7 @@ import QuartzCore
                     receiptMS=Int((time-started)*1000)
                     if live {visited=url}
                     end()
+                    if live && time > 0 { view.beginCinematicAfterGridOpening(url) }
                 }
             }
             originGrid62=grid

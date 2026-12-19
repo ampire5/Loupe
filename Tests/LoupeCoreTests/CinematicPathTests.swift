@@ -51,6 +51,19 @@ struct CinematicPathTests {
         #expect(protected.last?.visibleRect.insetBy(dx: -1e-8, dy: -1e-8).contains(facePixels) == true)
     }
 
+    @Test func separatedInstancesOfTheSameKindBecomeDistinctStops() {
+        let left = CGRect(x: 0.12, y: 0.30, width: 0.12, height: 0.18)
+        let right = CGRect(x: 0.76, y: 0.30, width: 0.12, height: 0.18)
+        let boxes = SubjectBoxes(faces: [right, left], people: [], objects: [], saliency: [])
+        var options = CompositionOptions()
+        options.protectionScope = .selected
+        let targets = CinematicPath.targets(from: fit, boxes: boxes, chain: [.face], options: options,
+                                            size: 0.7, maximumFitScale: 2, intensity: 1)
+        #expect(targets.count == 2)
+        #expect((targets.first?.center.x ?? 1) < 0.5)
+        #expect((targets.last?.center.x ?? 0) > 0.5)
+    }
+
     @Test func emptyDetectionAndZeroStrengthStayAtFit() {
         let boxes = SubjectBoxes(faces: [CGRect(x: 0.18, y: 0.22, width: 0.1, height: 0.2)],
                                  people: [], objects: [], saliency: [])

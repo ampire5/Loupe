@@ -343,7 +343,7 @@ public struct Config: Equatable, Sendable {
     public var photoTransitionDurationMilliseconds = 90
     public static let photoTransitionDurationRange = 0...180
 
-    public var cinematicMotion = false
+    public var cinematicMotion = Bundle.main.object(forInfoDictionaryKey: "LoupeZoomLab") as? Bool == true
     public var cinematicMoveMilliseconds = 1400
     public var cinematicPauseMilliseconds = 300
     public var cinematicMaxZoom = 2.0

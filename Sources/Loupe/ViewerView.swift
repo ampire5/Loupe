@@ -1016,6 +1016,19 @@ import UniformTypeIdentifiers
         return true
     }
 
+    func beginCinematicAfterGridOpening(_ url: URL) {
+        guard cinematicConfiguration.enabled, !reducePhotoMotion, canPreviewCinematicRoute,
+              let visit = session.cinematicVisit, visit.url == url, !isCinematicRouteInProgress else { return }
+        // Continue from the displayed transform. Never reset a zoomed landing to Fit.
+        let landing = session.transform
+        beginCinematic(visit, fit: landing, boxes: session.subjectBoxes(visit.url))
+        let urgent = cinematicNeedsSubjects
+        cinematicNeedsSubjects = false
+        session.useCinematicFraming(for: visit, over: landing)
+        sessionDidChange()
+        if urgent { onCinematicSubjectsRequested?(visit, true) }
+    }
+
     private func releaseCinematicAppearance() {
         guard let receipt = cinematicRenderReceipt?.receipt else { return }
         cinematicRenderReceipt = nil

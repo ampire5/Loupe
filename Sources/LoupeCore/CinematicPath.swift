@@ -17,8 +17,8 @@ package enum CinematicPath {
         return frame.clamped
     }
 
-    /// Reuse the profile's ordered groups, crop protections and size. An overlapping group describes the same
-    /// part of the picture and does not add a camera stop.
+    /// Follow the profile chain and crop protections, visiting individual instances when they offer distinct views.
+    /// A combination target remains a group. The two-stop limit bounds the camera and slideshow duration.
     package static func targets(from fit: ViewTransform, boxes: SubjectBoxes, chain: [SubjectKind],
                                 options: CompositionOptions, size: Double,
                                 maximumFitScale: Double, intensity: Double) -> [ViewTransform] {
@@ -26,25 +26,37 @@ package enum CinematicPath {
         var targets: [ViewTransform] = []
         var mainRegion: CGRect?
         for kind in chain {
-            guard var composition = SubjectFraming.composition(boxes, kind: kind, options: options,
-                                                                 imageSize: fit.imageSize) else { continue }
-            let region = composition.objects.reduce(CGRect.null) { $0.union($1) }
-            if let mainRegion, mainRegion.intersects(region) { continue }
-            composition.maxZoom = min(composition.maxZoom, fit.scale * maximumFitScale)
-            let suggested = composition.resolve(fit, autoZoom: true, size: size).transform
-            let target: ViewTransform
-            if intensity < 1 {
-                composition.maxZoom = scale(from: fit.scale, to: suggested.scale, fraction: intensity)
-                let center = CGPoint(x: fit.center.x + (suggested.center.x - fit.center.x) * intensity,
-                                     y: fit.center.y + (suggested.center.y - fit.center.y) * intensity)
-                target = composition.resolve(fit, autoZoom: true, size: size, preferredCenter: center).transform
+            let compositions: [SubjectComposition]
+            if kind.isCombination {
+                compositions = SubjectFraming.composition(boxes, kind: kind, options: options,
+                                                          imageSize: fit.imageSize).map { [$0] } ?? []
             } else {
-                target = suggested
+                let rects = boxes.boxes(kind).compactMap(SubjectFraming.validRect)
+                    .sorted { $0.midX == $1.midX ? $0.midY < $1.midY : $0.midX < $1.midX }
+                compositions = rects.compactMap { rect in
+                    SubjectFraming.composition(boxes, selected: [.init(kind: kind, rect: rect)], expandHeads: true,
+                                               options: options, imageSize: fit.imageSize, framing: SubjectFraming.detector)
+                }
             }
-            guard target.scale > fit.scale, !targets.contains(target) else { continue }
-            targets.append(target)
-            if mainRegion != nil { break }
-            mainRegion = region
+            for var composition in compositions {
+                let region = composition.objects.reduce(CGRect.null) { $0.union($1) }
+                if let mainRegion, mainRegion.intersects(region) { continue }
+                composition.maxZoom = min(composition.maxZoom, fit.scale * maximumFitScale)
+                let suggested = composition.resolve(fit, autoZoom: true, size: size).transform
+                let target: ViewTransform
+                if intensity < 1 {
+                    composition.maxZoom = scale(from: fit.scale, to: suggested.scale, fraction: intensity)
+                    let center = CGPoint(x: fit.center.x + (suggested.center.x - fit.center.x) * intensity,
+                                         y: fit.center.y + (suggested.center.y - fit.center.y) * intensity)
+                    target = composition.resolve(fit, autoZoom: true, size: size, preferredCenter: center).transform
+                } else {
+                    target = suggested
+                }
+                guard target.scale > fit.scale, !targets.contains(target) else { continue }
+                targets.append(target)
+                if targets.count == 2 { return targets }
+                mainRegion = region
+            }
         }
         return targets
     }

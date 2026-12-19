@@ -1312,8 +1312,8 @@ import UniformTypeIdentifiers
         activeViewerContent.remove()?.removeFromSuperview()
         if let window { registry?.dismissTabOverview(in: window, restoreFocus: false) }
         viewerView.isHidden = false
-        setViewerCoveredByHome(false)
         window?.makeFirstResponder(viewerView)
+        setViewerCoveredByHome(false)
         if isFullScreen { applyFullScreenToolbar() }
         else { applyToolbarVisibility() }
         updateTitle()
@@ -2076,6 +2076,8 @@ import UniformTypeIdentifiers
         if directFolder?.container.coveringViewer != true { directFolder?.container.isHidden = true }
         homeSources?.home.startPage?.pause()
         updateRecentResumeDetails()
+        // Transition capture checks the first responder when the viewer is uncovered.
+        window?.makeFirstResponder(viewerView)
         setViewerCoveredByHome(false)
         updatePlayback()
         strip.setPhotosWorkVisible(photosIsVisible)
@@ -2102,7 +2104,6 @@ import UniformTypeIdentifiers
         homeSources?.home.photos.stop()
         homeSources?.home.photos.isPaused = true
         updateBackButton()
-        window?.makeFirstResponder(viewerView)
         updateTitle()
         updateWebImageViewer()
     }
