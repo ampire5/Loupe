@@ -57,8 +57,8 @@ import QuartzCore
         if !condition { throw Failure(description: message) }
     }
 
-    private static func wait(_ message: String, until: () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(8)
+    private static func wait(_ message: String, timeout: Duration = .seconds(8), until: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + timeout
         while !until() {
             try require(ContinuousClock.now < deadline, message)
             try await Task.sleep(for: .milliseconds(5))
@@ -194,9 +194,13 @@ import QuartzCore
             player.play()
             let playCPU = ThreadCPU.milliseconds() - began
             try require(player.controller.state == .playing, "the menu Play command did not start")
-            try await wait("ordered slideshow did not stop at the last photo") { player.controller.state != .playing }
+            // Three photos with two distance-adjusted moves each can exceed eight seconds.
+            try await wait("ordered slideshow did not stop at the last photo", timeout: .seconds(longCamera ? 15 : 8)) {
+                player.controller.state != .playing
+            }
             try require(player.controller.state == .stopped && session.playlist?.current == files[2],
-                        "slideshow interrupted or wrapped at the final photo")
+                        "slideshow ended in \(player.controller.state) after \(first.count) photos, camera \(camera), "
+                        + "key window \(run.window.isKeyWindow), active \(NSApp.isActive)")
             try require(first.map(\.0) == files &&
                         zip(first, first.dropFirst()).allSatisfy { $0.1.1 - $0.0.1 >= 1 },
                         "one photo was missing, repeated, or advanced before its own dwell")
@@ -599,6 +603,99 @@ import QuartzCore
         session.openSource(files, current: files[0])
         try await wait("initial photo did not load") { session.cinematicVisit?.url == files[0] }
 
+        if CommandLine.arguments.contains("--cached-input") {
+            view.photoTransitionConfiguration = .init(style: .opticalFlowSmooth, durationMS: 600)
+            view.cinematicConfiguration = .init(enabled: true, movementMS: 300, pauseMS: 0,
+                                                maximumFitScale: 2, intensity: 1)
+            func step(_ next: Bool, wheel: Bool) throws {
+                if wheel {
+                    guard let cg = CGEvent(scrollWheelEvent2Source: nil, units: .line,
+                                           wheelCount: 1, wheel1: next ? -1 : 1, wheel2: 0, wheel3: 0)
+                    else { throw Failure(description: "missing wheel") }
+                    cg.flags = []
+                    guard let event = NSEvent(cgEvent: cg) else { throw Failure(description: "missing event") }
+                    view.scrollWheel(with: event)
+                } else {
+                    let glyph = next ? "\u{F703}" : "\u{F702}"
+                    guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                        characters: glyph, charactersIgnoringModifiers: glyph, isARepeat: false, keyCode: next ? 124 : 123)
+                    else { throw Failure(description: "missing arrow") }
+                    window.sendEvent(event)
+                }
+            }
+            // Simulate a lost drawable while switching. A new request must belong to the same visit.
+            var successfulSteps = 0
+            var missed = false
+            view.onCinematicAppearanceRequested = { request in
+                proof.requested(request)
+                if !missed {
+                    missed = true
+                    Task { @MainActor in request.presented(nil) }
+                }
+            }
+            try await Task.sleep(for: .milliseconds(350))
+            for wheel in [false, true] {
+                for next in [true, false] {
+                    resolution = nil
+                    try step(next, wheel: wheel)
+                    let url = files[next ? 1 : 0]
+                    try await wait("step missing") { session.cinematicVisit?.url == url }
+                    if wheel {
+                        // Horizontal noise on a notched wheel does not request another photo.
+                        guard let cg = CGEvent(scrollWheelEvent2Source: nil, units: .line,
+                            wheelCount: 2, wheel1: 0, wheel2: 1, wheel3: 0),
+                            let noise = NSEvent(cgEvent: cg) else { throw Failure(description: "missing wheel tail") }
+                        view.scrollWheel(with: noise)
+                    }
+                    try await wait("no camera resolution") { resolution?.0.url == url || !view.isCinematicRouteInProgress }
+                    print("wheel \(wheel) forward \(next) key \(window.isKeyWindow) result \(String(describing: resolution?.1)) zoom \(session.transform.scale/session.transform.fitScale)")
+                    if resolution?.1 == .settled { successfulSteps += 1 }
+                    try await Task.sleep(for: .milliseconds(300))
+                }
+            }
+            try require(successfulSteps == 4, "cached input did not settle")
+            return
+        }
+        if CommandLine.arguments.contains("--round-trip") {
+            view.cinematicConfiguration = .init(enabled: true, movementMS: 240, pauseMS: 0, maximumFitScale: 2, intensity: 1)
+            try await Task.sleep(for: .milliseconds(320))
+            for (key, index) in [(KeyAction.next, 1), (.previous, 0), (.next, 1)] {
+                resolution = nil
+                view.debugPerform(key)
+                try await wait("cached round trip skipped Cinema on step \(key)") { resolution?.0.url == files[index] }
+                try require(resolution?.1 == .settled, "cached round trip ended with \(String(describing: resolution?.1))")
+            }
+            cached = nil
+            resolution = nil
+            asked = nil
+            view.debugPerform(.previous)
+            try await wait("cold return never requested detection") { asked?.0.url == files[0] }
+            try await wait("cold return did not release its camera") { resolution?.1 == .staticFrame }
+            cached = boxes
+            guard let cold = asked?.0 else { throw Failure(description: "lost cold visit") }
+            view.cinematicSubjectsArrived(for: cold, boxes: boxes)
+            view.subjectsArrived(for: files[0], boxes: boxes)
+            let lateFramed = (session.zoomTarget ?? session.transform).scale > session.transform.fitScale
+            print("late SmartZoom after camera timeout \(lateFramed)")
+            resolution = nil
+            view.debugPerform(.next)
+            try await wait("rapid pair first photo missing") { session.cinematicVisit?.url == files[1] }
+            view.debugPerform(.previous)
+            try await wait("rapid pair last photo missing") { session.cinematicVisit?.url == files[0] }
+            try await wait("camera did not resume on the last photo") { resolution?.0.url == files[0] && resolution?.1 == .settled }
+            try require(lateFramed, "late SmartZoom lost the final photo")
+            view.cinematicConfiguration.enabled = false
+            for (key, index) in [(KeyAction.next, 1), (.previous, 0)] {
+                view.debugPerform(key)
+                try await wait("SmartZoom did not frame cached return") {
+                    session.cinematicVisit?.url == files[index] && session.transform.scale > session.transform.fitScale
+                }
+            }
+            print("Cinema reversal and cached SmartZoom round trip passed")
+            return
+        }
+
         func preview() throws -> Double {
             resolution = nil
             asked = nil
@@ -725,6 +822,10 @@ import QuartzCore
         let beforeLate = session.transform
         _ = try preview()
         try await wait("missing next-photo subject request") { asked?.0.url == files[1] && proof.firstFitTime != nil }
+        if files.count == 2 {
+            view.debugPerform(.next)
+            try require(view.isCinematicRouteInProgress, "folder edge cancelled the pending camera")
+        }
         view.cinematicSubjectsArrived(for: late, boxes: boxes)
         try require(view.isCinematicRouteInProgress && session.transform == beforeLate && view.isCinematicDisplayDriverIdle,
                     "old photo's late analysis started the camera")
@@ -766,6 +867,25 @@ import QuartzCore
         print("explicit target became the saved view \(savedExplicitTarget), cut carried the ordinary centre \(followedOrdinary)")
         try require(savedExplicitTarget && followedOrdinary,
                     "explicit reframe did not save its accepted target or the next photo inherited the camera centre")
+        guard let workflow = window.toolbar?.items.first(where: { $0.itemIdentifier.rawValue == "viewer.zoomSet" }) as? NSToolbarItemGroup,
+              let action = workflow.action else { throw Failure(description: "missing viewer zoom switch") }
+        func select(_ choice: ZoomWorkflow) {
+            workflow.selectedIndex = choice.rawValue
+            NSApp.sendAction(action, to: workflow.target, from: workflow)
+        }
+        select(.smart)
+        try require(session.smartZoom.mode != .off && !view.cinematicConfiguration.enabled,
+                    "SmartZoom left automatic playback enabled")
+        select(.cinema)
+        try require(session.smartZoom.mode == .frame && view.cinematicConfiguration.enabled && view.isCinematicRouteInProgress,
+                    "Cinema did not immediately start Auto framing")
+        select(.manual)
+        try require(session.smartZoom.mode == .off && !view.isCinematicRouteInProgress, "manual did not stop Cinema")
+        view.debugPerform(.toggleSmartZoom)
+        try require(session.smartZoom.mode == .frame && view.isCinematicRouteInProgress, "power did not resume Cinema")
+        select(.smart)
+        try require(!view.isCinematicRouteInProgress && !view.cinematicConfiguration.enabled, "SmartZoom did not stop Cinema")
+        print("Manual, SmartZoom, Cinema, power resume and folder edge passed")
         print(String(format: "camera preview %.3f ms CPU, camera photo step %.3f ms CPU", previewCPU, stepCPU))
         print("positive Fit, cached/late endpoint, static and Reduce Motion, saved view, press, filmstrip and profile cancellation, X2, stale visit, idle")
     }

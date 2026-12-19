@@ -12,67 +12,108 @@ package enum CinematicPath {
         guard fraction < 1 else { return to }
         let eased = fraction * fraction * (3 - 2 * fraction)
         var frame = from.withMode(.actual(scale(from: from.scale, to: to.scale, fraction: eased)))
-        frame.center = CGPoint(x: from.center.x + (to.center.x - from.center.x) * eased,
-                               y: from.center.y + (to.center.y - from.center.y) * eased)
+        // Interpolate the viewport edges together. An off-centre zoom then keeps
+        // a shared screen anchor fixed instead of drifting away and coming back.
+        let travel = abs(log(to.scale / from.scale)) < 1e-8 ? eased :
+            (frame.scale - from.scale) / (to.scale - from.scale) * (to.scale / frame.scale)
+        frame.center = CGPoint(x: from.center.x + (to.center.x - from.center.x) * travel,
+                               y: from.center.y + (to.center.y - from.center.y) * travel)
         return frame.clamped
     }
 
     /// Follow the profile chain and crop protections, visiting individual instances when they offer distinct views.
-    /// A combination target remains a group. The four-stop limit bounds the camera and slideshow duration.
-    package static func targets(from fit: ViewTransform, boxes: SubjectBoxes, chain: [SubjectKind],
+    /// A combination opens as a group. The four-stop limit bounds the camera and slideshow duration.
+    package static func plan(from start: ViewTransform, boxes: SubjectBoxes, chain: [SubjectKind],
                                 options: CompositionOptions, size: Double,
-                                maximumFitScale: Double, intensity: Double) -> [ViewTransform] {
-        guard intensity > 0, maximumFitScale > 0, !boxes.isEmpty else { return [] }
-        var targets: [ViewTransform] = []
+                                maximumFitScale: Double, intensity: Double, mode: SmartZoomMode = .frame,
+                                closeUps: Bool = false, framing: DetectorFraming = SubjectFraming.detector) -> CinematicPlan {
+        guard mode != .off, intensity > 0, maximumFitScale > 0, !boxes.isEmpty else { return .init(views: []) }
+        // The live transform starts playback. Always derive the destination from a
+        // stable reference so replaying a partial-strength move cannot compound it.
+        var fit = start.withMode(mode == .frame ? .fit : .actual(start.scale))
+        fit.center = CGPoint(x: 0.5, y: 0.5)
+        let emphasize = closeUps && mode == .frame
+        var plan = CinematicPlan(views: [])
+        var favorite: SubjectKind?
         var visitedRegions: [CGRect] = []
+        var detailRegions: [CGRect] = []
         let cameraLimit = max(fit.scale, fit.fitScale * maximumFitScale)
-        for kind in chain {
+        var details: ArraySlice<SubjectKind> = []
+        var remaining = chain[...]
+        while !details.isEmpty || !remaining.isEmpty {
+            let isDetail = !details.isEmpty
+            let kind = isDetail ? details.removeFirst() : remaining.removeFirst()
             let compositions: [SubjectComposition]
             if kind.isCombination {
                 compositions = SubjectFraming.composition(boxes, kind: kind, options: options,
-                                                          imageSize: fit.imageSize).map { [$0] } ?? []
+                                                          imageSize: fit.imageSize, framing: framing).map { [$0] } ?? []
             } else {
-                let rects = boxes.boxes(kind).compactMap(SubjectFraming.validRect)
+                let rects = boxes.boxes(kind, framing: framing).compactMap(SubjectFraming.validRect)
                     .sorted { $0.midX == $1.midX ? $0.midY < $1.midY : $0.midX < $1.midX }
                 compositions = rects.compactMap { rect in
                     SubjectFraming.composition(boxes, selected: [.init(kind: kind, rect: rect)], expandHeads: true,
-                                               options: options, imageSize: fit.imageSize, framing: SubjectFraming.detector)
+                                               options: options, imageSize: fit.imageSize, framing: framing)
                 }
             }
             for var composition in compositions {
-                let region = composition.objects.reduce(CGRect.null) { $0.union($1) }
-                if visitedRegions.contains(where: { $0.intersects(region) }) { continue }
+                let visited = isDetail ? detailRegions : visitedRegions
+                if composition.objects.contains(where: { rect in visited.contains { $0.intersects(rect) } }) { continue }
                 composition.maxZoom = min(composition.maxZoom, cameraLimit)
-                let framed = composition.resolve(fit, autoZoom: true, size: size).transform
-                // When the carried view is already enlarged, prefer a pan at that scale.
-                let basis = fit.withMode(.actual(max(fit.scale, framed.scale)))
-                let suggested = composition.resolve(basis, autoZoom: false, size: size).transform
+                let detail = emphasize && !kind.isCombination
+                let framingSize = detail ? 1 : size
+                // Keep the profile's protected area in frame even at partial strength.
+                if mode == .frame { composition.panOverflow = .fit }
+                let suggested = composition.resolve(fit, autoZoom: mode == .frame, size: framingSize).transform
                 let target: ViewTransform
                 if intensity < 1 {
-                    let blendedScale = scale(from: fit.scale, to: suggested.scale, fraction: intensity)
-                    let center = CGPoint(x: fit.center.x + (suggested.center.x - fit.center.x) * intensity,
-                                         y: fit.center.y + (suggested.center.y - fit.center.y) * intensity)
+                    let strength = detail ? 1 - (1 - intensity) * (1 - intensity) : intensity
+                    let blendedScale = scale(from: fit.scale, to: suggested.scale, fraction: strength)
+                    let center = CGPoint(x: fit.center.x + (suggested.center.x - fit.center.x) * strength,
+                                         y: fit.center.y + (suggested.center.y - fit.center.y) * strength)
                     target = composition.resolve(fit.withMode(.actual(blendedScale)), autoZoom: false,
-                                                 size: size, preferredCenter: center).transform
+                                                 size: framingSize, preferredCenter: center).transform
                 } else {
                     target = suggested
                 }
-                let previous = targets.last ?? fit
+                let previous = plan.views.last ?? fit
                 let changed = abs(log(target.scale / previous.scale)) > 1e-8
                     || hypot(target.center.x - previous.center.x, target.center.y - previous.center.y) > 1e-8
-                // Retain an already framed first subject as the return point
-                // when the next subject requires motion.
-                if !changed && targets.isEmpty {
-                    targets.append(fit)
-                    visitedRegions.append(region)
-                    continue
+                if isDetail, let overview = plan.views.first {
+                    // A close-up should reveal detail, not just nudge the group framing.
+                    guard target.scale >= overview.scale * 1.15 else { continue }
                 }
-                guard changed, !targets.contains(target) else { continue }
-                targets.append(target)
-                if targets.count == 4 { return targets }
-                visitedRegions.append(region)
+                guard (changed || plan.views.isEmpty), !plan.views.contains(target) else { continue }
+                if plan.views.isEmpty && kind.isCombination {
+                    // Only visit members the profile also allows as standalone subjects.
+                    // Stable sorting preserves chain order for equal weights.
+                    plan.opensWithGroup = true
+                    let members = kind.parts
+                    details = remaining.filter { members.contains($0) }.sorted {
+                        (options.weights[$0] ?? 1) > (options.weights[$1] ?? 1)
+                    }[...]
+                    if let top = details.first {
+                        favorite = top
+                        let weight = options.weights[top] ?? 1
+                        plan.ambiguous = members.contains { $0 != top && (options.weights[$0] ?? 1) >= weight }
+                    }
+                    remaining.removeAll { members.contains($0) }
+                }
+                if isDetail, kind == favorite, plan.primary == nil {
+                    // At reduced intensity the subject might still be off screen.
+                    let rect = composition.objects[0]
+                    let point = CGPoint(x: rect.midX * fit.imageSize.width, y: rect.midY * fit.imageSize.height)
+                    if target.visibleRect.contains(point) {
+                        plan.primary = target
+                        if compositions.count > 1 { plan.ambiguous = true }
+                    }
+                }
+                // Keep an already framed overview as a possible endpoint.
+                plan.views.append(changed ? target : fit)
+                if plan.views.count == 4 { return plan }
+                if isDetail { detailRegions.append(contentsOf: composition.objects) }
+                else { visitedRegions.append(contentsOf: composition.objects) }
             }
         }
-        return targets == [fit] ? [] : targets
+        return plan
     }
 }

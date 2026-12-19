@@ -23,9 +23,14 @@ struct PagesTests {
         #expect(pages.map(\.id) == ["general", "file-associations", "zoom-pan", "quality", "colour", "strip", "interface", "mouse",
                                     "key-bindings", "performance", "stash", "web-images", "advanced"])
         let keys = pages.flatMap(\.keys)
-        #expect(Config.keys.count == 194)
+        #expect(Config.keys.count == 197)
         #expect(Set(keys).count == keys.count, "a key is listed twice: \(keys.filter { k in keys.filter { $0 == k }.count > 1 })")
         #expect(Set(keys) == Set(Config.keys).union(ConfigSettingsStore.thumbnailKeys), "missing \(Set(Config.keys).subtracting(keys)), extra \(Set(keys).subtracting(Config.keys))")
+    }
+
+    @Test func cinematicChoicesMatchConfig() {
+        #expect(words("cinematic-style") == CinematicStyle.allCases.map(\.rawValue))
+        #expect(words("cinematic-ending") == CinematicEnding.allCases.map(\.rawValue))
     }
 
     @Test func photoTransitionEffectsFollowConfiguredOrder() {

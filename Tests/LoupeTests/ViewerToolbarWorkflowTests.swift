@@ -74,7 +74,8 @@ import Testing
         #expect(keep.isSelected(at: 0))
         try activate(manual, at: 4)
         try activate(workflow, at: 1)
-        #expect(keys == [.fill, .zoomSubject])
+        #expect(keys == [.fill])
+        #expect(modes == [.workflow(.smart)])
 
         status.zoomDetails?.mode = .pan
         source.updateStatus(status, zoomMode: .free(1))
@@ -83,9 +84,15 @@ import Testing
         #expect(workflow.selectedIndex == 1)
         #expect(smart.selectedIndex == 1)
         try activate(smart, at: 0)
+        try activate(workflow, at: 2)
+        status.zoomDetails?.cinematic = true
+        source.updateStatus(status, zoomMode: .free(1))
+        #expect(workflow.selectedIndex == 2)
         try activate(workflow, at: 0)
-        #expect(modes == [.mode(.frame)])
-        #expect(keys == [.fill, .zoomSubject, .manualZoom])
+        status.zoomDetails?.mode = .off
+        source.updateStatus(status, zoomMode: .fitWidth)
+        #expect(workflow.selectedIndex == 0)
+        #expect(modes == [.workflow(.smart), .mode(.frame), .workflow(.cinema), .workflow(.manual)])
     }
 
     @Test func comparisonMenuKeepsActionsWhileUpdatingTheSelectedFilename() throws {

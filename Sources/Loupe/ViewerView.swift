@@ -355,9 +355,9 @@ import UniformTypeIdentifiers
                 onPhotoTransitionResolved?(generation, false)
             }
         }
-        session.onCinematicArrival = { [weak self] visit, fit, boxes in
+        session.onCinematicArrival = { [weak self] visit, fit, boxes, arrival in
             guard let self, cinematicConfiguration.enabled, canRouteCinematic else { return false }
-            beginCinematic(visit, fit: fit, boxes: boxes)
+            beginCinematic(visit, fit: fit, boxes: boxes, afterBurst: arrival == .afterBurst)
             return true
         }
         cinematic.onTransform = { [weak self] transform in
@@ -369,10 +369,21 @@ import UniformTypeIdentifiers
             if moving { ensureInertiaLink() }
             else if coast == nil, zoomCoast == nil, zoomAnimation == nil, !rubber.isAnimating { stopInertiaLink() }
         }
+        cinematic.onRetryAppearance = { [weak self] in
+            guard let self, validateCinematicOwner(), cinematic.fit == session.transform else { return }
+            sessionDidChange()
+        }
+        cinematic.onDetectionTimeout = { [weak self] visit in
+            guard let self, session.cinematicVisit == visit, session.manualZoomPhoto != visit.url else { return }
+            // The route expired at Fit. Ordinary SmartZoom may still receive the same photo's analysis.
+            session.acceptOrdinaryFraming()
+            subjectGlide = (visit.url, CACurrentMediaTime(), session.transform)
+        }
         cinematic.onResolved = { [weak self] visit, outcome in
             guard let self else { return }
             releaseCinematicAppearance()
             onCinematicRouteResolved?(visit, outcome)
+            onSmartZoomChanged?()
             if let render = photoShowPresentation?.render { queuePhotoShowPresentationUpdate(for: render) }
         }
         setBackground(Settings.shared.config.background)
@@ -768,11 +779,11 @@ import UniformTypeIdentifiers
             if dragPoint == nil, !ignoresPreciseScroll { releaseRubber() }
             return
         }
-        if !ignoresPreciseScroll {
+        // A notched wheel can send extra events even on a slow step. Only an accepted
+        // change of photo supersedes the camera or its pending SmartZoom request.
+        if precise && !ignoresPreciseScroll {
             invalidateSmartZoomRequest()
-            if !precise {
-                stopInertiaAtZoomTarget()     // a notch steps photos
-            } else if momentum.isEmpty {
+            if momentum.isEmpty {
                 stopInertia(catching: true)   // fingers on the pad catch a spring where it shows
             } else {
                 // A zoom key pressed during the fingers' momentum took over: momentum events are ignored while the zoom
@@ -783,7 +794,8 @@ import UniformTypeIdentifiers
             }
         }
         let folderClaimed = folderScrollConsumed(event, delta: scroll) {
-            if ignoresPreciseScroll { invalidateSmartZoomRequest() }
+            if !precise || ignoresPreciseScroll { invalidateSmartZoomRequest() }
+            if !precise { stopInertiaAtZoomTarget() }
         }
         if folderClaimed {
             if subjectPanEnabled, dragPoint == nil { cancelSubjectPan() }
@@ -875,7 +887,10 @@ import UniformTypeIdentifiers
         let motion = photoStep(.wheel, at: event.timestamp, repeated: !momentum.isEmpty)
         let wait = Settings.shared.config.wheelStep
         let step = down ? 1 : -1
-        let moved = session.go(by: step, wait: wait, transition: motion.transition, cinematic: motion.cinematic)
+        let moved = session.go(by: step, wait: wait, transition: motion.transition, cinematic: motion.cinematic) {
+            invalidateSmartZoomRequest()
+            stopInertiaAtZoomTarget()
+        }
         if moved { photoTransitionCadence = motion.cadence; wheelGate.stepped(waitFor: wait, now: event.timestamp) }
         folderEnd(moved: moved, direction: step, fresh: fresh)
         // A step that went nowhere (an end of the folder) leaves the photo on screen: that may end the wait at once.
@@ -885,7 +900,7 @@ import UniformTypeIdentifiers
     private struct PhotoStepMotion {
         var cadence = PhotoTransitionPolicy.Cadence()
         var transition: PhotoTransitionIntent.Step?
-        var cinematic = false
+        var cinematic: ViewerSession.CameraArrival?
     }
 
     func advancePhotoShow(from position: ViewerSession.PhotoShowPosition) -> ViewerSession.PhotoShowAdvance {
@@ -954,17 +969,20 @@ import UniformTypeIdentifiers
     /// Only an admitted navigation replaces the outgoing transition. There is no timer, retry, or input queue.
     private func photoStep(_ source: PhotoTransitionIntent.Source, at timestamp: TimeInterval,
                            repeated: Bool) -> PhotoStepMotion {
-        cancelCinematicRoute()
         let config = photoTransitionConfiguration
         let wantsTransition = config.style != .instant && config.durationMS > 0
-        let wantsCamera = cinematicConfiguration.enabled && canRouteCinematic
+        // The outgoing media, focus and viewport govern transition capture only.
+        // The incoming visit checks its own eligibility in onCinematicArrival.
+        let wantsCamera = cinematicConfiguration.enabled && session.smartZoom.mode != .off
         guard wantsTransition || wantsCamera else { return .init() }
         // Evaluate against a copy. Only a successful change of file commits
         // this proposal, so a dropped event or a folder edge cannot extend a burst.
         var cadence = photoTransitionCadence
         let time = timestamp > 0 ? timestamp : ProcessInfo.processInfo.systemUptime
         let rapid = source != .slideshow && cadence.record(at: time)
-        var motion = PhotoStepMotion(cadence: cadence, cinematic: wantsCamera && !rapid && !repeated)
+        // A burst skips transitions, but the last still should get its camera once browsing stops.
+        let arrival: ViewerSession.CameraArrival = rapid || repeated ? .afterBurst : .immediate
+        var motion = PhotoStepMotion(cadence: cadence, cinematic: wantsCamera ? arrival : nil)
         let allowed = wantsTransition && PhotoTransitionPolicy.allows(durationMS: config.durationMS, repeated: repeated,
             scrubbing: session.isScrubbing,
             reduceMotion: reducePhotoMotion, rapid: rapid)
@@ -1008,16 +1026,14 @@ import UniformTypeIdentifiers
     @discardableResult
     func previewCinematicRoute(slideshow: Bool = false) -> Bool {
         guard canPreviewCinematicRoute, let visit = session.cinematicVisit else { return false }
-        let ordinary = session.zoomTarget ?? session.transform
         cancelPhotoTransition()
         stopInertia()
-        let fit = ordinary
-        beginCinematic(visit, fit: fit, boxes: session.subjectBoxes(visit.url), slideshow: slideshow)
+        let ordinary = session.transform
+        beginCinematic(visit, fit: ordinary, boxes: session.subjectBoxes(visit.url), slideshow: slideshow, preview: !slideshow)
         let asksUrgently = cinematicNeedsSubjects
         cinematicNeedsSubjects = false
         session.useCinematicFraming(for: visit, over: ordinary)
-        if session.transform == fit { sessionDidChange() }
-        else { session.transform = fit }
+        sessionDidChange()
         if asksUrgently { onCinematicSubjectsRequested?(visit, true) }
         return true
     }
@@ -1049,14 +1065,19 @@ import UniformTypeIdentifiers
         cinematic.cancel()
     }
 
-    private func beginCinematic(_ visit: CinematicController.Visit, fit: ViewTransform, boxes: SubjectBoxes?, slideshow: Bool = false) {
+    private func beginCinematic(_ visit: CinematicController.Visit, fit: ViewTransform, boxes: SubjectBoxes?, slideshow: Bool = false, preview: Bool = false,
+                                afterBurst: Bool = false) {
         var configuration = cinematicConfiguration
+        configuration.panOnly = session.smartZoom.mode == .pan
+        configuration.preview = preview
+        configuration.afterBurst = afterBurst
         configuration.transitionMS = photoTransitionConfiguration.durationMS
         if slideshow || session.isPhotoShowNavigation { configuration.maximumStops = 2 }
         if reducePhotoMotion { configuration.movementMS = 0 }
         cinematic.begin(visit, fit: fit, configuration: configuration)
         cinematicNeedsSubjects = boxes == nil
         if let boxes { setCinematicTargets(for: visit, fit: fit, boxes: boxes) }
+        onSmartZoomChanged?()
     }
 
     func cinematicSubjectsArrived(for visit: CinematicController.Visit, boxes: SubjectBoxes?) {
@@ -1065,14 +1086,15 @@ import UniformTypeIdentifiers
     }
 
     private func setCinematicTargets(for visit: CinematicController.Visit, fit: ViewTransform, boxes: SubjectBoxes?) {
-        let targets: [ViewTransform] = boxes.map { boxes in
+        let plan = boxes.map { boxes in
             let rules = session.zoomRules(visit.url)
-            return CinematicPath.targets(from: fit, boxes: boxes, chain: session.browse.chain(rules.chain),
+            return CinematicPath.plan(from: fit, boxes: boxes, chain: session.browse.chain(rules.chain),
                                          options: rules.composition, size: rules.subjectSize,
                                          maximumFitScale: cinematicConfiguration.maximumFitScale,
-                                         intensity: cinematicConfiguration.intensity)
-        } ?? []
-        cinematic.setTargets(targets, for: visit, at: CACurrentMediaTime())
+                                         intensity: cinematicConfiguration.intensity, mode: session.smartZoom.mode,
+                                         closeUps: cinematicConfiguration.closeUps)
+        } ?? CinematicPlan(views: [])
+        cinematic.setTargets(plan, for: visit, at: CACurrentMediaTime())
     }
 
     private func validateCinematicOwner() -> Bool {
@@ -1668,7 +1690,8 @@ import UniformTypeIdentifiers
     func cancelPlaybackNavigation() { playbackThreeFingerSwipe.reset() }
 
     private func stepThreeFingerSwipe(next: Bool, motion: PhotoStepMotion = .init()) {
-        if session.go(by: next ? 1 : -1, transition: motion.transition, cinematic: motion.cinematic) {
+        if session.go(by: next ? 1 : -1, transition: motion.transition, cinematic: motion.cinematic,
+                      beforeMove: cancelCinematicRoute) {
             photoTransitionCadence = motion.cadence
         } else if session.playlist != nil {
             navigationFeedback(for: "end of photo list", pattern: .alignment)
@@ -3198,7 +3221,7 @@ import UniformTypeIdentifiers
                          endFeedback: Bool = true) {
         let waited = keyGate.pending
         guard keyGate.request(now: now) else {
-            stopInertiaAtZoomTarget()   // a dropped press still ends a coast
+            if !isCinematicRouteInProgress { stopInertiaAtZoomTarget(keepingCinematicArrival: true) }
             DebugLog.log("key \(what) dropped (waiting for \(waited?.wait.rawValue ?? "-") of "
                          + "\(session.playlist?.current.lastPathComponent ?? "-"))")
             return
@@ -3206,11 +3229,12 @@ import UniformTypeIdentifiers
         if let waited { DebugLog.log("key gate open: \(waited.wait) not shown after \(StepGate.waitLimit) s") }
         if longImageStep != nil { longImageScroll.takeOver() }
         let wait = Settings.shared.config.keyStep
-        var moved = false
-        go(what) {
-            moved = session.go(by: step, wait: wait, longImageStep: longImageStep,
-                               transition: motion.transition, cinematic: motion.cinematic)
-        }
+        DebugLog.log("key \(what)")
+        // Keep the current visit alive until navigation has actually found a destination.
+        if !isCinematicRouteInProgress { stopInertiaAtZoomTarget(keepingCinematicArrival: true) }
+        let moved = session.go(by: step, wait: wait, longImageStep: longImageStep,
+                               transition: motion.transition, cinematic: motion.cinematic,
+                               beforeMove: cancelCinematicRoute)
         if moved { photoTransitionCadence = motion.cadence; keyGate.stepped(waitFor: wait, now: now) }
         if endFeedback, let fresh { folderEnd(moved: moved, direction: step, fresh: fresh) }
         // A step that went nowhere (an end of the folder) leaves the photo on screen: that may end the wait at once.

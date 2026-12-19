@@ -7,6 +7,7 @@ package enum PhotoTransitionPolicy {
     /// Classify accepted manual steps, independent of their device. Input never
     /// waits for a timer. Separate entry/release thresholds avoid flapping.
     package struct Cadence {
+        package static let settlingInterval = 0.24
         private var lastStep: Double?
         private var fast = false
         private var interval: Double?
@@ -26,7 +27,7 @@ package enum PhotoTransitionPolicy {
             defer { lastStep = time }
             guard let lastStep else { return false }
             interval = time - lastStep
-            fast = time - lastStep < (fast ? 0.24 : 0.16)
+            fast = time - lastStep < (fast ? Self.settlingInterval : 0.16)
             return fast
         }
     }

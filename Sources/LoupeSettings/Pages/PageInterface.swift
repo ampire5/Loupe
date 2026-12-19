@@ -86,9 +86,20 @@ extension SettingsPanel {
         ]),
         SettingsSection("Cinematic Motion", rows: [
             .toggle("cinematic-motion", "Move the camera with SmartZoom", symbol: "movieclapper",
-                    description: "Move from the current framing to subjects in the active profile. Manual input stops the camera.", nested: [
-                .number("cinematic-move-duration", "Movement", unit: "ms", step: 100,
-                        description: "0–6000 ms. Set to 0 for static framing."),
+                    description: "These defaults apply to Vision and profiles without saved camera settings. Manual input stops the camera.", nested: [
+                .choice("cinematic-style", "Camera style", [
+                    (word: "subtle", title: "Subtle"), (word: "cinematic", title: "Cinematic"),
+                    (word: "explore", title: "Explore"),
+                ], description: "Subtle moves directly to the subject or through a group view. Cinematic uses up to three shots. Explore visits up to four."),
+                .toggle("cinematic-close-ups", "Favor close-ups",
+                        description: "Auto framing gives individual subjects more space on screen. Zoom and crop limits still apply."),
+                .choice("cinematic-ending", "Final framing", [
+                    (word: "automatic", title: "Automatic"), (word: "subject", title: "Primary Subject"),
+                    (word: "group", title: "Primary Group"), (word: "overview", title: "Overview"),
+                    (word: "original", title: "Original View"),
+                ], description: "Automatic favors a clear profile favorite and keeps tied subjects together. Overview fits the photo. Original View restores the starting zoom and position."),
+                .number("cinematic-move-duration", "Base movement time", unit: "ms", step: 100,
+                        description: "The camera adjusts this time to the distance and style. Set to 0 for static framing."),
                 .number("cinematic-pause-duration", "Pause between subjects", unit: "ms", step: 100,
                         description: "0–3000 ms."),
                 .number("cinematic-max-zoom", "Maximum magnification", unit: "× Fit", step: 0.1,

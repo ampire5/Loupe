@@ -105,6 +105,8 @@ private let cat = SubjectKind(rawValue: "cat")!, dog = SubjectKind(rawValue: "do
     c.detector = true
     c.detectorSetup.installed = false
     #expect(ZoomRules(config: c).detector == nil && ZoomKeys.toggledDetector(c) == nil)
+    let editor = ZoomRules(config: c, editingProfile: true)
+    #expect(editor.detector?.name == "pets" && editor.chain.map(\.rawValue) == ["cat+dog", "cat"])
     // The tab's keys.
     var t = Config()
     #expect(t.set("detector", "yes") == .ok && t.detector && t.text(forKey: "detector") == "yes")

@@ -45,6 +45,12 @@ public struct ZoomRules: Equatable, Sendable {
     public var composition = CompositionOptions()
 
     public init(config: Config) {
+        self.init(config: config, editingProfile: false)
+    }
+
+    /// The sidebar can edit a selected profile while its model is unavailable.
+    /// Playback still needs a usable detector and falls back to Vision.
+    package init(config: Config, editingProfile: Bool) {
         keep = config.keepZoomPosition
         carry = config.keepZoomAs
         pan = config.stepPan
@@ -55,7 +61,7 @@ public struct ZoomRules: Equatable, Sendable {
         subjectSize = Double(config.subjectSize) / 100
         defaultMode = config.defaultZoomMode
         fitUpscale = config.fitUpscale
-        if config.detector, config.detectorSetup.detects, let mode = config.detectorSetup.mode(config.detectorMode) {
+        if config.detector, editingProfile || config.detectorSetup.detects, let mode = config.detectorSetup.mode(config.detectorMode) {
             detector = mode
             chain = mode.chain
             subjectSize = mode.size

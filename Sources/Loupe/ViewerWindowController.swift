@@ -107,7 +107,9 @@ import UniformTypeIdentifiers
     private var folderValues: [String: String] = [:]
     /// loupe.conf with the folder's values on top (folder settings spec §7): what this window scales with. Recomputed
     /// when the folder changes, on `.settingsChanged` and on `.folderSettingsChanged`.
-    private(set) var effectiveConfig = Settings.shared.config
+    private var visionPlayback: Bool?
+    private var cameraDrafts: [String: [String: String]] = [:]
+    private(set) var effectiveConfig = Settings.shared.config.applyingProfileCamera([:])
     /// The tab's own zoom choices (the zoom keys, the zoom menu; owner, 2026-10-28): over the folder's values for any
     /// folder the tab shows, until it closes; `⌥L` writes them for the folder (`rememberZoom`).
     private var tabZoomValues: [String: String] = [:]
@@ -2095,6 +2097,7 @@ import UniformTypeIdentifiers
             session.scrub(to: index)
             session.endScrub()
         case .zoomPercent(let percent): viewerView.setManualZoom(percent: percent)
+        case .workflow(let workflow): selectZoomWorkflow(workflow)
         case .mode(let mode): setSmartZoomMode(mode)
         case .profile(let name): setDetector(name == "Vision" ? nil : name)
         case .group(let kind):
@@ -4023,8 +4026,10 @@ import UniformTypeIdentifiers
     /// stats bar that hides by itself.
     private func updateStatus() {
         updateBackButton()
-        folderSlots?.refreshSmartZoom()
+        // Camera begin and end publish their own updates. Avoid solving every group on every frame.
+        if !viewerView.isCinematicRouteInProgress { folderSlots?.refreshSmartZoom() }
         var status = session.imageStatus
+        status.zoomDetails?.cinematic = effectiveConfig.cinematicMotion
         if !isShowingHome, !status.stale, status.photo != nil, status.photo == session.entry?.url {
             status.upscale = viewerView.upscaleStatus
         }
@@ -4145,7 +4150,7 @@ import UniformTypeIdentifiers
         overlay.isOn.toggle()
         toast.show(overlay.isOn ? "Show subjects: on" : "Show subjects: off")
         if overlay.isOn {
-            if session.smartZoom.mode == .off { setSmartZoomMode(session.smartZoom.lastEnabled) }
+            if session.smartZoom.mode == .off { setSmartZoomMode(preferredSmartMode) }
             subjectsAsked = nil; askSubjects()
         }
     }
@@ -4253,12 +4258,12 @@ import UniformTypeIdentifiers
         setTabZoom([key: value])
     }
 
-    private func setTabZoom(_ values: [String: String]) {
+    private func setTabZoom(_ values: [String: String], startingCamera: Bool = false) {
         var values = values
         let targetChanged = values[ZoomKeys.targetKey] != nil
         if targetChanged && session.smartZoom.mode == .off && values["smart-zoom"] == nil { values["smart-zoom"] = session.smartZoom.lastEnabled.rawValue }
         tabZoomValues.merge(values) { $1 }
-        updateEffectiveConfig()
+        updateEffectiveConfig(startingCamera: startingCamera)
         if values["smart-zoom"] != nil {
             Settings.detectorPreferences.set(session.smartZoom.rememberedValues, forKey: SmartZoomState.preferenceKey)
         }
@@ -4422,8 +4427,10 @@ import UniformTypeIdentifiers
 
     /// loupe.conf with the folder's values on top, then the filters from it. A folder entry `Config.applying` refuses
     /// (a hand-edited file) is skipped, reported once, and does not count as the folder's.
-    private func updateEffectiveConfig(changingFolder: Bool = false) {
-        let (config, values, rejected) = folderConfig(folder)
+    private func updateEffectiveConfig(changingFolder: Bool = false, startingCamera: Bool = false) {
+        let (base, values, rejected) = folderConfig(folder)
+        var config = base.applyingProfileCamera(cameraDrafts)
+        if config.selectedCameraProfile == nil, let visionPlayback { config.cinematicMotion = visionPlayback }
         let accepted = values.filter { key, value in !rejected.contains("\(key)=\(value)") }
         let changed = config != effectiveConfig || accepted != folderValues
         folderValues = accepted
@@ -4450,7 +4457,10 @@ import UniformTypeIdentifiers
         viewerView.setLongImageReading(enabled: config.longImageReading, overlap: config.longImageOverlap / 100)
         viewerView.subjectPanEnabled = config.subjectPanDetents
         if photoTransitionChanged { applyPhotoTransition(config) }
-        if cameraChanged { viewerView.cinematicConfiguration = camera }
+        if cameraChanged {
+            viewerView.cinematicConfiguration = camera
+            folderSlots?.refreshSmartZoom()
+        }
         if photoShowDwellChanged {
             photoShow.minimumDwell = Double(config.photoShowDwellSeconds)
         }
@@ -4468,7 +4478,9 @@ import UniformTypeIdentifiers
         session.updateSpreadRules()   // `D`, `⌥D` here or in another window, a reload: the pair follows at once
         // The panel names the filter and the colour (and ` · folder`): at once, not on the next tick.
         if changed { updateInfoPanel() }
-        if smartZoomEffect == .reframe || modelChanged && session.smartZoom.mode != .off { viewerView.frameSubjectNow() }
+        if !startingCamera && (smartZoomEffect == .reframe || modelChanged && session.smartZoom.mode != .off) {
+            viewerView.frameSubjectNow()
+        }
         if requestsSubjectPanAnalysis && (requestedPanAnalysis != requestsSubjectPanAnalysis || modelChanged) { askSubjects() }
     }
 
@@ -4490,7 +4502,7 @@ import UniformTypeIdentifiers
     }
 
     private static func cinematicConfiguration(_ config: Config) -> CinematicController.Configuration {
-        .init(enabled: config.cinematicMotion,
+        .init(enabled: config.cinematicMotion, closeUps: config.cinematicCloseUps, style: config.cinematicStyle, ending: config.cinematicEnding,
             movementMS: config.cinematicMoveMilliseconds, pauseMS: config.cinematicPauseMilliseconds,
             maximumFitScale: config.cinematicMaxZoom, intensity: config.cinematicIntensity)
     }
@@ -5869,13 +5881,13 @@ import UniformTypeIdentifiers
         default: break
         }
         if action == .toggleSmartZoom || action == .toggleZoomSet {
-            var state = session.smartZoom; state.togglePower()
-            setSmartZoomMode(state.mode)
+            if session.smartZoom.mode == .off { resumeSmartZoom() }
+            else { setSmartZoomMode(.off) }
             return true
         }
         if action == .manualZoom { setSmartZoomMode(.off); return true }
         if action == .zoomSubject {
-            if session.smartZoom.mode == .off { setSmartZoomMode(session.smartZoom.lastEnabled) }
+            if session.smartZoom.mode == .off { resumeSmartZoom() }
             else { viewerView.frameSubjectNow() }
             return true
         }
@@ -5950,14 +5962,53 @@ import UniformTypeIdentifiers
         return true
     }
 
-    private func setSmartZoomMode(_ mode: SmartZoomMode) {
+    private var preferredSmartMode: SmartZoomMode {
+        if let profile = effectiveConfig.selectedCameraProfile,
+           let value = cameraDrafts[profile.name]?["smart-zoom"] ?? profile.camera["smart-zoom"],
+           let preferred = SmartZoomMode(rawValue: value), preferred != .off { return preferred }
+        return session.smartZoom.lastEnabled
+    }
+
+    private func resumeSmartZoom() {
+        setSmartZoomMode(preferredSmartMode, play: effectiveConfig.cinematicMotion)
+    }
+
+    private func selectZoomWorkflow(_ workflow: ZoomWorkflow) {
+        pausePhotoShowForInput()
+        guard workflow != .manual else { setSmartZoomMode(.off); return }
+        let play = workflow == .cinema
+        if let profile = effectiveConfig.selectedCameraProfile {
+            let value = play ? "yes" : "no"
+            let stored = profile.camera["cinematic-motion"] ?? folderConfig(folder).config.text(forKey: "cinematic-motion")
+            cameraDrafts[profile.name, default: [:]]["cinematic-motion"] = value == stored ? nil : value
+            if cameraDrafts[profile.name]?.isEmpty == true { cameraDrafts[profile.name] = nil }
+        } else {
+            visionPlayback = play
+        }
+        // Enter Cinema with zoom available even if the previous workflow held a fixed scale.
+        setSmartZoomMode(play ? .frame : preferredSmartMode, play: play)
+    }
+
+    private func setSmartZoomMode(_ mode: SmartZoomMode, play: Bool = false) {
         let same = session.smartZoom.mode == mode
-        setTabZoom("smart-zoom", mode.rawValue)
-        if same {
+        if mode != .off, let profile = effectiveConfig.selectedCameraProfile {
+            if profile.camera["smart-zoom"] == mode.rawValue {
+                cameraDrafts[profile.name]?["smart-zoom"] = nil
+                if cameraDrafts[profile.name]?.isEmpty == true { cameraDrafts[profile.name] = nil }
+            } else {
+                cameraDrafts[profile.name, default: [:]]["smart-zoom"] = mode.rawValue
+            }
+        }
+        setTabZoom(["smart-zoom": mode.rawValue], startingCamera: play)
+        if play && canPreviewCinematicMotion {
+            viewerView.holdSmartZoomView()
+            previewCinematicMotion(nil)
+        } else if same || play {
             viewerView.holdSmartZoomView()
             if mode != .off { viewerView.frameSubjectNow() }
         }
-        toast.show(mode == .off ? "Manual zoom · SmartZoom profile retained" : "SmartZoom · \(mode.title) · \(ZoomRules(config: effectiveConfig).detector?.name ?? "Vision")")
+        let workflow = ZoomWorkflow(mode: mode, cinematic: effectiveConfig.cinematicMotion)
+        toast.show(mode == .off ? "Manual zoom · SmartZoom profile retained" : "\(workflow.title) · \(mode.title) · \(ZoomRules(config: effectiveConfig).detector?.name ?? "Vision")")
     }
 
     private var detectorModels: [DetectorModelEntry] = []
@@ -6023,7 +6074,8 @@ import UniformTypeIdentifiers
         panel.source = { [weak self] in
             guard let self else { return .init(mode: .off, profile: "Vision", profiles: [], groups: [], selected: nil,
                 kinds: [], options: .init(), size: 0.6, note: "No photo", showsBoxes: false) }
-            let rules = ZoomRules(config: effectiveConfig)
+            let rules = ZoomRules(config: effectiveConfig, editingProfile: true)
+            let unavailable = rules.detector != nil && !effectiveConfig.detectorSetup.detects
             let boxes = session.entry.flatMap { self.session.subjectBoxes($0.url) }
             let groups = boxes.map { b in rules.chain.filter { SubjectFraming.composition(b, kind: $0, options: rules.composition, imageSize: self.session.transform.imageSize) != nil } } ?? []
             let selected = session.browse.chain(rules.chain).first { groups.contains($0) }
@@ -6048,27 +6100,49 @@ import UniformTypeIdentifiers
             let learned = framingLearning?.policy() != nil
             if learned { note = "Learned \(framingLearning?.intent.title ?? "") framing · individual photos"
                 + (session.smartZoom.mode == .off ? "\nManual view · learned profile retained" : "") }
+            if unavailable { note = "Model unavailable. Vision is active. Choose a model in Tools." }
             return .init(mode: session.smartZoom.mode, profile: rules.detector?.name ?? "Vision",
                 profiles: ["Vision"] + effectiveConfig.detectorSetup.modes.map(\.name), groups: groups, selected: selected,
                 kinds: kinds, options: rules.composition, size: rules.subjectSize, note: note,
                 showsBoxes: viewerView.subjectOverlayView.isOn, modelPath: effectiveConfig.detectorSetup.model,
-                models: detectorModels, modelLoading: detectorModelLoading || detectorCatalogLoading, modelNote: detectorModelNote, canEditProfile: rules.detector != nil, learned: learned)
+                models: detectorModels, modelLoading: detectorModelLoading || detectorCatalogLoading, modelNote: detectorModelNote, canEditProfile: rules.detector != nil, learned: learned,
+                camera: viewerView.cinematicConfiguration, canPreview: canPreviewCinematicMotion,
+                playing: viewerView.isCinematicRouteInProgress, followed: session.browse.followed, modelUnavailable: unavailable,
+                cameraEdited: rules.detector.map { cameraDrafts[$0.name] != nil } ?? false,
+                savingProfile: smartZoomSaveInFlight)
+        }
+        panel.editCamera = { [weak self] key, value in
+            guard let self else { return }
+            pausePhotoShowForInput()
+            guard let profile = effectiveConfig.selectedCameraProfile else {
+                Settings.shared.editConfigFile(.set(key: key, value: value))
+                return
+            }
+            cameraDrafts[profile.name, default: [:]][key] = value
+            updateEffectiveConfig()
+            folderSlots?.refreshSmartZoom()
+        }
+        panel.preview = { [weak self] in self?.previewCinematicMotion(nil) }
+        panel.stop = { [weak self] in
+            self?.pausePhotoShowForInput()
+            self?.viewerView.cancelCinematicRoute()
         }
         panel.modelsRequested = { [weak self] in self?.refreshDetectorModels() }
         panel.chooseModel = { [weak self] in self?.chooseDetectorModel($0) }
         panel.newProfile = { [weak self] in self?.openProfileEditor(creating: true) }
         panel.editProfile = { [weak self] in self?.openProfileEditor(creating: false) }
+        panel.chooseWorkflow = { [weak self] in self?.selectZoomWorkflow($0) }
         panel.chooseMode = { [weak self] in self?.setSmartZoomMode($0) }
         panel.chooseProfile = { [weak self] in self?.setDetector($0 == "Vision" ? nil : $0) }
         panel.chooseGroup = { [weak self] kind in
             guard let self else { return }; session.browse.followed = kind
-            if session.smartZoom.mode == .off { setSmartZoomMode(session.smartZoom.lastEnabled) }
+            if session.smartZoom.mode == .off { setSmartZoomMode(preferredSmartMode) }
             viewerView.frameSubjectNow()
             folderSlots?.refreshSmartZoom()
         }
         panel.edit = { [weak self] key, value in
             guard let self else { return }
-            let rules = ZoomRules(config: effectiveConfig)
+            let rules = ZoomRules(config: effectiveConfig, editingProfile: true)
             var profiles = effectiveConfig.smartZoomOptions
             let name = rules.detector?.name ?? "vision"
             var values = profiles[name] ?? [:]; values[key] = value; profiles[name] = values
@@ -6079,6 +6153,13 @@ import UniformTypeIdentifiers
         panel.toggleBoxes = { [weak self] in self?.toggleSubjects(nil); self?.folderSlots?.refreshSmartZoom() }
         panel.saveFolder = { [weak self] in self?.saveZoomFolder(smart: true) }
         panel.saveProfile = { [weak self] in self?.saveSmartZoomProfile() }
+        panel.saveCamera = { [weak self] in self?.saveSmartZoomProfile(cameraOnly: true) }
+        panel.revertCamera = { [weak self] in
+            guard let self, let profile = effectiveConfig.selectedCameraProfile else { return }
+            cameraDrafts[profile.name] = nil
+            updateEffectiveConfig()
+            updateStatus()
+        }
         panel.saveReference = { [weak self] intent, advance in self?.framingLearning?.save(intent: intent, advance: advance) }
         panel.learn = { [weak self] in self?.showFramingLearning(nil) }
         panel.chooseIntent = { [weak self] intent in self?.framingLearning?.selectIntent(intent) }
@@ -6088,15 +6169,21 @@ import UniformTypeIdentifiers
 
     private var smartZoomSaveInFlight = false
 
-    private func saveSmartZoomProfile() {
-        let rules = ZoomRules(config: effectiveConfig)
+    private func saveSmartZoomProfile(cameraOnly: Bool = false) {
+        let rules = ZoomRules(config: effectiveConfig, editingProfile: true)
         guard let mode = rules.detector else { toast.show("Choose a detector profile to save"); return }
-        var values = rules.composition.values; values["size"] = "\(rules.subjectSize * 100)%"
+        var values = effectiveConfig.profileCameraValues
+        if !cameraOnly {
+            values.merge(rules.composition.values, uniquingKeysWith: { _, new in new })
+            values["size"] = "\(rules.subjectSize * 100)%"
+        }
         writeProfileValues(values, name: mode.name)
     }
 
     private func writeProfileValues(_ values: [String: String], name: String) {
-        guard !smartZoomSaveInFlight else { return }; smartZoomSaveInFlight = true
+        guard !smartZoomSaveInFlight else { return }
+        smartZoomSaveInFlight = true
+        folderSlots?.refreshSmartZoom()
         Task { [weak self] in
             do {
                 let setup = try await DetectorProfileFiles.edit(DetectorSetup.fileURL) { text in
@@ -6104,12 +6191,24 @@ import UniformTypeIdentifiers
                     return edited
                 }
                 guard let self else { return }
-                smartZoomSaveInFlight = false; session.browse.forgetSizes(); Settings.shared.adoptDetectorProfiles(setup)
+                smartZoomSaveInFlight = false
+                // Keep any edits made after this write was submitted.
+                clearSavedCameraEdits(values, name: name)
+                session.browse.forgetSizes()
+                Settings.shared.adoptDetectorProfiles(setup)
                 toast.show("SmartZoom profile saved")
             } catch {
-                self?.smartZoomSaveInFlight = false; self?.toast.show(error.localizedDescription)
+                self?.smartZoomSaveInFlight = false
+                self?.folderSlots?.refreshSmartZoom()
+                self?.toast.show(error.localizedDescription)
             }
         }
+    }
+
+    private func clearSavedCameraEdits(_ values: [String: String], name: String) {
+        guard var edits = cameraDrafts[name] else { return }
+        for (key, value) in values where edits[key] == value { edits[key] = nil }
+        cameraDrafts[name] = edits.isEmpty ? nil : edits
     }
 
     private var profileEditor: DetectorProfileEditor?
@@ -6177,7 +6276,7 @@ import UniformTypeIdentifiers
     @objc func showFramingLearning(_ sender: Any?) { framingLearning?.show() }
     private func openProfileEditor(creating: Bool) {
         if let editor = profileEditor { editor.window?.makeKeyAndOrderFront(nil); return }
-        let rules = ZoomRules(config: effectiveConfig)
+        let rules = ZoomRules(config: effectiveConfig, editingProfile: true)
         guard let window else { return }
         let applyingToTab = !creating && rules.detector == nil
         let setup = effectiveConfig.detectorSetup
@@ -6198,7 +6297,11 @@ import UniformTypeIdentifiers
         }
         profileEditor = editor
         folderSlots?.setSmartZoomEditing(true)
-        editor.didClose = { [weak self] in self?.profileEditor = nil; self?.folderSlots?.setSmartZoomEditing(false) }
+        editor.didClose = { [weak self] in
+            self?.profileEditor = nil
+            self?.folderSlots?.setSmartZoomEditing(false)
+            self?.folderSlots?.refreshSmartZoom()
+        }
         editor.save = { [weak self] draft, completion in
             guard let self, !smartZoomSaveInFlight else { completion(.failure(CocoaError(.userCancelled))); return }
             if applyingToTab {
@@ -6213,11 +6316,15 @@ import UniformTypeIdentifiers
                 return
             }
             smartZoomSaveInFlight = true
+            let camera = effectiveConfig.profileCameraValues
             Task { [weak self] in
                 do {
-                    let setup = try await DetectorProfileFiles.edit(DetectorSetup.fileURL) { try draft.writing(in: $0, creating: creating) }
+                    let setup = try await DetectorProfileFiles.edit(DetectorSetup.fileURL) {
+                        try draft.writing(in: $0, creating: creating, camera: camera)
+                    }
                     guard let self else { completion(.failure(CocoaError(.userCancelled))); return }
                     smartZoomSaveInFlight = false
+                    clearSavedCameraEdits(camera, name: draft.normalizedName)
                     Settings.shared.adoptDetectorProfiles(setup)
                     var options = effectiveConfig.smartZoomOptions
                     if options.removeValue(forKey: draft.normalizedName) != nil {

@@ -603,10 +603,11 @@ import UniformTypeIdentifiers
     private var photoNavigationGeneration: UInt64 = 0
     private var photoShowNavigation = false
     var isPhotoShowNavigation: Bool { photoShowNavigation }
-    private var cinematicPending = false
-    var expectsCinematicArrival: Bool { cinematicPending }
+    enum CameraArrival { case immediate, afterBurst }
+    private var cinematicPending: CameraArrival?
+    var expectsCinematicArrival: Bool { cinematicPending != nil }
     private var cinematicOrdinary: (url: URL, view: ViewTransform)?
-    var onCinematicArrival: ((CinematicController.Visit, ViewTransform, SubjectBoxes?) -> Bool)?
+    var onCinematicArrival: ((CinematicController.Visit, ViewTransform, SubjectBoxes?, CameraArrival) -> Bool)?
     var hasCinematicFraming: Bool { cinematicOrdinary?.url == entry?.url && cinematicOrdinary != nil }
 
     struct PhotoShowPosition: Equatable, Sendable {
@@ -630,7 +631,7 @@ import UniformTypeIdentifiers
     }
 
     func advancePhotoShow(from position: PhotoShowPosition, transition: PhotoTransitionIntent.Step?,
-                          cinematic: Bool) -> PhotoShowAdvance {
+                          cinematic: CameraArrival?) -> PhotoShowAdvance {
         guard photoShowPosition == position, error == nil, var list = playlist else { return .blocked }
         let before = list.index
         guard list.files.indices.contains(before + 1) else { return .end }
@@ -653,7 +654,7 @@ import UniformTypeIdentifiers
                      image: ObjectIdentifier(image), revision: smartZoomRevision, appliesOrientation: appliesOrientation)
     }
 
-    func abandonCinematicArrival() { cinematicPending = false }
+    func abandonCinematicArrival() { cinematicPending = nil }
 
     func useCinematicFraming(for visit: CinematicController.Visit, over ordinary: ViewTransform) {
         if cinematicOrdinary?.url != visit.url { cinematicOrdinary = (visit.url, ordinary) }
@@ -662,7 +663,7 @@ import UniformTypeIdentifiers
     func acceptOrdinaryFraming() { cinematicOrdinary = nil }
 
     private func leaveCinematicPhotoWithoutImage() {
-        cinematicPending = false
+        cinematicPending = nil
         guard let ordinary = cinematicOrdinary?.view else { return }
         cinematicOrdinary = nil
         transform = ordinary
@@ -1059,7 +1060,8 @@ import UniformTypeIdentifiers
     /// nil for other steps.
     @discardableResult
     func go(by step: Int, wait: StepWait? = nil, longImageStep: LongImageController.FileStep? = nil,
-            transition: PhotoTransitionIntent.Step? = nil, cinematic: Bool = false) -> Bool {
+            transition: PhotoTransitionIntent.Step? = nil, cinematic: CameraArrival? = nil,
+            beforeMove: () -> Void = {}) -> Bool {
         guard var list = playlist, longImageStep == nil || canStepLongImage else { return false }
         longImage.supersedeBoundary()
         let before = list.index
@@ -1071,10 +1073,11 @@ import UniformTypeIdentifiers
             if list.usesFolderListing { stepAfterReread(step, longImageStep: longImageStep) }
             return false
         }
+        beforeMove()
         if web { _ = onSourceStep?(step, false) }
         playlist = list
         navigated(direction: step.signum(), from: before, wait: wait, readingEdge: longImageStep?.edge ?? .start,
-                  transition: transition, cinematic: cinematic && longImageStep == nil && target == wanted)
+                  transition: transition, cinematic: longImageStep == nil && target == wanted ? cinematic : nil)
         return true
     }
 
@@ -1468,7 +1471,7 @@ import UniformTypeIdentifiers
     private func navigated(direction: Int, from previous: Int?, fromStrip: Bool = false, wait: StepWait? = nil,
                            fresh: Bool = false, opened: Bool = false,
                            readingEdge: LongImageController.Edge? = .start,
-                           transition: PhotoTransitionIntent.Step? = nil, cinematic: Bool = false, photoShow: Bool = false,
+                           transition: PhotoTransitionIntent.Step? = nil, cinematic: CameraArrival? = nil, photoShow: Bool = false,
                            logicalTab: LogicalTabArrival? = nil) {
         guard let current = playlist?.current else { return }
         cancelPhotoTransition()
@@ -2085,20 +2088,19 @@ import UniformTypeIdentifiers
             laidOut = e.url   // before the transform changes: what its observers ask of this photo keeps this view
             let longOpening = applyLongImageArrival(ofShownPhotoOver: ordinary)
             var next = longOpening ?? ordinary
-            if cinematicPending, let visit = cinematicVisit {
-                cinematicPending = false
-                // Match the live camera at the cut. Subject framing belongs to the
-                // subsequent glide, even if detections were already cached.
+            if let arrival = cinematicPending, let visit = cinematicVisit {
+                cinematicPending = nil
+                // Cached detections may already have framed the ordinary view.
+                // Start Auto at centered Fit, independently of the outgoing camera.
+                // Pan uses the ordinary zoom selected by aspect memory.
                 var fit = ordinary
-                var carry = zoomRules(e.url)
-                if !samePhoto, outgoing != nil, carry.keep, !photoShowNavigation,
-                   freshOpen != e.url, restore == nil, !folderSpread.on {
-                    carry.pan = .keep
-                    fit = PhotoSwitchView.next(current: transform, imageSize: ordinary.imageSize, rules: carry)
+                if smartZoom.mode == .frame {
+                    fit = ordinary.withMode(.fit)
+                    fit.center = CGPoint(x: 0.5, y: 0.5)
                 }
                 if longOpening == nil, !isLongImageFramingActive, manualZoomPhoto != e.url,
                    smartZoom.mode != .off, ordinary.viewSize.width > 0, ordinary.viewSize.height > 0,
-                   onCinematicArrival?(visit, fit, subjectBoxes(e.url)) == true {
+                   onCinematicArrival?(visit, fit, subjectBoxes(e.url), arrival) == true {
                     useCinematicFraming(for: visit, over: ordinary)
                     next = fit
                 }
@@ -2580,7 +2582,7 @@ import UniformTypeIdentifiers
     /// but go first when memory runs short).
     func close() {
         cancelPhotoTransition()
-        cinematicPending = false
+        cinematicPending = nil
         recordView()
         watcher.stop()
         stripAspects.close()

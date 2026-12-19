@@ -663,12 +663,43 @@ the request after unblended photo pixels are encoded successfully and positively
 also waits for any photo transition that owns the visit. The presentation timeout
 includes the configured transition duration. Manual camera routes allow two seconds
 after presentation for late analysis while the same visit remains untouched.
-Slideshow routes retain the shorter subject window. See `CinematicArrivalTests`.
+For a rapid or repeated step, ViewerSession carries CameraArrival.afterBurst until the
+decoded photo arrives. CinematicController defers motion for the cadence settling interval
+after presentation. A superseding visit or gesture cancels the wait. A notched wheel
+invalidates SmartZoom only when a step is accepted or a folder gesture claims the event.
+Camera eligibility is evaluated on the incoming photo. A missing presentation receipt
+allows one fresh render of the same visit before static framing takes over.
+See `--cinematic-bench --cached-input` for keyboard and wheel coverage with Optical Flow Smooth. On detection timeout,
+an untouched automatic visit releases its framing to the ordinary subject glide.
+Slideshow routes retain the shorter subject window. See `CinematicArrivalTests` and
+`--cinematic-bench --round-trip --use-renderer-receipt` with two still photos.
 
-`CinematicPath` interpolates the center and scale within the selected profile and movement limits. It visits up to four distinct subject groups, preferring pan at an already enlarged scale, and returns once to the first stop on a multi-stop route. Slideshow routes retain the two-stop limit.
+`CinematicPath` eases logarithmic scale and interpolates the center by the change in viewport size to keep a
+shared screen anchor stationary. A leading combination establishes the group view. Members also listed as
+individual targets can follow in descending profile weight, with chain order breaking ties. Each close-up
+must gain at least 15% in scale over the group after protection and intensity are applied. Other targets are
+checked against the actual visited boxes so gaps between group members remain available. Auto derives the destination from centered
+Fit independently of the live starting transform. Pan uses the ordinary scale and the profile overflow
+policy. The optional close-up bias increases the size and strength of individual Auto targets. `CinematicPlan` in `CinematicRoute.swift` chooses the endpoint before
+scoring detours between up to four views. Subtle, Cinematic and Explore allow two, three and four moves
+respectively. `CinematicController` owns the schedule and uses `CinematicMove` for distance-based timing
+and a bounded pull-back on long pans. Slideshows cap the route at two moves. Static framing applies the
+chosen endpoint. See [Cinematic SmartZoom](cinematic-smart-zoom.md) and `CinematicRouteTests`.
+
 `ViewerView` gives the camera temporary ownership of the visible transform, keeps the tab's framing
 memory separate and relinquishes ownership before processing a manual gesture. Hidden and superseded
 visits cancel their route. The camera settles on a static view when motion is disabled by accessibility.
+`SmartZoomPanel` is a native retained page in `ViewerSlotsController`. For a named profile,
+`Config.applyingProfileCamera` overlays validated `DetectorSetup.Mode.camera` values on the folder
+configuration, then applies this tab's camera draft. Manual remains off. The toolbar and panel derive ZoomWorkflow from SmartZoom mode and effective
+camera playback. ViewerWindowController switches both together, with a tab-local playback
+override for Vision. ViewerSession.go calls beforeMove only after finding a destination so
+an unsuccessful step preserves the current visit. Camera saves only those
+settings through `DetectorProfileFiles`. Framing and the editor save the composition with the camera.
+Vision uses `Settings.editConfigFile` for global defaults. Framing and Tools are created on first use.
+The controller publishes route start and end to the sidebar and skips per-frame group evaluation.
+`ZoomRules(config:editingProfile:)` keeps the editable profile accessible while its detector is unavailable.
+The viewer uses the ordinary initializer and continues to fall back to Vision.
 The Interface settings control movement independently of the photo-transition style. View › Preview
 Cinematic Motion runs one route for the current photo. See `CinematicPathTests` and `--cinematic-bench`.
 

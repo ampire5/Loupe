@@ -20,13 +20,30 @@ launches when no explicit global/folder choice overrides it. This does not impli
 ordinary zoom preferences. Their save commands remain separate. The current Manual, Pan or Auto behavior also survives
 relaunch; Manual remembers which SmartZoom behavior its toggle will resume.
 
+## SmartZoom sidebar
+
+Open SmartZoom from the toolbar. Loupe supplies this native sidebar page. Its header keeps
+Preview and Stop beside the viewfinder button that toggles detection overlays. The pencil
+edits the selected profile and the plus button creates a profile. Use the arrows beside
+Subject to step through detected groups without opening a menu. Choose Automatic in the
+Subject menu to follow the profile chain again. These controls stay available in all three sections.
+
+- **Camera** controls [Cinematic Motion](cinematic-smart-zoom.md). Preview plays once from the
+  current view in SmartZoom or Cinema. Cinema also plays on deliberate photo steps. Stop holds the visible frame.
+  Save to profile stores the camera alone for the selected named profile. Revert discards its draft.
+- **Framing** controls subject size, margins, zoom, protection, stability and weights.
+  Save to profile stores composition and camera together. Save for folder keeps folder overrides.
+- **Tools** contains model selection, detection overlays, saved crops, learning and object feedback.
+
 ## Model selector
 
-Open the optional SmartZoom Slot panel from the toolbar. **Detection model** lists local compiled models and their
+Open **SmartZoom → Tools**. The **Detection** menu lists local compiled models and their
 input resolution when metadata provides it. The list includes `~/Library/Application Support/Loupe/Models`, the
-configured model's directory and the selected model's directory. **Choose model…** opens a file picker for another local compiled model. These controls appear at the top of the panel.
+configured model's directory and the selected model's directory. **Browse…** opens a file picker for another local compiled model.
 
 Selecting a model loads and validates it off the main thread, preserving the profile and its composition settings.
+You can create, select and edit a profile without its model. The sidebar identifies Vision fallback
+while the selected model is unavailable. The profile keeps its own chain, weights and saved options.
 The last model selection survives relaunch. An unavailable remembered model falls back to the configured model.
 An incompatible or failed model leaves the previous selection active and shows an error in the panel.
 
@@ -38,7 +55,7 @@ starts no photo analysis. Catalog enumeration and model loading run off-main; th
 
 In the SmartZoom Slot panel, use **New profile…** to create a profile or **Edit profile…** to change the selected one.
 For the built-in Vision fallback, use **Edit Vision settings…** and **Apply to tab**; no custom model is required.
-Use **Save SmartZoom for folder** to retain those overrides for the folder. Vision itself remains a built-in profile.
+Use **Framing → Save for folder** to retain those overrides for the folder. Vision itself remains a built-in profile.
 
 Select categories from your configured model mappings, then **Add** a priority rule. Select multiple model categories
 to require them together. Vision categories are individual fallback rules. Select a rule to replace or remove it;

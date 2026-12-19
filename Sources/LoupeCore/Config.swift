@@ -360,6 +360,9 @@ public struct Config: Equatable, Sendable {
     public static let photoTransitionDurationRange = 0...1500
 
     public var cinematicMotion = Bundle.main.object(forInfoDictionaryKey: "LoupeZoomLab") as? Bool == true
+    public var cinematicCloseUps = false
+    public var cinematicStyle = CinematicStyle.cinematic
+    public var cinematicEnding = CinematicEnding.automatic
     public var cinematicMoveMilliseconds = 1400
     public var cinematicPauseMilliseconds = 300
     public var cinematicMaxZoom = 2.0
@@ -750,7 +753,7 @@ public struct Config: Equatable, Sendable {
                               "pan-indicators-on-switch", "photo-transition", "photo-transition-duration",
                               "photo-flow-analysis", "photo-flow-warp", "photo-flow-smoothing", "photo-flow-raw-smoothing",
                               "photo-flow-adaptive", "photo-flow-subpixel", "photo-flow-occlusion",
-                              "cinematic-motion", "cinematic-move-duration", "cinematic-pause-duration",
+                              "cinematic-motion", "cinematic-style", "cinematic-ending", "cinematic-close-ups", "cinematic-move-duration", "cinematic-pause-duration",
                               "cinematic-max-zoom", "cinematic-intensity", "photo-slideshow-dwell",
                               "spread", "spread-shift", "spread-direction", "spread-landscape", "spread-wide-ratio",
                               "thumb-wheel-zoom", "thumb-zoom-speed", "thumb-zoom-stops", "thumb-zoom-invert",
@@ -880,6 +883,9 @@ public struct Config: Equatable, Sendable {
         case "photo-flow-subpixel": return photoOpticalFlow.subpixel ? "yes" : "no"
         case "photo-flow-occlusion": return photoOpticalFlow.occlusion ? "yes" : "no"
         case "cinematic-motion": return cinematicMotion ? "yes" : "no"
+        case "cinematic-close-ups": return cinematicCloseUps ? "yes" : "no"
+        case "cinematic-style": return cinematicStyle.rawValue
+        case "cinematic-ending": return cinematicEnding.rawValue
         case "cinematic-move-duration": return String(cinematicMoveMilliseconds)
         case "cinematic-pause-duration": return String(cinematicPauseMilliseconds)
         case "cinematic-max-zoom": return formatNumber(cinematicMaxZoom)
@@ -1183,6 +1189,15 @@ public struct Config: Equatable, Sendable {
         case "cinematic-motion":
             guard let enabled = Self.bool(value) else { return .badValue }
             cinematicMotion = enabled
+        case "cinematic-close-ups":
+            guard let enabled = Self.bool(value) else { return .badValue }
+            cinematicCloseUps = enabled
+        case "cinematic-style":
+            guard let style = CinematicStyle(rawValue: value) else { return .badValue }
+            cinematicStyle = style
+        case "cinematic-ending":
+            guard let ending = CinematicEnding(rawValue: value) else { return .badValue }
+            cinematicEnding = ending
         case "cinematic-move-duration":
             guard let duration = Int(value), Self.cinematicMoveRange.contains(duration) else { return .badValue }
             cinematicMoveMilliseconds = duration

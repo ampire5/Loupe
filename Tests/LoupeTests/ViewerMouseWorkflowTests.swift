@@ -6,6 +6,25 @@ import Testing
 @testable import Loupe
 
 @MainActor @Suite(.serialized) struct ViewerMouseWorkflowTests {
+    @Test func unrelatedWheelEventsDoNotInvalidateSmartZoom() throws {
+        _ = NSApplication.shared
+        let reader = FileReader(threads: 1)
+        let cache = ImageCache(loader: MetalPyramidLoader(), reader: reader, pool: DecodePool(), limits: CacheLimits(config: Config()))
+        let thumbs = ThumbnailStore(directory: nil, reader: reader, thumbSize: 320, limitBytes: 0)
+        let session = ViewerSession(cache: cache, thumbnails: thumbs, positions: FolderPositions(database: nil))
+        let view = ViewerView(session: session, resampling: ResampleSettings(config: Config()))
+        defer { view.teardown(); session.close() }
+        session.smartZoom.select(.frame)
+        let revision = session.smartZoomRevision
+        let cg = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .line,
+                                      wheelCount: 2, wheel1: 0, wheel2: 1, wheel3: 0))
+        cg.flags = []
+        let event = try #require(NSEvent(cgEvent: cg))
+        try #require(!event.hasPreciseScrollingDeltas && event.scrollingDeltaY == 0)
+        view.scrollWheel(with: event)
+        #expect(session.smartZoomRevision == revision)
+    }
+
     @Test func referenceCaptureFinishesZoomAndClearsElasticMotion() throws {
         _ = NSApplication.shared
         let reader = FileReader(threads: 1)

@@ -16,6 +16,8 @@ public struct DetectorSetup: Equatable, Sendable {
         /// 0.2…1, as `subject-size`.
         public var size: Double
         public var composition = CompositionOptions()
+        /// Sparse overrides. Older profiles inherit the viewer's camera defaults.
+        public internal(set) var camera: [String: String] = [:]
     }
 
     /// `detector`: on in a new tab.
@@ -112,6 +114,7 @@ public struct DetectorSetup: Equatable, Sendable {
     /// kind is reported and left out, a mode without a target left is left out.
     public static func parse(_ text: String) -> (DetectorSetup, [String]) {
         var setup = DetectorSetup()
+        var cameraValidator = Config()
         var warnings: [String] = []
         enum Section { case top, classes, mode }
         var section = Section.top
@@ -147,6 +150,15 @@ public struct DetectorSetup: Equatable, Sendable {
                     ok = false
                 }
             case .mode:
+                if Config.profileCameraKeys.contains(key) {
+                    if cameraValidator.set(key, value) == .ok,
+                       key != "smart-zoom" || cameraValidator.smartZoomMode != .off {
+                        chains[chains.count - 1].mode.camera[key] = cameraValidator.text(forKey: key)
+                    } else {
+                        warnings.append("\(at): bad value for \(rawKey): \(value)")
+                    }
+                    continue
+                }
                 if let valid = chains[chains.count - 1].mode.composition.set(key, value) {
                     if !valid { warnings.append("\(at): bad value for \(rawKey): \(value)") }; continue
                 }

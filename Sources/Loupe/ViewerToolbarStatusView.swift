@@ -3,7 +3,20 @@ import HomeChrome
 import HomeScreenModel
 import LoupeCore
 
+enum ZoomWorkflow: Int, CaseIterable {
+    case manual, smart, cinema
+
+    init(mode: SmartZoomMode, cinematic: Bool) {
+        self = mode == .off ? .manual : (cinematic ? .cinema : .smart)
+    }
+
+    var title: String {
+        switch self { case .manual: "Manual"; case .smart: "SmartZoom"; case .cinema: "Cinema" }
+    }
+}
+
 enum ViewerStatusAction: Equatable {
+    case workflow(ZoomWorkflow)
     case info, advanced
     case position(Int), key(KeyAction), zoomPercent(Double)
     case mode(SmartZoomMode), profile(String), group(SubjectKind?)

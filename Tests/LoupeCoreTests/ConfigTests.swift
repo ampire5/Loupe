@@ -1201,6 +1201,8 @@ import Foundation
 
 /// One valid and one invalid sample value per key (nil: the key has no invalid value).
 private let keySamples: [String: (valid: String, invalid: String?)] = [
+    "cinematic-close-ups": ("yes", "maybe"),
+    "cinematic-style": ("explore", "fast"), "cinematic-ending": ("subject", "last"),
     "cinematic-motion": ("yes", "maybe"), "cinematic-move-duration": ("0", "6001"),
     "cinematic-pause-duration": ("800", "-1"), "cinematic-max-zoom": ("2.5", "0.9"),
     "cinematic-intensity": ("0.4", "1.1"),
@@ -1501,6 +1503,13 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
 @Test func cinematicMotionSettingsAreIndependentOfPhotoTransitions() {
     let defaults = Config()
     #expect(!defaults.cinematicMotion)
+    #expect(defaults.cinematicStyle == .cinematic && defaults.cinematicEnding == .automatic)
+    for style in CinematicStyle.allCases {
+        #expect(Config.parse("cinematic-style=\(style.rawValue)").0.cinematicStyle == style)
+    }
+    for ending in CinematicEnding.allCases {
+        #expect(Config.parse("cinematic-ending=\(ending.rawValue)").0.cinematicEnding == ending)
+    }
     #expect(defaults.cinematicMoveMilliseconds == 1400)
     #expect(defaults.cinematicPauseMilliseconds == 300)
     #expect(defaults.cinematicMaxZoom == 2)

@@ -25,19 +25,28 @@ import LoupeCore
                 if groups.count < 20, let pair = SubjectKind(rawValue: custom[i].rawValue + "+" + custom[j].rawValue) { groups.append(pair) }
             } }
             groups += SubjectKind.vision
-            var state = SmartZoomPanel.Snapshot(mode: .pan, profile: "balanced", profiles: ["balanced", "portrait", "scene"],
+            var state = SmartZoomPanel.Snapshot(mode: .frame, profile: "balanced", profiles: ["balanced", "portrait", "scene"],
                 groups: groups, selected: groups.first, kinds: kinds, options: .init(), size: 0.85,
-                note: "Group: Face · All selected objects retained", showsBoxes: false)
+                note: "Group: Face · All selected objects retained", showsBoxes: false, canEditProfile: true, camera: .init(enabled: true), canPreview: true)
             host.register(SlotTabDescriptor(id: FolderSlotSettings.smartzoom, title: "SmartZoom", singleton: true) { _ in
                 let page = panel ?? SmartZoomPanel(); panel = page
                 page.source = { state }
+                page.editCamera = { key, value in
+                    if key == "cinematic-style", let style = CinematicStyle(rawValue: value) { state.camera.style = style }
+                    panel?.refresh()
+                }
+                page.chooseWorkflow = { workflow in
+                    state.mode = workflow == .manual ? .off : .frame
+                    state.camera.enabled = workflow == .cinema
+                    panel?.refresh()
+                }
                 page.chooseMode = { state.mode = $0; page.refresh() }
                 page.edit = { key, value in _ = state.options.set(key, value); page.refresh() }
                 return SlotPage(view: page.view, visibilityChanged: { page.setVisible($0) })
             })
             let other = SlotTabID(rawValue: "other")
             host.register(SlotTabDescriptor(id: other, title: "Other") { _ in SlotPage(view: NSView()) })
-            host.configure(.init(tabs: [FolderSlotSettings.smartzoom, other], size: 440), edge: .right)
+            host.configure(.init(tabs: [FolderSlotSettings.smartzoom, other], size: round == 1 ? 340 : 440), edge: .right)
             host.start(); window.orderFront(nil)
             func flush() { content.layoutSubtreeIfNeeded(); CATransaction.flush() }
             measure(round, "first-show") { host.show(.right); flush() }
@@ -48,17 +57,49 @@ import LoupeCore
                 measure(round, "group") { state.selected = kinds.randomElement(); panel?.refresh(); flush() }
                 measure(round, "weight") { state.options.weights[kinds[0]] = state.options.weights[kinds[0]] == 1.25 ? 1 : 1.25; panel?.refresh(); flush() }
             }
-            if round == 1, let panel {
-                let buttons = descendants(panel.view).compactMap { $0 as? NSButton }
-                buttons.first { $0.title == "Type weights ▸" }?.performClick(nil)
-                flush()
-                let sliders = descendants(panel.view).compactMap { $0 as? NSSlider }
-                if let slider = sliders.last {
-                    measure(round, "control-action") { slider.doubleValue = 1.25; slider.sendAction(slider.action, to: slider.target); flush() }
+            if let panel {
+                let controls = descendants(panel.view)
+                func segment(_ key: String) -> NSSegmentedControl {
+                    controls.first { $0.identifier?.rawValue == key } as! NSSegmentedControl
                 }
-                if let bitmap = content.bitmapImageRepForCachingDisplay(in: content.bounds) {
-                    content.cacheDisplay(in: content.bounds, to: bitmap)
-                    try? bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "/tmp/loupe-smartzoom-panel.png"))
+                let workflow = segment("smartzoom.workflow")
+                for i in [0, 1, 2, 0, 2] {
+                    measure(round, "workflow") {
+                        workflow.selectedSegment = i
+                        workflow.sendAction(workflow.action, to: workflow.target)
+                        flush()
+                        precondition(workflow.selectedSegment == i && segment("smartzoom.mode").isEnabled == (i != 0))
+                    }
+                }
+                let sections = segment("smartzoom.section")
+                let styles = segment("cinematic-style")
+                for i in [0, 2, 1] {
+                    measure(round, "style") {
+                        styles.selectedSegment = i
+                        styles.sendAction(styles.action, to: styles.target)
+                        flush()
+                    }
+                }
+                state.camera.closeUps = true
+                state.camera.style = .explore
+                state.camera.maximumFitScale = 2.5
+                state.camera.intensity = 0.85
+                state.camera.ending = .subject
+                state.profile = "balanced"
+                state.selected = .face
+                panel.refresh()
+                for i in [0, 1, 2, 0] {
+                    measure(round, "section-\(i)") {
+                        sections.selectedSegment = i
+                        sections.sendAction(sections.action, to: sections.target)
+                        flush()
+                    }
+                    let rect = panel.view.convert(panel.view.bounds, to: content)
+                    if round == 1, let bitmap = content.bitmapImageRepForCachingDisplay(in: rect) {
+                        content.cacheDisplay(in: rect, to: bitmap)
+                        try? bitmap.representation(using: .png, properties: [:])?.write(
+                            to: Config.directory.appendingPathComponent("smartzoom-\(i).png"))
+                    }
                 }
             }
             host.cancelInteraction(); host.hide(.right)

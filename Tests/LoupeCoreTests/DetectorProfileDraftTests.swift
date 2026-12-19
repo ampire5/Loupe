@@ -53,3 +53,65 @@ private let profileText = "# private configuration\n[classes]\nCAT=cat\nDOG=dog\
         #expect(edited.contains(header))
     }
 }
+
+@Test func profileCameraRoundTripsWithoutChangingOtherProfilesOrManualMode() throws {
+    var base = Config()
+    base.detector = true
+    base.detectorMode = "play"
+    base.smartZoomMode = .pan
+    var edited = base
+    edited.smartZoomMode = .frame
+    edited.cinematicStyle = .explore
+    edited.cinematicMotion = true
+    edited.cinematicCloseUps = true
+    edited.cinematicEnding = .subject
+    edited.cinematicMaxZoom = 2.5
+    edited.cinematicIntensity = 0.85
+    edited.cinematicMoveMilliseconds = 1800
+    edited.cinematicPauseMilliseconds = 600
+    let draft = DetectorProfileDraft(name: "play", chain: [.face])
+    let saved = try draft.writing(in: profileText, creating: false, camera: edited.profileCameraValues)
+    let result = DetectorSetup.parse(saved)
+    #expect(result.1.isEmpty)
+    #expect(saved.contains("# keep") && saved.contains("[other]\nchain=dog"))
+    base.detectorSetup = result.0
+    #expect(base.applyingProfileCamera([:]).profileCameraValues == edited.profileCameraValues)
+    let drafts = ["play": ["cinematic-style": "subtle", "smart-zoom": "pan"]]
+    let preview = base.applyingProfileCamera(drafts)
+    #expect(preview.cinematicStyle == .subtle && preview.smartZoomMode == .pan)
+    #expect(base.applyingProfileCamera([:]).cinematicStyle == .explore)
+    base.smartZoomMode = .off
+    #expect(base.applyingProfileCamera(drafts).smartZoomMode == .off)
+    let manual = try draft.writing(in: saved, creating: false, camera: base.applyingProfileCamera([:]).profileCameraValues)
+    #expect(DetectorSetup.parse(manual).0.mode("play")?.camera["smart-zoom"] == "frame")
+    base.detectorMode = "other"
+    #expect(base.applyingProfileCamera(drafts) == base)
+    base.detectorMode = "play"
+    base.detector = false
+    #expect(base.applyingProfileCamera(drafts) == base)
+}
+
+@Test func cameraProfileValidatesValuesAndInheritsMissingDefaults() throws {
+    let (setup, warnings) = DetectorSetup.parse(profileText + """
+    cinematic-motion=yes
+    cinematic-style=unknown
+    cinematic-max-zoom=10
+    smart-zoom=off
+    cinematic-intensity=0.75
+    """)
+    #expect(warnings.count == 3)
+    #expect(setup.mode("other")?.camera == ["cinematic-motion": "yes", "cinematic-intensity": "0.75"])
+    var config = Config()
+    config.detector = true
+    config.detectorMode = "other"
+    config.detectorSetup = setup
+    config.cinematicStyle = .subtle
+    let resolved = config.applyingProfileCamera([:])
+    #expect(resolved.cinematicStyle == .subtle && resolved.cinematicIntensity == 0.75)
+    let draft = DetectorProfileDraft(name: "new", chain: [.object])
+    let created = try draft.writing(in: profileText, creating: true, camera: resolved.profileCameraValues)
+    #expect(DetectorSetup.parse(created).0.mode("new")?.camera == resolved.profileCameraValues)
+    #expect(throws: DetectorProfileDraft.Invalid.range) {
+        try draft.writing(in: profileText, creating: true, camera: ["cinematic-intensity": "1.1"])
+    }
+}

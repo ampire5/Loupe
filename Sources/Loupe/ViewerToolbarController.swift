@@ -146,12 +146,12 @@ import LoupeCore
             return group(item, [("minus.magnifyingglass", "Zoom Out", "Zoom out"),
                                 ("plus.magnifyingglass", "Zoom In", "Zoom in")], action: #selector(zoomClicked(_:)))
         case .zoomSet:
-            let workflow = NSToolbarItemGroup(itemIdentifier: item.identifier, titles: ["Manual", "SmartZoom"],
-                selectionMode: .selectOne, labels: ["Manual Zoom", "SmartZoom"], target: self,
+            let workflow = NSToolbarItemGroup(itemIdentifier: item.identifier, titles: ZoomWorkflow.allCases.map(\.title),
+                selectionMode: .selectOne, labels: ["Manual Zoom", "SmartZoom", "Cinema"], target: self,
                 action: #selector(workflowClicked(_:)))
             workflow.controlRepresentation = .expanded
             workflow.label = "Zoom Mode"
-            workflow.toolTip = "Switch between Manual and SmartZoom"
+            workflow.toolTip = "Manual zoom, automatic framing or a camera route on each photo"
             return workflow
         case .zoomModes:
             let presets = group(item, Self.manualPresets.map { ($0.symbol, $0.label, $0.label) },
@@ -338,7 +338,7 @@ import LoupeCore
         for item in [Item.zoom, .zoomSet, .zoomModes, .smartModes, .keepZoom, .smartZoom, .neighbors] {
             if let control = items[item.identifier], control.isEnabled != hasPhoto { control.isEnabled = hasPhoto }
         }
-        select(smartMode == .off ? 0 : 1, in: .zoomSet)
+        select(ZoomWorkflow(mode: smartMode, cinematic: status.zoomDetails?.cinematic == true).rawValue, in: .zoomSet)
         select(Self.manualPresets.firstIndex { $0.mode == zoomMode } ?? -1, in: .zoomModes)
         select(Self.smartPresets.firstIndex { $0.mode == smartMode } ?? -1, in: .smartModes)
         let keeping = status.zoomDetails?.keepingZoom == true
@@ -393,10 +393,8 @@ import LoupeCore
         }
     }
     @objc private func workflowClicked(_ sender: NSToolbarItemGroup) {
-        switch sender.selectedIndex {
-        case 0: actions.zoom(.manualZoom)
-        case 1: actions.zoom(.zoomSubject)
-        default: break
+        if let workflow = ZoomWorkflow(rawValue: sender.selectedIndex) {
+            actions.statusAction?(.workflow(workflow))
         }
     }
     @objc private func manualPresetClicked(_ sender: NSToolbarItemGroup) {

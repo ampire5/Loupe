@@ -80,6 +80,8 @@ import LoupeCore
         let created = initial?.chain.count == 1 && initial?.composition.weights.values.contains(1.75) == true
             && controller.session.smartZoom.mode == .off
         print("PROFILE created-and-selected ok=\(created)")
+        // A floating slot may have hidden while the sheet owned the window.
+        showPanel(controller)
         start = cpu(); click("Edit profile…", in: root)
         guard let edit = parent.attachedSheet?.contentView else { fatalError("Edit sheet missing") }
         edit.layoutSubtreeIfNeeded(); print("PROFILE edit-mainCPUms=\((cpu() - start) * 1000)")
@@ -93,6 +95,8 @@ import LoupeCore
         let saved = Settings.shared.config.detectorSetup.modes.first { $0.name == "bench-custom" }
         let edited = saved?.chain.first == .face && saved?.chain.count == 2 && saved?.composition.weights.values.contains(2) == true
         print("PROFILE edited-order-and-weights ok=\(edited)")
+        // A floating slot may have hidden while the sheet owned the window.
+        showPanel(controller)
         start = cpu(); click("Edit profile…", in: root)
         guard let again = parent.attachedSheet?.contentView else { fatalError("Reopen sheet missing") }
         again.layoutSubtreeIfNeeded(); print("PROFILE return-mainCPUms=\((cpu() - start) * 1000)")
@@ -100,7 +104,33 @@ import LoupeCore
         await wait { parent.attachedSheet == nil }
         let cancelled = Settings.shared.config.detectorSetup.modes.first { $0.name == "bench-custom" } == saved
         print("PROFILE cancel-keeps-profile ok=\(cancelled)")
-        return created && edited && cancelled
+        showPanel(controller)
+        let panel = controller.makeSmartZoomPanel()
+        panel.setVisible(true)
+        defer { panel.setVisible(false) }
+        let defaults = Settings.shared.config.cinematicStyle
+        let nextStyle: CinematicStyle = defaults == .explore ? .subtle : .explore
+        guard let style = descendants(panel.view).first(where: { $0.identifier?.rawValue == "cinematic-style" }) as? NSSegmentedControl,
+              let save = descendants(panel.view).first(where: { $0.identifier?.rawValue == "smartzoom.save-camera" }) as? NSButton,
+              let index = CinematicStyle.allCases.firstIndex(of: nextStyle) else { return false }
+        style.selectedSegment = index
+        style.sendAction(style.action, to: style.target)
+        let preview = controller.viewerView.cinematicConfiguration.style == nextStyle
+            && Settings.shared.config.cinematicStyle == defaults
+        panel.revertCamera?()
+        let reverted = controller.viewerView.cinematicConfiguration.style == defaults
+        style.selectedSegment = index
+        style.sendAction(style.action, to: style.target)
+        save.performClick(nil)
+        await wait {
+            Settings.shared.config.detectorSetup.mode("bench-custom")?.camera["cinematic-style"] == nextStyle.rawValue
+        }
+        panel.chooseProfile?("Vision")
+        let inherited = controller.viewerView.cinematicConfiguration.style == defaults
+        panel.chooseProfile?("bench-custom")
+        let restored = controller.viewerView.cinematicConfiguration.style == nextStyle
+        print("PROFILE camera preview=\(preview) reverted=\(reverted) inherited=\(inherited) restored=\(restored)")
+        return created && edited && cancelled && preview && reverted && inherited && restored
     }
     private static func wait(_ condition: () -> Bool) async {
         for _ in 0..<1500 { if condition() { return }; try? await Task.sleep(for: .milliseconds(10)) }

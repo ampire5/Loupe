@@ -8,6 +8,7 @@ public struct ImageStatus: Equatable, Sendable {
     /// Structured controls for the toolbar; the stats line remains a human-readable description.
     public struct ZoomDetails: Equatable, Sendable {
         public var mode: SmartZoomMode
+        public var cinematic = false
         public var profile: String
         public var group: String
         public var scale: Double

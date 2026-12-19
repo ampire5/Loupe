@@ -6,6 +6,12 @@ import QuartzCore
 @MainActor final class CinematicController {
     struct Configuration: Equatable {
         var enabled = false
+        var closeUps = false
+        var panOnly = false
+        var preview = false
+        var afterBurst = false
+        var style = CinematicStyle.cinematic
+        var ending = CinematicEnding.automatic
         var movementMS = 1_400
         var pauseMS = 300
         var maximumFitScale = 2.0
@@ -52,6 +58,7 @@ import QuartzCore
         var from: ViewTransform
         var to: ViewTransform
         var started: CFTimeInterval
+        let move: CinematicMove
     }
 
     private struct Route {
@@ -61,6 +68,7 @@ import QuartzCore
         var configuration: Configuration
         var transition: UInt64?
         var request: AppearanceRequest?
+        var retriedAppearance = false
         var firstPresentation: CFTimeInterval?
         var targets: [ViewTransform]?
         var leg: Leg?
@@ -73,6 +81,8 @@ import QuartzCore
     private var wait: Task<Void, Never>?
     var onTransform: ((ViewTransform) -> Void)?
     var onFrames: ((Bool) -> Void)?
+    var onRetryAppearance: (() -> Void)?
+    var onDetectionTimeout: ((Visit) -> Void)?
     var onResolved: ((Visit, Outcome) -> Void)?
     var fit: ViewTransform? { route?.fit }
     var visit: Visit? { route?.visit }
@@ -91,11 +101,13 @@ import QuartzCore
         guard let current = route, current.firstPresentation == nil else { return nil }
         if let request = current.request { return request }
         let id = current.id
+        let retry = current.retriedAppearance
         let request = AppearanceRequest(visit: current.visit, fit: current.fit) { [weak self] timestamp in
+            guard self?.route?.retriedAppearance == retry else { return }
             self?.didPresent(timestamp, id: id)
         }
         route?.request = request
-        route?.transition = transition
+        if let transition { route?.transition = transition }
         return request
     }
 
@@ -105,15 +117,22 @@ import QuartzCore
         startWhenReady()
     }
 
-    func setTargets(_ targets: [ViewTransform], for visit: Visit, at time: CFTimeInterval) {
+    func setTargets(_ plan: CinematicPlan, for visit: Visit, at time: CFTimeInterval) {
         guard let current = route, current.visit == visit, current.targets == nil else { return }
         if let shown = current.firstPresentation, time - shown > current.configuration.detectionTimeout {
-            route?.targets = []
+            expireDetection()
+            return
         } else {
-            var stops = Array(targets.prefix(current.configuration.maximumStops))
-            // Close one circuit, then park. Slideshows retain their bounded dwell time.
-            if current.configuration.maximumStops > 2, stops.count > 1 { stops.append(stops[0]) }
-            if stops.first == current.fit { stops.removeFirst() }
+            let config = current.configuration
+            var stops = plan.stops(from: current.fit, style: config.style, ending: config.ending,
+                                        maximumStops: config.maximumStops)
+            // A deliberate replay at the endpoint can reveal context before returning.
+            if stops.isEmpty, config.preview, !config.panOnly, config.movementMS > 0,
+               !plan.views.isEmpty, current.fit.scale > current.fit.fitScale * 1.15 {
+                var wide = current.fit.withMode(.fit)
+                wide.center = CGPoint(x: 0.5, y: 0.5)
+                stops = [wide, current.fit]
+            }
             route?.targets = stops
         }
         startWhenReady()
@@ -121,10 +140,9 @@ import QuartzCore
 
     func tick(at time: CFTimeInterval) {
         guard let current = route, let leg = current.leg else { return }
-        let duration = Double(current.configuration.movementMS) / 1_000
-        let fraction = (time - leg.started) / duration
+        let fraction = (time - leg.started) / leg.move.duration
         if fraction < 1 {
-            onTransform?(CinematicPath.transform(from: leg.from, to: leg.to, fraction: fraction))
+            onTransform?(leg.move.frame(from: leg.from, to: leg.to, fraction: fraction))
             return
         }
         route?.leg = nil
@@ -145,9 +163,13 @@ import QuartzCore
     func limitToSlideshow() {
         guard let current = route else { return }
         route?.configuration.maximumStops = 2
-        if let targets = current.targets {
-            let count = max(2, current.targetIndex + 1)
-            route?.targets = Array(targets.prefix(count))
+        if let targets = current.targets, targets.count > 2 {
+            // Preserve an in-flight leg. Use the remaining slot for the planned ending.
+            if current.targetIndex == 0 {
+                route?.targets = [targets[0], targets[targets.count - 1]]
+            } else {
+                route?.targets = Array(targets.prefix(current.targetIndex + 1))
+            }
         }
     }
 
@@ -155,7 +177,19 @@ import QuartzCore
 
     private func didPresent(_ timestamp: CFTimeInterval?, id: UInt64) {
         guard let current = route, current.id == id, current.firstPresentation == nil else { return }
-        guard let timestamp, timestamp > 0 else { finish(.staticFrame); return }
+        guard let timestamp, timestamp > 0 else {
+            // A skipped drawable must not strand an automatic visit at the preparatory Fit.
+            // Keep the same targets and transition gate, but ask for a fresh unblended frame.
+            if current.configuration.maximumStops != 2, !current.retriedAppearance, let onRetryAppearance {
+                route?.retriedAppearance = true
+                route?.request = nil
+                schedule(after: StepGate.waitLimit, id: id) { $0.didPresent(nil, id: id) }
+                onRetryAppearance()
+            } else {
+                settleWithoutMotion(current)
+            }
+            return
+        }
         route?.firstPresentation = timestamp
         route?.request = nil
         wait?.cancel()
@@ -163,36 +197,66 @@ import QuartzCore
         startWhenReady()
         if route?.id == id, route?.targets == nil {
             schedule(after: max(0, timestamp + current.configuration.detectionTimeout - CACurrentMediaTime()), id: id) {
-                $0.route?.targets = []
-                $0.startWhenReady()
+                $0.expireDetection()
             }
         }
+    }
+
+    private func settleWithoutMotion(_ current: Route) {
+        if !current.configuration.preview && current.configuration.maximumStops != 2 {
+            if let last = current.targets?.last {
+                onTransform?(last)
+            } else if current.targets == nil {
+                onDetectionTimeout?(current.visit)
+            }
+        }
+        if route?.id == current.id { finish(.staticFrame) }
+    }
+
+    private func expireDetection() {
+        guard let current = route, current.targets == nil else { return }
+        settleWithoutMotion(current)
     }
 
     private func startWhenReady() {
         guard let current = route, current.firstPresentation != nil, current.leg == nil,
               let targets = current.targets else { return }
-        guard let first = targets.first else { finish(.staticFrame); return }
+        guard let first = targets.first, let last = targets.last else { finish(.staticFrame); return }
         if current.transition != nil {
-            schedule(after: current.configuration.presentationTimeout, id: current.id) { $0.finish(.staticFrame) }
+            schedule(after: current.configuration.presentationTimeout, id: current.id) { camera in
+                if let pending = camera.route { camera.settleWithoutMotion(pending) }
+            }
             return
         }
+        if current.configuration.afterBurst, let shown = current.firstPresentation {
+            let remaining = shown + PhotoTransitionPolicy.Cadence.settlingInterval - CACurrentMediaTime()
+            if remaining > 0 {
+                schedule(after: remaining, id: current.id) { $0.startWhenReady() }
+                return
+            }
+        }
         if current.configuration.movementMS == 0 {
-            onTransform?(first)
+            onTransform?(last)
             if route?.id == current.id { finish(.staticFrame) }
             return
         }
         wait?.cancel()
         wait = nil
-        route?.leg = Leg(from: current.fit, to: first, started: CACurrentMediaTime())
-        onFrames?(true)
+        startLeg(from: current.fit, to: first, final: targets.count == 1, config: current.configuration)
     }
 
     private func advance(after first: ViewTransform) {
         guard let current = route, let targets = current.targets,
               targets.indices.contains(current.targetIndex + 1) else { finish(.settled); return }
         route?.targetIndex += 1
-        route?.leg = Leg(from: first, to: targets[current.targetIndex + 1], started: CACurrentMediaTime())
+        startLeg(from: first, to: targets[current.targetIndex + 1], final: current.targetIndex + 2 == targets.count,
+                 config: current.configuration)
+    }
+
+    private func startLeg(from: ViewTransform, to: ViewTransform, final: Bool, config: Configuration) {
+        let move = CinematicMove(from: from, to: to, style: config.style, baseMS: config.movementMS,
+                                 final: final, intensity: config.panOnly ? 0 : config.intensity, maximumFitScale: config.maximumFitScale)
+        route?.leg = Leg(from: from, to: to, started: CACurrentMediaTime(), move: move)
         onFrames?(true)
     }
 

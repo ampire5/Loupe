@@ -57,6 +57,69 @@ import LoupeRender
         #expect(saved?.composition.maxCrop[.face] == 1)
     }
 
+    @Test func cameraControlsShareSettingsAndExplicitPreviewCanStop() throws {
+        _ = NSApplication.shared
+        let panel = SmartZoomPanel()
+        var state = SmartZoomPanel.Snapshot(mode: .frame, profile: "Vision", profiles: ["Vision"], groups: [.object],
+            selected: .object, kinds: [.object], options: .init(), size: 0.7, note: "", showsBoxes: false, canPreview: true)
+        panel.source = { state }
+        var writes: [String: String] = [:]
+        panel.editCamera = { writes[$0] = $1 }
+        panel.preview = { state.playing = true }
+        panel.stop = { state.playing = false }
+        panel.setVisible(true)
+        func control(_ key: String) -> NSView? {
+            descendants(panel.view).first { $0.identifier?.rawValue == key }
+        }
+        var chosen: SubjectKind?
+        panel.chooseGroup = { chosen = $0 }
+        let next = try #require(control("smartzoom.next-group") as? NSButton)
+        let previous = try #require(control("smartzoom.previous-group") as? NSButton)
+        #expect(!next.isEnabled && !previous.isEnabled)
+        state.groups = [.face, .person, .object]
+        state.canEditProfile = true
+        panel.refresh()
+        next.performClick(nil)
+        #expect(chosen == .face)
+        previous.performClick(nil)
+        #expect(chosen == .person)
+        let timing = try #require(control("smartzoom.timing") as? NSButton)
+        timing.performClick(nil)
+        let movement = try #require(control("cinematic-move-duration"))
+        #expect(!movement.isHiddenOrHasHiddenAncestor)
+        timing.performClick(nil)
+        #expect(movement.isHiddenOrHasHiddenAncestor)
+        let style = try #require(control("cinematic-style") as? NSSegmentedControl)
+        #expect(style.selectedSegment == 1)
+        style.selectedSegment = 2
+        style.sendAction(style.action, to: style.target)
+        #expect(writes["cinematic-style"] == "explore")
+        let ending = try #require(control("cinematic-ending") as? NSPopUpButton)
+        panel.menuNeedsUpdate(try #require(ending.menu))
+        ending.selectItem(at: 1)
+        ending.sendAction(ending.action, to: ending.target)
+        #expect(writes["cinematic-ending"] == "subject")
+        let detail = try #require(control("cinematic-close-ups") as? NSButton)
+        detail.performClick(nil)
+        #expect(writes["cinematic-close-ups"] == "yes")
+        let play = try #require(control("smartzoom.preview") as? NSButton)
+        play.performClick(nil)
+        panel.refresh()
+        #expect(state.playing && play.title == "Stop")
+        play.performClick(nil)
+        #expect(!state.playing)
+        state.mode = .pan
+        state.camera.style = .subtle
+        panel.refresh()
+        #expect(!detail.isEnabled && style.selectedSegment == 0)
+        let section = try #require(control("smartzoom.section") as? NSSegmentedControl)
+        for index in [1, 2, 0] {
+            section.selectedSegment = index
+            section.sendAction(section.action, to: section.target)
+        }
+        #expect(control("cinematic-style") === style)
+    }
+
     @Test func quickRadiusControlUsesTheExistingEditRouteAndStaysQuietWhenHidden() throws {
         _ = NSApplication.shared
         let panel = SmartZoomPanel()
@@ -68,6 +131,9 @@ import LoupeRender
         }
         panel.refresh(); #expect(calls == 0)
         panel.setVisible(true)
+        let selector = try #require(descendants(panel.view).first { $0.identifier?.rawValue == "smartzoom.section" } as? NSSegmentedControl)
+        selector.selectedSegment = 1
+        selector.sendAction(selector.action, to: selector.target)
         let row = try #require(descendants(panel.view).first { $0.identifier?.rawValue == "smartzoom.circle-radius" })
         let slider = try #require(descendants(row).compactMap { $0 as? NSSlider }.first)
         var edited: (String, String)?
