@@ -44,4 +44,4 @@ selection and entering the previous folder at its bottom. Use
 LOUPE_COLD_OPENING_BENCH=1 to delay the full image reader by four seconds.
 The latter checks that a card or the live cover survives beyond both
 former deadlines, then verifies actual image presentation and cancellation
-of a second pending open. Pixel sampling is optional and may be unavailable.
+of a second pending open. Since 7.3 this probe uses presentation receipts without screen capture.

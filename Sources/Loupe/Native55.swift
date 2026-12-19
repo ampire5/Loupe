@@ -170,6 +170,7 @@ private final class Canvas55: NSView {
     private(set) var overview = false
     private var overviewDepth: CGFloat = 0
     private var settlingDepth: (from: CGFloat, to: CGFloat, start: Double)?
+    private var pressedFolder: URL?
     private var inwardID: String?
     private var inwardAmount: CGFloat = 0
     var previewingChapter: Bool { chapter.active }
@@ -177,14 +178,15 @@ private final class Canvas55: NSView {
 
     @discardableResult func confirmChapter() -> Bool { chapter.confirm() }
 
-    fileprivate var canOverview: Bool {
+    var canOverview: Bool {
         NeighborOverview.enabled && active && page?.chapterSource != nil
     }
 
     fileprivate func beginOverview(at point: CGPoint) {
         inwardID = nil
-        guard !overview, !chapter.active else { return }
         let local = convert(point, from: nil)
+        pressedFolder = overview ? carousel.folder(at: local, size: bounds.size) : nil
+        guard !overview, !chapter.active else { return }
         inwardID = shown.first(where: { $0.2.contains(local) })?.1
     }
 
@@ -193,7 +195,12 @@ private final class Canvas55: NSView {
         settlingDepth = nil
         inwardAmount = !overview && inwardID != nil ? min(1, max(0, -distance / 105)) : 0
         if distance > 4 && !overview { startOverview() }
-        overviewDepth = min(2, max(0, (overview ? 1 : 0) + distance / 140))
+        if overview && distance < 0 && pressedFolder != page?.chapterSource {
+            // Keep the side card in place until the gesture commits.
+            overviewDepth = 1
+        } else {
+            overviewDepth = min(2, max(0, (overview ? 1 : 0) + distance / 140))
+        }
         invalidateFrame()
     }
 
@@ -209,7 +216,7 @@ private final class Canvas55: NSView {
     }
 
     fileprivate func finishOverview(_ distance: CGFloat) -> Bool {
-        defer { inwardID = nil; inwardAmount = 0 }
+        defer { inwardID = nil; inwardAmount = 0; pressedFolder = nil }
         guard canOverview else { leaveOverview(); return true }
         if chapter.active {
             if distance < -50 { confirmChapter() }
@@ -226,7 +233,12 @@ private final class Canvas55: NSView {
             return true
         }
         if overview && distance <= -70 {
-            openOverviewSelection()
+            guard let target = pressedFolder, let page, let source = page.chapterSource else {
+                settleOverview(1)
+                return true
+            }
+            if target == source { leaveOverview() }
+            else { page.openChapter(target, from: source) }
             return true
         }
         let wasOverview = overview

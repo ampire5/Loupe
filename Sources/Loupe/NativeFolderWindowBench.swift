@@ -315,6 +315,10 @@ import ImageIO
             }
             let selection = try require(page.primary55)
             let id = try require(page.id55(selection))
+            try await wait("confirmed inward card") {
+                guard grid.valid62(id), let cell = page.cell55(selection, .zero, showName: false, meta: false, cover: false) else { return false }
+                return grid.borrow(cell.key) != nil && grid.canOverview
+            }
             let rect = try require(grid.selectedRect(id))
             let card = grid.convert(CGPoint(x: rect.midX, y: rect.midY), to: nil)
             try drag(-110, at: card)
@@ -405,6 +409,23 @@ import ImageIO
                     try await wait("chapter top") { grid.topOffset < 1 && (grid.report["lag"] as? Double ?? 1) < 1 }
                 }
             }
+            for side: CGFloat in [0.92, 0.08] {
+                try await wait("interactive folder") {
+                    page.total55 == (side > 0.5 ? 260 : 3) && grid.canOverview && grid.ready > 0 &&
+                    (grid.report["moving"] as? Bool) == false && (grid.report["lag"] as? Double ?? 1) < 1
+                }
+                try drag(110)
+                try await wait("side folder") { grid.overview && grid.overviewNeighborCount > 0 }
+                try await Task.sleep(for: .milliseconds(240))
+                let point = grid.convert(CGPoint(x: grid.bounds.width * side, y: grid.bounds.midY), to: nil)
+                try drag(-110, at: point)
+                try await wait("right-up on side card") {
+                    page.total55 == (side > 0.5 ? 3 : 260) &&
+                    host.location == (side > 0.5 ? .folder(sibling) : originalLocation) &&
+                    grid.ready > 0 && !grid.overview
+                }
+                print("Carousel under cursor PASS", side)
+            }
             let sessions = try require(viewer.missionSessions)
             let original = sessions.selected
             let next = viewer.missionAdd(sibling)
@@ -432,6 +453,26 @@ import ImageIO
             try key(36)
             try await wait("overview select") {
                 registry.tabOverview(in: window) == nil && sessions.selected == next && page.total55 == 3 && grid.ready > 0
+            }
+            if CommandLine.arguments.contains("-mission-tab-preview-height") {
+                window.contentView?.layoutSubtreeIfNeeded()
+                let strip = try require(host.tabMount.subviews.compactMap { $0 as? MissionTabStrip }.first)
+                try check(strip.bounds.height == 186, "Maximum strip height in grid")
+                try await wait("tab viewer source") {
+                    guard let id = page.id55(0) else { return false }
+                    return grid.valid62(id) && grid.canOverview && grid.ready > 0
+                }
+                grid.testPick()
+                try await wait("tab viewer") { !viewer.isShowingHome && viewer.zoomTransit.result == "presented" }
+                try await wait("maximum strip in viewer") {
+                    window.contentView?.layoutSubtreeIfNeeded()
+                    return strip.window === window && strip.superview !== host.tabMount && strip.bounds.height == 186
+                }
+                viewer.browseFolder(nil)
+                try await wait("maximum strip restored") {
+                    viewer.isShowingHome && strip.superview === host.tabMount && strip.bounds.height == 186
+                }
+                print("Maximum tab height PASS grid/viewer/grid", strip.bounds.height - 18)
             }
             print("Tab overview motion PASS")
             fflush(nil)

@@ -185,16 +185,23 @@ import LoupeCore
         grid?.invalidateFrame()
     }
 
-    /// Clicking a side cover centers it. A click on the centered folder opens it.
-    func click(_ point: CGPoint, size: CGSize) -> Bool {
-        guard valid(), size.width > 0 else { return false }
+    private func hit(_ point: CGPoint, size: CGSize) -> Int? {
+        guard valid(), size.width > 0 else { return nil }
         let target = Int((position + (point.x - size.width / 2) / (size.width * 0.54)).rounded())
         let distance = CGFloat(target) - position
         let scale = 1 - 0.15 * min(1, abs(distance))
         let frame = CGRect(x: size.width * (0.5 + 0.54 * distance - 0.25 * scale),
                            y: size.height * (0.5 - 0.25 * scale),
                            width: size.width * 0.5 * scale, height: size.height * 0.5 * scale + 44)
-        guard frame.contains(point), folders[target] != nil else { return false }
+        return frame.contains(point) && folders[target] != nil ? target : nil
+    }
+
+    func folder(at point: CGPoint, size: CGSize) -> URL? {
+        hit(point, size: size).flatMap { folders[$0] }
+    }
+
+    func click(_ point: CGPoint, size: CGSize) -> Bool {
+        guard let target = hit(point, size: size) else { return false }
         if abs(CGFloat(target) - position) < 0.20 { return true }
         idle?.cancel()
         snap(to: CGFloat(target))

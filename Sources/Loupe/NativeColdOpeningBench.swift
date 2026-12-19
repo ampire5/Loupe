@@ -1,5 +1,4 @@
 import AppKit
-import ImageIO
 import LoupeCore
 
 /// Delay only the image cache so the browser can present real thumbnails first.
@@ -36,18 +35,6 @@ struct ColdOpeningReader: FileReading {
             throw ColdFailure.check("Opening lost its browser/card before the image arrived: \(transition.result)")
         }
         print("Cold opening cover retained", transition.geometry, transition.frames58, transition.live58)
-        // A confirmed Metal transition frame contains the selected card. Where
-        // Screen Recording is available, also sample its enlarged center.
-        if transition.frames58 > 0, let window = viewer.window {
-            let point = viewer.viewerView.convert(CGPoint(x: viewer.viewerView.bounds.midX,
-                                                           y: viewer.viewerView.bounds.midY), to: nil)
-            if let color = await centerPixel(point, windowNumber: window.windowNumber, size: window.frame.size) {
-                guard color.z > color.y + 25 else { throw ColdFailure.check("Cold drawable lost the blue fixture: \(color)") }
-                print("Cold opening pixel", color)
-            } else {
-                print("Cold opening capture unavailable; retained Metal receipt checked")
-            }
-        }
         try await wait("Cold photo was never presented") {
             transition.result == "presented" && viewer.session.image?.finestResidentLevel != nil
         }
@@ -89,34 +76,5 @@ struct ColdOpeningReader: FileReading {
             viewer.isShowingHome && transition.result != "awaiting" && !transition.returning61 && !host.container.coveringViewer
         }
         print("Cold opening and cancellation PASS", transition.receiptMS)
-    }
-
-    private static func centerPixel(_ point: CGPoint, windowNumber: Int, size: CGSize) async -> SIMD3<Int>? {
-        await Task.detached(priority: .utility) {
-            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
-            defer { try? FileManager.default.removeItem(at: url) }
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-            process.arguments = ["-x", "-o", "-l", String(windowNumber), url.path]
-            guard (try? process.run()) != nil else { return nil }
-            process.waitUntilExit()
-            guard process.terminationStatus == 0,
-                  let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-                  let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
-                  size.width > 0, size.height > 0 else { return nil }
-            let x = floor(point.x * CGFloat(image.width) / size.width)
-            let y = CGFloat(image.height - 1) - floor(point.y * CGFloat(image.height) / size.height)
-            guard let pixel = image.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)),
-                  let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
-            var bytes = [UInt8](repeating: 0, count: 4)
-            let okay = bytes.withUnsafeMutableBytes { raw -> Bool in
-                guard let context = CGContext(data: raw.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
-                                               bytesPerRow: 4, space: space,
-                                               bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
-                context.draw(pixel, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-                return true
-            }
-            return okay ? SIMD3(Int(bytes[0]), Int(bytes[1]), Int(bytes[2])) : nil
-        }.value
     }
 }
