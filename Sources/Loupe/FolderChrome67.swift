@@ -117,11 +117,9 @@ final class FolderChrome67: NSObject {
         title.lineBreakMode = .byTruncatingTail
         title.cell?.truncatesLastVisibleLine = true
         for label in [counts, phase, selection, volume, details] {
-            label.font = .systemFont(ofSize: 12)
             label.textColor = Self.muted
             label.lineBreakMode = .byTruncatingTail
         }
-        for label in [selection, volume] { label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular) }
         details.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
         volume.toolTip = "Last available disk statistics"
         volume.alignment = .right
@@ -138,7 +136,6 @@ final class FolderChrome67: NSObject {
             button.target = self
             button.action = #selector(performChromeAction(_:))
         }
-        cache.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         cache.contentTintColor = Self.muted
         jump.contentTintColor = Self.accent
         fold.font = .systemFont(ofSize: 13, weight: .semibold)
@@ -170,7 +167,11 @@ final class FolderChrome67: NSObject {
         style.setAccessibilityLabel("Thumbnail shape")
         style.setToolTip("Fit the entire photo (⌥T)", forSegment: 0)
         style.setToolTip("Fill a square (⌥T)", forSegment: 1)
-        captions.toolTip = "Show captions (⌥N)"
+        captions.toolTip = "Show captions (⌥N) · Right-click for text size"
+        captions.menu = GridTextMenu.shared.make()
+        NotificationCenter.default.addObserver(self, selector: #selector(applyTextSize),
+            name: GridTextSize.changed, object: nil)
+        applyTextSize()
         photoSize.controlSize = .small
         style.selectedSegment = 0
         photoSize.setAccessibilityLabel("Thumbnail size")
@@ -193,9 +194,49 @@ final class FolderChrome67: NSObject {
         }
     }
 
+    @objc private func applyTextSize() {
+        let size = GridTextSize.current.nameSize
+        for text in [counts, phase] { text.font = .systemFont(ofSize: size) }
+        for text in [selection, volume] { text.font = .monospacedDigitSystemFont(ofSize: size - 1, weight: .regular) }
+        cache.font = .monospacedDigitSystemFont(ofSize: size - 1, weight: .regular)
+        top.needsLayout = true
+        bottom.needsLayout = true
+    }
+
+    private var originalHeading: (name: String, detail: String)?
+    private var chapterOffset: CGFloat = 0
+
+    func previewChapter(_ name: String?, detail: String, reveal: CGFloat, direction: Int) {
+        guard reveal > 0, let name else {
+            guard let old = originalHeading else { return }
+            originalHeading = nil
+            title.stringValue = old.name
+            counts.stringValue = old.detail
+            chapterOffset = 0
+            title.alphaValue = 1
+            counts.alphaValue = 1
+            top.needsLayout = true
+            return
+        }
+        let old = originalHeading ?? (name: title.stringValue, detail: counts.stringValue)
+        originalHeading = old
+        let next = reveal > 0.5
+        let label = next ? name : old.name
+        let line = next ? detail : old.detail
+        if title.stringValue != label { title.stringValue = label }
+        if counts.stringValue != line { counts.stringValue = line }
+        let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let opacity = reduced ? 1 : 1 - 0.55 * sin(reveal * .pi)
+        title.alphaValue = opacity
+        counts.alphaValue = opacity
+        chapterOffset = reduced ? 0 : (next ? 1 - reveal : -reveal) * CGFloat(direction) * 14
+        top.needsLayout = true
+    }
+
     func apply(snapshot: [String: Any]) {
         let nextGeneration = snapshot["gen"] as? Int ?? generation
         guard nextGeneration >= generation else { return }
+        previewChapter(nil, detail: "", reveal: 0, direction: 0)
         if nextGeneration != generation && snapshot["retain"] as? Bool != true { stats.removeAll() }
         generation = nextGeneration
         let nextPlace = snapshot["place"] as? Int ?? place
@@ -408,7 +449,7 @@ final class FolderChrome67: NSObject {
         if !icon.isHidden {
             icon.frame = NSRect(x: pad, y: (mainHeight - iconSize) / 2, width: iconSize, height: iconSize)
         }
-        title.frame = NSRect(x: titleLeft, y: (mainHeight - 52) / 2,
+        title.frame = NSRect(x: titleLeft, y: (mainHeight - 52) / 2 + chapterOffset,
                              width: titleWidth, height: 34)
         counts.frame = NSRect(x: titleLeft, y: title.frame.maxY + 1,
                               width: min(titleWidth, countWidth), height: 17)

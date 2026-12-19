@@ -109,7 +109,7 @@ private final class Canvas55: NSView {
             else { grid?.chapterInput(0, ended: true) }
         }
         else if grid?.previewingChapter == true {
-            if grid?.confirmChapter() != true { grid?.cancelChapter() }
+            grid?.clickChapter(at: e.locationInWindow)
         }
         else if grid?.overview == true { grid?.clickOverview(at: e.locationInWindow) }
     }
@@ -165,6 +165,11 @@ private final class Canvas55: NSView {
     private func startOverview() {
         if let page, let source = page.chapterSource { carousel.start(page, source: source) }
     }
+    func gatedChapterDelta(_ delta: CGFloat, entering: Bool) -> CGFloat {
+        chapter.gatedDelta(delta, entering: entering)
+    }
+    func settleChapter() { chapter.settle() }
+    fileprivate func clickChapter(at point: CGPoint) { chapter.click(convert(point, from: nil)) }
     var chapterSamples: Int { chapter.sampleCount }
 
     private(set) var overview = false
@@ -489,6 +494,8 @@ private final class Canvas55: NSView {
         heading.font = .systemFont(ofSize:13,weight:.semibold)
         heading.textColor = .labelColor
         addSubview(heading)
+        NotificationCenter.default.addObserver(self, selector: #selector(gridTextChanged),
+            name: GridTextSize.changed, object: nil)
         chapter.grid = self
         carousel.grid = self
         scroller.grid = self
@@ -663,7 +670,7 @@ private final class Canvas55: NSView {
     }
     private func rect(_ i:Int) -> CGRect {
         let folder=i<folders, l=folder ? dirs : photos, n=folder ? i : i-folders
-        return CGRect(x:pad+Double(n%l.cols)*(l.w+12),y:top+(folder ? 0:photoY)+Double(n/l.cols)*l.row,width:l.w,height:l.h)
+        return CGRect(x:pad+Double(n%l.cols)*(l.w + (!folder && square ? FolderGridLayout.squareGap : FolderGridLayout.gap)),y:top+(folder ? 0:photoY)+Double(n/l.cols)*l.row,width:l.w,height:l.h)
     }
     private func indices(_ lo:Double,_ hi:Double) -> [Int] {
         var result:[Int]=[]
@@ -693,6 +700,12 @@ private final class Canvas55: NSView {
         if chapter.active && !paused { cancelChapter() }
         invalidateFrame()
     }
+    @objc private func gridTextChanged() {
+        guard active else { return }
+        revision &+= 1
+        invalidateFrame()
+    }
+
     func invalidateFrame() {
         guard active, let window, window.occlusionState.contains(.visible) else { return }
         dirty=true; attempts=0

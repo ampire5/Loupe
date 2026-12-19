@@ -382,8 +382,12 @@ import ImageIO
             try check(grid.chapterInput(90, ended: false, phased: true, fresh: true), "Chapter preview rejected")
             try await wait("chapter divider") { grid.previewingChapter }
             try check(grid.chapterSamples == 0, "Divider requested thumbnails early")
+            try check(grid.gatedChapterDelta(100, entering: false) == ChapterTravel.header - 90,
+                      "First burst bypassed the gate")
             _ = grid.chapterInput(4, ended: false, phased: true)
             // Continue without waiting for metadata. The lookup may still be in flight.
+            try check(grid.gatedChapterDelta(36, entering: false) == 0, "Momentum crossed the gate")
+            try check(grid.gatedChapterDelta(36, entering: true) == 36, "Fresh gesture stayed stuck")
             _ = grid.chapterInput(36, ended: false, phased: true)
             try await wait("chapter cache") { grid.chapterSamples == 3 }
             print("Chapter catalog PASS", grid.chapterSamples)

@@ -9,6 +9,8 @@ import HomeScreenModel
     private var captured = false
     private var coast = false
     private var freshGesture = false
+    private var entering = false
+    private var settle: Task<Void, Never>?
     private var lastWheelEvent: TimeInterval?
 
     func resetInput() {
@@ -16,6 +18,8 @@ import HomeScreenModel
         coast = false
         freshGesture = false
         lastWheelEvent = nil
+        entering = false
+        settle?.cancel(); settle = nil
     }
 
     override func scrollWheel(with event: NSEvent) {
@@ -32,7 +36,7 @@ import HomeScreenModel
         if event.phase.isEmpty {
             // A wheel has no gesture boundaries. Only actual input following a
             // quiet interval may cross the preview stop.
-            freshGesture = lastWheelEvent.map { event.timestamp - $0 > 0.25 } ?? true
+            freshGesture = lastWheelEvent.map { event.timestamp - $0 > 0.205 } ?? true
             lastWheelEvent = event.timestamp
             captured = false
             coast = false
@@ -61,7 +65,19 @@ import HomeScreenModel
                 coast = true
                 return
             }
-            if grid.chapterInput(delta, ended: end, phased: !event.phase.isEmpty, fresh: fresh) {
+            // A continuous burst may reveal the gate. Crossing it needs a new
+            // gesture that starts there, including on a precise trackpad.
+            if fresh && delta != 0 { entering = grid.chapterReady }
+            let movement = grid.gatedChapterDelta(delta, entering: entering)
+            if grid.chapterInput(movement, ended: end, phased: !event.phase.isEmpty, fresh: fresh) {
+                settle?.cancel()
+                if end { grid.settleChapter() }
+                else if event.phase.isEmpty && !entering && grid.previewingChapter {
+                    settle = Task { [weak grid] in
+                        do { try await Task.sleep(for: .milliseconds(205)) } catch { return }
+                        grid?.settleChapter()
+                    }
+                }
                 captured = !end && !event.phase.isEmpty
                 coast = true
                 return
@@ -94,6 +110,11 @@ struct ChapterTravel {
     private var source: URL?
     private var destination: URL?
     private var facts = ""
+    private var cover: CGImage?
+    private var coverKey: String?
+    private var reversing = false
+    private weak var chrome: FolderChrome67?
+    private var gateRect = CGRect.zero
     private var lookup: Task<Void, Never>?
     private var content: Task<Void, Never>?
     private var sequence = 0
@@ -115,6 +136,12 @@ struct ChapterTravel {
     var shift: CGFloat { -CGFloat(direction) * distance }
 
     func reset() {
+        chrome?.previewChapter(nil, detail: "", reveal: 0, direction: 0)
+        chrome = nil
+        cover = nil
+        coverKey = nil
+        gateRect = .zero
+        reversing = false
         sequence &+= 1
         lookup?.cancel(); lookup = nil
         content?.cancel(); content = nil
@@ -123,6 +150,24 @@ struct ChapterTravel {
         distance = 0; target = 0; lastTick = nil
         finishing = false; loaded = false
         cards.removeAll(); paths.removeAll(); staged.removeAll()
+    }
+
+    func gatedDelta(_ delta: CGFloat, entering: Bool) -> CGFloat {
+        guard active, !entering, delta * CGFloat(direction) > 0 else { return delta }
+        return CGFloat(direction) * min(abs(delta), max(0, ChapterTravel.header - travel.distance))
+    }
+
+    func settle() {
+        guard active, !reversing, !finishing, target > 0, target < ChapterTravel.header else { return }
+        _ = travel.move(ChapterTravel.header, height: 0, phased: false, fresh: false, ready: false)
+        target = ChapterTravel.header
+        grid?.invalidateFrame()
+    }
+
+    func click(_ point: CGPoint) {
+        guard gateRect.contains(point) else { grid?.cancelChapter(); return }
+        settle()
+        _ = confirm()
     }
 
     @discardableResult func confirm() -> Bool {
@@ -142,6 +187,7 @@ struct ChapterTravel {
             guard phased || fresh else { return true }
             direction = delta > 0 ? 1 : -1
             source = folder
+            chrome = page.chapterChrome
             let ticket = sequence, step = direction
             lookup = Task { [weak self, weak page] in
                 guard let page else { return }
@@ -156,12 +202,20 @@ struct ChapterTravel {
                 if let bytes = sibling.bytes { fields.append(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)) }
                 facts = fields.joined(separator: "   ·   ")
                 grid?.invalidateFrame()
+                if let store = page.startStore {
+                    let image = await FolderArtwork.shared.resolve(sibling.url, store: store)
+                    guard !Task.isCancelled, sequence == ticket, page.chapterSource == folder else { return }
+                    cover = image
+                    coverKey = image.flatMap { FolderArtwork.shared.textureKey($0, for: sibling.url) }
+                    grid?.invalidateFrame()
+                }
             }
         }
         if delta == 0 { return true }
         let signed = delta * CGFloat(direction)
         if finishing && signed >= 0 { return true }
-        if signed < 0 { finishing = false }
+        reversing = signed < 0
+        if reversing { finishing = false }
         // Preserve deliberate travel during a slow parent lookup. It may reveal
         // the next rows, but the lookup itself can never commit a folder.
         let availableHeight = destination == nil ? height * 0.5 : height
@@ -198,7 +252,7 @@ struct ChapterTravel {
                     guard !Task.isCancelled, result.count < 240 else { break }
                     let folder = i < count, m = folder ? layout.folders : layout.photos
                     let n = folder ? i : i-count
-                    let rect = CGRect(x: layout.pad + CGFloat(n % m.columns) * (m.width + FolderGridLayout.gap),
+                    let rect = CGRect(x: layout.pad + CGFloat(n % m.columns) * (m.width + (!folder && input.preferences.square ? FolderGridLayout.squareGap : FolderGridLayout.gap)),
                         y: layout.top + (folder ? 0 : layout.photoY) + CGFloat(n / m.columns) * m.row - y,
                         width: m.width, height: m.media)
                     if tail ? rect.maxY < -m.row : rect.minY >= input.bounds.height { break }
@@ -220,8 +274,14 @@ struct ChapterTravel {
             guard let store else { return }
             for (i, pair) in rows.enumerated() {
                 guard !Task.isCancelled, sequence == ticket else { return }
-                let sample = pair.1.folder ? await store.folderSamples(pair.0, limit: 1).first : pair.0
-                guard let sample else { continue }
+                if pair.1.folder {
+                    let image = await FolderArtwork.shared.resolve(pair.0, store: store)
+                    guard !Task.isCancelled, sequence == ticket else { return }
+                    cards[i].mosaic = image
+                    grid?.invalidateFrame()
+                    continue
+                }
+                let sample = pair.0
                 if let jpeg = await store.chapterJPEG(sample) {
                     guard !Task.isCancelled, sequence == ticket else { return }
                     cards[i].jpeg = jpeg
@@ -260,14 +320,35 @@ struct ChapterTravel {
         }
         let height = ChapterTravel.header
         let top = (direction > 0 ? size.height : -height) + dy
-        let x: CGFloat = 26
+        gateRect = CGRect(x: 0, y: top, width: size.width, height: height)
+        let visible = min(1, max(0, distance / height))
+        let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let dyGate = reduce ? 0 : CGFloat(direction) * (1 - visible) * 22
+        let opacity = Float(reduce ? 1 : 0.25 + 0.75 * visible)
+        let reveal = loaded ? min(1, max(0, 1 - (size.height + height - distance) / max(1, size.height * 0.38))) : 0
+        chrome?.previewChapter(destination?.lastPathComponent, detail: facts, reveal: reveal, direction: direction)
+        let left: CGFloat = 20
+        let wide = size.width >= 380
+        let x: CGFloat = wide ? 134 : left
         let label = destination?.lastPathComponent ?? "…"
-        let detail = facts + (content == nil ? "    ·    Scroll to continue" : loaded ? "" : "    ·    Loading…")
-        for (text, y, h) in [(label, top+12, CGFloat(36)), (detail, top+50, CGFloat(22))] {
-            cells.append(Cell55(key: "chapter-label-" + String(Int(h)), jpeg: nil, rect: .zero,
-                caption: CGRect(x:x,y:y,width:max(1,size.width-2*x),height:h), title:text,
-                selected:false,folder:false,cover:false,overlay:true))
+        let hint = content == nil ? "Scroll to continue" : loaded ? "" : "Loading…"
+        let detail = [facts, hint].filter { !$0.isEmpty }.joined(separator: "   ·   ")
+        if wide {
+            var picture = Cell55(key: coverKey ?? "gate-\(sequence)-\(destination?.path ?? "")", jpeg: nil,
+                rect: CGRect(x: left, y: top + dyGate + 14, width: 100, height: 66),
+                caption: .zero, title: "", selected: false, folder: true, cover: true,
+                opacity: opacity, overlay: true)
+            picture.mosaic = cover
+            cells.append(picture)
         }
+        for (text, y, h) in [(label, top+13, CGFloat(36)), (detail, top+51, CGFloat(22))] {
+            cells.append(Cell55(key: "chapter-label-" + String(Int(h)), jpeg: nil, rect: .zero,
+                caption: CGRect(x:x,y:y+dyGate,width:max(1,size.width-x-48),height:h), title:text,
+                selected:false,folder:false,cover:false,opacity:opacity,overlay:true))
+        }
+        cells.append(Cell55(key: "chapter-arrow", jpeg: nil, rect: .zero,
+            caption: CGRect(x: size.width-42,y:top+28+dyGate,width:32,height:36),
+            title: direction > 0 ? "↓" : "↑", selected:false,folder:false,cover:false,opacity:opacity,overlay:true))
         let offset = direction > 0 ? top + height : top - size.height
         staged.removeAll(keepingCapacity: true)
         for i in cards.indices {

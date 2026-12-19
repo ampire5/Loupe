@@ -4,6 +4,74 @@ import Testing
 @testable import Loupe
 
 @MainActor struct FolderChromeTests {
+    @Test func gridTypeMenuReflectsPreferenceWithoutChangingTileSize() throws {
+        _ = NSApplication.shared
+        let previous = GridTextSize.current
+        let saved = UserDefaults.standard.object(forKey: "mission-grid-text-size")
+        defer {
+            GridTextSize.current = previous
+            UserDefaults.standard.set(saved, forKey: "mission-grid-text-size")
+        }
+        let chrome = FolderChrome67()
+        chrome.apply(snapshot: ["gen": 1, "total": 12, "title": "River", "sizes": ["photo": 180]])
+        let slider = try #require(chrome.header.subviews.compactMap { $0 as? NSSlider }.first)
+        let initialSize = slider.integerValue
+        let counts = try #require(chrome.header.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == "12 photos" })
+        let menu = GridTextMenu.shared.make()
+        #expect(menu.items.map(\.title) == ["Compact", "Standard", "Large"])
+        #expect(menu.items.filter { $0.state == .on }.count == 1)
+        #expect(menu.items.first { $0.state == .on }?.representedObject as? String == GridTextSize.current.rawValue)
+        for (index, size) in GridTextSize.allCases.enumerated() {
+            menu.performActionForItem(at: index)
+            #expect(GridTextSize.current == size)
+            #expect(counts.font?.pointSize == size.nameSize)
+            #expect(slider.integerValue == initialSize)
+            #expect(UserDefaults.standard.string(forKey: "mission-grid-text-size") == size.rawValue)
+        }
+        #expect(GridTextSize.standard.nameSize == 12)
+        #expect(GridTextSize.standard.detailSize == 10)
+        #expect(GridTextSize.large.nameSize > GridTextSize.standard.nameSize)
+        #expect(GridTextSize.compact.nameSize < GridTextSize.standard.nameSize)
+    }
+
+    @Test func previewTitleReversesAndCannotOverwriteNewFolder() throws {
+        _ = NSApplication.shared
+        let chrome = FolderChrome67()
+        chrome.apply(snapshot: ["gen": 1, "total": 10, "title": "Valley"])
+        let labels = chrome.header.subviews.compactMap { $0 as? NSTextField }
+        let title = try #require(labels.first { $0.stringValue == "Valley" })
+        chrome.previewChapter("River", detail: "4 photos", reveal: 0.45, direction: 1)
+        #expect(title.stringValue == "Valley")
+        chrome.previewChapter("River", detail: "4 photos", reveal: 0.75, direction: 1)
+        #expect(title.stringValue == "River")
+        chrome.previewChapter(nil, detail: "", reveal: 0, direction: 0)
+        #expect(title.stringValue == "Valley")
+        #expect(title.alphaValue == 1)
+        chrome.previewChapter("River", detail: "4 photos", reveal: 0.9, direction: -1)
+        chrome.apply(snapshot: ["gen": 2, "total": 5, "title": "Lake"])
+        chrome.previewChapter(nil, detail: "", reveal: 0, direction: 0)
+        #expect(title.stringValue == "Lake")
+    }
+
+    @Test func artworkSharesTheCardRasterAndInvalidatesOnlyItsFolder() throws {
+        let cache = FolderArtwork()
+        let first = URL(fileURLWithPath: "/sample/one", isDirectory: true)
+        let second = first.deletingLastPathComponent().appendingPathComponent("two", isDirectory: true)
+        let bitmap = try #require(CGContext(data: nil, width: 16, height: 12, bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let image = try #require(bitmap.makeImage())
+        cache.publish(image, for: first)
+        let key = try #require(cache.textureKey(image, for: first))
+        cache.publish(image, for: first)
+        #expect(cache.textureKey(image, for: first) == key)
+        cache.publish(image, for: second)
+        #expect(cache.image(first) === image)
+        cache.publish(nil, for: first)
+        #expect(cache.image(first) == nil)
+        #expect(cache.image(second) === image)
+    }
+
     @Test func releaseBadgesUseSourceDimensionsOnlyOnce() {
         let photo = FileFacts(width: 6000, height: 4000)
         let mp = "24\u{a0}MP"

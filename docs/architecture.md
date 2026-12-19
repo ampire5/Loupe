@@ -1172,10 +1172,14 @@ Atlas55 prepares bounded visible textures, and RenderLoop presents the grid or v
 same drawable. ZoomTransit borrows the selected card until viewer presentation. A logical
 tab change cancels pending navigation and drops the prior transition origin.
 
-In Zoom Lab 7.2, ChapterScrollView routes ordinary travel through NSScrollView.
+In Zoom Lab 7.6.1, ChapterScrollView routes ordinary travel through NSScrollView.
 At the edge FolderChapter translates the current cells by the signed scroll distance
 on Native55's display link. The first 94 points expose the sibling name and known
-metadata. A wheel needs a fresh burst to continue. Momentum never confirms navigation.
+metadata, the cached folder artwork and a directional arrow. ChapterScrollView
+settles a partial forward gesture at the divider. Only a new burst at that stop
+or an explicit confirmation can enter the next listing. A click outside the
+divider cancels. The header previews the destination in the final 38 percent
+of travel. Cancelling restores the source heading. Momentum never confirms navigation.
 Travel beyond the divider during sibling lookup is limited to half a viewport
 and starts a preview when the listing arrives. A fresh event is needed to
 finish that delayed transition. Further travel starts a cancellable lookup of the sorted listing, from the catalog
@@ -1192,15 +1196,23 @@ track displacement. Clicking the center or pressing Return opens the focused fol
 right drag commits the folder hit at mouse-down, including either side card.
 Missing the cards leaves the carousel open. WebFilePilot validates the generation and location around
 sibling lookup. The carousel keeps a moving window of up to seven folders
-and three catalog JPEGs per cover. A second right drag down goes up a level.
+and a reference to one raster per folder. A second right drag down goes up a level.
 
-AdaptiveFolderCover compares row and column partitions using actual image
-proportions. Vertical cropping costs more. FolderBrowserSource, FolderCarousel
-and tab previews fill their respective bounds independently of photo square
-mode. NativeTabPreview coalesces presented frames into small previews from
-resident visible images, preferring selected photos. The shared strip uses full-bleed artwork and a two-line title at larger sizes. Tabs keep the
-primary photo and compare layouts with one to three images for the actual
-preview ratio. The cold-opening probe uses presentation receipts only. Tab changes invalidate
+FolderBrowserSource publishes validated adaptive cover images into FolderArtwork.
+The shared, cost-limited cache uses the folder path, independent of viewport,
+selection and thumbnail shape. A refresh invalidates the changed folder.
+Tabs, their overview, native Start, carousel, and chapter previews reuse the available CGImage.
+The parent, carousel and chapter divider can borrow the same atlas texture key.
+A miss can use a catalog thumbnail until the parent supplies a card. Tabs can
+also retain their first available thumbnail on a cold open. No frame callback
+samples the grid for tab artwork. CompactTabPreview still resizes for the strip.
+FolderGridLayout.squareGap controls both axes of square photo grids and their
+chapter previews. Captions below the tile reserve a separate text row.
+GridTextSize is a persistent window-independent choice in View and the caption
+context menu. Native55 invalidates visible text on selection. Atlas55 passes
+the chosen value to its worker alongside the frame, keeping preferences off
+the rendering thread. The caption cache key includes the font size.
+The cold-opening probe uses presentation receipts only. Tab changes invalidate
 pending delivery. ZoomTransit retains the borrowed tile or live cover until
 the viewer presents actual image content. Failed or superseded visits and
 window teardown cancel the wait. See FolderChapterTests, AdaptiveFolderCoverTests,
