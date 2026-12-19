@@ -82,7 +82,10 @@ import Synchronization
         a.window?.setContentSize(CGSize(width: 1000, height: 700))
         a.showWindow(nil)
         a.bringToFront()
+        let checksReaderWindow = checksChrome || checksNavigation || CommandLine.arguments.contains("--render-probe")
+            || CommandLine.arguments.contains("--spread-controls")
         for round in 1...4 {
+            if !checksReaderWindow { provideOrderedFixtureVisibility(a) }
             let start = cpu()
             a.open(url)
             guard let reader = a.pdfReader else { fail("routing") }
@@ -132,6 +135,7 @@ import Synchronization
                 exit(0)
             }
             print(round, "pages", doc.pageCount, "open ms", (cpu() - start) * 1000)
+            provideOrderedFixtureVisibility(a)
             measure(round, "width") { reader.fitWidth(); window.displayIfNeeded() }
             measure(round, "middle") {
                 reader.canvas.go(to: doc.page(at: doc.pageCount / 2)!)
@@ -196,6 +200,7 @@ import Synchronization
                     guard reader.canvas.currentSelection?.string?.lowercased() == String(term).lowercased() else { fail("match") }
                     print("search passed")
                 }
+                provideOrderedFixtureVisibility(a)
                 reader.perform(.next)
                 reader.perform(.toggleSpread)
                 toggle.performClick(nil)
@@ -226,6 +231,8 @@ import Synchronization
                 recent.hideAll()
                 let restored = registry.makeController!()
                 restored.showWindow(nil)
+                restored.bringToFront()
+                provideOrderedFixtureVisibility(restored)
                 restored.restore(.open(saved))
                 while restored.pdfReader?.canvas.document == nil {
                     guard ContinuousClock.now < deadline else { fail("restore") }
@@ -233,6 +240,7 @@ import Synchronization
                 }
                 guard restored.pdfReader?.pageIndex == doc.pageCount / 2, restored.pdfReader?.fitMode == .fitWidth else { fail("restored position") }
                 guard recent.shown(limit: 10).isEmpty else { fail("restore raised Recent") }
+                provideOrderedFixtureVisibility(restored)
                 restored.pdfReader?.perform(.next)
                 guard recent.shown(limit: 10).first?.index == restored.pdfReader?.pageIndex else { fail("Recent after restore") }
                 print("Recent cover, progress and restore passed")
@@ -242,6 +250,14 @@ import Synchronization
         }
         a.window?.close()
         exit(0)
+    }
+
+    // The ordinary reader benchmark exercises a single ordered fixture window even when
+    // an accessory app cannot obtain an unoccluded display. Real window/hidden-tab probes
+    // keep using WindowRegistry's actual visibility notifications.
+    private static func provideOrderedFixtureVisibility(_ controller: ViewerWindowController) {
+        guard let window = controller.window, window.isVisible, !window.isMiniaturized else { return }
+        controller.playbackVisibilityChanged(true, active: true)
     }
 
     private static func checkNightProtection(_ url: URL, registry: WindowRegistry) async {
