@@ -94,6 +94,29 @@ import Synchronization
             guard let doc = reader.canvas.document else { fail("document") }
             let window = a.window!
             window.displayIfNeeded()
+            if round == 1, CommandLine.arguments.contains("--spread-controls") {
+                guard doc.pageCount >= 4,
+                      let bar = reader.subviews.compactMap({ $0 as? NSStackView }).first,
+                      let toggle = bar.arrangedSubviews.first(where: { $0.identifier?.rawValue == "Continuous" }) as? NSButton
+                else { fail("missing PDF controls") }
+                if toggle.state != .on { toggle.performClick(nil) }
+                if !reader.twoPages { reader.perform(.toggleSpread) }
+                reader.fitPage()
+                window.displayIfNeeded()
+                guard reader.canvas.displayMode == .twoUpContinuous,
+                      let left = doc.page(at: 0), let right = doc.page(at: 1) else { fail("two-up continuous") }
+                let first = reader.canvas.convert(left.bounds(for: .cropBox), from: left)
+                let second = reader.canvas.convert(right.bounds(for: .cropBox), from: right)
+                let gap = max(first.minX, second.minX) - min(first.maxX, second.maxX)
+                guard abs(gap) <= 1 else { fail("uniform spread gap: \(gap)") }
+                let height = reader.canvas.frame.height, page = reader.pageIndex
+                reader.toggleReadingControls()
+                guard bar.isHidden, reader.canvas.frame.height > height, reader.pageIndex == page else { fail("collapse") }
+                reader.toggleReadingControls()
+                guard !bar.isHidden, reader.canvas.frame.height == height, reader.pageIndex == page else { fail("restore") }
+                print("PDF spread and controls passed, gutter", gap)
+                exit(0)
+            }
             if round == 1, checksChrome {
                 let passed = await checkChrome(reader, window: window)
                 window.close()
@@ -135,6 +158,7 @@ import Synchronization
                 guard reader.canvas.displayMode == .singlePage, toggle.state == .off else { fail("paged toggle") }
                 reader.perform(.toggleSpread)
                 guard reader.canvas.displayMode == .twoUp, layout.selectedSegment == 1 else { fail("paired pages") }
+                let standardMargins = reader.canvas.pageBreakMargins
                 for width in [1000, 770, 520, 440, 320] {
                     window.setContentSize(NSSize(width: width, height: 420))
                     window.displayIfNeeded()
@@ -147,7 +171,15 @@ import Synchronization
                 }
                 toggle.performClick(nil)
                 guard reader.canvas.displayMode == .twoUpContinuous, toggle.state == .on else { fail("continuous toggle") }
+                let continuousMargins = reader.canvas.pageBreakMargins
+                guard continuousMargins.left == 0, continuousMargins.right == 0,
+                      continuousMargins.top == standardMargins.top,
+                      continuousMargins.bottom == standardMargins.bottom else { fail("continuous spread gutter") }
                 reader.perform(.toggleSpread)
+                let singleMargins = reader.canvas.pageBreakMargins
+                guard singleMargins.left == standardMargins.left, singleMargins.right == standardMargins.right else {
+                    fail("single-page gutter restore")
+                }
                 reader.fitPage()
                 reader.perform(.first)
                 window.displayIfNeeded()

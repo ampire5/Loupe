@@ -103,6 +103,7 @@ private struct ReadingState: Codable, Equatable {
     let url: URL
     let thumbnailScope = UUID()
     let canvas = PDFView()
+    private lazy var standardPageBreakMargins = canvas.pageBreakMargins
     private(set) lazy var navigation = PDFNavigation(reader: self)
     private let sidebar = NSButton()
     private let scrub = PDFScrubber()
@@ -194,6 +195,23 @@ private struct ReadingState: Codable, Equatable {
     private let password = NSSecureTextField()
     private let status = NSTextField(labelWithString: "Opening PDF…")
     private let bar = NSStackView()
+    private let revealBar = NSButton()
+    private var canvasTop: NSLayoutConstraint!
+    private var controlInset: CGFloat { canvasTop.constant }
+
+    @objc func toggleReadingControls() {
+        guard canvas.document != nil, !canvas.isHidden else { return }
+        let page = canvas.currentPage
+        let position = page.map { anchor(on: $0) }
+        let hiding = !bar.isHidden
+        if hiding { focus() }
+        bar.isHidden = hiding
+        revealBar.isHidden = !hiding
+        canvasTop.constant = hiding ? 0 : 40
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+        if let page, let position { place(position, on: page) }
+    }
     private let more = NSButton()
     private let history = NSSegmentedControl()
     private let pages = NSSegmentedControl()
@@ -261,7 +279,6 @@ private struct ReadingState: Codable, Equatable {
         documentBookmarks.attach(self)
         wantsLayer = true
         layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
-        canvas.displayMode = state.displayMode
         canvas.displaysAsBook = state.book
         canvas.displaysRTL = state.rtl
         previews.onReady = { [weak self] in
@@ -272,6 +289,7 @@ private struct ReadingState: Codable, Equatable {
         previews.onClear = { [weak self] in self?.onTabOverviewPreviewChange?() }
         canvas.displayBox = .cropBox
         canvas.displaysPageBreaks = true
+        configureDisplayMode(state.displayMode)
         canvas.isHidden = true
         makeToolbar()
         password.placeholderString = "Password"
@@ -289,6 +307,17 @@ private struct ReadingState: Codable, Equatable {
         addSubview(scrub)
         navigation.isHidden = true
         addSubview(navigation)
+        revealBar.image = NSImage(systemSymbolName: "rectangle.topthird.inset.filled", accessibilityDescription: "Show PDF controls")
+        revealBar.imagePosition = .imageOnly
+        revealBar.bezelStyle = .toolbar
+        revealBar.toolTip = "Show PDF controls (⌥⌘T)"
+        revealBar.setAccessibilityLabel("Show PDF controls")
+        revealBar.target = self
+        revealBar.action = #selector(toggleReadingControls)
+        revealBar.translatesAutoresizingMaskIntoConstraints = false
+        revealBar.isHidden = true
+        addSubview(revealBar)
+        canvasTop = canvas.topAnchor.constraint(equalTo: topAnchor, constant: 40)
         canvasEnd = canvas.trailingAnchor.constraint(equalTo: trailingAnchor)
         barEnd = bar.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10)
         leading = canvas.leadingAnchor.constraint(equalTo: leadingAnchor)
@@ -296,7 +325,11 @@ private struct ReadingState: Codable, Equatable {
             bar.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
             barEnd,
             bar.topAnchor.constraint(equalTo: topAnchor), bar.heightAnchor.constraint(equalToConstant: 40),
-            canvas.topAnchor.constraint(equalTo: bar.bottomAnchor), leading, canvasEnd,
+            canvasTop, leading, canvasEnd,
+            revealBar.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            revealBar.trailingAnchor.constraint(equalTo: canvas.trailingAnchor, constant: -16),
+            revealBar.widthAnchor.constraint(equalToConstant: 32),
+            revealBar.heightAnchor.constraint(equalToConstant: 28),
             canvas.bottomAnchor.constraint(equalTo: bottomAnchor),
             scrub.leadingAnchor.constraint(equalTo: canvas.leadingAnchor, constant: 10),
             scrub.trailingAnchor.constraint(equalTo: canvas.trailingAnchor, constant: -10),
@@ -887,7 +920,7 @@ private struct ReadingState: Codable, Equatable {
         let width = pin ? leading.constant : min(220, max(184, paneWidth * 0.21))
         let inset = pin ? 0.0 : 6.0
         navigation.frame = NSRect(x: inset, y: inset, width: width,
-                                  height: max(0, bounds.height - 40 - 2 * inset))
+                                  height: max(0, bounds.height - controlInset - 2 * inset))
         navigation.layer?.cornerRadius = pin ? 0 : 12
         navigation.layer?.shadowOpacity = pin ? 0 : 0.24
         if pin, let mode = parkedSidebarMode, !suspended { revealNavigation(mode) }
@@ -1038,6 +1071,7 @@ private struct ReadingState: Codable, Equatable {
             item.target = self
             item.state = checked ? .on : .off
         }
+        add("Hide PDF Controls (⌥⌘T)", #selector(toggleReadingControls))
         add("Show Page Sidebar", #selector(toggleSidebar), checked: !navigation.isHidden)
         add("Table of Contents", #selector(contents))
         add("Bookmarks", #selector(showMarks))
@@ -1133,11 +1167,25 @@ private struct ReadingState: Codable, Equatable {
     @objc private func hand() { cancelMotion(); selectsText = false; focus() }
     @objc private func textTool() { cancelMotion(); selectsText = true; focus() }
 
+    private func configureDisplayMode(_ mode: PDFDisplayMode) {
+        let standard = standardPageBreakMargins
+        canvas.displayMode = mode
+        // Keep the vertical separation between spreads. PDFKit places pages
+        // at the center of document-wide columns in continuous two-up mode;
+        // zero horizontal margins remove its extra gutter on equal-width rows.
+        canvas.pageBreakMargins = mode == .twoUpContinuous
+            ? NSEdgeInsets(top: standard.top, left: 0, bottom: standard.bottom, right: 0)
+            : standard
+        // The margin setter updates its property without invalidating the
+        // existing column frames. Fit and hit testing must see the new geometry.
+        if canvas.document != nil { canvas.layoutDocumentView() }
+    }
+
     private func display(pair: Bool, continuous: Bool) {
         cancelMotion()
         let page = canvas.currentPage, mode = fitMode, scale = canvas.scaleFactor
-        canvas.displayMode = pair ? (continuous ? .twoUpContinuous : .twoUp)
-                                  : (continuous ? .singlePageContinuous : .singlePage)
+        configureDisplayMode(pair ? (continuous ? .twoUpContinuous : .twoUp)
+                                  : (continuous ? .singlePageContinuous : .singlePage))
         if let page { canvas.go(to: page) }
         if let mode { fit(mode) } else { setScale(scale); updateControls() }
         refreshPreviews()
@@ -1394,7 +1442,7 @@ private struct ReadingState: Codable, Equatable {
         ignoresMargins = saved.trim
         canvas.displaysAsBook = saved.book
         canvas.displaysRTL = saved.rtl
-        if canvas.displayMode != saved.displayMode { canvas.displayMode = saved.displayMode }
+        if canvas.displayMode != saved.displayMode { configureDisplayMode(saved.displayMode) }
         extras.pinned = saved.extras?.pinned == true
         hidePanel?.cancel()
         hidePanel = nil
@@ -1487,13 +1535,17 @@ private struct ReadingState: Codable, Equatable {
         if event.keyCode == 53, let region { region.removeFromSuperview(); self.region = nil; focus(); return true }
         let flags = event.modifierFlags.intersection([.command, .shift, .control, .option])
         let key = KeyboardLayout.characters(for: event)?.lowercased() ?? event.charactersIgnoringModifiers?.lowercased() ?? ""
+        if flags == [.option, .command], key == "t" {
+            if !event.isARepeat { toggleReadingControls() }
+            return true
+        }
         if flags == [.control, .command], event.keyCode == 123 { toggleSidebar(); return true }
         if flags == .command || (flags == [.command, .shift] && ["g", "+", "="].contains(key)) {
             switch key {
             case "d": toggleBookmark()
-            case "f": search.selectText(nil)
+            case "f": if bar.isHidden { toggleReadingControls() }; search.selectText(nil)
             case "g": find(backwards: flags.contains(.shift))
-            case "l": number.selectText(nil)
+            case "l": if bar.isHidden { toggleReadingControls() }; number.selectText(nil)
             case "+", "=": larger()
             case "-": smaller()
             case "0": fitPage()
@@ -1756,15 +1808,20 @@ extension PDFReaderView {
 
     @objc private func toggleAnimation() { UserDefaults.standard.set(animated, forKey: "PDFDisableAnimation") }
 
+    static func pageTurnTransition(forward: Bool) -> CATransition {
+        let transition = CATransition()
+        transition.type = .push
+        // Continue in document order: the next page enters from below, the previous from above.
+        transition.subtype = forward ? .fromBottom : .fromTop
+        transition.duration = 0.16
+        transition.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        return transition
+    }
+
     private func turn(forward: Bool) {
         if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion &&
             (forward ? canvas.canGoToNextPage : canvas.canGoToPreviousPage) {
-            let transition = CATransition()
-            transition.type = .push
-            transition.subtype = forward ? .fromTop : .fromBottom
-            transition.duration = 0.16
-            transition.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            canvas.layer?.add(transition, forKey: "turn")
+            canvas.layer?.add(Self.pageTurnTransition(forward: forward), forKey: "turn")
         }
         navigatePages {
             if forward { canvas.goToNextPage(nil) } else { canvas.goToPreviousPage(nil) }
@@ -1883,7 +1940,7 @@ extension PDFReaderView {
     private func track(_ point: CGPoint) {
         guard canvas.document != nil, NSEvent.pressedMouseButtons == 0 else { return }
         if !extras.pinned && leading.constant == 0 && !isEditingBookmark && !navigation.isTrackingBookmarkMenu {
-            if point.x >= 0 && point.x <= 3 && point.y < bounds.height - 40 {
+            if point.x >= 0 && point.x <= 3 && point.y < bounds.height - controlInset {
                 if navigation.isHidden || navigation.layer?.animation(forKey: "hiding") != nil {
                     showNavigation(.pages, pinned: false)
                 }

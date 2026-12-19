@@ -71,6 +71,11 @@ extension NativeFolderWindowBench {
         }
         reader.canvas.go(to: page)
         try await wait("page navigation") { reader.pageIndex == 1 }
+        let originalHeight = reader.canvas.frame.height
+        reader.toggleReadingControls()
+        try require(reader.canvas.frame.height > originalHeight && reader.pageIndex == 1, "hide PDF controls")
+        reader.toggleReadingControls()
+        try require(reader.canvas.frame.height == originalHeight && reader.pageIndex == 1, "restore PDF controls")
         let pdfTab = sessions.selected
         let otherTab = viewer.missionAdd(folder, start: true)
         try await wait("start tab") {
