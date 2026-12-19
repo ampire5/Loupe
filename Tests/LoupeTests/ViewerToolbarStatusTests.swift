@@ -21,7 +21,7 @@ import Testing
     @Test func upscaleStatusKeepsFolderAndShowsZoomAndEnhancedDimensions() throws {
         _ = NSApplication.shared
         let view = ViewerToolbarStatusView()
-        view.frame.size = NSSize(width: 900, height: 46)
+        view.frame.size = NSSize(width: 900, height: ViewerToolbarStatusView.height)
         var status = sample()
         status.decodeMilliseconds = 34
         status.upscale = .init(indicator: "Upscale 2×", size: .init(width: 4000, height: 6000), milliseconds: 450)
@@ -72,7 +72,7 @@ import Testing
         window.contentView?.superview?.layoutSubtreeIfNeeded()
         let item = try #require(controller.nsToolbar.items.first { $0.itemIdentifier.rawValue == "viewer.status" })
         let view = try #require(item.view)
-        #expect(view.frame.height == 46)
+        #expect(view.frame.height == 36)
         let labels = descendants(view).compactMap { ($0 as? NSButton)?.accessibilityLabel() }
         #expect(labels.contains("SmartZoom profile"))
         #expect(labels.contains("Subject group"))
@@ -105,7 +105,7 @@ import Testing
         view.update(sample(), zoomMode: .fit)
         #expect(view.zoomButton.title == "Fit · 275%")
         view.update(sample(), zoomMode: .fitWidth)
-        view.frame.size = NSSize(width: 140, height: 46)
+        view.frame.size = NSSize(width: 140, height: ViewerToolbarStatusView.height)
         view.layout()
         #expect(view.zoomButton.title == "275%")
         #expect(view.zoomButton.accessibilityValue() as? String == "Fit Width · 275%")
@@ -130,10 +130,10 @@ import Testing
         defer { allocatedWidth.isActive = false }
         for width: CGFloat in [140, 180, 220, 240, 270, 280, 320, 400, 430, 549, 550, 640, 800, 1024, 1800] {
             allocatedWidth.constant = width
-            view.frame = NSRect(x: 0, y: 0, width: width, height: 46)
+            view.frame = NSRect(x: 0, y: 0, width: width, height: ViewerToolbarStatusView.height)
             view.layoutSubtreeIfNeeded()
             view.layout()
-            #expect(view.frame.height == 46)
+            #expect(view.frame.height == 36)
             #expect(view.bounds.width == width)
             #expect(view.profileButton.isHidden == (width < 550))
             #expect(view.groupButton.isHidden == (width < 550))
@@ -142,7 +142,7 @@ import Testing
                 let rect = view.convert(control.bounds, from: control)
                 #expect(rect.minX >= -0.5 && rect.maxX <= width + 0.5, "width \(width): \(control) at \(rect)")
                 #expect(rect.width > 0)
-                #expect(rect.minY >= -0.5 && rect.maxY <= 46.5)
+                #expect(rect.minY >= -0.5 && rect.maxY <= 36.5)
             }
             let exposure = value.facts.first { $0.kind == .exposure }!.parts
             if width == 1800 {
@@ -188,7 +188,7 @@ import Testing
         view.update(value)
         #expect(view.preferredWidth > short)
         #expect(view.preferredWidth < 1500)
-        view.frame = NSRect(x: 0, y: 0, width: view.preferredWidth, height: 46)
+        view.frame = NSRect(x: 0, y: 0, width: view.preferredWidth, height: ViewerToolbarStatusView.height)
         view.layout()
         #expect(view.groupButton.frame.width >= view.groupButton.cell!.cellSize.width)
         let names = [value.title, value.folder!.lastPathComponent]
@@ -218,7 +218,7 @@ import Testing
         let (pending, detailed) = captureSamples()
 
         for width: CGFloat in [549, 550, 551, 710, 800, 1024] {
-            view.frame = NSRect(x: 0, y: 0, width: width, height: 46)
+            view.frame = NSRect(x: 0, y: 0, width: width, height: ViewerToolbarStatusView.height)
             view.update(ImageStatus())
             view.update(pending, zoomMode: .fitWidth)
             view.layout()
@@ -259,9 +259,9 @@ import Testing
         var value = sample(mode: .frame)
         value.facts.removeAll { $0.kind == .exposure }
         view.update(value)
-        view.frame = NSRect(x: 0, y: 0, width: 140, height: 46); view.layout()
+        view.frame = NSRect(x: 0, y: 0, width: 140, height: ViewerToolbarStatusView.height); view.layout()
         view.update(sample(mode: .frame))
-        view.frame = NSRect(x: 0, y: 0, width: 1024, height: 46); view.layout()
+        view.frame = NSRect(x: 0, y: 0, width: 1024, height: ViewerToolbarStatusView.height); view.layout()
         let labels = descendants(view).compactMap { $0 as? NSTextField }.filter { !$0.isHiddenOrHasHiddenAncestor && $0.frame.width > 0 }
         for part in sample().facts.first(where: { $0.kind == .exposure })!.parts {
             #expect(labels.contains { $0.stringValue == part.text })
@@ -283,7 +283,7 @@ import Testing
         value.facts.removeAll { $0.kind == .exposure }
         value.title = "Next photo.jpg"
         view.update(value)
-        view.frame = NSRect(x: 0, y: 0, width: 700, height: 46); view.layout()
+        view.frame = NSRect(x: 0, y: 0, width: 700, height: ViewerToolbarStatusView.height); view.layout()
         var labels = descendants(view).compactMap { ($0 as? NSTextField)?.stringValue }
         #expect(labels.contains("1/250"))
         value.pending = []
@@ -364,7 +364,7 @@ import Testing
     @Test func expandedStatusKeepsPhotoPositionVisibleWithAShortFilename() {
         let view = ViewerToolbarStatusView()
         view.update(sample())
-        view.frame = NSRect(x: 0, y: 0, width: 650, height: 46)
+        view.frame = NSRect(x: 0, y: 0, width: 650, height: ViewerToolbarStatusView.height)
         view.layout()
         #expect(!view.positionButton.isHiddenOrHasHiddenAncestor)
         #expect(view.positionButton.toolTip?.contains("1 / 141") == true)
@@ -439,7 +439,7 @@ import Testing
             if ProcessInfo.processInfo.environment["LOUPE_STATUS_LAYOUT"] == "1" {
                 print("STATUS_LAYOUT width=\(width) status=\(view.frame) fitting=\(view.fittingSize) intrinsic=\(view.intrinsicContentSize) min=\(item.minSize) max=\(item.maxSize) visible=\(controller.nsToolbar.visibleItems?.map { $0.itemIdentifier.rawValue } ?? [])")
             }
-            #expect(view.frame.height == 46)
+            #expect(view.frame.height == 36)
             #expect(view.frame.width <= width)
             #expect(view.frame.width <= view.preferredWidth + 1)
             #expect(controller.nsToolbar.visibleItems?.contains { $0 === item } == true, "Window width \(width)")

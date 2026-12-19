@@ -106,6 +106,13 @@ enum MissionToolbarStyle: String, CaseIterable {
     private static func accepts(_ event: NSEvent, in window: NSWindow) -> Bool {
         guard event.window === window,
               event.modifierFlags.intersection([.shift, .control, .option, .command]).isEmpty,
+              // Full-size content can put a draggable header behind a titlebar
+              // accessory. Leave its events to AppKit and the actual hit view.
+              !window.titlebarAccessoryViewControllers.contains(where: { accessory in
+                  let view = accessory.view
+                  return !accessory.isHidden && view.window === window &&
+                      view.visibleRect.contains(view.convert(event.locationInWindow, from: nil))
+              }),
               let root = window.contentView, let parent = root.superview,
               let hit = root.hitTest(parent.convert(event.locationInWindow, from: nil)),
               isBackground(hit) else { return false }

@@ -155,6 +155,21 @@ import ImageIO
             .compactMap { $0 as? MissionTabStrip }.first)
         let edge = try require(descendants(strip).first { $0.accessibilityLabel() == "Tab Preview Size" })
         let scroller = try require(descendants(strip).compactMap { $0 as? NSScrollView }.first)
+        let caption = try require(descendants(scroller).compactMap { $0 as? NSTextField }.first)
+        let card = try require(caption.superview)
+        let art = try require(card.subviews.first)
+        let hostWindow = try require(edge.window)
+        func screenFrame(_ view: NSView) -> CGRect {
+            hostWindow.convertToScreen(view.convert(view.bounds, to: nil))
+        }
+        let originalFrame = window.frame
+        guard !edge.mouseDownCanMoveWindow else {
+            throw Failure.check(#line, "AppKit can drag the window from the resize grip")
+        }
+        let top = screenFrame(strip).maxY
+        var topError: CGFloat = 0
+        var captionError: CGFloat = 0
+        var artError: CGFloat = 0
         var cpu: [Double] = []
         var wall: [Double] = []
         var origins: [CGFloat] = []
@@ -183,18 +198,32 @@ import ImageIO
         for _ in 0..<4 {
             layoutChrome()
             let anchor = edge.convert(NSPoint(x: edge.bounds.midX, y: edge.bounds.midY), to: nil)
-            edge.mouseDown(with: try event(.leftMouseDown, at: anchor))
+            let screen = hostWindow.convertPoint(toScreen: anchor)
+            let startHeight = strip.displayedHeight
+            let down = try event(.leftMouseDown, at: anchor)
+            guard !MissionTitleAction.canDrag(down, in: window) else {
+                throw Failure.check(#line, "Resize grip routed to window drag")
+            }
+            hostWindow.sendEvent(down)
+            var peakHeight = startHeight
             for offset in Array(1...48) + Array((0..<48).reversed()) {
-                let point = NSPoint(x: anchor.x, y: anchor.y - CGFloat(offset))
+                let point = hostWindow.convertPoint(fromScreen: NSPoint(x: screen.x, y: screen.y - CGFloat(offset)))
                 let started = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
                 let wallStart = ProcessInfo.processInfo.systemUptime
-                edge.mouseDragged(with: try event(.leftMouseDragged, at: point))
+                hostWindow.sendEvent(try event(.leftMouseDragged, at: point))
                 layoutChrome()
                 await Task.yield()
                 layoutChrome()
                 cpu.append(Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - started) / 1e6)
                 wall.append((ProcessInfo.processInfo.systemUptime - wallStart) * 1000)
+                guard window.frame == originalFrame else { throw Failure.check(#line, "Resize moved the window") }
+                peakHeight = max(peakHeight, strip.displayedHeight)
                 origins.append(scroller.contentView.bounds.origin.x)
+                let stripFrame = screenFrame(strip)
+                let cardFrame = screenFrame(card)
+                topError = max(topError, abs(stripFrame.maxY - top))
+                captionError = max(captionError, abs(screenFrame(caption).minY - stripFrame.minY - 9 - caption.frame.minY))
+                artError = max(artError, abs(screenFrame(art).maxY - top + 9), abs(cardFrame.minY - stripFrame.minY - 9))
                 if strip.bounds.height != lastHeight {
                     heightChanges += 1
                     lastHeight = strip.bounds.height
@@ -202,8 +231,15 @@ import ImageIO
                 try await Task.sleep(for: .milliseconds(8))
                 cycleCPU.append(Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - started) / 1e6)
             }
-            edge.mouseUp(with: try event(.leftMouseUp, at: anchor))
+            hostWindow.sendEvent(try event(.leftMouseUp, at: hostWindow.convertPoint(fromScreen: screen)))
+            guard peakHeight > startHeight, window.frame == originalFrame else {
+                throw Failure.check(#line, "Expected only the tab strip to resize")
+            }
+            guard strip.displayedHeight == startHeight else {
+                throw Failure.check(#line, "Screen-space drag failed to return to its original height")
+            }
         }
+        print("TAB_ANCHORS top=\(topError) caption=\(captionError) art=\(artError)")
         let jumps = zip(origins, origins.dropFirst()).map { abs($1 - $0) }
         func summary(_ values: [Double]) -> String {
             let sorted = values.sorted()
@@ -229,23 +265,22 @@ import ImageIO
         try toggle()
         try await wait("expanded height") { abs(strip.bounds.height - expanded) < 1 }
         print("Compact and expanded titlebar PASS (\(MissionTabStrip.compactHeight), \(expanded))")
-        if !fullscreen, ProcessInfo.processInfo.environment["LOUPE_TAB_RESIZE_VIEWER"] == "1",
-           WindowToolbarController.supportsExpandedTitleRow(in: window) {
-            let titlebar = try require(window.standardWindowButton(.closeButton)?.superview)
-            let controls = descendants(titlebar)
-            let nearby = try require(controls.compactMap { $0 as? NSButton }.first { $0.accessibilityLabel() == "Nearby Photos" })
-            let toggles = controls.compactMap { $0 as? NSSegmentedControl }.filter { $0.segmentCount == 1 }
-            guard !toggles.isEmpty else { throw Failure.check(#line, "Missing native toolbar toggle") }
-            // AppKit's expanded toolbar glass uses a 46 pt bezel height. The
-            // controls' native widths also determine their visible bezel widths.
-            for control in [nearby as NSControl] + toggles.map({ $0 as NSControl }) {
-                guard control.frame.width >= ViewerToolbarStatusView.height - 1 else {
-                    throw Failure.check(#line, "Narrow native toolbar control: \(control.frame)")
-                }
+        guard window.toolbarStyle == .unified, strip.bounds.width >= window.contentLayoutRect.width - 1 else {
+            throw Failure.check(#line, "Expected a full-width strip below the unified toolbar")
+        }
+        if !viewer.isShowingHome {
+            let status = try require(window.toolbar?.visibleItems?.first(where: { $0.itemIdentifier.rawValue == "viewer.status" })?.view)
+            guard status.bounds.height == 36, strip.convert(strip.bounds, to: nil).maxY <= status.convert(status.bounds, to: nil).minY else {
+                throw Failure.check(#line, "Viewer status and tabs overlap")
             }
-            print("Native standalone toolbar geometry PASS (\(nearby.frame.width) pt, \(toggles.map { $0.frame.width }))")
         }
         if ProcessInfo.processInfo.environment["LOUPE_TAB_RESIZE_CAPTURE"] == "1" {
+            if !fullscreen, ProcessInfo.processInfo.environment["LOUPE_TAB_RESIZE_WIDE"] == "1" {
+                window.setContentSize(NSSize(width: 1800, height: 720))
+                window.center()
+                layoutChrome()
+                try await Task.sleep(for: .milliseconds(250))
+            }
             print("TAB_RESIZE_CAPTURE_WINDOW \(window.windowNumber)")
             fflush(nil)
             try await Task.sleep(for: .seconds(5))
@@ -388,14 +423,10 @@ import ImageIO
             try check(window.toolbar?.items.contains(where: { $0 is NSToolbarItemGroup }) == true,
                       "Missing standard file toolbar items")
             try check(host.header.bounds.width >= 95, "Path missing from toolbar")
-            let mount = window.titlebarAccessoryViewControllers.first { $0.layoutAttribute == .trailing && !$0.isHidden }?.view ?? host.tabMount
+            let mount = window.titlebarAccessoryViewControllers.first { $0.layoutAttribute == .bottom && !$0.isHidden }?.view ?? host.tabMount
             let tabs = mount.convert(mount.bounds, to: nil)
-            if WindowToolbarController.supportsExpandedTitleRow(in: window) {
-                let path = host.header.convert(host.header.bounds, to: nil)
-                try check(tabs.minY >= path.maxY - 1, "Tabs overlap the native toolbar")
-            } else {
-                try check(tabs.maxY <= window.contentLayoutRect.maxY + 1, "Tabs overlap the titlebar")
-            }
+            let path = host.header.convert(host.header.bounds, to: nil)
+            try check(tabs.maxY <= path.minY + 1, "Tabs overlap the native toolbar")
             print("System toolbar PASS", host.header.frame, tabs)
         }
         try await wait("listing") { page.total55 == (coverBench ? folderCount : 260) }
@@ -461,8 +492,7 @@ import ImageIO
                 try await wait("path restored") { abs(host.header.bounds.width - width) < 2 }
                 print("Variable path and toolbar return PASS")
             }
-            if ProcessInfo.processInfo.environment["LOUPE_CHECK_LOGICAL_FULLSCREEN"] == "1",
-               WindowToolbarController.supportsExpandedTitleRow(in: window) {
+            if ProcessInfo.processInfo.environment["LOUPE_CHECK_LOGICAL_FULLSCREEN"] == "1" {
                 let sessions = try require(viewer.missionSessions)
                 let original = sessions.selected
                 _ = viewer.missionAdd(folder)
@@ -480,11 +510,11 @@ import ImageIO
                     window.styleMask.contains(.fullScreen) && (window.contentView?.safeAreaInsets.top ?? 0) > 0
                 }
                 try await wait("logical fullscreen tab placement") {
-                    guard let tabs = window.titlebarAccessoryViewControllers.first(where: { $0.layoutAttribute == .trailing })?.view,
+                    guard let tabs = window.titlebarAccessoryViewControllers.first(where: { $0.layoutAttribute == .bottom })?.view,
                           let status = window.toolbar?.items.first(where: { $0.itemIdentifier.rawValue == "viewer.status" })?.view,
                           tabs.window === status.window, tabs.window != nil else { return false }
                     return tabs.bounds.height == MissionTabStrip.height
-                        && tabs.convert(tabs.bounds, to: nil).minY >= status.convert(status.bounds, to: nil).maxY - 1
+                        && tabs.convert(tabs.bounds, to: nil).maxY <= status.convert(status.bounds, to: nil).minY + 1
                 }
                 Settings.shared.saveAsDefault(["fullscreen-tabs": "auto"])
                 try await wait("logical viewer auto-hides") { window.contentView?.safeAreaInsets.top == 0 }
@@ -492,10 +522,10 @@ import ImageIO
                 try await wait("logical viewer pins again") { (window.contentView?.safeAreaInsets.top ?? 0) > 0 }
                 viewer.browseFolder(nil)
                 try await wait("logical fullscreen File View") {
-                    guard viewer.isShowingHome, let tabs = window.titlebarAccessoryViewControllers.first(where: { $0.layoutAttribute == .trailing })?.view,
+                    guard viewer.isShowingHome, let tabs = window.titlebarAccessoryViewControllers.first(where: { $0.layoutAttribute == .bottom })?.view,
                           tabs.window === host.header.window, tabs.window != nil else { return false }
                     return tabs.bounds.height == MissionTabStrip.height
-                        && tabs.convert(tabs.bounds, to: nil).minY >= host.header.convert(host.header.bounds, to: nil).maxY - 1
+                        && tabs.convert(tabs.bounds, to: nil).maxY <= host.header.convert(host.header.bounds, to: nil).minY + 1
                 }
                 window.toggleFullScreen(nil)
                 try await wait("logical fullscreen exit") { !window.styleMask.contains(.fullScreen) }
@@ -806,7 +836,7 @@ import ImageIO
             }
             if CommandLine.arguments.contains("-mission-tab-preview-height") {
                 window.contentView?.layoutSubtreeIfNeeded()
-                let mount = window.titlebarAccessoryViewControllers.first { $0.layoutAttribute == .trailing && !$0.isHidden }?.view ?? host.tabMount
+                let mount = window.titlebarAccessoryViewControllers.first { $0.layoutAttribute == .bottom && !$0.isHidden }?.view ?? host.tabMount
                 let strip = try require(mount.subviews.compactMap { $0 as? MissionTabStrip }.first)
                 try check(strip.bounds.height == 186, "Maximum strip height in grid")
                 try await wait("tab viewer source") {
@@ -821,7 +851,7 @@ import ImageIO
                 }
                 viewer.browseFolder(nil)
                 try await wait("maximum strip restored") {
-                    viewer.isShowingHome && strip.superview === (window.titlebarAccessoryViewControllers.first { $0.layoutAttribute == .trailing && !$0.isHidden }?.view ?? host.tabMount) && strip.bounds.height == 186
+                    viewer.isShowingHome && strip.superview === (window.titlebarAccessoryViewControllers.first { $0.layoutAttribute == .bottom && !$0.isHidden }?.view ?? host.tabMount) && strip.bounds.height == 186
                 }
                 print("Maximum tab height PASS grid/viewer/grid", strip.bounds.height - 18)
             }

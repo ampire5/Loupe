@@ -38,6 +38,8 @@ final class AdaptiveFolderCoverTests: XCTestCase {
         XCTAssertEqual(AdaptiveFolderCover.tabIndices(aspects: [1.5, 0.5, 0.5], size: size), [0])
         XCTAssertEqual(AdaptiveFolderCover.tabIndices(aspects: [0.75, 1.5, 0.75], size: size), [0, 2])
         XCTAssertEqual(AdaptiveFolderCover.tabIndices(aspects: [0.5, 0.5, 0.5], size: size), [0, 1, 2])
+        XCTAssertEqual(AdaptiveFolderCover.tabIndices(aspects: [0.8, 0.8, 0.8, 0.8],
+                                                     size: CGSize(width: 242, height: 72)), [0, 1, 2, 3])
         XCTAssertTrue(AdaptiveFolderCover.tabIndices(aspects: [], size: size).isEmpty)
     }
 }

@@ -25,6 +25,24 @@ import LoupeCore
             viewer?.lastPathComponent ?? gallery.map { WindowTitle.text(of: $0) } ?? (start ? "Start" : surfaceTitle ?? (folder.lastPathComponent.isEmpty ? "/" : folder.lastPathComponent))
         }
 
+        var stripPhoto: URL? {
+            guard let viewer, !PDFFile.matches(viewer), PlaybackMedia.candidate(viewer) != .video else { return nil }
+            return viewer
+        }
+
+        /// The strip identifies the collection. Overview and window titles
+        /// still identify the exact document.
+        var stripTitle: String {
+            guard let viewer = stripPhoto else { return title }
+            if viewer.isFileURL {
+                let parent = viewer.deletingLastPathComponent().lastPathComponent
+                return parent.isEmpty ? "/" : parent
+            }
+            if let surfaceTitle, !surfaceTitle.isEmpty { return surfaceTitle }
+            if gallery != nil { return "Gallery" }
+            return PhotosLocation.asset(in: viewer) != nil ? "Photos" : folder.lastPathComponent
+        }
+
         var sessionTab: SessionSnapshot.Tab {
             if let gallery { return gallery }
             if let viewer { return .file(path: viewer.isFileURL ? viewer.path : viewer.absoluteString, view: view) }

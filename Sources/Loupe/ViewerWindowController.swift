@@ -2254,6 +2254,26 @@ import UniformTypeIdentifiers
     private weak var browserTabMount: MissionTabMount?
     var missionTabImage: CGImage? { compactTab.picture }
 
+    // Avoid a placeholder flash while CompactTabPreview downsamples the current cell.
+    // Only the compact raster is stored when the tab becomes inactive.
+    func missionDisplayImage(for photo: URL?) -> CGImage? {
+        if let photo, !isShowingHome, !hasCustomViewer, session.playlist?.current == photo,
+           let cell = strip.cellPicture(for: photo) { return cell }
+        return missionTabImage
+    }
+
+    /// Borrow only resident filmstrip cells. A hidden strip must not cause
+    /// requests for adjacent files or hold their images on inactive tabs.
+    func missionPhotoContext(for url: URL) -> MissionTabStrip.PhotoContext {
+        guard !isShowingHome, !hasCustomViewer, let list = session.playlist,
+              list.current == url else { return .init() }
+        func neighbor(_ index: Int) -> CGImage? {
+            guard list.files.indices.contains(index) else { return nil }
+            return strip.cellPicture(for: list.files[index])
+        }
+        return .init(previous: neighbor(list.index - 1), next: neighbor(list.index + 1))
+    }
+
     func refreshMissionTabs() {
         guard !isClosed, let window else { return }
         let browsing = isShowingHome
@@ -5293,6 +5313,7 @@ import UniformTypeIdentifiers
         guard !isClosed, isFullScreen, let window, let toolbar = window.toolbar else { return }
         if isShowingHome {
             let pinned = directFolder?.fileToolbar != nil
+            windowToolbarController.setFullScreenTabBarAutohiding(!pinned, in: window)
             if pinned && !isEnteringFullScreen && window.styleMask.contains(.fullScreen) {
                 windowToolbarController.setFullScreenAutohiding(false)
             }

@@ -69,7 +69,7 @@ public enum AdaptiveFolderCover {
         var best = [0], score = CGFloat.infinity
         for mask in stride(from: 1, to: 1 << values.count, by: 2) {
             let indices = values.indices.filter { mask & (1 << $0) != 0 }
-            guard indices.count <= 3 else { continue }
+            // A short, wide tab can fit all four portraits in one row.
             let ratios = indices.map { values[$0] }
             let slots = cells(aspects: ratios, in: CGRect(origin: .zero, size: size))
             var loss = CGFloat(indices.count-1) * 0.065

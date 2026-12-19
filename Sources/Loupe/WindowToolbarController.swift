@@ -1,5 +1,4 @@
 import AppKit
-import MachO
 
 /// One NSToolbar for the window's lifetime. Switch items instead of replacing
 /// NSWindow.toolbar, preserving AppKit's full-screen auto-hide host and layout.
@@ -31,7 +30,7 @@ import MachO
 
     func resetFullScreenAutohiding() { fullScreenAutohiding = nil }
 
-    /// The grouped viewer mounts the window's shared tab strip in a bottom accessory.
+    /// The grouped viewer and File View mount the window's shared tab strip in a bottom accessory.
     /// A nonzero minimum would leave it independently visible while the toolbar
     /// slides over it. In auto mode both must reveal and hide as one header.
     func setFullScreenTabBarAutohiding(_ enabled: Bool, in window: NSWindow) {
@@ -39,50 +38,6 @@ import MachO
             let height: CGFloat = enabled || accessory.isHidden ? 0 : accessory.view.frame.height
             if accessory.fullScreenMinHeight != height { accessory.fullScreenMinHeight = height }
         }
-    }
-
-    // In macOS 27 expanded toolbars, a trailing titlebar accessory is confined
-    // to the title row. AppKit does not expose the row's height publicly.
-    // Keep this compatibility operation beside the existing fullscreen selectors.
-    // The AppKit layout behavior also depends on the SDK recorded in the
-    // main executable, not just the running OS. With an older link SDK the
-    // trailing accessory covers and intercepts clicks in the toolbar row.
-    private static let hasExpandedTitleRowSDK: Bool = {
-        guard let image = _dyld_get_image_header(0), image.pointee.magic == MH_MAGIC_64 else { return false }
-        let header = UnsafeRawPointer(image)
-        var offset = MemoryLayout<mach_header_64>.size
-        let end = offset + Int(image.pointee.sizeofcmds)
-        for _ in 0..<image.pointee.ncmds {
-            guard end - offset >= MemoryLayout<load_command>.size else { return false }
-            let command = header.load(fromByteOffset: offset, as: load_command.self)
-            guard command.cmdsize >= MemoryLayout<load_command>.size, Int(command.cmdsize) <= end - offset else { return false }
-            if command.cmd == LC_BUILD_VERSION, command.cmdsize >= MemoryLayout<build_version_command>.size {
-                let version = header.load(fromByteOffset: offset, as: build_version_command.self)
-                return version.sdk >> 16 >= 27
-            }
-            offset += Int(command.cmdsize)
-        }
-        return false
-    }()
-
-    static func supportsExpandedTitleRow(in window: NSWindow) -> Bool {
-        if #available(macOS 27.0, *) {
-            return hasExpandedTitleRowSDK && window.responds(to: NSSelectorFromString("titlebarHeight"))
-                && window.responds(to: NSSelectorFromString("setTitlebarHeight:"))
-        }
-        return false
-    }
-
-    static func setExpandedTitleRowHeight(_ height: CGFloat, in window: NSWindow) {
-        guard supportsExpandedTitleRow(in: window) else { return }
-        let getter = NSSelectorFromString("titlebarHeight")
-        let setter = NSSelectorFromString("setTitlebarHeight:")
-        typealias ReadHeight = @convention(c) (AnyObject, Selector) -> CGFloat
-        typealias WriteHeight = @convention(c) (AnyObject, Selector, CGFloat) -> Void
-        let read = unsafeBitCast(window.method(for: getter), to: ReadHeight.self)
-        guard height < 0 || read(window, getter) != height else { return }
-        let write = unsafeBitCast(window.method(for: setter), to: WriteHeight.self)
-        write(window, setter, height)
     }
 
     override init() {

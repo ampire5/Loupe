@@ -55,7 +55,7 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
   AppKit feedback marks panel changes, zoom
   stops and limits, photo boundaries and committed folder changes. Logitech feedback uses MouseService.
 - `WindowToolbarController` retains the native toolbar and hosts the guarded AppKit compatibility operations
-  for title-row height and fullscreen reveal. Switching sources preserves common native spacers and items shared by identity in the same order.
+  for fullscreen reveal. Switching sources preserves common native spacers and items shared by identity in the same order.
   `ViewerToolbarController` reflects the session's zoom state in the native controls. Switching between Manual and
   SmartZoom replaces only the preset group in the active toolbar. When File View is active, the viewer's next
   toolbar layout picks up the current group on return. The zoom percentage opens the full controls in narrow windows.
@@ -803,15 +803,10 @@ coordinator and at most one interactive HomeScreenKit MissionTabStrip.
 MissionWindowTabs retains one LoupeTabHost adapter with weak controller and
 registry references. It supplies the group's tab previews, uses the registry
 as the drag domain and routes commands back through its live tab checks.
-On macOS 27 and later with a main executable linked against SDK 27 or higher, the grouped viewer and native File View mount the shared strip in a trailing accessory
-of an expanded native toolbar. A guarded AppKit titlebar-height operation fits the tab strip to its retained,
-resizable thumbnail height. The build scripts record the actual SDK while keeping macOS 26 as the deployment target.
-The toolbar remains in the separate row below it, and the strip lets AppKit draw the shared backdrop.
-Window resize and completed fullscreen transitions reconcile the title row's width and height without polling.
-The private height operation runs before the accessory frame reconciliation with implicit animations disabled.
-Unmounting restores the
-window's previous toolbar style and AppKit default titlebar height. On earlier systems or if the operation
-is unavailable or the main executable records an older link SDK, File View uses its content mount and the grouped viewer retains a native bottom accessory.
+The grouped viewer and native File View share one full-width bottom titlebar accessory
+below the unified toolbar. AppKit owns window controls, toolbar grouping and button sizes.
+The two-line viewer status fits within 36 pt. The strip resizes its own accessory without
+changing toolbar style or titlebar height, and File View pins both rows in fullscreen.
 A single viewer hides the strip. Browser compatibility hosts reserve their own content mount.
 
 The native `ViewerToolbarController` dispatches commands through `Actions`, numeric popovers and native menus.
@@ -820,9 +815,16 @@ menu tracking and numeric popovers, and rechecks the pointer after dismissal or 
 the fullscreen reveal of both native rows. `ViewerToolbarVisibility` chooses auto-hide or pinning from logical
 tab count, current surface and settings. See `WindowToolbarRevealTests` for intent, cancellation and pointer
 reveal; `ViewerToolbarWorkflowTests` for native action routing; `NewTabRoutingTests` for strip retention.
+Photo tabs use MissionTabSessions.Tab.stripTitle for a stable folder caption.
+The overview and window keep file names. The selected photo can borrow two
+decoded neighbors from StripController via missionPhotoContext. This adds no
+thumbnail requests. HomeScreenKit fits the current photo in the center and
+dims available side images, dropping them when the tab becomes inactive.
 The strip keeps tab width and horizontal scrolling stable during a vertical drag. HomeScreenKit coalesces
 height changes to the display cadence while the pointer moves; the active mount consumes its local displayed
-height. The full-width bottom edge owns drag and double-click actions. Double-click toggles compact titles
+height. The full-width bottom edge owns drag and double-click actions.
+MissionTitleAction defers to visible titlebar accessories before testing underlying content.
+The resize grip opts out of AppKit window dragging. Double-click toggles compact titles
 and the last expanded previews. Preferences and cross-window refresh are committed after the gesture.
 See [tab resize measurements](bench/2026-12-20-tab-resize.md).
 The strip resolves dragged logical IDs against the live registry. Reordering and transfers update the
@@ -1057,9 +1059,14 @@ The parent, carousel and chapter divider can borrow the same atlas texture key.
 On a miss ThumbnailStore.navigationFolderArtwork uses the folder-card sampler,
 remembered file and adaptive composition in the utility lane. A validated parent
 card wins over an in-flight reconstruction. The same cost-limited cache retains
-the decoded cover samples. A real tab composes its own 2.42:1 mosaic from those
-samples on the serial utility actor, then caches it with the card; grid scrolling
-does not compose tab artwork. CompactTabPreview passes that small folder raster
+the decoded cover samples. Folder tabs use the committed strip height and nominal
+card width at 2×. The serial composer retains the primary photo and can use up
+to four samples. A lone portrait stays centered above a fixed caption.
+During live resize the strip retains its rasters. On refresh, LoupeTabHost
+deduplicates resident folders with stale dimensions and schedules one serial
+utility pass per window. A changed request or host teardown cancels the pass.
+FolderArtwork checks record identity before publishing and keeps a single
+tab size per folder. CompactTabPreview passes the resulting folder raster
 through without conversion and downsamples viewer images preserving their aspect.
 The tab strip uses matching artwork geometry. The
 carousel transforms the live source grid at index zero and only requests

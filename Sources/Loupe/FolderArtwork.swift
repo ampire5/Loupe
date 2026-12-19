@@ -11,6 +11,7 @@ import HomeScreenKit
         let textureKey = "artwork-" + UUID().uuidString
         let components: [CGImage]
         var tab: CGImage?
+        var tabSize: CGSize?
         init(_ image: CGImage, components: [CGImage]) {
             self.image = image
             self.components = Array(components.prefix(4))
@@ -53,6 +54,16 @@ import HomeScreenKit
         images.object(forKey: folder.path as NSString)?.tab
     }
 
+    static var tabSize: CGSize {
+        let card = MissionTabStrip.cardSize(stripHeight: MissionTabStrip.height)
+        return CGSize(width: card.width * 2, height: card.height * 2)
+    }
+
+    func needsTabLayout(_ folder: URL, size: CGSize) -> Bool {
+        guard let record = images.object(forKey: folder.path as NSString) else { return false }
+        return record.tabSize != size
+    }
+
     func publish(_ image: CGImage?, for folder: URL, components: [CGImage] = []) {
         let key = folder.path as NSString
         guard let image else { images.removeObject(forKey: key); return }
@@ -74,21 +85,22 @@ import HomeScreenKit
 
     /// Compose once on demand for a real tab, using the same decoded samples as the folder card.
     func resolveTab(_ folder: URL, store: ThumbnailStore) async -> CGImage? {
-        if let hit = tabImage(folder) { return hit }
+        if let hit = tabImage(folder), !needsTabLayout(folder, size: Self.tabSize) { return hit }
         guard let source = await resolve(folder, store: store), !Task.isCancelled else { return nil }
         return await composeCachedTab(folder) ?? source
     }
 
-    func composeCachedTab(_ folder: URL) async -> CGImage? {
+    func composeCachedTab(_ folder: URL, size: CGSize = FolderArtwork.tabSize) async -> CGImage? {
         let key = folder.path as NSString
         guard let record = images.object(forKey: key) else { return nil }
-        if let hit = record.tab { return hit }
+        if let hit = record.tab, record.tabSize == size { return hit }
         let components = record.components.isEmpty ? [record.image] : record.components
-        let result = await TabArtworkComposer.shared.make(components)
+        let result = await TabArtworkComposer.shared.make(components, size: size)
         guard !Task.isCancelled else { return nil }
         // Parent-card refresh can replace the record while composition is in flight.
         guard images.object(forKey: key) === record else { return tabImage(folder) }
         if let result {
+            record.tabSize = size
             record.tab = result
             images.setObject(record, forKey: key, cost: record.cost)
         }
@@ -99,9 +111,12 @@ import HomeScreenKit
 private actor TabArtworkComposer {
     static let shared = TabArtworkComposer()
 
-    func make(_ components: [CGImage]) -> CGImage? {
+    func make(_ components: [CGImage], size: CGSize) -> CGImage? {
         guard !Task.isCancelled else { return nil }
-        // Use the default 242 × 100 pt strip geometry at 2x. Resize remains a layer operation.
-        return AdaptiveFolderCover.tab(components, size: CGSize(width: 484, height: 200))
+        // A lone portrait needs its full height. The strip puts its caption beside it.
+        if components.count == 1, let image = components.first, image.width < image.height {
+            return image
+        }
+        return AdaptiveFolderCover.tab(components, size: size)
     }
 }

@@ -15,11 +15,11 @@ struct ViewerStatusChoices {
     var selectedGroup: SubjectKind?
 }
 
-/// One retained 46 pt surface, with content-sized sections and a bounded native toolbar width.
+/// One retained 36 pt surface, with content-sized sections and a bounded native toolbar width.
 @MainActor final class ViewerToolbarStatusView: NSView {
-    static let height: CGFloat = 46
-    private static let top: CGFloat = 24
-    private static let bottom: CGFloat = 5
+    static let height: CGFloat = 36
+    private static let top: CGFloat = 18
+    private static let bottom: CGFloat = 1
     private static let row: CGFloat = 17
     var onAction: ((ViewerStatusAction) -> Void)?
     var choices: (() -> ViewerStatusChoices)?
@@ -259,7 +259,7 @@ struct ViewerStatusChoices {
         let zoomRect = NSRect(x: fileWidth + captureWidth, y: 0, width: zoomWidth, height: Self.height)
         for (divider, x) in zip(dividers, [captureRect.minX, zoomRect.minX]) {
             divider.isHidden = false
-            divider.frame = backingAlignedRect(NSRect(x: x, y: 7, width: 1, height: 32), options: .alignAllEdgesNearest)
+            divider.frame = backingAlignedRect(NSRect(x: x, y: 4, width: 1, height: Self.height - 8), options: .alignAllEdgesNearest)
         }
         let top = Self.top, bottom = Self.bottom, row = Self.row
         // ChromeGlass's content is unflipped. Both rows are placed explicitly in its coordinates.

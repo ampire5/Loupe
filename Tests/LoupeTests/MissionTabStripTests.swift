@@ -3,6 +3,22 @@ import Testing
 @testable import Loupe
 
 @MainActor struct MissionTabStripTests {
+    @Test func browsingPhotosKeepsCollectionTitleWithoutChangingOverview() {
+        let folder = URL(fileURLWithPath: "/sample/Lake", isDirectory: true)
+        var tab = MissionTabSessions.Tab(id: 1, folder: folder)
+        for name in ["one.jpg", "panorama.png", "portrait.heic"] {
+            tab.viewer = folder.appendingPathComponent(name)
+            #expect(tab.stripTitle == "Lake")
+            #expect(tab.title == name)
+        }
+        tab.viewer = folder.appendingPathComponent("journal.pdf")
+        #expect(tab.stripTitle == "journal.pdf")
+        tab.viewer = folder.appendingPathComponent("clip.mov")
+        #expect(tab.stripTitle == "clip.mov")
+        tab.viewer = folder.appendingPathComponent("Forest/trees.jpg")
+        #expect(tab.stripTitle == "Forest")
+    }
+
     @Test func retainedCardsUpdateTheirLabelsAndActions() throws {
         _ = NSApplication.shared
         let strip = MissionTabStrip()
