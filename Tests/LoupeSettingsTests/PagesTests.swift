@@ -23,9 +23,14 @@ struct PagesTests {
         #expect(pages.map(\.id) == ["general", "file-associations", "zoom-pan", "quality", "colour", "strip", "interface", "mouse",
                                     "key-bindings", "performance", "stash", "web-images", "advanced"])
         let keys = pages.flatMap(\.keys)
-        #expect(Config.keys.count == 187)
+        #expect(Config.keys.count == 194)
         #expect(Set(keys).count == keys.count, "a key is listed twice: \(keys.filter { k in keys.filter { $0 == k }.count > 1 })")
         #expect(Set(keys) == Set(Config.keys).union(ConfigSettingsStore.thumbnailKeys), "missing \(Set(Config.keys).subtracting(keys)), extra \(Set(keys).subtracting(Config.keys))")
+    }
+
+    @Test func photoTransitionEffectsFollowConfiguredOrder() {
+        #expect(words("photo-transition") == ["optical-flow-raw", "optical-flow-smooth", "dissolve", "cross-warp",
+                                               "dreamy", "morph", "off", "slide"])
     }
 
     @Test func zoomOpensWithNavigationAndBreakawayDependsOnAdaptiveMode() throws {
@@ -59,7 +64,7 @@ struct PagesTests {
         #expect(sections["colour"] == ["Auto Colour", "Vibrance"])
         #expect(sections["strip"] == ["Strip", "Thumbnails", "Prepare ahead"])
         #expect(sections["interface"] == ["Stats Bar", "Information Panel", "Full Screen", "Toasts", "Photo Transitions",
-                                           "Cinematic Motion", "Photo Slideshow", "Two Pages"])
+                                           "Optical Flow", "Cinematic Motion", "Photo Slideshow", "Two Pages"])
         #expect(sections["mouse"] == ["Buttons", "Wheel", "Trackpad", "Haptics", "MX Master"])
         #expect(sections["performance"] == ["Cache", "Catalog", "JPEG XL", "Navigation"])
         #expect(sections["key-bindings"] == ["Keyboard", "Mouse & Trackpad"])

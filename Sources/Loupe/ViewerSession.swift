@@ -1492,7 +1492,7 @@ import UniformTypeIdentifiers
                                                style: transition.configuration.style,
                                                durationMS: transition.configuration.durationMS,
                                                timestamp: transition.timestamp, source: transition.source,
-                                               from: outgoing, to: current)
+                                               from: outgoing, to: current, flow: transition.configuration.flow)
             photoTransition = (intent, .waiting)
             DebugLog.log("photo transition waiting \(intent.generation) \(intent.source.rawValue) direction \(direction)")
         }

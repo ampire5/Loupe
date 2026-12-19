@@ -25,6 +25,20 @@ public enum StripWindowMode: String, Sendable {
 
 public enum PhotoTransitionStyle: String, Sendable {
     case off, dissolve, slide, morph, dreamy, crossWarp = "cross-warp"
+    case opticalFlowSmooth = "optical-flow-smooth", opticalFlowRaw = "optical-flow-raw"
+}
+
+public struct PhotoOpticalFlowOptions: Equatable, Sendable {
+    public var analysisWidth = 1920
+    public var warpPercent = 100
+    public var smoothingPercent = 100
+    public var adaptiveSmoothing = true
+    public var subpixel = true
+    public var occlusion = true
+
+    public init() {}
+    public static let analysisWidths = [480, 960, 1440, 1920]
+    public static let percentRange = 0...200
 }
 
 /// `strip-scroll-direction`: which way a two-finger swipe over the strip moves the selection (the kit's
@@ -338,9 +352,11 @@ public struct Config: Equatable, Sendable {
     public var panIndicatorsOnSwitch = false
 
     /// `photo-transition`: the effect on a deliberate change between photos.
-    public var photoTransition = PhotoTransitionStyle.off
+    public var photoTransition = PhotoTransitionStyle.opticalFlowSmooth
     /// `photo-transition-duration`: milliseconds for the selected effect. Zero makes the change immediate.
-    public var photoTransitionDurationMilliseconds = 300
+    public var photoTransitionDurationMilliseconds = 600
+    public var photoOpticalFlow = PhotoOpticalFlowOptions()
+    public var photoFlowRawSmoothingPercent = 80
     public static let photoTransitionDurationRange = 0...1500
 
     public var cinematicMotion = Bundle.main.object(forInfoDictionaryKey: "LoupeZoomLab") as? Bool == true
@@ -732,6 +748,8 @@ public struct Config: Equatable, Sendable {
                               "rubber-band", "drag-inertia", "inertia-deceleration", "rmb-zoom-invert",
                               "pan-indicators", "pan-indicators-hide", "pan-indicators-fade",
                               "pan-indicators-on-switch", "photo-transition", "photo-transition-duration",
+                              "photo-flow-analysis", "photo-flow-warp", "photo-flow-smoothing", "photo-flow-raw-smoothing",
+                              "photo-flow-adaptive", "photo-flow-subpixel", "photo-flow-occlusion",
                               "cinematic-motion", "cinematic-move-duration", "cinematic-pause-duration",
                               "cinematic-max-zoom", "cinematic-intensity", "photo-slideshow-dwell",
                               "spread", "spread-shift", "spread-direction", "spread-landscape", "spread-wide-ratio",
@@ -854,6 +872,13 @@ public struct Config: Equatable, Sendable {
         case "pan-indicators-on-switch": return panIndicatorsOnSwitch ? "yes" : "no"
         case "photo-transition": return photoTransition.rawValue
         case "photo-transition-duration": return String(photoTransitionDurationMilliseconds)
+        case "photo-flow-analysis": return String(photoOpticalFlow.analysisWidth)
+        case "photo-flow-warp": return String(photoOpticalFlow.warpPercent)
+        case "photo-flow-smoothing": return String(photoOpticalFlow.smoothingPercent)
+        case "photo-flow-raw-smoothing": return String(photoFlowRawSmoothingPercent)
+        case "photo-flow-adaptive": return photoOpticalFlow.adaptiveSmoothing ? "yes" : "no"
+        case "photo-flow-subpixel": return photoOpticalFlow.subpixel ? "yes" : "no"
+        case "photo-flow-occlusion": return photoOpticalFlow.occlusion ? "yes" : "no"
         case "cinematic-motion": return cinematicMotion ? "yes" : "no"
         case "cinematic-move-duration": return String(cinematicMoveMilliseconds)
         case "cinematic-pause-duration": return String(cinematicPauseMilliseconds)
@@ -1134,6 +1159,27 @@ public struct Config: Equatable, Sendable {
         case "photo-transition-duration":
             guard let duration = Int(value), Self.photoTransitionDurationRange.contains(duration) else { return .badValue }
             photoTransitionDurationMilliseconds = duration
+        case "photo-flow-analysis":
+            guard let width = Int(value), PhotoOpticalFlowOptions.analysisWidths.contains(width) else { return .badValue }
+            photoOpticalFlow.analysisWidth = width
+        case "photo-flow-warp":
+            guard let percent = Int(value), PhotoOpticalFlowOptions.percentRange.contains(percent) else { return .badValue }
+            photoOpticalFlow.warpPercent = percent
+        case "photo-flow-smoothing":
+            guard let percent = Int(value), PhotoOpticalFlowOptions.percentRange.contains(percent) else { return .badValue }
+            photoOpticalFlow.smoothingPercent = percent
+        case "photo-flow-raw-smoothing":
+            guard let percent = Int(value), PhotoOpticalFlowOptions.percentRange.contains(percent) else { return .badValue }
+            photoFlowRawSmoothingPercent = percent
+        case "photo-flow-adaptive":
+            guard let enabled = Self.bool(value) else { return .badValue }
+            photoOpticalFlow.adaptiveSmoothing = enabled
+        case "photo-flow-subpixel":
+            guard let enabled = Self.bool(value) else { return .badValue }
+            photoOpticalFlow.subpixel = enabled
+        case "photo-flow-occlusion":
+            guard let enabled = Self.bool(value) else { return .badValue }
+            photoOpticalFlow.occlusion = enabled
         case "cinematic-motion":
             guard let enabled = Self.bool(value) else { return .badValue }
             cinematicMotion = enabled

@@ -90,6 +90,19 @@ final class PhotoTransitionRenderer {
         let space: CGColorSpace
     }
 
+    final class FlowState {
+        let program: PhotoOpticalFlow
+        let options: PhotoOpticalFlowOptions
+        var result: PhotoOpticalFlow.Result?
+        var pictures: (first: Bool, second: Bool, detail: Bool)?
+        var transform: ViewTransform?
+
+        init(program: PhotoOpticalFlow, options: PhotoOpticalFlowOptions) {
+            self.program = program
+            self.options = options
+        }
+    }
+
     struct Frame {
         let style: PhotoTransitionIntent.Style
         let outgoing: MTLTexture
@@ -97,12 +110,21 @@ final class PhotoTransitionRenderer {
         let shift: Int
         let incoming: MTLTexture?
         let program: MTLRenderPipelineState?
+        let flow: FlowState?
+
+        var frozenPictures: (first: Bool, second: Bool, detail: Bool)? { flow?.pictures }
+        func freeze(pictures: (first: Bool, second: Bool, detail: Bool), transform: ViewTransform) {
+            guard let flow, flow.pictures == nil else { return }
+            flow.pictures = pictures
+            flow.transform = transform
+        }
 
         var transitionClip: CGRect {
             CGRect(x: max(0, shift), y: 0, width: outgoing.width - abs(shift), height: outgoing.height)
         }
 
         func transform(_ original: ViewTransform) -> ViewTransform {
+            if let frozen = flow?.transform { return frozen }
             guard shift != 0 else { return original }
             var shifted = original
             shifted.offset.dx += Double(shift) / (original.stretch?.factor ?? 1)
@@ -116,6 +138,15 @@ final class PhotoTransitionRenderer {
                 guard let incoming, let program else { return false }
                 return PhotoPort.encode(outgoing: outgoing, incoming: incoming, target: target,
                     fraction: Float(fraction), pipeline: program, commands: commands)
+            case .opticalFlowSmooth, .opticalFlowRaw:
+                guard let incoming, let flow else { return false }
+                if flow.result == nil {
+                    flow.result = flow.program.analyze(outgoing: outgoing, incoming: incoming,
+                                                       options: flow.options, commands: commands)
+                }
+                guard let result = flow.result else { return false }
+                return flow.program.encode(result, target: target, fraction: Float(fraction),
+                                           raw: style == .opticalFlowRaw, commands: commands)
             case .dissolve:
                 guard let pipeline = program else { return false }
                 return PhotoTransitionComposite.encodeDissolve(outgoing: outgoing, target: target,
@@ -139,6 +170,7 @@ final class PhotoTransitionRenderer {
         let started: CFTimeInterval
         let incoming: MTLTexture?
         let program: MTLRenderPipelineState?
+        let flow: FlowState?
     }
 
     // The real Metal display link can discard the first three drawables on resume. This is the same
@@ -194,8 +226,15 @@ final class PhotoTransitionRenderer {
             attempted = intent.generation
             guard let capture, capture.owner == intent.from, capture.output == output,
                   case .presented = capture.presentation.outcome else { return nil }
-            let program = Self.pipeline.withLockUnchecked { $0.states[intent.style] }
-            guard !intent.style.blends || program != nil else { return nil }
+            let (program, flowProgram) = Self.pipeline.withLockUnchecked { ($0.states[intent.style], $0.flow) }
+            let flow: FlowState?
+            if intent.style.opticalFlow {
+                guard let flowProgram else { return nil }
+                flow = FlowState(program: flowProgram, options: intent.flow)
+            } else {
+                guard !intent.style.blends || program != nil else { return nil }
+                flow = nil
+            }
             var incoming: MTLTexture?
             if intent.style.samplesBoth {
                 // Draw the new page directly here. No extra full-screen copy per tick.
@@ -206,7 +245,7 @@ final class PhotoTransitionRenderer {
                 guard let texture = device.makeTexture(descriptor: d) else { return nil }
                 incoming = texture
             }
-            active = Active(intent: intent, started: time, incoming: incoming, program: program)
+            active = Active(intent: intent, started: time, incoming: incoming, program: program, flow: flow)
         }
         guard let active else { return nil }
         let fraction = PhotoBlend.fraction(elapsedMS: (time - active.started) * 1000, durationMS: Double(intent.durationMS))
@@ -216,7 +255,7 @@ final class PhotoTransitionRenderer {
         let shift = intent.style == .slide
             ? PhotoBlend.slideShift(width: output.width, fraction: travel, direction: intent.direction) : 0
         return Frame(style: intent.style, outgoing: outgoing, fraction: fraction, shift: shift,
-                     incoming: active.incoming, program: active.program)
+                     incoming: active.incoming, program: active.program, flow: active.flow)
     }
 
     /// One BGRA8 surface for the 6144 × 3456 backing store of a scaled
@@ -290,17 +329,24 @@ final class PhotoTransitionRenderer {
     private struct PreparedPipeline {
         var requested: Set<PhotoTransitionIntent.Style> = []
         var states: [PhotoTransitionIntent.Style: MTLRenderPipelineState] = [:]
+        var flow: PhotoOpticalFlow?
     }
 
     private static let pipeline = OSAllocatedUnfairLock(uncheckedState: PreparedPipeline())
 
     static func prepare(_ style: PhotoTransitionIntent.Style, context: MetalContext) {
-        guard style.blends, pipeline.withLock({ $0.requested.insert(style).inserted }) else { return }
+        let requested = style.opticalFlow ? PhotoTransitionIntent.Style.opticalFlowSmooth : style
+        guard requested.blends, pipeline.withLock({ $0.requested.insert(requested).inserted }) else { return }
         DispatchQueue.global(qos: .utility).async {
             do {
+                if style.opticalFlow {
+                    let flow = try PhotoOpticalFlow(device: context.device)
+                    pipeline.withLockUnchecked { $0.flow = flow }
+                    return
+                }
                 let state: MTLRenderPipelineState
                 switch style {
-                case .instant, .slide: return
+                case .instant, .slide, .opticalFlowSmooth, .opticalFlowRaw: return
                 case .dissolve:
                     state = try PhotoTransitionComposite.makeDissolvePipeline(device: context.device,
                         pixelFormat: .bgra8Unorm_srgb)

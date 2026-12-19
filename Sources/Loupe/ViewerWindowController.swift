@@ -4417,6 +4417,8 @@ import UniformTypeIdentifiers
         let keepZoomChanged = effectiveConfig.keepZoomPosition != config.keepZoomPosition
         let photoTransitionChanged = config.photoTransition != effectiveConfig.photoTransition
             || config.photoTransitionDurationMilliseconds != effectiveConfig.photoTransitionDurationMilliseconds
+            || config.photoOpticalFlow != effectiveConfig.photoOpticalFlow
+            || config.photoFlowRawSmoothingPercent != effectiveConfig.photoFlowRawSmoothingPercent
         let camera = Self.cinematicConfiguration(config)
         let cameraChanged = camera != Self.cinematicConfiguration(effectiveConfig)
         let photoShowDwellChanged = config.photoShowDwellSeconds != effectiveConfig.photoShowDwellSeconds
@@ -4458,9 +4460,13 @@ import UniformTypeIdentifiers
         case .morph: .morph
         case .dreamy: .dreamy
         case .crossWarp: .crossWarp
+        case .opticalFlowSmooth: .opticalFlowSmooth
+        case .opticalFlowRaw: .opticalFlowRaw
         }
         let duration = style == .instant ? 0 : config.photoTransitionDurationMilliseconds
-        viewerView.photoTransitionConfiguration = .init(style: style, durationMS: duration)
+        var flow = config.photoOpticalFlow
+        if style == .opticalFlowRaw { flow.smoothingPercent = config.photoFlowRawSmoothingPercent }
+        viewerView.photoTransitionConfiguration = .init(style: style, durationMS: duration, flow: flow)
     }
 
     private static func cinematicConfiguration(_ config: Config) -> CinematicController.Configuration {

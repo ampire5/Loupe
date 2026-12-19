@@ -1225,6 +1225,9 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
     "spread-wide-ratio": ("1.25", "2.1"),
     "pan-indicators": ("always", "sometimes"), "pan-indicators-hide": ("800", "5001"), "pan-indicators-on-switch": ("yes", "maybe"),
     "photo-transition": ("slide", "zoom"), "photo-transition-duration": ("120", "1501"),
+    "photo-flow-analysis": ("960", "1000"), "photo-flow-warp": ("75", "201"),
+    "photo-flow-smoothing": ("150", "-1"), "photo-flow-raw-smoothing": ("60", "201"),
+    "photo-flow-adaptive": ("no", "maybe"), "photo-flow-subpixel": ("no", "maybe"), "photo-flow-occlusion": ("no", "maybe"),
     "launch-reveal": ("immediate", "later"),
     "open-in": ("window", "new"), "new-window-fullscreen": ("no", "yes"), "playback-autoplay": ("yes", "maybe"), "appearance": ("dark", "sepia"),
     "home-tab": ("stash", "grid"), "home-start": ("folders", "home"), "home-sidebar": ("no", "maybe"), "home-path-bar": ("no", "maybe"), "home-sidebar-width": ("180", "1601"), "home-sidebar-compact": ("no", "maybe"), "home-sidebar-indent": ("even", "wide"), "home-sidebar-folders-first": ("no", "maybe"), "home-sidebar-reroot": ("3", "2"), "browser-card-size": ("60", "59"), "grid-style": ("square", "round"), "grid-names": ("photo", "above"), "folder-cover": ("stack", "mosaic"), "folder-cards": ("list", "huge"), "grid-style-memory": ("folder", "window"), "recent-count": ("12", "201"), "session-restore": ("last", "always"),
@@ -1446,10 +1449,10 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
 
 @Test func photoTransitionSettingsRoundTripWithIndependentDuration() {
     let defaults = Config()
-    #expect(defaults.photoTransition == .off)
-    #expect(defaults.photoTransitionDurationMilliseconds == 300)
+    #expect(defaults.photoTransition == .opticalFlowSmooth)
+    #expect(defaults.photoTransitionDurationMilliseconds == 600)
     for (word, duration) in [("off", 180), ("dissolve", 90), ("slide", 0), ("dissolve", 1500), ("slide", 700),
-                             ("morph", 500), ("dreamy", 300), ("cross-warp", 400)] {
+                             ("morph", 500), ("dreamy", 300), ("cross-warp", 400), ("optical-flow-smooth", 600), ("optical-flow-raw", 600)] {
         let text = "photo-transition=\(word)\nphoto-transition-duration=\(duration)"
         let (config, warnings) = Config.parse(text)
         #expect(warnings.isEmpty)
@@ -1462,6 +1465,36 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
         let (config, warnings) = Config.parse(line)
         #expect(config == defaults)
         #expect(warnings.count == 1)
+    }
+}
+
+@Test func opticalFlowSettingsRoundTrip() {
+    let defaults = Config().photoOpticalFlow
+    #expect(defaults.analysisWidth == 1920 && defaults.warpPercent == 100 && defaults.smoothingPercent == 100)
+    #expect(defaults.adaptiveSmoothing && defaults.subpixel && defaults.occlusion)
+    #expect(Config().photoFlowRawSmoothingPercent == 80)
+    let text = """
+        photo-flow-analysis=960
+        photo-flow-warp=75
+        photo-flow-smoothing=150
+        photo-flow-raw-smoothing=65
+        photo-flow-adaptive=no
+        photo-flow-subpixel=no
+        photo-flow-occlusion=no
+        """
+    let (config, warnings) = Config.parse(text)
+    #expect(warnings.isEmpty)
+    #expect(config.photoOpticalFlow.analysisWidth == 960 && config.photoOpticalFlow.warpPercent == 75)
+    #expect(config.photoOpticalFlow.smoothingPercent == 150 && !config.photoOpticalFlow.adaptiveSmoothing)
+    #expect(config.photoFlowRawSmoothingPercent == 65)
+    #expect(!config.photoOpticalFlow.subpixel && !config.photoOpticalFlow.occlusion)
+    for line in text.split(separator: "\n") {
+        let pair = line.split(separator: "=")
+        #expect(config.text(forKey: String(pair[0])) == String(pair[1]))
+    }
+    for line in ["photo-flow-analysis=1000", "photo-flow-warp=-1", "photo-flow-smoothing=201", "photo-flow-subpixel=maybe"] {
+        let (invalid, warnings) = Config.parse(line)
+        #expect(invalid.photoOpticalFlow == defaults && warnings.count == 1)
     }
 }
 
@@ -1480,7 +1513,7 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
         cinematic-intensity=0.25
         """)
     #expect(warnings.isEmpty)
-    #expect(config.cinematicMotion && config.photoTransition == .off)
+    #expect(config.cinematicMotion && config.photoTransition == .opticalFlowSmooth)
     #expect(config.cinematicMoveMilliseconds == 0)
     #expect(config.cinematicPauseMilliseconds == 700)
     #expect(config.cinematicMaxZoom == 1.5)
@@ -1493,7 +1526,7 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
     #expect(warnings.isEmpty)
     #expect(config.photoShowDwellSeconds == 30)
     #expect(config.text(forKey: "photo-slideshow-dwell") == "30")
-    #expect(!config.cinematicMotion && config.photoTransition == .off)
+    #expect(!config.cinematicMotion && config.photoTransition == .opticalFlowSmooth)
     #expect(Config.parse("photo-slideshow-dwell=31").0.photoShowDwellSeconds == 3)
 }
 

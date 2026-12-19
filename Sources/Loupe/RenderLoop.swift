@@ -1105,7 +1105,8 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
             motion = nil
         }
         let transform = motion?.transform(snapshot.transform) ?? snapshot.transform
-        let pictures = drawPages(snapshot, transform: transform, pair: pair, at: drawTime, into: commands, target: motion?.incoming ?? target)
+        let pictures = motion?.frozenPictures ?? drawPages(snapshot, transform: transform, pair: pair, at: drawTime,
+                                                             into: commands, target: motion?.incoming ?? target)
         if let frame = motion, let intent {
             let clip = frame.transitionClip
             let expectedFirst = frame.fraction > 0 && photoPixelsVisible(snapshot.pages.first, pictureDrawn: true,
@@ -1113,7 +1114,8 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
             let expectedSecond = frame.fraction > 0 && photoPixelsVisible(snapshot.pages.second, pictureDrawn: true,
                                                                          transform: transform, within: clip)
             let lostPictures = (expectedFirst && !pictures.first) || (expectedSecond && !pictures.second)
-            if lostPictures {
+            let flowNeedsPixels = frame.flow != nil && frame.frozenPictures == nil && !pictures.first && !pictures.second
+            if lostPictures || flowNeedsPixels {
                 retryWithoutComposite(commands, generation: intent.generation, retries: snapshot.transitionRetries)
                 return
             }
@@ -1124,6 +1126,8 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
                     return
                 }
                 photoTransitions?.interrupt()
+            } else {
+                frame.freeze(pictures: pictures, transform: transform)
             }
         }
         let captured: Bool

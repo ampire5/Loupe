@@ -1,3 +1,4 @@
+import LoupeCore
 import LoupeRender
 import Metal
 import Testing
@@ -100,4 +101,37 @@ import Testing
             }
         }
     }
+
+    @Test(arguments: [false, true])
+    func opticalFlowUsesOnePairAndPreservesEndpoints(_ raw: Bool) async throws {
+        let width = 129, height = 97
+        let old = photograph(offsetX: 4, offsetY: 3, width: width, height: height)
+        let incoming = photograph(offsetX: 23, offsetY: 10, width: width, height: height)
+        let history = try surface(old, width: width, height: height)
+        let next = try surface(incoming, width: width, height: height)
+        let target = try surface(incoming, width: width, height: height)
+        let flow = try PhotoOpticalFlow(device: context.device)
+        let commands = try #require(context.queue.makeCommandBuffer())
+        let result = try #require(flow.analyze(outgoing: history, incoming: next, options: .init(), commands: commands))
+        try #require(flow.encode(result, target: target, fraction: 0, raw: raw, commands: commands))
+        commands.commit()
+        #expect(try await TestImages.readTexture(target, context: context) == old)
+        let middle = try #require(context.queue.makeCommandBuffer())
+        try #require(flow.encode(result, target: target, fraction: 0.5, raw: raw, commands: middle))
+        middle.commit()
+        let warped = try await TestImages.readTexture(target, context: context)
+        let dissolve = try surface(incoming, width: width, height: height)
+        let pipeline = try PhotoTransitionComposite.makeDissolvePipeline(device: context.device, pixelFormat: .bgra8Unorm_srgb)
+        let baseline = try #require(context.queue.makeCommandBuffer())
+        try #require(PhotoTransitionComposite.encodeDissolve(outgoing: history, target: dissolve, fraction: 0.5,
+                                                               pipeline: pipeline, commands: baseline))
+        baseline.commit()
+        let plain = try await TestImages.readTexture(dissolve, context: context)
+        #expect(warped != plain)
+        let final = try #require(context.queue.makeCommandBuffer())
+        try #require(flow.encode(result, target: target, fraction: 1, raw: raw, commands: final))
+        final.commit()
+        #expect(try await TestImages.readTexture(target, context: context) == incoming)
+    }
+
 }

@@ -64,12 +64,25 @@ extension SettingsPanel {
         ]),
         SettingsSection("Photo Transitions", rows: [
             .choice("photo-transition", "Effect", [
-                (word: "off", title: "Off"), (word: "dissolve", title: "Dissolve"), (word: "slide", title: "Short Slide"),
-                (word: "morph", title: "Morph"), (word: "dreamy", title: "Dreamy"), (word: "cross-warp", title: "CrossWarp"),
+                (word: "optical-flow-raw", title: "Optical Flow Raw"), (word: "optical-flow-smooth", title: "Optical Flow Smooth"),
+                (word: "dissolve", title: "Dissolve"), (word: "cross-warp", title: "CrossWarp"),
+                (word: "dreamy", title: "Dreamy"), (word: "morph", title: "Morph"),
+                (word: "off", title: "Off"), (word: "slide", title: "Short Slide"),
             ], symbol: "square.on.square", description: "Applies to deliberate steps between photos.", nested: [
                 .number("photo-transition-duration", "Duration", unit: "ms", step: 10,
-                        description: "0–1500 ms, default 300. Try 700 ms for a slower transition. Set to 0 for an immediate change."),
+                        description: "0–1500 ms, default 600. Set to 0 for an immediate change."),
             ], off: ["off"]),
+        ]),
+        SettingsSection("Optical Flow", rows: [
+            .choice("photo-flow-analysis", "Analysis", [(word: "480", title: "480 px"), (word: "960", title: "960 px"),
+                        (word: "1440", title: "1440 px"), (word: "1920", title: "1920 px")],
+                    description: "Maximum analysis dimension. Default 1920 px."),
+            .number("photo-flow-warp", "Warp", unit: "%", step: 5, description: "Motion strength, 0–200%. Default 100%."),
+            .number("photo-flow-smoothing", "Smooth smoothing", unit: "%", step: 5, description: "Smooth motion field, 0–200%. Default 100%."),
+            .number("photo-flow-raw-smoothing", "Raw smoothing", unit: "%", step: 5, description: "Raw motion field, 0–200%. Default 80%."),
+            .toggle("photo-flow-adaptive", "Adaptive smoothing", description: "Preserve local image and motion boundaries."),
+            .toggle("photo-flow-subpixel", "Subpixel refinement", description: "Refine fractional motion between pixels."),
+            .toggle("photo-flow-occlusion", "Occlusion handling", description: "Favor the more visible warped image in overlapping regions."),
         ]),
         SettingsSection("Cinematic Motion", rows: [
             .toggle("cinematic-motion", "Move the camera with SmartZoom", symbol: "movieclapper",

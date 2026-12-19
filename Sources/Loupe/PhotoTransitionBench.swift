@@ -157,6 +157,7 @@ import QuartzCore
             let config = view.photoTransitionConfiguration
             try require(!view.cinematicConfiguration.enabled && config.style != .instant && config.durationMS > 0,
                         "expected an on-disk transition with Cinematic Motion disabled")
+            view.setFrameStatsEnabled(true)
             try await open(Array(files.prefix(2)))
             let size = session.transform.viewSize
             print("configured", config.style, config.durationMS, "camera off", size)
@@ -195,7 +196,11 @@ import QuartzCore
             let frames = visible(files[1], after: input)
             let intermediate = frames.filter { ($0.frame.fraction ?? 0) > 0 && $0.frame.visible }
             try require(!intermediate.isEmpty, "no presented intermediate frame with camera disabled")
-            print("intermediate frames", intermediate.count, "last fraction", intermediate.last?.frame.fraction ?? 0)
+            let stats = view.frameStats()
+            print("intermediate frames", intermediate.count, "last fraction", intermediate.last?.frame.fraction ?? 0,
+                  "first visible ms", ((intermediate.first?.time ?? input) - input) * 1000,
+                  "GPU p50/p90 ms", stats.gpuP50 ?? 0, stats.gpuP90 ?? 0)
+
             return
         }
         if CommandLine.arguments.contains("--cold-pair"), files.count >= 2 {
@@ -234,7 +239,7 @@ import QuartzCore
         try await open(pair)
         print("style\tfirst-visible ms p50/p90\tfirst-detail ms p50/p90\tmain CPU ms p50/p90\tGPU ms p50/p90\tskipped\tGPU delta MiB")
         let unloadedGPU = MetalContext.shared.device.currentAllocatedSize
-        for effect in [PhotoTransitionIntent.Style.instant, .dissolve, .slide] {
+        for effect in [PhotoTransitionIntent.Style.instant, .dissolve, .slide, .opticalFlowSmooth, .opticalFlowRaw] {
             view.setFrameStatsEnabled(false)
             view.setFrameStatsEnabled(true)
             samples.withLock { $0.removeAll(keepingCapacity: true) }

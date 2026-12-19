@@ -1,17 +1,20 @@
 import Foundation
+import LoupeCore
 
 /// The optional effect for one photo replacement. The renderer can ignore an intent it cannot use.
 struct PhotoTransitionIntent: Equatable, Sendable {
     enum Style: Hashable, Sendable {
-        case instant, dissolve, slide, morph, dreamy, crossWarp
+        case instant, dissolve, slide, morph, dreamy, crossWarp, opticalFlowSmooth, opticalFlowRaw
         var blends: Bool { self != .instant && self != .slide }
         var samplesBoth: Bool { blends && self != .dissolve }
+        var opticalFlow: Bool { self == .opticalFlowSmooth || self == .opticalFlowRaw }
     }
     enum Source: String, Sendable { case keyboard, wheel, trackpad, mouseButton, menu, slideshow }
 
     struct Configuration: Equatable, Sendable {
         var style: Style = .instant
         var durationMS = 0
+        var flow = PhotoOpticalFlowOptions()
 
         static let initial: Self = {
             #if DEBUG
@@ -44,4 +47,5 @@ struct PhotoTransitionIntent: Equatable, Sendable {
     let source: Source
     let from: URL
     let to: URL
+    var flow = PhotoOpticalFlowOptions()
 }

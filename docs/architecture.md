@@ -630,13 +630,21 @@ uploaded image already uses the sRGB transfer curve. The layer composites the ne
 both photo frames for Short Slide. The current photo can register a presentation once its pixels appear.
 Morph, Dreamy and CrossWarp use the MIT-licensed MTTransitions fragments in
 `LoupeRender/PhotoPort.swift` (see `third_party/MTTransitions`). Selected pipelines compile
-off the render path. During these three effects only, the renderer draws the new page directly
+off the render path. During these three effects, the renderer draws the new page directly
 into one private surface of the same bounded size as the saved frame. The composite samples
 both surfaces into the drawable. Cancel, completion and memory pressure release the pair
 after GPU work retires. Missing pipeline, incompatible output or allocation failure cut
-directly to the new picture. No image analysis, flow maps or new decode work.
+directly to the new picture.
+Optical Flow Smooth is the default. Optical Flow Raw shares the estimator and uses iterative inverse warping. `LoupeRender/PhotoOpticalFlow.swift` compiles its Metal pipelines off the render path.
+On the first valid replacement draw it estimates motion in both directions on an aspect-preserving preview,
+refines the finest block estimates, applies optional image-guided smoothing and estimates visibility from consistency.
+Analysis and compositing use the same ordered GPU command queue. The incoming surface and its flow maps remain
+immutable for the generation; later display ticks reuse its draw receipts and only composite both surfaces.
+Cancellation, output changes, failed encoding and memory pressure retire the pair. The ordinary final draw resumes
+normal refinements. Interface exposes analysis size, warp, smoothing, adaptive smoothing, subpixel refinement and
+occlusion. Defaults are 1920 px longest side, 100% warp, 100% Smooth smoothing, 80% Raw smoothing, and all three improvements enabled.
 See `PhotoPortTests` for endpoint, alpha and midpoint pixel checks.
-The saved style and duration are in Interface. Duration accepts 0–1500 ms and defaults to 300 ms. Off and Reduce Motion keep the direct rendering path.
+The saved style and duration are in Interface. Duration accepts 0–1500 ms and defaults to 600 ms. Off and Reduce Motion keep the direct rendering path.
 See `PhotoTransitionPolicyTests`, `PhotoTransitionCompositeTests`, `--photo-transition-bench` and
 `--file-view-history-bench --during-photo-transition`.
 
