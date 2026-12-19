@@ -2764,7 +2764,7 @@ import UniformTypeIdentifiers
         hasShownHome = true
         updateBrowserPanels()
         if returning, !leavingNeighbors, !start, tab == .folders, host.page.running, let url = session.playlist?.current, reveal == url {
-            zoomTransit.returnToGrid(view: viewerView, web: host.container, url: url, grid: host.page.native55)
+            zoomTransit.returnToGrid(view: viewerView, folder: host, url: url)
         }
         if host.page.running { host.page.focusContent(in: window) } else if host.showsTool { host.tools.focusPage() }
         updateTitle()

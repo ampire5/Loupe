@@ -467,6 +467,13 @@ private final class Canvas55: NSView {
         scroll(rect(index).minY - offset)
         invalidateFrame()
     }
+    func revealReturn(_ index: Int) {
+        guard active, index >= first, index < total else { return }
+        let box = rect(index)
+        guard box.minY < topOffset || box.maxY > topOffset + bounds.height else { return }
+        scroll(box.midY - bounds.height / 2)
+        invalidateFrame()
+    }
     func editorFrame(_ index: Int) -> CGRect? {
         guard active, index >= first, index < total else { return nil }
         var box = rect(index).offsetBy(dx: 0, dy: -topOffset)
@@ -833,7 +840,7 @@ private final class Canvas55: NSView {
             self.holdDeadline = nil
             // Keep a stationary drawable while the missing captions are built.
             // Scroll and layout motion still present the latest prepared geometry.
-            if !self.chapter.active, grid.hasDeferredText, self.attempts < max(12, min(48, scene.cells.count)), self.motion == nil, self.path == nil,
+            if owner.zoomTransit.pendingReturn == nil, !self.chapter.active, grid.hasDeferredText, self.attempts < max(12, min(48, scene.cells.count)), self.motion == nil, self.path == nil,
                abs(scene.top - self.topOffset) < 0.5,
                (self.confirmed62 == nil || abs(scene.top - self.shownTop) < 0.5) {
                 self.retry61(scene.cells.count)
@@ -848,7 +855,7 @@ private final class Canvas55: NSView {
             self.viewer61=viewer
             let ticket=scene.revision
             let hits=scene.hits, offset=scene.top
-            viewer.grid61(GridFrame61(owner:self.owner61,prepared:grid,viewport:viewport,
+            let frame = GridFrame61(owner:self.owner61,prepared:grid,viewport:viewport,
                 presented:{ [weak self] time in
                     guard let self, self.active, self.revision==ticket,
                           time>self.lastPresentation61 else {return}
@@ -865,7 +872,9 @@ private final class Canvas55: NSView {
                     self.receipts.withLock { if $0.count>=600 {$0.removeFirst(300)};$0.append(time) }
                     self.expose61()
                     self.page?.nativeFramePresented()
-                },gpu:{ [weak self] ms in self?.gpuMS += ms }))
+                },gpu:{ [weak self] ms in self?.gpuMS += ms })
+            if owner.zoomTransit.acceptDestination(frame, scene: scene, native: self, view: viewer) { return }
+            viewer.grid61(frame)
             self.record61(scene,grid,page)
         }
     }
