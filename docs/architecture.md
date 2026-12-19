@@ -579,13 +579,26 @@ bounded listing through Home's shared I/O pool and validates the current sort, a
 checkpoint before switching photos. See
 `ResumeSummaryTests` and `--recent-resume-bench FIRST LAST PDF`.
 
+## Neighbour loading
+
+A wheel burst can reveal the chapter divider after starting inside the grid. Only a new
+burst at that divider can cross it. A stale parent listing that omits the current folder
+is refreshed once. See `FolderChapterTests`.
+
+For a neighbour with a full allocation, `ImageCache` retains the original decode when
+its preview already requires decoding every pixel. The existing gate and full upload
+reservation still apply. Preview-only neighbours and inexpensive previews are unchanged.
+
 ## Photo transitions
 
-`ViewerView` records step input before StepGate and shares the existing wheel pause as the cadence boundary.
+`ViewerView` records step input before StepGate and applies the wheel pause only to consecutive wheel events.
+A pending dissolve or slide retains its source instead of inserting a thumbnail placeholder.
+Test first visits with `--photo-transition-bench --cold-pair` and two matching inputs first.
 `ViewerSession` owns one generation from input to the first renderable replacement. A newer intent or scrub
 retires the prior effect immediately. Renderer handoff occurs once with the replaced photo and the new
 snapshot. `RenderLoop` uses one bounded GPU copy of an earlier positively presented photo in compatible
-output geometry and color. The layer composites the next photo in linear light for Dissolve, or moves
+output geometry and color. Dissolve accepts a matching unnamed profile when the
+uploaded image already uses the sRGB transfer curve. The layer composites the next photo in linear light for Dissolve, or moves
 both photo frames for Short Slide. The current photo can register a presentation once its pixels appear.
 The saved style and duration are in Interface. Off and Reduce Motion keep the direct rendering path.
 See `PhotoTransitionPolicyTests`, `PhotoTransitionCompositeTests`, `--photo-transition-bench` and
@@ -599,14 +612,14 @@ the grid and starts the camera from the visible landing transform. Disjoint
 subjects of the same type can form separate stops. The viewer receives focus
 before transition capture is re-enabled on leaving the browser.
 
-`ViewerSession` ties the fitted starting frame and profile targets to the current photo visit. A visit
+`ViewerSession` ties the carried ordinary starting frame and profile targets to the current photo visit. A visit
 includes the photo source revision, decoded image identity and SmartZoom settings revision. Cached and
 late subject results pass the same visit check before `CinematicController` can use them. The viewer
-binds a one-shot appearance request to the fitted single-photo render snapshot. `RenderLoop` resolves
+binds a one-shot appearance request to the carried single-photo render snapshot. `RenderLoop` resolves
 the request after unblended photo pixels are encoded successfully and positively presented. Movement
 also waits for any photo transition that owns the visit.
 
-`CinematicPath` interpolates the center and scale within the selected profile and movement limits.
+`CinematicPath` interpolates the center and scale within the selected profile and movement limits. It visits up to four distinct subject groups, preferring pan at an already enlarged scale, and returns once to the first stop on a multi-stop route. Slideshow routes retain the two-stop limit.
 `ViewerView` gives the camera temporary ownership of the visible transform, keeps the tab's framing
 memory separate and relinquishes ownership before processing a manual gesture. Hidden and superseded
 visits cancel their route. The camera settles on a static view when motion is disabled by accessibility.
@@ -1070,6 +1083,9 @@ session and stops both render loops. See `PhotoComparisonTests` and the real-win
 (`PDFFile.cover`). The database keeps the encoded cover with its revision.
 
 `ViewerWindowController` mounts `PDFReaderView` in the same window layout as photo comparison.
+The PDF control strip collapses with Option-Command-T. Find and Go to Page reveal it.
+In continuous two-up mode PDFKit keeps vertical spacing and gets zero horizontal margins.
+PDFKit still centers unequal pages within its document-wide columns.
 The reader publishes a PDF view string with the page, scale, fit mode, spread layout, direction,
 continuous scrolling and margin preference. Optional extras carry the normalized center in page
 space, local page rotations, bookmarks, paper color mode and sidebar pin. A session snapshot takes precedence over the per-file record.
