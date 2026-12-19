@@ -11,6 +11,10 @@ import QuartzCore
         var maximumFitScale = 2.0
         var intensity = 0.8
         var maximumStops = 4
+        var transitionMS = 0
+        var presentationTimeout: TimeInterval { StepGate.waitLimit + Double(transitionMS) / 1000 }
+        // Allow a cold detector to finish while the same untouched visit is visible.
+        var detectionTimeout: TimeInterval { maximumStops == 2 ? SubjectGlide.window : 2.0 }
     }
 
     struct Visit: Equatable, Sendable {
@@ -80,7 +84,7 @@ import QuartzCore
         sequence &+= 1
         let id = sequence
         route = Route(id: id, visit: visit, fit: fit, configuration: configuration)
-        schedule(after: StepGate.waitLimit, id: id) { $0.didPresent(nil, id: id) }
+        schedule(after: configuration.presentationTimeout, id: id) { $0.didPresent(nil, id: id) }
     }
 
     func appearanceForSnapshot(transition: UInt64?) -> AppearanceRequest? {
@@ -103,7 +107,7 @@ import QuartzCore
 
     func setTargets(_ targets: [ViewTransform], for visit: Visit, at time: CFTimeInterval) {
         guard let current = route, current.visit == visit, current.targets == nil else { return }
-        if let shown = current.firstPresentation, time - shown > SubjectGlide.window {
+        if let shown = current.firstPresentation, time - shown > current.configuration.detectionTimeout {
             route?.targets = []
         } else {
             var stops = Array(targets.prefix(current.configuration.maximumStops))
@@ -158,7 +162,7 @@ import QuartzCore
         wait = nil
         startWhenReady()
         if route?.id == id, route?.targets == nil {
-            schedule(after: max(0, timestamp + SubjectGlide.window - CACurrentMediaTime()), id: id) {
+            schedule(after: max(0, timestamp + current.configuration.detectionTimeout - CACurrentMediaTime()), id: id) {
                 $0.route?.targets = []
                 $0.startWhenReady()
             }
@@ -170,7 +174,7 @@ import QuartzCore
               let targets = current.targets else { return }
         guard let first = targets.first else { finish(.staticFrame); return }
         if current.transition != nil {
-            schedule(after: StepGate.waitLimit, id: current.id) { $0.finish(.staticFrame) }
+            schedule(after: current.configuration.presentationTimeout, id: current.id) { $0.finish(.staticFrame) }
             return
         }
         if current.configuration.movementMS == 0 {

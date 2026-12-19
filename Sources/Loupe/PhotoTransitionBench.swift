@@ -124,7 +124,7 @@ import QuartzCore
         func captured(_ owner: URL, after time: Double) -> Bool {
             visible(owner, after: time).contains { $0.frame.captured }
         }
-        func style(_ style: PhotoTransitionIntent.Style, duration: Int = 90) -> Double {
+        func style(_ style: PhotoTransitionIntent.Style, duration: Int = 300) -> Double {
             let time = CACurrentMediaTime()
             view.photoTransitionConfiguration = .init(style: style, durationMS: duration)
             return time
@@ -154,7 +154,7 @@ import QuartzCore
             // Two previously unseen photos with matching profiles. Navigate immediately
             // once the source is presented, before the destination can warm up.
             try await open(Array(files.prefix(2)))
-            let enabled = style(.dissolve, duration: 180)
+            let enabled = style(.dissolve, duration: 700)
             try await wait("cold source capture") { captured(files[0], after: enabled) }
             let input = try key(1)
             try await wait("cold transition did not resolve") {
@@ -250,7 +250,6 @@ import QuartzCore
                     break
                 }
             }
-            _ = session.smartZoom.select(.off)
             let stats = view.frameStats()
             let gpu = [stats.gpuP50, stats.gpuP90].map { $0.map { String(format: "%.2f", $0) } ?? "—" }
             let skipped = samples.withLock { $0.filter { $0.outcome == .skipped }.count }
@@ -265,6 +264,7 @@ import QuartzCore
             try require(view.isPausedForPhotoTransitionBench && samples.withLock {
                 !$0.contains { $0.frame.encodedAt > quietSince }
             }, "frames were encoded after the render loop paused for \(effect)")
+            _ = session.smartZoom.select(.off)
         }
 
         try await open([pair[0], different])

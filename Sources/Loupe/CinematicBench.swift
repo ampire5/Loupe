@@ -625,6 +625,7 @@ import QuartzCore
         _ = try preview()
         try await wait("urgent request or full frame missing") { asked?.1 == true && proof.firstFitTime != nil }
         guard let late = asked?.0 else { throw Failure(description: "missing tagged late request") }
+        try await Task.sleep(for: .milliseconds(600))
         view.cinematicSubjectsArrived(for: late, boxes: boxes)
         try await wait("late preview did not settle") { resolution?.1 == .settled }
         try require(finished == session.transform, "late boxes changed the route endpoint")
@@ -697,7 +698,7 @@ import QuartzCore
                     "static framing did not honor the selected group")
         view.photoTransitionReduceMotionForBench = false
 
-        view.photoTransitionConfiguration = .init(style: .dissolve, durationMS: 90)
+        view.photoTransitionConfiguration = .init(style: .dissolve, durationMS: 1500)
         view.setTransparency(TransparencySettings(config: Settings.shared.config))
         try await Task.sleep(for: .milliseconds(160))
         var transitionResolvedAt: CFTimeInterval?

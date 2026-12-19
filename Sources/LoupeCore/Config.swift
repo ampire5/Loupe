@@ -340,8 +340,8 @@ public struct Config: Equatable, Sendable {
     /// `photo-transition`: the effect on a deliberate change between photos.
     public var photoTransition = PhotoTransitionStyle.off
     /// `photo-transition-duration`: milliseconds for the selected effect. Zero makes the change immediate.
-    public var photoTransitionDurationMilliseconds = 90
-    public static let photoTransitionDurationRange = 0...180
+    public var photoTransitionDurationMilliseconds = 300
+    public static let photoTransitionDurationRange = 0...1500
 
     public var cinematicMotion = Bundle.main.object(forInfoDictionaryKey: "LoupeZoomLab") as? Bool == true
     public var cinematicMoveMilliseconds = 1400

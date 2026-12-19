@@ -67,12 +67,12 @@ extension SettingsPanel {
                 (word: "off", title: "Off"), (word: "dissolve", title: "Dissolve"), (word: "slide", title: "Short Slide"),
             ], symbol: "square.on.square", description: "Applies to deliberate steps between photos.", nested: [
                 .number("photo-transition-duration", "Duration", unit: "ms", step: 10,
-                        description: "0–180 ms, default 90. Set to 0 for an immediate change."),
+                        description: "0–1500 ms, default 300. Try 700 ms for a slower transition. Set to 0 for an immediate change."),
             ], off: ["off"]),
         ]),
         SettingsSection("Cinematic Motion", rows: [
             .toggle("cinematic-motion", "Move the camera with SmartZoom", symbol: "movieclapper",
-                    description: "Start with the whole photo, then move toward its subject.", nested: [
+                    description: "Move from the current framing to subjects in the active profile. Manual input stops the camera.", nested: [
                 .number("cinematic-move-duration", "Movement", unit: "ms", step: 100,
                         description: "0–6000 ms. Set to 0 for static framing."),
                 .number("cinematic-pause-duration", "Pause between subjects", unit: "ms", step: 100,

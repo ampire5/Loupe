@@ -1224,10 +1224,10 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
     "spread": ("yes", "maybe"), "spread-shift": ("yes", "maybe"), "spread-direction": ("rtl", "up"), "spread-landscape": ("pair", "both"),
     "spread-wide-ratio": ("1.25", "2.1"),
     "pan-indicators": ("always", "sometimes"), "pan-indicators-hide": ("800", "5001"), "pan-indicators-on-switch": ("yes", "maybe"),
-    "photo-transition": ("slide", "zoom"), "photo-transition-duration": ("120", "181"),
+    "photo-transition": ("slide", "zoom"), "photo-transition-duration": ("120", "1501"),
     "launch-reveal": ("immediate", "later"),
     "open-in": ("window", "new"), "new-window-fullscreen": ("no", "yes"), "playback-autoplay": ("yes", "maybe"), "appearance": ("dark", "sepia"),
-    "home-tab": ("stash", "grid"), "home-start": ("folders", "home"), "home-sidebar": ("no", "maybe"), "home-path-bar": ("no", "maybe"), "home-sidebar-width": ("180", "1601"), "home-sidebar-compact": ("no", "maybe"), "home-sidebar-indent": ("even", "wide"), "home-sidebar-folders-first": ("no", "maybe"), "home-sidebar-reroot": ("3", "2"), "browser-card-size": ("60", "59"), "grid-style": ("aspect", "round"), "grid-names": ("photo", "above"), "folder-cover": ("stack", "mosaic"), "folder-cards": ("list", "huge"), "grid-style-memory": ("folder", "window"), "recent-count": ("12", "201"), "session-restore": ("last", "always"),
+    "home-tab": ("stash", "grid"), "home-start": ("folders", "home"), "home-sidebar": ("no", "maybe"), "home-path-bar": ("no", "maybe"), "home-sidebar-width": ("180", "1601"), "home-sidebar-compact": ("no", "maybe"), "home-sidebar-indent": ("even", "wide"), "home-sidebar-folders-first": ("no", "maybe"), "home-sidebar-reroot": ("3", "2"), "browser-card-size": ("60", "59"), "grid-style": ("square", "round"), "grid-names": ("photo", "above"), "folder-cover": ("stack", "mosaic"), "folder-cards": ("list", "huge"), "grid-style-memory": ("folder", "window"), "recent-count": ("12", "201"), "session-restore": ("last", "always"),
     "thumbs-ahead": ("visible", "nope"), "thumbs-depth": ("3", "4"), "thumbs-pill-delay": ("2.5", "-1"),
     "cache-idle-trim": ("45", "1441"), "cache-idle-keep": ("preview", "none"), "keep-share": ("30", "81"),
     "jxl-threads-current": ("6", "17"), "jxl-threads-other": ("3", "0"), "jxl-dc-preview": ("no", "maybe"),
@@ -1447,8 +1447,8 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
 @Test func photoTransitionSettingsRoundTripWithIndependentDuration() {
     let defaults = Config()
     #expect(defaults.photoTransition == .off)
-    #expect(defaults.photoTransitionDurationMilliseconds == 90)
-    for (word, duration) in [("off", 180), ("dissolve", 90), ("slide", 0)] {
+    #expect(defaults.photoTransitionDurationMilliseconds == 300)
+    for (word, duration) in [("off", 180), ("dissolve", 90), ("slide", 0), ("dissolve", 1500), ("slide", 700)] {
         let text = "photo-transition=\(word)\nphoto-transition-duration=\(duration)"
         let (config, warnings) = Config.parse(text)
         #expect(warnings.isEmpty)
@@ -1457,7 +1457,7 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
         #expect(config.text(forKey: "photo-transition") == word)
         #expect(config.text(forKey: "photo-transition-duration") == String(duration))
     }
-    for line in ["photo-transition=zoom", "photo-transition-duration=-1", "photo-transition-duration=181"] {
+    for line in ["photo-transition=zoom", "photo-transition-duration=-1", "photo-transition-duration=1501"] {
         let (config, warnings) = Config.parse(line)
         #expect(config == defaults)
         #expect(warnings.count == 1)

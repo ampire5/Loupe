@@ -1046,6 +1046,7 @@ import UniformTypeIdentifiers
 
     private func beginCinematic(_ visit: CinematicController.Visit, fit: ViewTransform, boxes: SubjectBoxes?, slideshow: Bool = false) {
         var configuration = cinematicConfiguration
+        configuration.transitionMS = photoTransitionConfiguration.durationMS
         if slideshow || session.isPhotoShowNavigation { configuration.maximumStops = 2 }
         if reducePhotoMotion { configuration.movementMS = 0 }
         cinematic.begin(visit, fit: fit, configuration: configuration)
