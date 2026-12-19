@@ -173,10 +173,15 @@ extension ImageCache {
             // gate of big decodes too.
             let serial = goal == .full ? info.isProgressive
                                        : roleDecoder.previewNeedsFullDecode(data, info: info, level: wanted)
+            // A fine JXL preview already pays for a full decode. Keep its original
+            // level only when the neighbour plan has reserved the whole pyramid.
+            // Coarse/DC, preview-only and foreground jobs retain their normal path.
+            let reuseFull = goal == .preview && serial && !p.forCurrent
+                && planned[url]?[.full] != nil && e.jobs[.full] == nil && e.ready == nil
             // A job given up (`abandonIfWaiting`) after its slot was granted decodes nothing.
             let image = try await decode(url, goal, gated: serial, gateForCurrent: p.forCurrent, on: pool,
                                          forCurrent: p.forCurrent, rank: p.rank, begin: phase.beginIfLive) {
-                if goal == .full { return LevelImage(image: try roleDecoder.decodeFull(data, info: info), level: 0) }
+                if goal == .full || reuseFull { return LevelImage(image: try roleDecoder.decodeFull(data, info: info), level: 0) }
                 return try roleDecoder.preview(data, info: info, level: wanted)
             }
             guard isAlive(url, e) else { return }
@@ -184,7 +189,7 @@ extension ImageCache {
             guard image.level <= wanted, image.level < l.grid.levelCount else { throw DecodeError.unreadable }
             let elapsed = start.millisecondsElapsed
             if image.level == 0 { e.levelZeroDecodeMs = elapsed }
-            if goal == .full {
+            if goal == .full || reuseFull {
                 e.timings.fullMs = elapsed
                 if e.readyFailed {
                     // The file decodes: a ready decode may be planned again, and this one is kept as it (below)
@@ -196,10 +201,10 @@ extension ImageCache {
                 e.timings.previewMs = elapsed
             }
             notify(url)
-            try await upload(image, url, e, goal, grid: l.grid, phase: phase)
+            try await upload(image, url, e, reuseFull ? .full : goal, grid: l.grid, phase: phase)
             // On a discrete card the decode stays in system memory when the plan wants it ready (spec «Два яруса
             // памяти»: the full decode of the current photo and the next is kept after its upload).
-            if goal == .full && isAlive(url, e) && planned[url]?[.ready] != nil && e.ready == nil {
+            if (goal == .full || reuseFull) && isAlive(url, e) && planned[url]?[.ready] != nil && e.ready == nil {
                 e.ready = image
                 evictToFit()
             }

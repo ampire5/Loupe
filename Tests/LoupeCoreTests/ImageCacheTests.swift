@@ -8,6 +8,21 @@ import Testing
 
 @Suite(.timeLimit(.minutes(1)))
 struct ImageCacheTests {
+    @Test func expensivePreviewOnlyKeepsFullDecodeForReservedNeighbour() async {
+        var limits = CacheLimits.at3G
+        limits.full = 1
+        limits.previews = 4
+        let rig = Rig(limits: limits)
+        let files = fileURLs(4)
+        for file in files { rig.decoder.setPreviewNeedsFull(file) }
+        await rig.focus(files, 0, dwelling: true, needsFull: true)
+        #expect(await rig.settle())
+        #expect(rig.decoder.calls(files[1]) == [.probe, .full])
+        #expect(rig.decoder.calls(files[2]).contains(.preview(1)))
+        #expect(!rig.decoder.calls(files[2]).contains(.full))
+        await rig.clear()
+    }
+
     /// Every decode is held during the burst, so the jobs started for passed photos are either still waiting
     /// (and must be cancelled: never decoded) or decoding on one of the three slots (lazy eviction, spec §11.1:
     /// their result is uploaded if it fits). Nothing passed is decoded at full resolution.
