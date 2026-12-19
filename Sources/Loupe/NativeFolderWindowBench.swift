@@ -1,11 +1,27 @@
 import AppKit
 import LoupeCore
 import LoupeRender
-import WebKit
+import HomeScreenKit
+import HomeScreenModel
 import ImageIO
 
 /// An opt-in check on an active display. Never touch the user's library.
 @MainActor enum NativeFolderWindowBench {
+    private final class TestCollection: HomeScreenModel.BrowserListingSource {
+        func folders(in folder: URL) async throws -> [BrowserEntry] { [] }
+        func list(_ location: BrowserLocation) -> AsyncThrowingStream<BrowserListing, Error> {
+            let entries = (0..<12).map { i in
+                BrowserEntry(url: URL(fileURLWithPath: "/fixture/\(i)"), name: "Card \(i)",
+                             kind: .collection, date: Date(timeIntervalSince1970: Double(i) * 86400),
+                             key: "item-\(i)", subtitle: "Album")
+            }
+            return AsyncThrowingStream { stream in
+                stream.yield(BrowserListing(entries: entries, complete: true))
+                stream.finish()
+            }
+        }
+    }
+
     private enum Failure: Error { case check(Int, String) }
 
     private static func checkFolderCovers(_ grid: Native55, page: WebFilePilot, total: Int) async throws {
@@ -227,16 +243,49 @@ import ImageIO
             try await wait("native folder resumed") { page.native55?.confirmed62 != nil && page.total55 == 260 }
             try check(page.existingWeb == nil, "Web view created on native return")
             print("Folder and Start without WKWebView PASS")
-            host.load(.places)
-            try await wait("first collection") { page.ready && page.existingWeb?.window === window }
-            let collection = try require(page.existingWeb)
-            try check(!collection.isHidden && collection.bounds.width > 0, "Collection not visible")
+            let places: [BrowserLocation] = [.places, .source(HomeCollections.recent),
+                .source(HomeFavorites.sourceID), .source(HomeCollections.sessions)]
+            for place in places {
+                host.load(place)
+                try await wait("native collection") {
+                    host.location == place && host.gridMount.local && !host.gridMount.viewport.isHidden &&
+                        host.webTab.collection.listing != nil && (page.total55 == 0 || page.native55?.confirmed62 != nil)
+                }
+                try check(!page.requestedDocument && page.existingWeb == nil, "Collection created WebKit")
+                try check(host.gridMount.chrome?.header.isHidden == false, "Missing native controls")
+                print("Collection PASS", host.locationTitle, page.total55)
+            }
+            // Exercise nonempty collections without touching the user's Photos library.
+            let fixture = TestCollection()
+            let tab = host.webTab
+            let deliver = tab.images.deliver
+            let bitmap = try require(CGContext(data: nil, width: 64, height: 48, bitsPerComponent: 8,
+                bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+            let sample = try require(bitmap.makeImage())
+            tab.images.deliver = { request in
+                for id in request.ids { host.target.setImage(sample, for: id) }
+            }
+            for place in [BrowserLocation.source(HomeCollections.recent), .source(HomeFavorites.sourceID),
+                          .source(HomeCollections.sessions), .source(PhotosLocation.root)] {
+                let recent = place == .source(HomeCollections.recent)
+                tab.open(place, from: fixture, info: .init(groupsByDate: recent)) { [weak host] in
+                    host?.sync()
+                    host?.page.invalidate()
+                }
+                host.sync()
+                try await wait("populated native collection") {
+                    host.location == place && page.total55 == 12 && page.native55?.confirmed62 != nil &&
+                        (page.native55?.ready ?? 0) > 0 && page.id55(0) != nil
+                }
+                try check(page.existingWeb == nil && !page.requestedDocument, "Unexpected web view in fixture")
+                try check(!recent || !page.dateGroups55.isEmpty, "Missing Recent date groups")
+                print("Metal collection fixture PASS", host.locationTitle, page.total55)
+            }
+            tab.images.deliver = deliver
             host.load(.folder(folder))
-            try await wait("native folder after collection") { collection.isHidden && page.native55?.confirmed62 != nil }
-            host.load(.places)
-            try await wait("retained collection") { !collection.isHidden && page.ready }
-            try check(page.existingWeb === collection, "Recreated collection")
-            print("Lazy document round trip PASS")
+            try await wait("folder after collections") { page.total55 == 260 && page.native55?.confirmed62 != nil }
+            try check(page.existingWeb == nil, "Web view created returning from a collection")
+            print("Native collections round trip PASS")
             return
         }
         if coldBench {
@@ -648,12 +697,12 @@ import ImageIO
         viewer.showHome(tab: .folders)
         print("Native zero web views PASS")
         host.load(.places)
-        try await wait("collection document") { page.requestedDocument && page.ready && !page.web.isHidden }
-        let sidebarHidden = try await page.web.evaluateJavaScript("['#sidebar', '#fileView > header'].every(s => getComputedStyle(document.querySelector(s)).display === 'none')") as? Bool
-        try check(sidebarHidden == true && host.gridMount.chrome?.header.isHidden == false, "Missing or duplicate collection controls")
+        try await wait("native Places") { host.gridMount.local && host.location == .places && host.webTab.collection.listing != nil }
+        try check(page.existingWeb == nil && host.gridMount.chrome?.header.isHidden == false, "Unexpected web collection")
         host.load(MissionStartPage.location)
-        try await wait("native after web") { page.showsStart && page.web.isHidden && host.gridMount.startPage?.isHidden == false }
-        print("Web collection round trip PASS")
+        try await wait("native after Places") { page.showsStart && host.gridMount.startPage?.isHidden == false }
+        try check(page.existingWeb == nil, "Web view created after Places")
+        print("Native collection round trip PASS")
         print("Native grid PASS", "peak", page.peakWindow, "frames", grid.frames, "web loaded", page.requestedDocument, "web ranges", page.webFolderRanges)
     }
 }

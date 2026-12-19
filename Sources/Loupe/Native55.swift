@@ -450,6 +450,12 @@ private final class Canvas55: NSView {
     private struct Layout {
         var cols = 1, w = 1.0, h = 1.0, row = 1.0
     }
+    private struct DateGroup {
+        let title: String
+        let start, count: Int
+        let y: Double
+    }
+    private var groups: [DateGroup] = []
     private var photos = Layout(), dirs = Layout()
     private var presentation: FolderGridPresentation?
     var inputView67: NSView { doc }
@@ -651,15 +657,24 @@ private final class Canvas55: NSView {
         folderOverlay = layout.folders.overlay
         captions = options.captionPlacement != .off
         metadata = options.metadata
-        doc.frame=CGRect(x:0,y:0,width:bounds.width,height:extent)
         var y=oldTop
         if initial { y=0 }
         else if let oldFirst,oldFirst>=first,oldFirst<total { y=rect(oldFirst).minY-before }
         if !initial, oldFolded != (first>0), !changed {
             if first>0 {foldedTop=oldTop;y=0} else {y=foldedTop ?? 0;foldedTop=nil}
         }
-        heading.stringValue=(total-folders==1 ? "Photo  " : "Photos  ")+String(total-folders)
-        heading.isHidden=total<=folders
+        groups.removeAll(keepingCapacity: true)
+        var start = 0, origin = top + photoY
+        for group in page.dateGroups55 where group.count > 0 {
+            groups.append(DateGroup(title: group.title, start: start, count: group.count, y: origin))
+            start += group.count
+            origin += Double((group.count + photos.cols - 1) / photos.cols) * photos.row + 32
+        }
+        if start != total { groups.removeAll() }
+        if !groups.isEmpty { extent = max(bounds.height, origin - 32 + pad) }
+        doc.frame = CGRect(x: 0, y: 0, width: bounds.width, height: extent)
+        heading.stringValue = page.heading55 ?? ((total-folders==1 ? "Photo  " : "Photos  ")+String(total-folders))
+        heading.isHidden = total <= folders || !groups.isEmpty
         previousSection=nil
         revision &+= 1;lastWindow=[];path=nil
         scroll(y)
@@ -669,6 +684,11 @@ private final class Canvas55: NSView {
         return true
     }
     private func rect(_ i:Int) -> CGRect {
+        if let group = groups.last(where: { $0.start <= i }) {
+            let offset = i - group.start
+            return CGRect(x: pad + Double(offset % photos.cols) * (photos.w + (square ? FolderGridLayout.squareGap : FolderGridLayout.gap)),
+                          y: group.y + Double(offset / photos.cols) * photos.row, width: photos.w, height: photos.h)
+        }
         let folder=i<folders, l=folder ? dirs : photos, n=folder ? i : i-folders
         return CGRect(x:pad+Double(n%l.cols)*(l.w + (!folder && square ? FolderGridLayout.squareGap : FolderGridLayout.gap)),y:top+(folder ? 0:photoY)+Double(n/l.cols)*l.row,width:l.w,height:l.h)
     }
@@ -678,6 +698,13 @@ private final class Canvas55: NSView {
             let a=max(0,Int(floor((lo-origin)/l.row)))*l.cols
             let b=min(count,Int(ceil((hi-origin)/l.row))*l.cols)
             if b>a { result.append(contentsOf:(base+a)..<(base+b)) }
+        }
+        if !groups.isEmpty {
+            for group in groups {
+                if group.y >= hi { break }
+                add(group.start, group.count, group.y, photos)
+            }
+            return result
         }
         if first==0 { add(0,folders,top,dirs) }
         add(folders,total-folders,top+photoY,photos)
@@ -776,6 +803,11 @@ private final class Canvas55: NSView {
         if let motion,motion.start==nil, CACurrentMediaTime()-motion.since<0.08,
            cells.prefix(ids.count).allSatisfy({!$0.hasImage}) {dirty=true;return}
         project(&cells,&ids)
+        for group in groups where group.y >= y && group.y - 32 < y + h {
+            cells.append(Cell55(key: "date-\(group.start)", jpeg: nil, rect: .zero,
+                caption: CGRect(x: pad, y: group.y - y - 26, width: max(1, size.width - 2 * pad), height: 20),
+                title: group.title, selected: false, folder: false, cover: false, overlay: true))
+        }
         if inwardAmount > 0, let id = inwardID, let n = ids.firstIndex(where: { $0.1 == id }),
            cells.indices.contains(n), !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             let box = cells[n].rect
@@ -936,7 +968,7 @@ private final class Canvas55: NSView {
         guard let step=[123:-1,124:1,125:cols,126:-cols][Int(e.keyCode)] else {return false}
         var j=i+step
         if step == cols && i < folders && j >= folders && folders < total {
-            j = min(total-1, folders + min(photos.cols-1, Int((rect(i).midX-pad)/(photos.w+12))))
+            j = min(total-1, folders + min(photos.cols-1, Int((rect(i).midX-pad)/(photos.w + (square ? FolderGridLayout.squareGap : FolderGridLayout.gap)))))
         } else if step == -cols && i >= folders && j < folders && first == 0 && folders > 0 {
             j = min(folders-1, ((folders-1)/dirs.cols)*dirs.cols + Int((rect(i).midX-pad)/(dirs.w+12)))
         }

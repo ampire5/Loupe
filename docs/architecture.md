@@ -593,6 +593,12 @@ See `PhotoTransitionPolicyTests`, `PhotoTransitionCompositeTests`, `--photo-tran
 
 ## Cinematic motion
 
+Zoom Lab 7.6.2 defaults cinematic motion on for enabled Smart Zoom. An explicit
+configuration still wins. After a successful Metal opening, ZoomTransit releases
+the grid and starts the camera from the visible landing transform. Disjoint
+subjects of the same type can form separate stops. The viewer receives focus
+before transition capture is re-enabled on leaving the browser.
+
 `ViewerSession` ties the fitted starting frame and profile targets to the current photo visit. A visit
 includes the photo source revision, decoded image identity and SmartZoom settings revision. Cached and
 late subject results pass the same visit check before `CinematicController` can use them. The viewer
@@ -1203,9 +1209,12 @@ The shared, cost-limited cache uses the folder path, independent of viewport,
 selection and thumbnail shape. A refresh invalidates the changed folder.
 Tabs, their overview, native Start, carousel, and chapter previews reuse the available CGImage.
 The parent, carousel and chapter divider can borrow the same atlas texture key.
-A miss can use a catalog thumbnail until the parent supplies a card. Tabs can
-also retain their first available thumbnail on a cold open. No frame callback
-samples the grid for tab artwork. CompactTabPreview still resizes for the strip.
+On a miss ThumbnailStore.navigationFolderArtwork uses the folder-card sampler,
+remembered file and adaptive composition in the utility lane. A validated parent
+card wins over an in-flight reconstruction. CompactTabPreview passes folder
+rasters through without conversion. The tab strip fits the full image. The
+carousel transforms the live source grid at index zero and only requests
+artwork for the neighbors. The chapter divider fits it inside 81 × 54 points.
 FolderGridLayout.squareGap controls both axes of square photo grids and their
 chapter previews. Captions below the tile reserve a separate text row.
 GridTextSize is a persistent window-independent choice in View and the caption
@@ -1265,14 +1274,16 @@ NativeStart69 owns the five Start categories and recycles StartCard69 buttons.
 The logical tab keeps the category, offsets and selected recent in memory.
 WebFilePilot validates the current Start revision, handles actions and supplies
 CGImage covers from ThumbnailStore. Leaving Start cancels the serial worker.
-In Zoom Lab 7.6 DirectFolderHost.attachShell installs the native shell and
-event sink without mounting a web view. WebFilePilot uses BrowserDocument
-for image storage but creates and mounts the WKWebView only at the first
-web collection. FolderShell67 owns layout and focus can use its window
-before the first web view exists. NativeFolderWindowBench checks this before
-opening Places. After that the document is retained and hidden on native pages.
-The optional debug live editor explicitly requests a web view. The tab overview uses the existing AppKit collection view.
-FolderChrome67 provides one native toolbar for both local and web grids.
+In Zoom Lab 7.6.2 DirectFolderHost.attachShell installs the native shell.
+Places, Recent, Favorites, Sessions and Photos use the same Metal viewport as
+folders. BrowserTab owns the listing and input actions. Native55 positions the
+Recent date sections, and WebFilePilot passes the current collection images
+directly to the atlas. Folder-specific gestures and photo opening flights
+remain scoped to local folder listings. FolderChrome67 owns header and status.
+BrowserDocument still owns the image store. The native shell never requests
+its WKWebView. The alternate web pilot, debug editor and plugins retain their
+own WebKit routes. NativeFolderWindowBench --native-document-lifetime checks
+both the real routes and populated collection fixtures without opening Photos.
 History belongs to MissionNavigationBar. The folder title opens that same bar’s
 sibling menu on demand. Sorting and thumbnail shape use single-selection AppKit
 segments. Sizing uses one slider. Collection cards and their status remain web content.
@@ -1317,6 +1328,6 @@ only while the render loop still owns that transition. See [6.7 measurements](be
 Exercise FolderGridLayoutTests, FolderChromeTests and GridCaptionTests. On an active Mac
 display run the lab bundle with --native-folder-bench and LOUPE_TRACE59=1 for timing.
 The fixture checks native navigation before any document load, window activation,
-Start categories, tab overview, PDFKit, and a round trip through a web collection.
+Start categories, tab overview, PDFKit, and a round trip through native Places.
 Set LOUPE_BENCH_PDF to a local or mounted PDF for an additional reader check.
 Use a disposable configuration directory. See [6.9 measurements](bench/zoom69.md).
