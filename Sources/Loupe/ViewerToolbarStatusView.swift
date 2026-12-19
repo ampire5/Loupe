@@ -120,6 +120,7 @@ struct ViewerStatusChoices {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        measuredSections = nil
         if window == nil { dismissPopover() }
     }
 
@@ -205,6 +206,7 @@ struct ViewerStatusChoices {
         for button in [zoomButton, profileButton, groupButton] {
             button.isEnabled = hasPhoto && zoomDetails != nil
         }
+        measuredSections = nil
         // Progress is a frame change only; it never resizes the item or wakes the image renderer.
         needsLayout = true
     }
@@ -217,7 +219,13 @@ struct ViewerStatusChoices {
         if button.title != value { button.title = value }
     }
 
-    private var preferredSections: (file: CGFloat, capture: CGFloat, zoom: CGFloat) {
+    // AppKit asks for the item width repeatedly during one layout pass.
+    // These uncompressed cell sizes depend on the status, not the allocation.
+    private typealias Sections = (file: CGFloat, capture: CGFloat, zoom: CGFloat, position: CGFloat)
+    private var measuredSections: Sections?
+    private var preferredSections: Sections {
+        if let measuredSections { return measuredSections }
+        let positionWidth = min(120, max(48, ceil(positionButton.cell!.cellSize.width) + 4))
         // The long-exposure fixture clips compensation at 280 pt. Keep the existing 320 pt ceiling as the
         // preference while EXIF loads, and give secondary values less space when the toolbar compresses.
         let capture: CGFloat = 320
@@ -225,12 +233,12 @@ struct ViewerStatusChoices {
             ceil(profileButton.cell!.cellSize.width) + 176))
         let file = min(600, max(280, titleLabel.cell!.cellSize.width + 18,
             folderLabel.cell!.cellSize.width + positionWidth + 24))
-        return (ceil(file), ceil(capture), ceil(zoom))
+        let measured = (ceil(file), ceil(capture), ceil(zoom), positionWidth)
+        measuredSections = measured
+        return measured
     }
 
-    private var positionWidth: CGFloat {
-        min(120, max(48, ceil(positionButton.cell!.cellSize.width) + 4))
-    }
+    private var positionWidth: CGFloat { preferredSections.position }
 
     /// NSToolbar may compress below this, but extra window space belongs outside the glass surface.
     var preferredWidth: CGFloat {
