@@ -79,6 +79,29 @@ import Testing
         #expect(cache.image(second) === image)
     }
 
+    @Test func tabArtworkIsASeparateCachedCompositionFromResidentSamples() async throws {
+        let cache = FolderArtwork()
+        let folder = URL(fileURLWithPath: "/sample/tab-artwork", isDirectory: true)
+        func sample(_ width: Int, _ height: Int) throws -> CGImage {
+            let bitmap = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            return try #require(bitmap.makeImage())
+        }
+        let card = try sample(150, 100)
+        let portrait = try sample(60, 100)
+        let landscape = try sample(150, 100)
+        cache.publish(card, for: folder, components: [portrait, landscape])
+        #expect(cache.tabImage(folder) == nil)
+        let tab = try #require(await cache.composeCachedTab(folder))
+        #expect(tab.width == 484 && tab.height == 200)
+        #expect(cache.image(folder) === card)
+        #expect(cache.tabImage(folder) === tab)
+        #expect(await cache.composeCachedTab(folder) === tab)
+        cache.publish(nil, for: folder)
+        #expect(cache.tabImage(folder) == nil)
+    }
+
     @Test func releaseBadgesUseSourceDimensionsOnlyOnce() {
         let photo = FileFacts(width: 6000, height: 4000)
         let mp = "24\u{a0}MP"
@@ -118,7 +141,7 @@ import Testing
         let sort = try #require(controls.compactMap { $0 as? NSSegmentedControl }.first { $0.segmentCount == 3 })
         #expect(sort.selectedSegment == 1)
         #expect(sort.label(forSegment: 1) == "Date ↓")
-        #expect(sort.segmentStyle == .automatic)
+        #expect(sort.segmentStyle == .capsule)
         let buttons = controls.compactMap { $0 as? NSButton }
         #expect(!buttons.contains { $0.title == "‹" || $0.title == "›" })
         let menu = try #require(buttons.first { $0.toolTip == "Sibling folders" })

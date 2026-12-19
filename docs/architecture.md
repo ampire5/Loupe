@@ -582,7 +582,10 @@ checkpoint before switching photos. See
 ## Neighbour loading
 
 A wheel burst can reveal the chapter divider after starting inside the grid. Only a new
-burst at that divider can cross it. A stale parent listing that omits the current folder
+burst at that divider can cross it. Physical folders and enabled archives share the
+same sibling ordering, including the fallback when the parent listing is stale.
+For the window probe, set `LOUPE_CHAPTER_BENCH=1` and `LOUPE_CHAPTER_TEST_ZIP` to
+a local ZIP containing photo0.jpg through photo2.jpg to check an archive round trip. A stale parent listing that omits the current folder
 is refreshed once. See `FolderChapterTests`.
 
 For a neighbour with a full allocation, `ImageCache` retains the original decode when
@@ -606,7 +609,13 @@ playback or per-window aspect zoom memories. Named sessions remain in the databa
 
 ## Photo transitions
 
-`ViewerView` records step input before StepGate and applies the wheel pause only to consecutive wheel events.
+`ViewerView` classifies keyboard, mouse and trackpad steps using one cadence.
+Only a successful file change commits the timing sample. The first step plays immediately.
+Intervals below 160 ms suppress motion until a gap of 240 ms, without queuing input.
+For repeated deliberate steps, the effect uses at most 60% of the last interval
+so the next photo has time to present a still frame. A pause restores the configured
+duration. Verify with `--photo-transition-bench --configured-step --cadence-check`.
+Slideshow steps are independent. See `PhotoTransitionPolicyTests`.
 A pending dissolve or slide retains its source instead of inserting a thumbnail placeholder.
 Test first visits with `--photo-transition-bench --cold-pair` and two matching inputs first.
 `ViewerSession` owns one generation from input to the first renderable replacement. A newer intent or scrub
@@ -1241,7 +1250,9 @@ track displacement. Clicking the center or pressing Return opens the focused fol
 right drag commits the folder hit at mouse-down, including either side card.
 Missing the cards leaves the carousel open. WebFilePilot validates the generation and location around
 sibling lookup. The carousel keeps a moving window of up to seven folders
-and a reference to one raster per folder. A second right drag down goes up a level.
+and a reference to one raster per folder. The preview saturates at the carousel depth.
+While no sibling is known, the original grid and heading stay fully visible.
+Carousel titles use the atlas’s dark caption veil and light text. A second right drag down goes up a level.
 
 FolderBrowserSource publishes validated adaptive cover images into FolderArtwork.
 The shared, cost-limited cache uses the folder path, independent of viewport,
@@ -1250,8 +1261,12 @@ Tabs, their overview, native Start, carousel, and chapter previews reuse the ava
 The parent, carousel and chapter divider can borrow the same atlas texture key.
 On a miss ThumbnailStore.navigationFolderArtwork uses the folder-card sampler,
 remembered file and adaptive composition in the utility lane. A validated parent
-card wins over an in-flight reconstruction. CompactTabPreview passes folder
-rasters through without conversion. The tab strip fits the full image. The
+card wins over an in-flight reconstruction. The same cost-limited cache retains
+the decoded cover samples. A real tab composes its own 2.42:1 mosaic from those
+samples on the serial utility actor, then caches it with the card; grid scrolling
+does not compose tab artwork. CompactTabPreview passes that small folder raster
+through without conversion and downsamples viewer images preserving their aspect.
+The tab strip uses matching artwork geometry. The
 carousel transforms the live source grid at index zero and only requests
 artwork for the neighbors. The chapter divider fits it inside 81 × 54 points.
 FolderGridLayout.squareGap controls both axes of square photo grids and their

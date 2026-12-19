@@ -16,7 +16,7 @@ typealias MissionTabMount = HomeScreenKit.MissionTabMount
             return sessions.tabs.map { tab in
                 let live = tab.id == sessions.selected
                 let folder = tab.viewer == nil && !tab.start && tab.surface == nil
-                let artwork = folder ? FolderArtwork.shared.image(tab.folder) : nil
+                let artwork = folder ? FolderArtwork.shared.tabImage(tab.folder) : nil
                 return MissionTabStrip.Tab(id: tab.id, title: tab.title, subtitle: tab.viewer == nil ? "" : tab.folder.lastPathComponent,
                     symbol: tab.viewer == nil ? "folder" : "photo", picture: artwork ?? (live ? owner.missionTabImage ?? tab.preview : tab.preview),
                     isSelected: live, isPinned: tab.pinned)

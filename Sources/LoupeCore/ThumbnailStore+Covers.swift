@@ -37,6 +37,11 @@ extension ThumbnailStore {
     /// and subfolder fallback. Keep navigation artwork preparation in the utility lane.
     package func navigationFolderArtwork(_ folder: URL, size: CGSize,
                                          lastViewed: String?) async -> CGImage? {
+        await navigationFolderArtworkSource(folder, size: size, lastViewed: lastViewed)?.image
+    }
+
+    package func navigationFolderArtworkSource(_ folder: URL, size: CGSize,
+                                               lastViewed: String?) async -> (image: CGImage, components: [CGImage])? {
         do { try await coverLimit.acquireSlot(forCurrent: false, rank: Self.coverReadPriority) }
         catch { return nil }
         defer { coverLimit.releaseSlot(forCurrent: false) }
@@ -52,7 +57,7 @@ extension ThumbnailStore {
                                              network: network, maxPixel: Int(size.width), lastViewed: lastViewed),
               !Task.isCancelled else { return nil }
         return await Self.offActor(qos: Self.coverQoS) {
-            AdaptiveFolderCover.make(images, size: size)
+            AdaptiveFolderCover.make(images, size: size).map { ($0, images) }
         }
     }
 

@@ -9,7 +9,16 @@ import HomeScreenWeb
     private final class Record {
         let image: CGImage
         let textureKey = "artwork-" + UUID().uuidString
-        init(_ image: CGImage) { self.image = image }
+        let components: [CGImage]
+        var tab: CGImage?
+        init(_ image: CGImage, components: [CGImage]) {
+            self.image = image
+            self.components = Array(components.prefix(4))
+        }
+
+        var cost: Int {
+            ([image] + components + [tab].compactMap { $0 }).reduce(0) { $0 + $1.bytesPerRow * $1.height }
+        }
     }
     private let images = NSCache<NSString, Record>()
     private var positions: FolderPositions?
@@ -40,21 +49,59 @@ import HomeScreenWeb
         return record.textureKey
     }
 
-    func publish(_ image: CGImage?, for folder: URL) {
+    func tabImage(_ folder: URL) -> CGImage? {
+        images.object(forKey: folder.path as NSString)?.tab
+    }
+
+    func publish(_ image: CGImage?, for folder: URL, components: [CGImage] = []) {
         let key = folder.path as NSString
         guard let image else { images.removeObject(forKey: key); return }
         if images.object(forKey: key)?.image === image { return }
-        images.setObject(Record(image), forKey: key, cost: image.bytesPerRow * image.height)
+        let record = Record(image, components: components)
+        images.setObject(record, forKey: key, cost: record.cost)
     }
 
     func resolve(_ folder: URL, store: ThumbnailStore) async -> CGImage? {
         if let hit = image(folder) { return hit }
         let size = CGSize(width: 636, height: 636 / fallbackAspect)
-        let fallback = await store.navigationFolderArtwork(folder, size: size, lastViewed: positions?.fileName(in: folder))
+        let fallback = await store.navigationFolderArtworkSource(folder, size: size, lastViewed: positions?.fileName(in: folder))
         guard !Task.isCancelled else { return nil }
         // A real card may have arrived while the fallback was being prepared.
         if let hit = image(folder) { return hit }
-        if let fallback { publish(fallback, for: folder) }
-        return fallback
+        if let fallback { publish(fallback.image, for: folder, components: fallback.components) }
+        return fallback?.image
+    }
+
+    /// Compose once on demand for a real tab, using the same decoded samples as the folder card.
+    func resolveTab(_ folder: URL, store: ThumbnailStore) async -> CGImage? {
+        if let hit = tabImage(folder) { return hit }
+        guard let source = await resolve(folder, store: store), !Task.isCancelled else { return nil }
+        return await composeCachedTab(folder) ?? source
+    }
+
+    func composeCachedTab(_ folder: URL) async -> CGImage? {
+        let key = folder.path as NSString
+        guard let record = images.object(forKey: key) else { return nil }
+        if let hit = record.tab { return hit }
+        let components = record.components.isEmpty ? [record.image] : record.components
+        let result = await TabArtworkComposer.shared.make(components)
+        guard !Task.isCancelled else { return nil }
+        // Parent-card refresh can replace the record while composition is in flight.
+        guard images.object(forKey: key) === record else { return tabImage(folder) }
+        if let result {
+            record.tab = result
+            images.setObject(record, forKey: key, cost: record.cost)
+        }
+        return result
+    }
+}
+
+private actor TabArtworkComposer {
+    static let shared = TabArtworkComposer()
+
+    func make(_ components: [CGImage]) -> CGImage? {
+        guard !Task.isCancelled else { return nil }
+        // Use the default 242 × 100 pt strip geometry at 2x. Resize remains a layer operation.
+        return AdaptiveFolderCover.tab(components, size: CGSize(width: 484, height: 200))
     }
 }

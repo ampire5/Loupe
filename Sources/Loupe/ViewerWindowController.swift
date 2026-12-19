@@ -1679,7 +1679,7 @@ import UniformTypeIdentifiers
         let url = URL(fileURLWithPath: path, isDirectory: folder)
         let pinned = compactTab.pinned
         let restored = if folder && FolderShell67.enabled {
-            await FolderArtwork.shared.resolve(url, store: thumbnails)
+            await FolderArtwork.shared.resolveTab(url, store: thumbnails)
         } else {
             await thumbnails.restoredTabCover(url, folder: folder, maxPixel: 202, allowPinnedJPEGMiss: pinned)
         }
@@ -1697,11 +1697,19 @@ import UniformTypeIdentifiers
                 return
             }
             let id = folder.absoluteString + "#"
-            if FolderShell67.enabled, let image = FolderArtwork.shared.image(folder) {
+            if FolderShell67.enabled, let image = FolderArtwork.shared.tabImage(folder) {
                 presentCompactPicture(image, id: id, symbol: "folder")
                 return
             }
             presentCompactPicture(nil, id: id, symbol: "folder")
+            // The parent may have published a replacement card since we composed the tab.
+            // Keep the old preview visible while its replacement is prepared.
+            if FolderShell67.enabled, FolderArtwork.shared.image(folder) != nil,
+               compactPictureTask == nil {
+                compactPictureRequest = nil
+                loadCompactPicture(.folder(folder), id: id, symbol: "folder")
+                return
+            }
             if compactTab.picture == nil {
                 let key = FolderShell67.enabled ? nil : host.page.overviewPreview(for: folder)
                 let data = key.flatMap(URL.init(string:)).flatMap { host.page.images.data(for: $0) }
@@ -1768,10 +1776,7 @@ import UniformTypeIdentifiers
             guard let self, !Task.isCancelled, self.compactPictureID == id, !self.isClosed else { return }
             self.compactPictureTask = nil
             if let image {
-                if case .folder(let folder) = request {
-                    if FolderArtwork.shared.image(folder) == nil { FolderArtwork.shared.publish(image, for: folder) }
-                    self.compactTab.show(FolderArtwork.shared.image(folder) ?? image, id: id, symbol: symbol)
-                } else { self.compactTab.show(image, id: id, symbol: symbol) }
+                self.compactTab.show(image, id: id, symbol: symbol)
             }
             else { self.updateCompactTab() }
         }
@@ -1787,7 +1792,7 @@ import UniformTypeIdentifiers
             case .pilot:
                 return pilotJPEG.flatMap { ThumbnailMaker.decodeCell($0, maxPixel: Self.maxPixel) }
             case .folder(let folder):
-                return await FolderArtwork.shared.resolve(folder, store: store)
+                return await FolderArtwork.shared.resolveTab(folder, store: store)
             case .files(let urls, let applyingOrientation):
                 for url in urls {
                     guard !Task.isCancelled else { return nil }
@@ -2585,7 +2590,7 @@ import UniformTypeIdentifiers
             for (id, url, folder) in pending {
                 guard !Task.isCancelled, self?.isClosed == false else { return }
                 let cover = if folder && FolderShell67.enabled {
-                    await FolderArtwork.shared.resolve(url, store: thumbnails)
+                    await FolderArtwork.shared.resolveTab(url, store: thumbnails)
                 } else { await thumbnails.restoredTabCover(url, folder: folder, maxPixel: 202) }
                 guard let picture = cover,
                       !Task.isCancelled, sessions?.acceptPreview(picture, for: id, url: url) == true else { continue }

@@ -81,7 +81,7 @@ extension WebFileBench {
         let sidebar = try require(host.header.subviews.compactMap { $0 as? NSButton }.first { $0.toolTip == "Toggle Sidebar" })
         for _ in 0..<2 {
             page.toggleSide()
-            try check(sidebar.contentTintColor == (page.sidebarVisible ? NSColor.systemBlue : NSColor.labelColor))
+            try check(sidebar.contentTintColor == .labelColor && (sidebar.accessibilityValue() as? NSNumber)?.boolValue == page.sidebarVisible)
         }
         let second = collection.entries[1].id
         _ = try await page.web.evaluateJavaScript("document.querySelector('.card[data-i=\"1\"]').click()")

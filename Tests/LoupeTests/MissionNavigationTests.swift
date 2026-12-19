@@ -38,8 +38,13 @@ struct IndexedFolderTests {
         tab.show(input, id: "current", symbol: "photo")
         let deadline = ContinuousClock.now + .seconds(2)
         while tab.picture == nil && .now < deadline { try await Task.sleep(for: .milliseconds(5)) }
-        #expect(tab.picture?.width == 202)
-        #expect(tab.picture?.height == 144)
+        if FolderShell67.enabled {
+            #expect(tab.picture?.width == input.width)
+            #expect(tab.picture?.height == input.height)
+        } else {
+            #expect(tab.picture?.width == 202)
+            #expect(tab.picture?.height == 144)
+        }
         #expect(tab.hitTest(.zero) == nil)
         tab.show(nil, id: "another", symbol: "photo")
         #expect(tab.picture == nil)

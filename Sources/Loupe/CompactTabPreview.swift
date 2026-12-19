@@ -47,7 +47,7 @@ import HomeScreenKit
                 let size = FolderShell67.enabled
                     ? MissionTabStrip.cardSize(stripHeight: MissionTabStrip.height)
                     : CGSize(width: 101, height: 72)
-                let result = await TabRasterizer.shared.make(input, size: size)
+                let result = await TabRasterizer.shared.make(input, size: size, preserveAspect: FolderShell67.enabled)
                 if self.original === input, !Task.isCancelled {
                     self.picture = result
                     self.needsDisplay = true
@@ -69,7 +69,7 @@ import HomeScreenKit
             NSGraphicsContext.saveGraphicsState()
             NSBezierPath(roundedRect: bounds, xRadius: 4, yRadius: 4).addClip()
             let rect: CGRect
-            if symbol == "folder", FolderShell67.enabled {
+            if FolderShell67.enabled {
                 let size = CGSize(width: picture.width, height: picture.height)
                 let factor = min(bounds.width / size.width, bounds.height / size.height)
                 let drawn = CGSize(width: size.width * factor, height: size.height * factor)
@@ -98,8 +98,11 @@ import HomeScreenKit
 private actor TabRasterizer {
     static let shared = TabRasterizer()
 
-    func make(_ image: CGImage, size: CGSize) -> CGImage? {
-        let w = Int(size.width * 2), h = Int(size.height * 2)
+    func make(_ image: CGImage, size: CGSize, preserveAspect: Bool) -> CGImage? {
+        let maxWidth = size.width * 2, maxHeight = size.height * 2
+        let factor = min(maxWidth / CGFloat(image.width), maxHeight / CGFloat(image.height), 1)
+        let w = preserveAspect ? max(1, Int((CGFloat(image.width) * factor).rounded())) : Int(maxWidth)
+        let h = preserveAspect ? max(1, Int((CGFloat(image.height) * factor).rounded())) : Int(maxHeight)
         guard !Task.isCancelled, let context = CGContext(data: nil, width: w, height: h,
             bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }

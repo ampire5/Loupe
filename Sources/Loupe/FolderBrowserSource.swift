@@ -1270,8 +1270,8 @@ extension Notification.Name {
             return (entry, self.positions.fileName(in: entry.url), self.shownDated || favorites, self.cards.pending.contains(id),
                     self.visit(of: entry.url)?.visited ?? Date(), self.pendingCoverage[id])
         }
-        let deliver: @MainActor (CardNow, CGImage?, FolderCardFacts, PhotoProgress.FolderRead?, Bool, Bool) -> Bool = {
-            [weak self] card, mosaic, facts, coverage, again, noCover in
+        let deliver: @MainActor (CardNow, CGImage?, [CGImage], FolderCardFacts, PhotoProgress.FolderRead?, Bool, Bool) -> Bool = {
+            [weak self] card, mosaic, components, facts, coverage, again, noCover in
             let id = card.entry.id
             guard !Task.isCancelled, let self, self.coverLocation == coverLocation,
                   let entry = self.shown[id], entry.url == card.entry.url else { return true }
@@ -1293,7 +1293,7 @@ extension Notification.Name {
             guard self.shownCoverLayout == layout, self.coverSize?.width == side,
                   self.coverSize?.scale == scale, self.coverSize?.aspect == aspect else { return true }
             if let mosaic {
-                if adaptive { FolderArtwork.shared.publish(mosaic, for: entry.url) }
+                if adaptive { FolderArtwork.shared.publish(mosaic, for: entry.url, components: components) }
                 self.cards.delivered(id, mosaic)
                 self.sourceTarget?.setImage(mosaic, for: id)
             } else if noCover {
@@ -1307,14 +1307,14 @@ extension Notification.Name {
             if adaptive { return AdaptiveFolderCover.make(images, size: size, scale: scale) }
             return HomeMosaic.make(images, size: size, layout: layout, scale: scale, compact: compact)
         }
-        let showPreview: @MainActor (CardNow, CGImage) -> Void = { [weak self] card, picture in
+        let showPreview: @MainActor (CardNow, CGImage, [CGImage]) -> Void = { [weak self] card, picture, components in
             let id = card.entry.id
             guard !Task.isCancelled, let self, self.coverLocation == coverLocation, self.cards.pending.contains(id),
                   self.shown[id]?.url == card.entry.url, self.shown[id]?.date == card.entry.date,
                   self.pendingCoverage[id] == card.coverageRequest, self.shownCoverLayout == layout,
                   self.coverSize?.width == side, self.coverSize?.scale == scale,
                   self.coverSize?.aspect == aspect else { return }
-            if adaptive { FolderArtwork.shared.publish(picture, for: card.entry.url) }
+            if adaptive { FolderArtwork.shared.publish(picture, for: card.entry.url, components: components) }
             self.sourceTarget?.setImage(picture, for: id)
         }
         let subfolderWork = aheadWork(network: network, coverLocation: coverLocation)
@@ -1338,7 +1338,7 @@ extension Notification.Name {
             guard !Task.isCancelled else { return true }
             let preview: @Sendable ([CGImage]) async -> Void = { images in
                 guard !Task.isCancelled, let picture = mosaic(images) else { return }
-                await showPreview(card, picture)
+                await showPreview(card, picture, images)
             }
             guard let made = await thumbnails.folderCard(entry.url, archive: entry.kind == .archive, in: location,
                                                          network: cardNetwork, maxPixel: cellPixels,
@@ -1361,7 +1361,7 @@ extension Notification.Name {
             let coverage = await PhotoProgress.forFolder(entry.url, photoNames: made.problem == nil ? made.photoNames : nil,
                                                          history: history)
             guard !Task.isCancelled else { return true }
-            let matches = await deliver(card, picture, facts, coverage, again, card.picture && picture == nil && !again)
+            let matches = await deliver(card, picture, made.images, facts, coverage, again, card.picture && picture == nil && !again)
             return matches && !again
         }
         let favoriteURLs = favorites ? Dictionary(ids.compactMap { id in
