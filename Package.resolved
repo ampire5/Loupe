@@ -1,5 +1,5 @@
 {
-  "originHash" : "5284bcd5bb7dcb4adfe6addd5f9267ababc46ad7c3ac20a29a0ecbe542af29a3",
+  "originHash" : "e3ccbb6395fc158e0a6fbbe6b0085886ca6f1072aaf7eeef5d9da0ac224038a7",
   "pins" : [
     {
       "identity" : "everythingmac",
@@ -15,8 +15,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/ampire5/HomeScreenKit.git",
       "state" : {
-        "revision" : "e9a44c329f98e39d85119215c6f224d998d14558",
-        "version" : "0.19.0"
+        "revision" : "17f997abb557e8f5425fbbef15014815038b63aa",
+        "version" : "0.20.0"
       }
     },
     {
