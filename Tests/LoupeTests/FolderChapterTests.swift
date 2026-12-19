@@ -17,6 +17,14 @@ struct FolderChapterTests {
         #expect(commit == ChapterTravel.header + 600)
     }
 
+    @Test func directGestureDoesNotArmWheelCoast() {
+        var travel = ChapterTravel()
+        _ = travel.move(100, height: 600, phased: true, fresh: true, ready: false)
+        let preview = travel.move(120, height: 600, phased: true, fresh: true, ready: true)
+        let coast = travel.move(800, height: 600, phased: false, fresh: false, ready: true)
+        #expect(coast == preview)
+    }
+
     @Test func directTravelTracksPointsAndReverses() {
         var travel = ChapterTravel()
         let first = travel.move(44, height: 600, phased: true, fresh: true, ready: false)

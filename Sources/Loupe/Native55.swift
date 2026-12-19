@@ -517,10 +517,12 @@ private final class Canvas55: NSView {
         // Keep a single warm parked surface across windows. The compositor may
         // discard a drawable on occlusion, so a rendered frame must survive too.
         if let previous = Self.captionPark63, previous !== self {
-            // The outgoing window can park before the incoming window receives
-            // its visibility callback. Give it the same turn to reclaim its frame.
+            // Resume marks the page running synchronously. Its configure pass is
+            // queued, so frozen63 alone cannot distinguish resume from eviction.
+            let ticket = previous.revision
             DispatchQueue.main.async { [weak previous] in
-                guard let previous, previous.frozen63, Self.captionPark63 !== previous else { return }
+                guard let previous, previous.revision == ticket, previous.frozen63,
+                      previous.page?.running != true, Self.captionPark63 !== previous else { return }
                 previous.detach61()
                 previous.atlas.clear()
             }

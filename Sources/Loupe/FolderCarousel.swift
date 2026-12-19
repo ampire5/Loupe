@@ -202,8 +202,9 @@ import LoupeCore
 
     func click(_ point: CGPoint, size: CGSize) -> Bool {
         guard let target = hit(point, size: size) else { return false }
-        if abs(CGFloat(target) - position) < 0.20 { return true }
+        requested = nil
         idle?.cancel()
+        if abs(CGFloat(target) - position) < 0.20 { return true }
         snap(to: CGFloat(target))
         return false
     }

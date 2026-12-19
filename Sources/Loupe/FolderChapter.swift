@@ -80,7 +80,8 @@ struct ChapterTravel {
     private var continuing = false
 
     mutating func move(_ delta: CGFloat, height: CGFloat, phased: Bool, fresh: Bool, ready: Bool) -> CGFloat {
-        if fresh { continuing = ready && delta > 0 }
+        if phased { continuing = false }
+        else if fresh { continuing = ready && delta > 0 }
         if delta < 0 { continuing = false }
         let limit = ready && (phased || continuing) ? height + Self.header : max(Self.header, distance)
         distance = min(limit, max(0, distance + delta))
@@ -148,6 +149,7 @@ struct ChapterTravel {
                 guard !Task.isCancelled, let self, sequence == ticket, page.chapterSource == folder else { return }
                 guard let sibling else { reset(); grid?.invalidateFrame(); return }
                 destination = sibling.url
+                if target > ChapterTravel.header { loadContent(page) }
                 var fields = [String(sibling.ordinal) + " / " + String(sibling.total)]
                 if let count = sibling.photos { fields.append(String(count) + (count == 1 ? " photo" : " photos")) }
                 if let count = sibling.folders, count > 0 { fields.append(String(count) + (count == 1 ? " folder" : " folders")) }
@@ -160,7 +162,11 @@ struct ChapterTravel {
         let signed = delta * CGFloat(direction)
         if finishing && signed >= 0 { return true }
         if signed < 0 { finishing = false }
-        target = travel.move(signed, height: height, phased: phased, fresh: fresh, ready: canConfirm)
+        // Preserve deliberate travel during a slow parent lookup. It may reveal
+        // the next rows, but the lookup itself can never commit a folder.
+        let availableHeight = destination == nil ? height * 0.5 : height
+        target = travel.move(signed, height: availableHeight, phased: phased, fresh: fresh,
+                             ready: travel.distance >= ChapterTravel.header)
         if target == 0 { reset(); grid?.invalidateFrame(); return true }
         if target > ChapterTravel.header { loadContent(page) }
         if target >= height + ChapterTravel.header { finishing = true }
