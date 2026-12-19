@@ -1,4 +1,5 @@
 import AppKit
+import HomeScreenKit
 
 /// AppKit owns hit testing, drag, tab selection, close controls and the accessible tab title.
 /// Keep one tiny raster per tab. Sources are already displayed grid or strip pictures.
@@ -37,7 +38,10 @@ import AppKit
         conversion = Task(priority: .utility) { [weak self] in
             while let self, let input = self.pending, !Task.isCancelled {
                 self.pending = nil
-                let result = await TabRasterizer.shared.make(input, size: CGSize(width: 101, height: 72))
+                let size = FolderShell67.enabled
+                    ? MissionTabStrip.cardSize(stripHeight: MissionTabStrip.height)
+                    : CGSize(width: 101, height: 72)
+                let result = await TabRasterizer.shared.make(input, size: size)
                 if self.original === input, !Task.isCancelled {
                     self.picture = result
                     self.needsDisplay = true

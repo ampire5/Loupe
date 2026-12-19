@@ -265,7 +265,7 @@ import UniformTypeIdentifiers
 
     private enum CompactPictureRequest: Equatable, Sendable {
         case pilot(String)
-        case folder(URL, fallback: String?)
+        case folder(URL, fallback: String?, size: CGSize)
         case files([URL], applyingOrientation: Bool)
     }
     func setTabPinned(_ pinned: Bool) {
@@ -1681,7 +1681,7 @@ import UniformTypeIdentifiers
         let url = URL(fileURLWithPath: path, isDirectory: folder)
         let pinned = compactTab.pinned
         let restored = if folder && FolderShell67.enabled {
-            await CompactPictureRasterizer.shared.picture(store: thumbnails, request: .folder(url, fallback: nil), pilotJPEG: nil)
+            await CompactPictureRasterizer.shared.picture(store: thumbnails, request: .folder(url, fallback: nil, size: tabPixelSize), pilotJPEG: nil)
         } else {
             await thumbnails.restoredTabCover(url, folder: folder, maxPixel: 202, allowPinnedJPEGMiss: pinned)
         }
@@ -1691,13 +1691,18 @@ import UniformTypeIdentifiers
         presentCompactPicture(picture, id: url.absoluteString + (folder ? "#" : ""), symbol: text.symbol)
     }
 
+    private var tabPixelSize: CGSize {
+        let size = MissionTabStrip.cardSize(stripHeight: MissionTabStrip.height)
+        return CGSize(width: size.width * 2, height: size.height * 2)
+    }
+
     func receiveNativeTabGrid(_ scene: VisibleGrid60) {
         guard !isClosed, !isTerminating, isShowingHome, let host = directFolder,
               case .folder(let folder) = host.location else { return }
         let tabID = missionSessions?.selected
         let selection = host.webSelection
         let id = folder.absoluteString + "#" + (selection ?? "")
-        nativeTabPreview.submit(scene, identity: id, tab: tabID) { [weak self] image in
+        nativeTabPreview.submit(scene, identity: id, tab: tabID, size: tabPixelSize) { [weak self] image in
             guard let self, !self.isClosed, self.isShowingHome,
                   self.missionSessions?.selected == tabID,
                   self.directFolder?.location == .folder(folder),
@@ -1719,7 +1724,7 @@ import UniformTypeIdentifiers
                 let key = host.page.overviewPreview(for: folder)
                 let data = key.flatMap(URL.init(string:)).flatMap { host.page.images.data(for: $0) }
                 if FolderShell67.enabled {
-                    loadCompactPicture(.folder(folder, fallback: key), id: id, symbol: "folder", pilotJPEG: data)
+                    loadCompactPicture(.folder(folder, fallback: key, size: tabPixelSize), id: id, symbol: "folder", pilotJPEG: data)
                 } else if let key, let data {
                     loadCompactPicture(.pilot(key), id: id, symbol: "folder", pilotJPEG: data)
                 }
@@ -1787,15 +1792,14 @@ import UniformTypeIdentifiers
 
     private actor CompactPictureRasterizer {
         static let shared = CompactPictureRasterizer()
-        // The largest preview is 101 x 72 points at 2x.
-        private static let maxPixel = 202
+        private static let maxPixel = 636
 
         func picture(store: ThumbnailStore, request: CompactPictureRequest, pilotJPEG: Data?) async -> CGImage? {
             guard !Task.isCancelled else { return nil }
             switch request {
             case .pilot:
                 return pilotJPEG.flatMap { ThumbnailMaker.decodeCell($0, maxPixel: Self.maxPixel) }
-            case .folder(let folder, _):
+            case .folder(let folder, _, let size):
                 let samples = await store.folderSamples(folder, limit: 4)
                 var images: [CGImage] = []
                 for url in samples {
@@ -1803,7 +1807,7 @@ import UniformTypeIdentifiers
                     if let image = await store.catalogThumbnail(url, maxPixel: Self.maxPixel) { images.append(image) }
                 }
                 guard !Task.isCancelled else { return nil }
-                if let cover = AdaptiveFolderCover.make(images, size: CGSize(width: 101, height: 72), scale: 2) {
+                if let cover = AdaptiveFolderCover.tab(images, size: size) {
                     return cover
                 }
                 if let pilotJPEG { return ThumbnailMaker.decodeCell(pilotJPEG, maxPixel: Self.maxPixel) }

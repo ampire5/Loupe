@@ -6,6 +6,7 @@ import LoupeCore
 @MainActor final class NativeTabPreview {
     private struct Snapshot: Sendable {
         var cells: [Cell55]
+        let size: CGSize
     }
     private var pending: Snapshot?
     private var delivery: ((CGImage) -> Void)?
@@ -20,7 +21,7 @@ import LoupeCore
         lastSignature = nil
     }
 
-    func submit(_ scene: VisibleGrid60, identity: String, tab: Int?, deliver: @escaping (CGImage) -> Void) {
+    func submit(_ scene: VisibleGrid60, identity: String, tab: Int?, size: CGSize, deliver: @escaping (CGImage) -> Void) {
         let viewport = CGRect(origin: .zero, size: scene.size)
         let visible = scene.cells.filter {
             !$0.overlay && !$0.plain && $0.hasImage && $0.rect.intersects(viewport)
@@ -32,10 +33,10 @@ import LoupeCore
         // A folder JPEG is already a composite. Keep it whole if no photos are resident.
         let cards = samples.isEmpty ? Array(visible.filter { $0.folder }.prefix(1)) : samples
         guard !cards.isEmpty else { return }
-        let signature = identity + "@" + String(tab ?? -1) + cards.map(\.key).joined(separator: ";")
+        let signature = String(Int(size.height)) + ":" + identity + "@" + String(tab ?? -1) + cards.map(\.key).joined(separator: ";")
         guard signature != lastSignature else { return }
         lastSignature = signature
-        pending = Snapshot(cells: cards)
+        pending = Snapshot(cells: cards, size: size)
         delivery = deliver
         guard task == nil else { return }
         task = Task(priority: .utility) { [weak self] in
@@ -61,12 +62,12 @@ import LoupeCore
             for cell in input.cells {
                 guard !Task.isCancelled else { return nil }
                 if let cover = cell.mosaic { return cover }
-                if let data = cell.jpeg, let image = ThumbnailMaker.decodeCell(data, maxPixel: 202) {
+                if let data = cell.jpeg, let image = ThumbnailMaker.decodeCell(data, maxPixel: Int(input.size.width)) {
                     if cell.folder { return image }
                     images.append(image)
                 }
             }
-            return AdaptiveFolderCover.make(images, size: CGSize(width: 202, height: 144))
+            return AdaptiveFolderCover.tab(images, size: input.size)
         }
     }
 }

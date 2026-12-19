@@ -1186,8 +1186,9 @@ ordinary scrolling.
 
 A downward right drag scales the current grid into FolderCarousel. Each discrete
 wheel event retargets the same flight by one folder. Horizontal and phased input
-track displacement. Clicking the center, Return and a right drag up open the
-focused folder. WebFilePilot validates the generation and location around
+track displacement. Clicking the center or pressing Return opens the focused folder. An upward
+right drag commits the folder hit at mouse-down, including either side card.
+Missing the cards leaves the carousel open. WebFilePilot validates the generation and location around
 sibling lookup. The carousel keeps a moving window of up to seven folders
 and three catalog JPEGs per cover. A second right drag down goes up a level.
 
@@ -1195,7 +1196,9 @@ AdaptiveFolderCover compares row and column partitions using actual image
 proportions. Vertical cropping costs more. FolderBrowserSource, FolderCarousel
 and tab previews fill their respective bounds independently of photo square
 mode. NativeTabPreview coalesces presented frames into small previews from
-resident visible JPEGs, preferring selected photos. Tab changes invalidate
+resident visible images, preferring selected photos. The shared strip uses full-bleed artwork and a two-line title at larger sizes. Tabs keep the
+primary photo and compare layouts with one to three images for the actual
+preview ratio. The cold-opening probe uses presentation receipts only. Tab changes invalidate
 pending delivery. ZoomTransit retains the borrowed tile or live cover until
 the viewer presents actual image content. Failed or superseded visits and
 window teardown cancel the wait. See FolderChapterTests, AdaptiveFolderCoverTests,

@@ -61,6 +61,32 @@ public enum AdaptiveFolderCover {
         return CGFloat(width.doubleValue / height.doubleValue)
     }
 
+    // Keep the primary (selected) photo. Extra images must improve the
+    // crop enough to justify the smaller subjects in a compact tab.
+    public static func tabIndices(aspects: [CGFloat], size: CGSize) -> [Int] {
+        let values = Array(aspects.prefix(4))
+        guard !values.isEmpty, size.width > 0, size.height > 0 else { return [] }
+        var best = [0], score = CGFloat.infinity
+        for mask in stride(from: 1, to: 1 << values.count, by: 2) {
+            let indices = values.indices.filter { mask & (1 << $0) != 0 }
+            guard indices.count <= 3 else { continue }
+            let ratios = indices.map { values[$0] }
+            let slots = cells(aspects: ratios, in: CGRect(origin: .zero, size: size))
+            var loss = CGFloat(indices.count-1) * 0.065
+            for (slot, ratio) in zip(slots, ratios) {
+                let relative = slot.width / slot.height / ratio
+                loss += (1 - min(relative, 1 / relative)) * (relative > 1 ? 1.6 : 1) / CGFloat(indices.count)
+            }
+            if loss < score { best = indices; score = loss }
+        }
+        return best
+    }
+
+    public static func tab(_ images: [CGImage], size: CGSize) -> CGImage? {
+        let ratios = images.map { CGFloat($0.width) / CGFloat($0.height) }
+        return make(tabIndices(aspects: ratios, size: size).map { images[$0] }, size: size)
+    }
+
     public static func make(_ images: [CGImage], size: CGSize, scale: CGFloat = 1) -> CGImage? {
         guard !images.isEmpty, size.width >= 1, size.height >= 1, scale > 0 else { return nil }
         let width = Int((size.width * scale).rounded())

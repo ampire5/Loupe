@@ -32,4 +32,12 @@ final class AdaptiveFolderCoverTests: XCTestCase {
             }
         }
     }
+
+    func testTabRetainsPrimaryAndOnlyAddsHelpfulImages() {
+        let size = CGSize(width: 150, height: 100)
+        XCTAssertEqual(AdaptiveFolderCover.tabIndices(aspects: [1.5, 0.5, 0.5], size: size), [0])
+        XCTAssertEqual(AdaptiveFolderCover.tabIndices(aspects: [0.75, 1.5, 0.75], size: size), [0, 2])
+        XCTAssertEqual(AdaptiveFolderCover.tabIndices(aspects: [0.5, 0.5, 0.5], size: size), [0, 1, 2])
+        XCTAssertTrue(AdaptiveFolderCover.tabIndices(aspects: [], size: size).isEmpty)
+    }
 }
