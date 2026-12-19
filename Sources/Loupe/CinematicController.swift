@@ -10,6 +10,7 @@ import QuartzCore
         var pauseMS = 300
         var maximumFitScale = 2.0
         var intensity = 0.8
+        var maximumStops = 4
     }
 
     struct Visit: Equatable, Sendable {
@@ -53,13 +54,13 @@ import QuartzCore
         let id: UInt64
         let visit: Visit
         let fit: ViewTransform
-        let configuration: Configuration
+        var configuration: Configuration
         var transition: UInt64?
         var request: AppearanceRequest?
         var firstPresentation: CFTimeInterval?
         var targets: [ViewTransform]?
         var leg: Leg?
-        var onSecondLeg = false
+        var targetIndex = 0
     }
 
     private var sequence: UInt64 = 0
@@ -73,10 +74,6 @@ import QuartzCore
     var visit: Visit? { route?.visit }
     var needsAppearance: Bool { route.map { $0.request == nil && $0.firstPresentation == nil } ?? false }
     var isMoving: Bool { route?.leg != nil }
-
-    static func fullFrame(over transform: ViewTransform) -> ViewTransform {
-        ViewTransform(imageSize: transform.imageSize, viewSize: transform.viewSize, fitUpscale: transform.fitUpscale)
-    }
 
     func begin(_ visit: Visit, fit: ViewTransform, configuration: Configuration) {
         cancel()
@@ -109,7 +106,11 @@ import QuartzCore
         if let shown = current.firstPresentation, time - shown > SubjectGlide.window {
             route?.targets = []
         } else {
-            route?.targets = targets
+            var stops = Array(targets.prefix(current.configuration.maximumStops))
+            // Close one circuit, then park. Slideshows retain their bounded dwell time.
+            if current.configuration.maximumStops > 2, stops.count > 1 { stops.append(stops[0]) }
+            if stops.first == current.fit { stops.removeFirst() }
+            route?.targets = stops
         }
         startWhenReady()
     }
@@ -126,13 +127,24 @@ import QuartzCore
         onTransform?(leg.to)
         guard route?.id == current.id else { return }
         onFrames?(false)
-        if current.onSecondLeg {
+        if current.targetIndex + 1 >= (current.targets?.count ?? 0) {
             finish(.settled)
             return
         }
         let pause = Double(current.configuration.pauseMS) / 1_000
         if pause == 0 { advance(after: leg.to) }
         else { schedule(after: pause, id: current.id) { $0.advance(after: leg.to) } }
+    }
+
+    /// A running camera can be adopted by the slideshow. Let its current leg finish,
+    /// then keep the remaining itinerary within the slideshow's existing watchdog.
+    func limitToSlideshow() {
+        guard let current = route else { return }
+        route?.configuration.maximumStops = 2
+        if let targets = current.targets {
+            let count = max(2, current.targetIndex + 1)
+            route?.targets = Array(targets.prefix(count))
+        }
     }
 
     func cancel() { finish(.cancelled) }
@@ -173,9 +185,10 @@ import QuartzCore
     }
 
     private func advance(after first: ViewTransform) {
-        guard let second = route?.targets?.dropFirst().first else { finish(.settled); return }
-        route?.onSecondLeg = true
-        route?.leg = Leg(from: first, to: second, started: CACurrentMediaTime())
+        guard let current = route, let targets = current.targets,
+              targets.indices.contains(current.targetIndex + 1) else { finish(.settled); return }
+        route?.targetIndex += 1
+        route?.leg = Leg(from: first, to: targets[current.targetIndex + 1], started: CACurrentMediaTime())
         onFrames?(true)
     }
 

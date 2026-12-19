@@ -75,4 +75,27 @@ struct CinematicPathTests {
                                            options: CompositionOptions(), size: 0.7, maximumFitScale: 2, intensity: 0.5)
         #expect(abs((gentle.first?.scale ?? 0) - sqrt(0.5)) < 0.0001)
     }
+    @Test func enlargedStartingViewCanPanAcrossThreeGroups() {
+        let centers = [0.12, 0.47, 0.83]
+        let boxes = SubjectBoxes(faces: centers.map { CGRect(x: $0, y: 0.35, width: 0.05, height: 0.08) },
+                                 people: [], objects: [], saliency: [])
+        var options = CompositionOptions()
+        options.protectionScope = .selected
+        var start = fit.withMode(.actual(1.4))
+        start.center = CGPoint(x: 0.4, y: 0.55)
+        start = start.clamped
+        let targets = CinematicPath.targets(from: start, boxes: boxes, chain: [.face], options: options,
+                                            size: 0.7, maximumFitScale: 2, intensity: 1)
+        #expect(targets.count == 3)
+        if let first = targets.first {
+            let again = CinematicPath.targets(from: first, boxes: boxes, chain: [.face], options: options,
+                                               size: 0.7, maximumFitScale: 2, intensity: 1)
+            #expect(again.first == first)
+            #expect(again.count == 3)
+        }
+        #expect(targets.allSatisfy { abs($0.scale - start.scale) < 1e-8 })
+        #expect(targets.first!.center.x < start.center.x)
+        #expect(targets.last!.center.x > start.center.x)
+        #expect(CinematicPath.transform(from: start, to: targets.first!, fraction: 0) == start)
+    }
 }

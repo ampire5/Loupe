@@ -608,17 +608,20 @@ import QuartzCore
         }
 
         let ordinary = session.currentViewText
+        let startingView = session.transform
         let previewCPU = try preview()
         try await wait("two-stop preview did not settle") { resolution?.1 == .settled }
         let finished = session.transform
         guard let fitAt = proof.firstFitTime else { throw Failure(description: "no positive centred Fit frame") }
         let afterFit = transforms.withLock { $0.filter { $0.time > fitAt } }
         try require(afterFit.contains { $0.transform.scale > $0.transform.fitScale }, "no positive zoom frames")
-        try require(finished.center.x > 0.5, "distinct second group did not become the endpoint")
+        try require(afterFit.contains { $0.transform.center.x > 0.5 } && finished.center.x < 0.5,
+                    "camera route: start \(startingView.center.x), max \(afterFit.map { $0.transform.center.x }.max() ?? -1), finish \(finished.center.x)")
         try require(session.currentViewText == ordinary, "camera overwrote the ordinary saved view")
         try await wait("display driver stayed awake after finishing") { view.isCinematicDisplayDriverIdle }
 
         cached = nil
+        session.transform = startingView
         _ = try preview()
         try await wait("urgent request or full frame missing") { asked?.1 == true && proof.firstFitTime != nil }
         guard let late = asked?.0 else { throw Failure(description: "missing tagged late request") }
@@ -681,10 +684,11 @@ import QuartzCore
                     "index-preserving filmstrip scroll changed the photo or left a camera route running")
 
         cached = noBoxes
+        let beforeEmpty = session.transform
         _ = try preview()
         try await wait("no-subject preview did not stay static") { resolution?.1 == .staticFrame }
-        try require(proof.firstFitTime != nil && session.transform.mode == .fit && view.isCinematicDisplayDriverIdle,
-                    "no-subject full frame was absent or moved")
+        try require(proof.firstFitTime != nil && session.transform == beforeEmpty && view.isCinematicDisplayDriverIdle,
+                    "no-subject starting frame was absent or moved")
         cached = boxes
         view.photoTransitionReduceMotionForBench = true
         _ = try preview()
@@ -717,10 +721,11 @@ import QuartzCore
         try await wait("final driver stayed active") { view.isCinematicDisplayDriverIdle }
 
         cached = nil
+        let beforeLate = session.transform
         _ = try preview()
         try await wait("missing next-photo subject request") { asked?.0.url == files[1] && proof.firstFitTime != nil }
         view.cinematicSubjectsArrived(for: late, boxes: boxes)
-        try require(view.isCinematicRouteInProgress && session.transform.mode == .fit && view.isCinematicDisplayDriverIdle,
+        try require(view.isCinematicRouteInProgress && session.transform == beforeLate && view.isCinematicDisplayDriverIdle,
                     "old photo's late analysis started the camera")
         view.invalidateSmartZoomRequest()
         try require(resolution?.1 == .cancelled && view.isCinematicDisplayDriverIdle, "profile revision did not cancel pending camera")
@@ -742,6 +747,7 @@ import QuartzCore
         ordinaryCarry = ordinaryCarry.clamped
         session.transform = ordinaryCarry
         _ = try preview()
+        try require(session.transform == ordinaryCarry, "camera jumped away from its ordinary starting transform")
         try await wait("camera did not leave the ordinary framing before the cut") {
             session.transform.mode != .fit && session.transform.center != ordinaryCarry.center
         }

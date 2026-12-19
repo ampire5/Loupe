@@ -602,6 +602,7 @@ import UniformTypeIdentifiers
     private var direction = 1
     private var photoNavigationGeneration: UInt64 = 0
     private var photoShowNavigation = false
+    var isPhotoShowNavigation: Bool { photoShowNavigation }
     private var cinematicPending = false
     var expectsCinematicArrival: Bool { cinematicPending }
     private var cinematicOrdinary: (url: URL, view: ViewTransform)?
@@ -1052,7 +1053,6 @@ import UniformTypeIdentifiers
     @discardableResult
     func go(by step: Int, wait: StepWait? = nil, longImageStep: LongImageController.FileStep? = nil,
             transition: PhotoTransitionIntent.Step? = nil, cinematic: Bool = false) -> Bool {
-        cancelPhotoTransition()
         guard var list = playlist, longImageStep == nil || canStepLongImage else { return false }
         longImage.supersedeBoundary()
         let before = list.index
@@ -1909,6 +1909,12 @@ import UniformTypeIdentifiers
     /// replaces the strip's cell or the blank once it lands (`previewsCurrent`).
     private func putStandIn(for url: URL, shownBefore: URL?) {
         let setting = Settings.shared.config.switchPreview
+        // A strip cell or blank would discard the outgoing frame before the dissolve.
+        if setting == .thumb, let transition = photoTransition, transition.phase == .waiting,
+           transition.intent.to == url, transition.intent.from == shownBefore {
+            previewsCurrent = true
+            return
+        }
         // The strip's cell stands in only where it lies as the photo will: one page at Fit (the stand-in is drawn
         // fitted). Zoomed or in a two-page folder, the blank placeholder until the stored thumbnail (seeded into the
         // pyramid, laid out by the transform) or the photo itself.
@@ -2074,7 +2080,15 @@ import UniformTypeIdentifiers
             var next = longOpening ?? ordinary
             if cinematicPending, let visit = cinematicVisit {
                 cinematicPending = false
-                let fit = CinematicController.fullFrame(over: ordinary)
+                // Match the live camera at the cut. Subject framing belongs to the
+                // subsequent glide, even if detections were already cached.
+                var fit = ordinary
+                var carry = zoomRules(e.url)
+                if !samePhoto, outgoing != nil, carry.keep, !photoShowNavigation,
+                   freshOpen != e.url, restore == nil, !folderSpread.on {
+                    carry.pan = .keep
+                    fit = PhotoSwitchView.next(current: transform, imageSize: ordinary.imageSize, rules: carry)
+                }
                 if longOpening == nil, !isLongImageFramingActive, manualZoomPhoto != e.url,
                    smartZoom.mode != .off, ordinary.viewSize.width > 0, ordinary.viewSize.height > 0,
                    onCinematicArrival?(visit, fit, subjectBoxes(e.url)) == true {

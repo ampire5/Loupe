@@ -150,6 +150,21 @@ import QuartzCore
             }
         }
         try await ensureForeground()
+        if CommandLine.arguments.contains("--cold-pair"), files.count >= 2 {
+            // Two previously unseen photos with matching profiles. Navigate immediately
+            // once the source is presented, before the destination can warm up.
+            try await open(Array(files.prefix(2)))
+            let enabled = style(.dissolve, duration: 180)
+            try await wait("cold source capture") { captured(files[0], after: enabled) }
+            let input = try key(1)
+            try await wait("cold transition did not resolve") {
+                visible(files[1], after: input).contains { $0.frame.sharp && $0.frame.fraction == nil }
+            }
+            try require(visible(files[1], after: input).contains { ($0.frame.fraction ?? 0) > 0 && $0.frame.visible },
+                        "cold transition presented no intermediate frame")
+            print("first visit dissolve passed")
+            _ = style(.instant)
+        }
         var spaces: [(file: URL, space: CGColorSpace)] = []
         for file in files {
             try await open([file])
@@ -160,7 +175,7 @@ import QuartzCore
         try require(!sixK || actualSize.width >= 6016, "6K drawable unavailable in this window configuration")
         print(spaces.map { "\($0.file.lastPathComponent) \(EmbeddedColorSpace.displayName(of: $0.space))" }.joined(separator: ", "))
         guard let pair = spaces.lazy.compactMap({ first -> [URL]? in
-            guard let name = first.space.name, name == CGColorSpace.sRGB || name == CGColorSpace.displayP3,
+            guard ColorCurve.of(first.space) == .srgb,
                   let second = spaces.first(where: { $0.file != first.file && $0.space == first.space }) else { return nil }
             return [first.file, second.file]
         }).first, let common = spaces.first(where: { $0.file == pair[0] })?.space,

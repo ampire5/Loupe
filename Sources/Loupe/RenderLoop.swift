@@ -1304,7 +1304,13 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         if snapshot.transitionStyle == .dissolve {
             // The tile renderer writes other transfer curves through an unorm alias. An sRGB blend
             // on those stored numbers would use the wrong linearization. Unequal tags also cut.
-            guard let name = space.name, name == CGColorSpace.sRGB || name == CGColorSpace.displayP3 else { return nil }
+            // A decoder-generated ICC profile may have no CG name even though
+            // its measured transfer curve uses the exact same Metal pipeline.
+            let named = space.name == CGColorSpace.sRGB || space.name == CGColorSpace.displayP3
+            if !named {
+                guard let image = snapshot.pages.leadImage, image.colorSpace == space,
+                      image.curve == .srgb else { return nil }
+            }
         }
         return .init(epoch: snapshot.transitionEpoch, width: target.width, height: target.height, space: space)
     }

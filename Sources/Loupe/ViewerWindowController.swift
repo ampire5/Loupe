@@ -4670,9 +4670,9 @@ import UniformTypeIdentifiers
         }
         photoShow.onStartCurrentCamera = { [weak self] visit in
             guard let self, session.cinematicVisit == visit else { return false }
-            if viewerView.hasCinematicRoute(for: visit) { return true }
+            if viewerView.hasCinematicRoute(for: visit) { viewerView.limitCameraToSlideshow(); return true }
             guard viewerView.cinematicConfiguration.enabled else { return false }
-            return viewerView.previewCinematicRoute()
+            return viewerView.previewCinematicRoute(slideshow: true)
         }
         photoShow.onRequestPresentation = { [weak self] in self?.viewerView.requestPhotoShowPresentation($0) }
         photoShow.onBecameInactive = { [weak self] in

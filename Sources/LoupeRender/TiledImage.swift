@@ -86,10 +86,10 @@ public final class TiledImage: @unchecked Sendable {
     /// false and takes the ordinary pipelines (M3b spec §3). Never cleared: once a level had alpha, the photo has it.
     public var hasAlpha: Bool { state.withLockUnchecked { $0.hasAlpha } }
 
-    /// Tests: the transfer curve of `colorSpace` (M3b spec §4) that the levels' linear light and the frames' output
+    /// The transfer curve of `colorSpace` (M3b spec §4) that the levels' linear light and the frames' output
     /// follow, once the first upload resolved it (off the cache actor: the first non-sRGB curve of a process costs
     /// ~2 ms); nil before.
-    var curve: ColorCurve? { state.withLockUnchecked { $0.curve?.curve } }
+    package var curve: ColorCurve? { state.withLockUnchecked { $0.curve?.curve } }
 
     /// `residentViews()`, `hasAlpha` and the curve's tables read together under the lock, so a frame never pairs levels
     /// of one upload with the alpha flag of another.

@@ -566,7 +566,7 @@ import UniformTypeIdentifiers
                     if cinematicRenderReceipt?.appearance !== appearance {
                         let visit = appearance.visit
                         let presented = appearance.presented
-                        let receipt = RenderLoop.PhotoPresentationRequest(requiresFit: true) { [weak self] time in
+                        let receipt = RenderLoop.PhotoPresentationRequest(requiresFit: false) { [weak self] time in
                             if let time, let self, let slideshow = photoShowPresentation, time >= slideshow.armedAt,
                                slideshow.request.kind == .first, slideshow.request.visit == visit {
                                 finishPhotoShowPresentation(time, for: slideshow.request)
@@ -896,6 +896,8 @@ import UniformTypeIdentifiers
 
     var canPresentPhotoShow: Bool { canRoutePhotoTransition && session.photoShowPosition != nil }
 
+    func limitCameraToSlideshow() { cinematic.limitToSlideshow() }
+
     func hasCinematicRoute(for visit: CinematicController.Visit) -> Bool {
         cinematic.visit == visit && canPreviewCinematicRoute
     }
@@ -949,16 +951,15 @@ import UniformTypeIdentifiers
         onPhotoShowPresentation?(current ? time : nil, request)
     }
 
-    /// A raw photo input cancels even if StepGate will drop it. There is no timer, retry, or input queue.
+    /// Only an admitted navigation replaces the outgoing transition. There is no timer, retry, or input queue.
     private func photoStep(_ source: PhotoTransitionIntent.Source, at timestamp: TimeInterval,
                            repeated: Bool) -> PhotoStepMotion {
         cancelCinematicRoute()
-        session.cancelPhotoTransition()
         let config = photoTransitionConfiguration
         let wantsTransition = config.style != .instant && config.durationMS > 0
         let wantsCamera = cinematicConfiguration.enabled && canRouteCinematic
         guard wantsTransition || wantsCamera else { return .init() }
-        let rapid = photoTransitionCadence.record(at: timestamp)
+        let rapid = photoTransitionCadence.record(at: timestamp, wheel: source == .wheel)
         var motion = PhotoStepMotion(cinematic: wantsCamera && !rapid && !repeated)
         let allowed = wantsTransition && PhotoTransitionPolicy.allows(durationMS: config.durationMS, repeated: repeated,
             scrubbing: session.isScrubbing,
@@ -1000,13 +1001,13 @@ import UniformTypeIdentifiers
     }
 
     @discardableResult
-    func previewCinematicRoute() -> Bool {
+    func previewCinematicRoute(slideshow: Bool = false) -> Bool {
         guard canPreviewCinematicRoute, let visit = session.cinematicVisit else { return false }
         let ordinary = session.zoomTarget ?? session.transform
         cancelPhotoTransition()
         stopInertia()
-        let fit = CinematicController.fullFrame(over: ordinary)
-        beginCinematic(visit, fit: fit, boxes: session.subjectBoxes(visit.url))
+        let fit = ordinary
+        beginCinematic(visit, fit: fit, boxes: session.subjectBoxes(visit.url), slideshow: slideshow)
         let asksUrgently = cinematicNeedsSubjects
         cinematicNeedsSubjects = false
         session.useCinematicFraming(for: visit, over: ordinary)
@@ -1043,8 +1044,9 @@ import UniformTypeIdentifiers
         cinematic.cancel()
     }
 
-    private func beginCinematic(_ visit: CinematicController.Visit, fit: ViewTransform, boxes: SubjectBoxes?) {
+    private func beginCinematic(_ visit: CinematicController.Visit, fit: ViewTransform, boxes: SubjectBoxes?, slideshow: Bool = false) {
         var configuration = cinematicConfiguration
+        if slideshow || session.isPhotoShowNavigation { configuration.maximumStops = 2 }
         if reducePhotoMotion { configuration.movementMS = 0 }
         cinematic.begin(visit, fit: fit, configuration: configuration)
         cinematicNeedsSubjects = boxes == nil
@@ -3117,7 +3119,7 @@ import UniformTypeIdentifiers
                        source: PhotoTransitionIntent.Source = .keyboard) -> Bool {
         guard canStepLongImage else { return false }
         let now = timestamp ?? ProcessInfo.processInfo.systemUptime
-        // The reading route may consume the press without a file step. It still supersedes any transition.
+        // A reading step can consume the press without changing files. Only actual movement supersedes the transition.
         let motion = photoStep(timestamp == nil ? .menu : source, at: now, repeated: repeatKey)
         if !repeatKey { longImageRepeatAtEdge = nil }
         guard !repeatKey || longImageRepeatAtEdge != forward else { return true }
@@ -3131,6 +3133,7 @@ import UniformTypeIdentifiers
             cancelSubjectPan()
             stopInertia()
             if let page = session.longImageRoute?.page(overlap: session.longImageOverlap, forward: forward) {
+                session.cancelPhotoTransition()
                 longImageScroll.takeOver()
                 if page.atEdge { longImageRepeatAtEdge = forward }
                 session.transform = page.transform
