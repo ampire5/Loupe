@@ -393,10 +393,13 @@ import ImageIO
         viewer.useDirectFolders = true
         window.setContentSize(NSSize(width: 1040, height: 720))
         window.center()
+        if CommandLine.arguments.contains("--navigation-probe") {
+            window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .canJoinAllApplications]
+        }
         window.level = .floating
         window.makeKeyAndOrderFront(nil)
         window.orderFrontRegardless()
-        NSApp.activate()
+        if !CommandLine.arguments.contains("--navigation-probe") { NSApp.activate() }
         viewer.startBrowsing(folder)
         viewer.browserVisibilityChanged(true)
         let host = try require(viewer.directFolder)
@@ -468,6 +471,10 @@ import ImageIO
         }
         try await wait("Metal") { page.native55?.confirmed62 != nil && (page.native55?.ready ?? 0) > 0 }
         let grid = try require(page.native55)
+        if CommandLine.arguments.contains("--navigation-probe") {
+            try await navigationProbe(viewer, grid: grid, host: host)
+            return
+        }
         if CommandLine.arguments.contains("--tab-resize-probe") {
             try await checkTabResize(window: window, viewer: viewer, folder: folder)
             return

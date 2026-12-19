@@ -289,7 +289,7 @@ private final class Canvas55: NSView {
         return page.currentCard(item.0, id)
     }
     private weak var viewer61:ViewerView?
-    private var lastPresentation61=0.0
+    private(set) var lastPresentation61=0.0
     private var visibleObserver61:NSObjectProtocol?
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
