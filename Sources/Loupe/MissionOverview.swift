@@ -154,7 +154,7 @@ extension WindowRegistry {
             guard !Task.isCancelled, let resolved,
                   liveLogicalOverviewCard(card.id, owner: owner, sessions: sessions)?.preview == card.preview else { return .init() }
             return .init(images: [await TabOverviewModel.resizedPreview(resolved, maxPixel: maxPixel)])
-        case .liveGrid, .pdfPage:
+        case .pdfPage:
             let nativeCard = tabOverviewCard(for: owner, rank: card.rank, number: card.number, pinned: card.pinned)
             return await tabOverviewPictures(for: nativeCard, maxPixel: maxPixel, owner: nativeCard.id)
         case .none:

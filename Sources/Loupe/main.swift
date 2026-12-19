@@ -30,30 +30,6 @@ if let i = CommandLine.arguments.firstIndex(of: "--framing-learning-bench"), Com
 }
 
 #if DEBUG
-let interactiveTabLab = Bundle.main.bundleIdentifier == "local.loupe.tab-lab-40"
-let interactiveMission = Bundle.main.bundleIdentifier == "local.loupe.mission41"
-if interactiveTabLab || interactiveMission {
-    let build = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(".build")
-    setenv("LOUPE_CONFIG_DIR", build.appendingPathComponent("mission-config").path, 1)
-    setenv("LOUPE_WEB_PILOT_FIXTURE", build.appendingPathComponent("pilot-data").path, 1)
-    setenv("LOUPE_COMPARE_PROBE", "1", 1)
-    setenv("LOUPE_COMPARE_ONLY", "direct", 1)
-    setenv("LOUPE_STRESS", interactiveMission ? "mission" : "pool", 1)
-}
-if interactiveTabLab || interactiveMission || CommandLine.arguments.contains("--web-file-bench"), ProcessInfo.processInfo.environment["LOUPE_WEB_PILOT_FIXTURE"] != nil {
-    MainActor.assumeIsolated {
-        // Grid keyboard commands require a key window, including in the full replay.
-        NSApplication.shared.setActivationPolicy(.regular)
-        Task { @MainActor in
-            do { try await WebFileBench.run(); exit(0) }
-            catch { print("PILOT failure", error); exit(1) }
-        }
-        if !interactiveTabLab && !interactiveMission {
-            DispatchQueue.main.asyncAfter(deadline: .now()+65) { print("PILOT timeout"); exit(2) }
-        }
-        NSApplication.shared.run()
-    }
-}
 if CinematicBench.wantsRun {
     MainActor.assumeIsolated {
         CinematicBench.makePhotoShowAdapter = { $0.photoShowBenchAdapter() }

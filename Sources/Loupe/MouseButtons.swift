@@ -274,8 +274,8 @@ import LoupeCore
                controller.isShowingHome, !controller.isTabOverviewVisible,
                let host = controller.directFolder, host.page.running {
                 switch BrowserButtons.action(fire.button, fire.kind) {
-                case .back: host.performWebCommand(.history(back: true))
-                case .forward: host.performWebCommand(.history(back: false))
+                case .back: host.performFolderCommand(.history(back: true))
+                case .forward: host.performFolderCommand(.history(back: false))
                 case nil: break
                 }
                 continue

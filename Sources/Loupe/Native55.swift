@@ -39,16 +39,16 @@ struct Motion56 {
 // Only the bound page can release or update the surface.
 @MainActor final class WindowScene55 {
     let transit = ZoomTransit()
-    private weak var owner: WebFilePilot?
+    private weak var owner: NativeFolderPresentation?
     private var surface: Native55?
-    func grid(for page:WebFilePilot) -> Native55? { owner === page ? surface:nil }
-    func detach(_ page:WebFilePilot) {
+    func grid(for page:NativeFolderPresentation) -> Native55? { owner === page ? surface:nil }
+    func detach(_ page:NativeFolderPresentation) {
         guard owner === page else {return}
         surface?.off()
         surface=nil
         owner=nil
     }
-    func present(_ page:WebFilePilot,_ layout: FolderGridPresentation,_ parent: NSView)->Bool {
+    func present(_ page:NativeFolderPresentation,_ layout: FolderGridPresentation,_ parent: NSView)->Bool {
         if owner !== page {
             surface?.off()
             owner=page
@@ -434,8 +434,8 @@ private final class Canvas55: NSView {
     func jump() {scroll(previousSection==true ? 0:max(0,top+photoY-32));invalidateFrame()}
 
     private let atlas = Atlas55()
-    var chapterPage: WebFilePilot? { page }
-    private weak var page: WebFilePilot?
+    var chapterPage: NativeFolderPresentation? { page }
+    private weak var page: NativeFolderPresentation?
     private var display: CADisplayLink?
     private var revision = 0, attempts = 0
     private var working = false, dirty = false, paused = false
@@ -493,7 +493,7 @@ private final class Canvas55: NSView {
                 "skipped":skipped,"busy":working,"link":display != nil,"width":bounds.width,"height":bounds.height,
                 "gaps":zip(times,times.dropFirst()).map { ($1-$0)*1000 }.suffix(180).map{$0}]
     }
-    init(_ page: WebFilePilot) {
+    init(_ page: NativeFolderPresentation) {
         self.page = page
         super.init(frame:.zero)
         wantsLayer = true
@@ -869,7 +869,7 @@ private final class Canvas55: NSView {
             self.record61(scene,grid,page)
         }
     }
-    private func record61(_ scene:VisibleGrid60,_ grid:PreparedGrid60,_ page:WebFilePilot) {
+    private func record61(_ scene:VisibleGrid60,_ grid:PreparedGrid60,_ page:NativeFolderPresentation) {
             let drawCells=scene.cells,drawIDs=scene.hits,y=scene.top,h=scene.size.height
             let loaded=grid.readyCount,cost=grid.retainedBytes
             CATransaction.begin();CATransaction.setDisableActions(true)

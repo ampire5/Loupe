@@ -4,48 +4,6 @@ import Testing
 @testable import Loupe
 
 @MainActor @Suite(.serialized) struct ViewerToolbarWorkflowTests {
-    @Test func webPanelUsesViewerActionsAndRejectsUnavailableValues() {
-        _ = NSApplication.shared
-        var keys: [KeyAction] = []
-        var modes: [ViewerStatusAction] = []
-        var calls: [String] = []
-        let source = ViewerToolbarController(actions: .init(back: { calls.append("back") },
-            step: { calls.append(String($0)) }, zoom: { keys.append($0) }, colour: { keys.append($0) },
-            setValue: { calls.append($0 + String($1)) }, stats: { calls.append("stats") },
-            strip: { calls.append("strip") }, info: { calls.append("info") },
-            smartZoom: { calls.append("settings") }, statusAction: { modes.append($0) }))
-        let view = NSView()
-        var config = Config()
-        func send(_ id: String, _ value: Double = 0) {
-            source.performPanelCommand(id, value: value, at: .zero, in: view, config: config)
-        }
-        send("plus")
-        var status = ImageStatus()
-        status.photo = URL(fileURLWithPath: "/Demo/example.jpg")
-        source.updateStatus(status)
-        source.setBackDestination(nil)
-        send("back")
-        config.autoColor = false
-        send("strength", 0.5)
-        #expect(calls.isEmpty && keys.isEmpty)
-        source.setBackDestination("Folders")
-        for id in ["back", "previous", "next", "stats", "strip", "settings", "info", "meta", "unknown",
-                   "plus", "minus", "fit", "actual", "width", "height", "fill", "keep", "manual", "smart",
-                   "frame", "pan", "colour", "vibrance"] { send(id) }
-        config.autoColor = true
-        config.vibrance = true
-        send("strength", .nan)
-        send("strength", 2)
-        send("amount", -1)
-        send("strength", 0.456)
-        send("amount", 1)
-        #expect(keys == [.zoomIn, .zoomOut, .fit, .actual100, .fitWidth, .fitHeight, .fill, .toggleKeepZoom,
-                         .manualZoom, .zoomSubject, .toggleAutoColor, .toggleVibrance])
-        #expect(modes == [.mode(.frame), .mode(.pan)])
-        #expect(calls == ["back", "-1", "1", "stats", "strip", "settings", "info", "info",
-                          "auto-color-strength0.46", "vibrance-amount1.0"])
-    }
-
     @Test func nativeViewerToolbarOffersBothZoomSteps() throws {
         _ = NSApplication.shared
         var zoomActions: [KeyAction] = []

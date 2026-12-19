@@ -23,17 +23,7 @@ extension Notification.Name {
 /// (`ConfigText`), so hand-added stops and comments survive. Warnings go to stderr and,
 /// with `config-warnings`, into every window (`ConfigWarningsOverlay`).
 @MainActor final class Settings: NSObject, NSMenuItemValidation, NSMenuDelegate {
-    static let shared: Settings = {
-        #if DEBUG
-        // The size bench commits real preferences while recreating controllers.
-        if Bundle.main.bundleIdentifier == "local.loupe.mission41" || Bundle.main.bundleIdentifier == "local.loupe.tab-lab-40" || CommandLine.arguments.contains("--web-file-bench"),
-           let fixture = ProcessInfo.processInfo.environment["LOUPE_WEB_PILOT_FIXTURE"] {
-            let output = URL(fileURLWithPath: fixture, isDirectory: true).deletingLastPathComponent()
-            return Settings(fileURL: output.appendingPathComponent("pilot-bench.conf"))
-        }
-        #endif
-        return Settings()
-    }()
+    static let shared = Settings()
     /// Native key checks use an isolated suite for the remembered grain choice.
     static let grainPreferences: UserDefaults = {
         if let suite = ProcessInfo.processInfo.environment["LOUPE_GRAIN_PREFERENCES_SUITE"],

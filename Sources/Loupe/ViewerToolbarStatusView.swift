@@ -368,13 +368,6 @@ struct ViewerStatusChoices {
     var hasPhoto: Bool { status.photo != nil }
     var trackingNumbers: Bool { popover?.isShown == true }
     var onNumbersClosed: (() -> Void)?
-    var panelState: [String: Any] {
-        ["position": status.value(.position) ?? "", "zoom": percentTitle,
-         "profile": profileButton.title, "group": groupButton.title,
-         "meta": exposure?.value ?? metadataButton.title, "details": metadataButton.toolTip ?? "",
-         "progress": status.progress]
-    }
-
     func showNumbers(_ kind: ViewerStatusPopover.Kind, from button: NSView, anchor: NSRect? = nil) {
         let page: ViewerStatusPopover
         if let existing = numericPanels[kind] { page = existing }

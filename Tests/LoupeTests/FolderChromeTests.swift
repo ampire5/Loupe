@@ -105,11 +105,11 @@ import Testing
     @Test func releaseBadgesUseSourceDimensionsOnlyOnce() {
         let photo = FileFacts(width: 6000, height: 4000)
         let mp = "24\u{a0}MP"
-        #expect(WebFilePilot.photoBadges(photo, format: "jpg", inline: true) == [mp, "6000 × 4000"])
-        #expect(WebFilePilot.photoBadges(photo, format: "jpg", inline: false) == [mp])
-        #expect(WebFilePilot.photoBadges(nil, format: "jpg", inline: true).isEmpty)
+        #expect(NativeFolderPresentation.photoBadges(photo, format: "jpg", inline: true) == [mp, "6000 × 4000"])
+        #expect(NativeFolderPresentation.photoBadges(photo, format: "jpg", inline: false) == [mp])
+        #expect(NativeFolderPresentation.photoBadges(nil, format: "jpg", inline: true).isEmpty)
         let video = FileFacts(width: 3840, height: 2160, fps: 30)
-        #expect(WebFilePilot.photoBadges(video, format: "mov", inline: true) == ["UHD", "30p", "3840 × 2160"])
+        #expect(NativeFolderPresentation.photoBadges(video, format: "mov", inline: true) == ["UHD", "30p", "3840 × 2160"])
     }
 
     @Test func nativeControlsKeepSelectionAndRejectStaleStatus() throws {

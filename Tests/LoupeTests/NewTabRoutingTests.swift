@@ -115,7 +115,7 @@ import Testing
         let id = second.session.cacheID.raw
         second.refreshMissionTabs()
         #expect(window.toolbar?.isVisible != true)
-        let visibleTabs = window.titlebarAccessoryViewControllers.filter { $0.layoutAttribute == .bottom && !$0.isHidden }
+        let visibleTabs = window.titlebarAccessoryViewControllers.filter { !$0.isHidden && strip(in: $0.view) != nil }
         #expect(visibleTabs.isEmpty)
         #expect(window.tabGroup?.windows.count == 2)
         #expect(registry.moveMissionTab(id, from: second, to: second, gap: 0))
@@ -131,13 +131,13 @@ import Testing
         let original = try #require(strip(in: window.contentView))
         second.hideHome()
         second.refreshMissionTabs()
-        let visible = window.titlebarAccessoryViewControllers.filter { $0.layoutAttribute == .bottom && !$0.isHidden }
+        let visible = window.titlebarAccessoryViewControllers.filter { !$0.isHidden && strip(in: $0.view) != nil }
         #expect(visible.count == 1)
         #expect(strip(in: visible.first?.view) === original)
         #expect(strip(in: window.contentView) == nil)
         second.showHome(tab: .folders)
         #expect(strip(in: window.contentView) === original)
-        #expect(visible.first?.isHidden == true)
+        #expect(visible.first?.isHidden == true || visible.first?.parent == nil)
         #expect(second.browserView === browser)
         #expect(browser.filterText == "Coast")
         #expect(browser.location == .folder(folder))
@@ -152,7 +152,7 @@ import Testing
         return nil
     }
 
-    @Test func directGridSharesItsStripAcrossGroupedViewerAndFallback() async throws {
+    @Test func directGridSharesItsStripAcrossGroupedViewer() async throws {
         let registry = makeRegistry()
         defer { close(registry) }
         let first = try #require(registry.makeController?())
@@ -163,19 +163,19 @@ import Testing
         anchor.tabbingMode = .preferred
         let tab = try #require(registry.makeController?())
         let window = try #require(tab.window)
-        tab.webFilePilotEnabled = true
+
         tab.useDirectFolders = true
         anchor.addTabbedWindow(window, ordered: .above)
         window.tabGroup?.selectedWindow = window
         tab.startEmpty()
         let host = try #require(tab.directFolder)
-        let bar = try #require(strip(in: host.container))
+        let bar = try #require(strip(in: host.container) ?? window.titlebarAccessoryViewControllers.lazy.compactMap { strip(in: $0.view) }.first)
         var snapshot: Data?
         for round in 0..<3 {
             let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
             tab.hideHome()
             tab.refreshMissionTabs()
-            let visible = window.titlebarAccessoryViewControllers.filter { $0.layoutAttribute == .bottom && !$0.isHidden }
+            let visible = window.titlebarAccessoryViewControllers.filter { !$0.isHidden && strip(in: $0.view) != nil }
             #expect(visible.count == 1)
             #expect(strip(in: visible.first?.view) === bar)
             #expect(strip(in: host.container) == nil)
@@ -194,13 +194,15 @@ import Testing
             tab.startEmpty()
             window.contentView?.layoutSubtreeIfNeeded()
             print("GROUPED CPU ms", round, Double(open) / 1e6, Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - back) / 1e6)
-            #expect(strip(in: host.container) === bar)
-            #expect(visible.first?.isHidden == true)
-            #expect(window.toolbar?.isVisible != true)
+            if WindowToolbarController.supportsExpandedTitleRow(in: window), host.fileToolbar != nil {
+                #expect(strip(in: visible.first?.view) === bar)
+                #expect(visible.first?.layoutAttribute == .trailing)
+                #expect(window.toolbar?.isVisible == true)
+            } else {
+                #expect(strip(in: host.container) === bar)
+                #expect(visible.first?.isHidden == true || visible.first?.parent == nil)
+            }
         }
-        tab.toggleWebFilePilot()
-        #expect(tab.directFolder == nil)
-        #expect(strip(in: window.contentView) === bar)
         if let snapshot, let path = ProcessInfo.processInfo.environment["LOUPE_TAB_CAPTURE"] {
             try await Task.detached { try snapshot.write(to: URL(fileURLWithPath: path)) }.value
         }

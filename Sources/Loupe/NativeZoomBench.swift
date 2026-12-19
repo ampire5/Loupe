@@ -55,7 +55,7 @@ extension NativeFolderWindowBench {
         try await wait("neighbor to folder") {
             viewer.isShowingHome && !transit.returning61 && grid.frames > frames &&
                 host.page.native55 === grid && grid.confirmed62 != nil && grid.ready > 0 &&
-                host.location == destination.location && host.webSelection == destination.select &&
+                host.location == destination.location && host.browserSelection == destination.select &&
                 !neighbors.isActive && viewer.filmstripHidden
         }
         try require(!neighbors.hasPresentedGrid && host.page.total55 == 260,

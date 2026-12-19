@@ -3,7 +3,7 @@ import HomeScreenKit
 
 /// The mount belongs to the window. The sidebar stays mounted across folder and document changes.
 @MainActor final class FolderShell67: NSView {
-    static let enabled = Bundle.main.object(forInfoDictionaryKey: "LoupeNativeFolderShell") as? Bool == true
+    static let enabled = true
     override var isFlipped: Bool { true }
 
     final class Viewport: NSView {
@@ -11,7 +11,6 @@ import HomeScreenKit
     }
     let viewport = Viewport()
     private let empty = NSTextField(wrappingLabelWithString: "")
-    private weak var document: NSView?
     private(set) var chrome: FolderChrome67?
     private(set) var local = false
     private var pinned = true
@@ -27,15 +26,6 @@ import HomeScreenKit
         needsLayout = true
     }
 
-    func attach(_ view: NSView, width: CGFloat) {
-        document = view
-        configureWidth(width)
-        view.translatesAutoresizingMaskIntoConstraints = true
-        view.autoresizingMask = []
-        view.frame = bounds
-        addSubview(view, positioned: .below, relativeTo: edge)
-    }
-
     private(set) var collectionHeader = false
     func configure(local: Bool, pinned: Bool, collection: Bool = false) {
         guard local != self.local || pinned != self.pinned || collectionHeader != collection else { return }
@@ -45,7 +35,7 @@ import HomeScreenKit
             controls.onHeightChange = { [weak self] in self?.needsLayout = true }
             for view in [controls.header, viewport, controls.footer] {
                 view.translatesAutoresizingMaskIntoConstraints = true
-                addSubview(view, positioned: .below, relativeTo: document)
+                addSubview(view, positioned: .below, relativeTo: edge)
             }
             empty.textColor = .secondaryLabelColor
             empty.alignment = .center
@@ -127,7 +117,7 @@ import HomeScreenKit
             let content = CGRect(x: inset, y: height, width: bounds.width - inset, height: bounds.height - height)
             if let startPage, !startPage.isHidden {
                 if startPage.frame != content { startPage.frame = content }
-            } else if let document, document.frame != content { document.frame = content }
+            }
             return
         }
         let available = max(0, bounds.width - inset)

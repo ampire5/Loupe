@@ -36,28 +36,28 @@ import Testing
                                                 photosLibrary: AlbumsFixture())
         defer { controller.window?.close() }
         controller.useDirectFolders = true
-        controller.webFilePilotEnabled = true
+
         controller.browserVisibilityChanged(true)
         controller.startEmpty()
         let host = try #require(controller.directFolder)
         host.load(.source(PhotosLocation.root))
-        let collection = host.webTab.collection
+        let collection = host.browserTab.collection
         try #require(await waitUntil { collection.hasComplete && collection.entries.count == 2 })
         let album = try #require(collection.entries.first { $0.id == "photos-collection:album-a" })
         collection.select(.single, id: album.id)
-        host.performWebCommand(.openSelected)
+        host.performFolderCommand(.openSelected)
         let place = BrowserLocation.source(PhotosLocation.collection("album-a"))
         try #require(await waitUntil { host.location == place && collection.hasComplete && collection.entries.count == 2 })
         #expect(host.locationTitle == "Album")
-        #expect(host.webSortKeys == [.name, .date])
+        #expect(host.sortKeys == [.name, .date])
         let photo = try #require(collection.entries.first { PhotosLocation.asset(in: $0.url) == "b" })
-        #expect(host.webMenu(id: photo.id) != nil)
+        #expect(host.folderMenu(id: photo.id) != nil)
         #expect(!host.commands.canPerform(.trash))
         controller.open(.photos(album: "album-a", asset: "b"))
         try #require(await waitUntil { !controller.isShowingHome && controller.session.playlist?.current.flatMapAlbum == "album-a" })
         controller.goBack(nil)
         controller.browserVisibilityChanged(true)
-        #expect(await waitUntil { host.location == place && host.webSelection == photo.id && collection.hasComplete })
+        #expect(await waitUntil { host.location == place && host.browserSelection == photo.id && collection.hasComplete })
         #expect(host.page.running && controller.directFolder === host && controller.browserView == nil)
     }
 

@@ -4,7 +4,6 @@ import PDFKit
 import SlotModel
 import HomeChrome
 import HomeScreenKit
-import HomeScreenWeb
 import InfoPanelKit
 import LoupeInspector
 import LoupeCore
@@ -146,7 +145,7 @@ import UniformTypeIdentifiers
             // The toolbar's native menu restores its window when tracking ends.
             DispatchQueue.main.async { [weak self] in self?.compareWithSelectedPhoto(nil) }
         },
-        neighbors: nativeViewerCommands && NeighborOverview.enabled ? { [weak self] in
+        neighbors: NeighborOverview.enabled ? { [weak self] in
             self?.toggleNearbyPhotos()
         } : nil)
     private lazy var viewerToolbar = ViewerToolbarController(actions: viewerActions)
@@ -196,7 +195,7 @@ import UniformTypeIdentifiers
     private var toolbarLayoutReconcileScheduled = false
     private var appliedFullScreenTabs = Settings.shared.config.fullScreenTabs
     private var fullScreenTabBarPinsToolbar: Bool {
-        Settings.shared.config.fullScreenTabs == .shown && window?.tabGroup?.isTabBarVisible == true
+        Settings.shared.config.fullScreenTabs == .shown && (missionSessions?.tabs.count ?? window?.tabGroup?.windows.count ?? 1) > 1
     }
     private var toolbarVisibility: ViewerToolbarVisibility {
         guard isFullScreen else { return windowedToolbarVisibility }
@@ -263,7 +262,6 @@ import UniformTypeIdentifiers
     private var compactPictureRefreshScheduled = false
 
     private enum CompactPictureRequest: Equatable, Sendable {
-        case pilot(String)
         case folder(URL)
         case files([URL], applyingOrientation: Bool)
     }
@@ -399,8 +397,7 @@ import UniformTypeIdentifiers
         window.center()
         super.init(window: window)
         compactTab.onPictureChanged = { [weak self] in self?.registry?.scheduleMissionTabRefresh() }
-        webFilePilotEnabled = Bundle.main.object(forInfoDictionaryKey: "LoupeWebFilePilot") as? Bool == true
-        session.pilotLimitsThumbnails = webFilePilotEnabled
+        session.pilotLimitsThumbnails = useDirectFolders
         if let remembered = Settings.detectorPreferences.dictionary(forKey: SmartZoomState.preferenceKey) as? [String: String] {
             session.smartZoom = SmartZoomState(restoring: remembered)
             tabZoomValues["smart-zoom"] = session.smartZoom.mode.rawValue
@@ -464,6 +461,8 @@ import UniformTypeIdentifiers
             self.toast.show(SpreadKeys.toast(on: true, refusal: refusal))
         }
         windowedToolbarReveal.onVisibilityChange = { [weak self] in self?.applyStatsLayout() }
+        windowedToolbarReveal.trackingNumbers = { [weak self] in self?.viewerToolbar.trackingNumbers ?? false }
+        viewerToolbar.onNumbersClosed = { [weak self] in self?.windowedToolbarReveal.interactionEnded() }
         let isReorderingOverviewTabs = { [weak self] in self?.registry?.isReorderingOverviewTabs == true }
         viewerView.isReorderingOverviewTabs = isReorderingOverviewTabs
         windowedToolbarReveal.isReorderingOverviewTabs = isReorderingOverviewTabs
@@ -603,7 +602,6 @@ import UniformTypeIdentifiers
             MainActor.assumeIsolated { self?.compactThumbnailChanged(url) }
         })
         strip.onShownChange = { [weak self] in
-            self?.publishViewerCommands()
             self?.infoPanel.place()
             self?.layoutFolderSlots()
         }
@@ -681,7 +679,7 @@ import UniformTypeIdentifiers
         }
         observe(NSWindow.didResignKeyNotification) {
             if NeighborOverview.enabled { $0.viewerView.neighbors.cancel() }
-            $0.webFilePilot?.cancelPendingEdits()
+            $0.folderPresentation?.cancelPendingEdits()
             guard $0.registry?.isReorderingOverviewTabs != true else { return }
             $0.pausePhotoShowForInput()
             // A press whose release goes to another window must not fire later; a tab step's press goes on (`tabAction`).
@@ -691,7 +689,6 @@ import UniformTypeIdentifiers
             $0.session.isKeyWindow = false
             $0.stopExactSubjectAnalysis()
             $0.surfaceColour.cancel()
-            $0.commandPanel?.collapse()
             $0.strip.windowDidResignKey()
         }
         observe(NSWindow.willBeginSheetNotification) { $0.pausePhotoShowForInput() }
@@ -812,10 +809,10 @@ import UniformTypeIdentifiers
         if missionSessions != nil { captureMission() }
         zoomTransit.end()
         directFolder?.stop()
-        if directFolder != nil { webFilePilot = nil; directFolder = nil }
+        if directFolder != nil { folderPresentation = nil; directFolder = nil }
         homeView?.browser.tab.transition(to: .closed)
-        webFilePilot?.stop()
-        webFilePilot = nil
+        folderPresentation?.stop()
+        folderPresentation = nil
         stopPresentationsForWindowClose()
         surfaceColour.cancel()
         activeViewerContent.close()?.removeFromSuperview()
@@ -965,7 +962,7 @@ import UniformTypeIdentifiers
     override func showWindow(_ sender: Any?) {
         super.showWindow(sender)
         refreshStandaloneCustomViewerVisibility()
-        if let pilot = webFilePilot, pilot.running {
+        if let pilot = folderPresentation, pilot.running {
             if !pilot.ownsInput, let window { pilot.focusContent(in: window) }
         } else if let pdfReader { pdfReader.focus() }
         else if let comparisonView { comparisonView.focus() }
@@ -1118,7 +1115,7 @@ import UniformTypeIdentifiers
         guard !isTabOverviewVisible, !isShowingStash else { return [] }
         if isShowingHome {
             if let host = directFolder {
-                guard host.webMultiple, host.webTab.phase == .visible else { return [] }
+                guard host.allowsMultipleSelection, host.browserTab.phase == .visible else { return [] }
                 return host.target.selectedEntries.map(\.url).filter(\.isFileURL)
             }
             return fileViewBrowser?.selectedEntries.map(\.url).filter(\.isFileURL) ?? []
@@ -1132,7 +1129,7 @@ import UniformTypeIdentifiers
         guard !isTabOverviewVisible, !isShowingStash else { return false }
         if isShowingHome {
             if let host = directFolder {
-                return host.webMultiple && host.webTab.phase == .visible && host.target.selectedEntry?.url.isFileURL == true
+                return host.allowsMultipleSelection && host.browserTab.phase == .visible && host.target.selectedEntry?.url.isFileURL == true
             }
             return fileViewBrowser?.selectedEntry?.url.isFileURL == true
         }
@@ -1141,12 +1138,12 @@ import UniformTypeIdentifiers
 
     private var focusedFileViewBrowser: HomeBrowserView? {
         guard let browser = fileViewBrowser else { return nil }
-        if let pilot = webFilePilot, pilot.running { return pilot.hasGridFocus ? browser : nil }
+        if let pilot = folderPresentation, pilot.running { return pilot.hasGridFocus ? browser : nil }
         return window?.firstResponder === browser ? browser : nil
     }
 
     var routesGridEditing: Bool {
-        (directFolder?.webMultiple == true || fileViewBrowser != nil) && webFilePilot?.hasGridFocus == true
+        (directFolder?.allowsMultipleSelection == true || fileViewBrowser != nil) && folderPresentation?.hasGridFocus == true
     }
 
     private func directEdit(_ command: NativeFileBrowserCommands.Command?) -> Bool {
@@ -1164,9 +1161,9 @@ import UniformTypeIdentifiers
 
     private func withFocusedFiles(_ action: @escaping @MainActor (HomeBrowserView) -> Void) {
         guard let browser = focusedFileViewBrowser else { return }
-        guard let pilot = webFilePilot, pilot.running else { action(browser); return }
+        guard let pilot = folderPresentation, pilot.running else { action(browser); return }
         pilot.withGridFocus { [weak self, weak browser, weak pilot] in
-            guard let self, let browser, let pilot, self.webFilePilot === pilot,
+            guard let self, let browser, let pilot, self.folderPresentation === pilot,
                   self.focusedFileViewBrowser === browser else { return }
             action(browser)
         }
@@ -1205,11 +1202,11 @@ import UniformTypeIdentifiers
 
     private func fileViewKey(_ event: NSEvent) -> Bool {
         if isShowingHome, !isTabOverviewVisible, !cheatSheet.isOpen,
-           webFilePilot?.routeNavigation(event) == true { return true }
+           folderPresentation?.routeNavigation(event) == true { return true }
         if event.type == .keyDown, event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command,
            let host = directFolder, isShowingHome, host.page.hasGridFocus,
            let key = event.charactersIgnoringModifiers, key == "[" || key == "]" {
-            if !event.isARepeat { host.performWebCommand(.history(back: key == "[")) }
+            if !event.isARepeat { host.performFolderCommand(.history(back: key == "[")) }
             return true
         }
         guard event.type == .keyDown, event.keyCode == 51,
@@ -1220,7 +1217,7 @@ import UniformTypeIdentifiers
     }
 
     private var batchSelection: [URL] {
-        if let host = directFolder, isShowingHome, host.webMultiple, host.webTab.phase == .visible {
+        if let host = directFolder, isShowingHome, host.allowsMultipleSelection, host.browserTab.phase == .visible {
             return FileViewCommands.images(host.target.selectedEntries)
         }
         return fileViewBrowser.map { FileViewCommands.images($0.selectedEntries) } ?? []
@@ -1233,7 +1230,7 @@ import UniformTypeIdentifiers
     @objc func cancelBatchUpscale(_ sender: Any?) { ViewerUpscale.cancelBatch() }
 
     private func startBatchUpscale(_ urls: [URL]) {
-        guard !urls.isEmpty, fileViewBrowser != nil || (isShowingHome && directFolder?.webMultiple == true) else { return }
+        guard !urls.isEmpty, fileViewBrowser != nil || (isShowingHome && directFolder?.allowsMultipleSelection == true) else { return }
         viewerView.neuralUpscale.startBatch(urls, cache: session.cache) { [weak self, weak browser = fileViewBrowser] message in
             if let browser { browser.showToast(message, for: 6) }
             else { self?.toast.show(message) }
@@ -1294,7 +1291,6 @@ import UniformTypeIdentifiers
         setViewerCoveredByHome(true)
         registry?.dismissTabOverview(in: window, restoreFocus: false)
         windowedToolbarReveal.setEnabled(false, for: window)
-        parkViewerCommands()
         window.toolbar?.isVisible = false
         viewerView.isHidden = true
         view.translatesAutoresizingMaskIntoConstraints = false
@@ -1360,8 +1356,7 @@ import UniformTypeIdentifiers
             viewerView.cancelLongImageInput()
         }
         isTabOverviewVisible = visible
-        if commandPanel?.active == true { applyToolbarVisibility() }
-        syncWebFilePilot()
+        syncFolderPresentation()
         if isShowingStart { updateStartPage() }
         activeViewerContent.setOverviewVisible(visible)
         if visible { stopExactSubjectAnalysis() }
@@ -1421,7 +1416,7 @@ import UniformTypeIdentifiers
 
     func open(_ url: URL, recursive: RecursivePhotoListing? = nil, unseenNameFilter: String? = nil) {
         pausePhotoShowForInput()
-        if missionSessions != nil, useDirectFolders, webFilePilotEnabled, directFolder == nil, url.isFileURL {
+        if missionSessions != nil, useDirectFolders, directFolder == nil, url.isFileURL {
             startBrowsing(url.deletingLastPathComponent())
         }
         if missionSessions != nil && isShowingHome {
@@ -1508,9 +1503,9 @@ import UniformTypeIdentifiers
         if let host = directFolder, isShowingHome {
             let under = viewerTab().flatMap { tab -> SessionSnapshot.Tab? in if case .file = tab { tab } else { nil } }
             if case .folder(let folder) = host.location {
-                let state = SessionSnapshot.Browser(selection: host.webSelection, anchor: host.webAnchor,
-                    style: tabGridStyle.own, selectedItems: host.webTab.collection.selectionBookmark,
-                    filter: host.webTab.collection.filter, recursive: host.target.includesSubfolders)
+                let state = SessionSnapshot.Browser(selection: host.browserSelection, anchor: host.browserAnchor,
+                    style: tabGridStyle.own, selectedItems: host.browserTab.collection.selectionBookmark,
+                    filter: host.browserTab.collection.filter, recursive: host.target.includesSubfolders)
                 return .homeKeeping(.folders, folder: folder.path, under: under, browser: state)
             }
             return .homeKeeping(shownTab, folder: lastDirectFolder?.path, under: under, browser: nil)
@@ -1713,13 +1708,7 @@ import UniformTypeIdentifiers
                 return
             }
             if compactTab.picture == nil {
-                let key = FolderShell67.enabled ? nil : host.page.overviewPreview(for: folder)
-                let data = key.flatMap(URL.init(string:)).flatMap { host.page.images.data(for: $0) }
-                if FolderShell67.enabled {
-                    loadCompactPicture(.folder(folder), id: id, symbol: "folder")
-                } else if let key, let data {
-                    loadCompactPicture(.pilot(key), id: id, symbol: "folder", pilotJPEG: data)
-                }
+                loadCompactPicture(.folder(folder), id: id, symbol: "folder")
             }
         } else if isShowingHome, let browser = homeView?.browser {
             let symbol = shownTab == .folders ? "folder" : "house"
@@ -1731,12 +1720,9 @@ import UniformTypeIdentifiers
             let picture = browser.selectedCardPicture
             presentCompactPicture(picture, id: id, symbol: symbol)
             guard picture == nil, compactTab.picture == nil else { return }
-            if let pilot = webFilePilot, let key = pilot.overviewPreview(for: folder),
-               let url = URL(string: key), let data = pilot.images.data(for: url) {
-                loadCompactPicture(.pilot(key), id: id, symbol: symbol, pilotJPEG: data)
-            } else if let covers = homeSources?.folders.tabOverviewCovers(at: browser.location,
+            if let covers = homeSources?.folders.tabOverviewCovers(at: browser.location,
                                                                           selected: browser.selectedEntry),
-                      !covers.files.isEmpty {
+               !covers.files.isEmpty {
                 loadCompactPicture(.files(covers.files, applyingOrientation: true), id: id, symbol: symbol)
             }
         } else if let pdfReader {
@@ -1769,12 +1755,12 @@ import UniformTypeIdentifiers
         }
     }
 
-    private func loadCompactPicture(_ request: CompactPictureRequest, id: String, symbol: String, pilotJPEG: Data? = nil) {
+    private func loadCompactPicture(_ request: CompactPictureRequest, id: String, symbol: String) {
         guard compactPictureTask == nil, compactPictureRequest != request else { return }
         compactPictureRequest = request
         let store = thumbnails
         compactPictureTask = Task(priority: .utility) { [weak self] in
-            let image = await CompactPictureRasterizer.shared.picture(store: store, request: request, pilotJPEG: pilotJPEG)
+            let image = await CompactPictureRasterizer.shared.picture(store: store, request: request)
             guard let self, !Task.isCancelled, self.compactPictureID == id, !self.isClosed else { return }
             self.compactPictureTask = nil
             if let image {
@@ -1788,11 +1774,9 @@ import UniformTypeIdentifiers
         static let shared = CompactPictureRasterizer()
         private static let maxPixel = 636
 
-        func picture(store: ThumbnailStore, request: CompactPictureRequest, pilotJPEG: Data?) async -> CGImage? {
+        func picture(store: ThumbnailStore, request: CompactPictureRequest) async -> CGImage? {
             guard !Task.isCancelled else { return nil }
             switch request {
-            case .pilot:
-                return pilotJPEG.flatMap { ThumbnailMaker.decodeCell($0, maxPixel: Self.maxPixel) }
             case .folder(let folder):
                 return await FolderArtwork.shared.resolveTab(folder, store: store)
             case .files(let urls, let applyingOrientation):
@@ -1908,12 +1892,16 @@ import UniformTypeIdentifiers
     @objc func toggleHomeSidebar(_ sender: Any?) {
         if let host = directFolder, isShowingHome, host.page.running { host.header.onCommand?(.sidebar); return }
         guard let homeView, isShowingHome else { return }
-        if let webFilePilot, webFilePilot.running { webFilePilot.toggleSide(); return }
+        if let folderPresentation, folderPresentation.running { folderPresentation.toggleSide(); return }
         homeView.isSidebarVisible.toggle()
         Settings.shared.saveAsDefault(["home-sidebar": homeView.isSidebarVisible ? "yes" : "no"])
     }
 
     func restoreHomeSidebarAfterTabSelection() {
+        if let directFolder, isShowingHome {
+            directFolder.page.applySidebarPreference()
+            return
+        }
         guard let homeView else { return }
         if isShowingHome {
             homeView.isSidebarVisible = Settings.shared.config.homeSidebar
@@ -1952,7 +1940,6 @@ import UniformTypeIdentifiers
         folderSlots?.setActive(false)
         guard let window else { return }
         windowedToolbarReveal.setEnabled(false, for: window)
-        parkViewerCommands()
         let returningFromViewer = !isShowingHome
         if returningFromViewer {
             zoomTransit.end()
@@ -1965,7 +1952,7 @@ import UniformTypeIdentifiers
         }
         webImageActionsView?.isHidden = true
         webImageViewer?.pause()
-        if useDirectFolders, webFilePilotEnabled, homeView == nil {
+        if useDirectFolders, homeView == nil {
             let reveal = returningFromViewer || revealCurrentPhoto ? (documentURL ?? session.playlist?.current) : nil
             showDirectFolder(window, tab: shown, start: startPage, returning: returningFromViewer, reveal: reveal)
             return
@@ -2033,13 +2020,11 @@ import UniformTypeIdentifiers
             else if hasShownHome, shown != .everything, shown != .webImages { browser.reload() }
         }
         hasShownHome = true
-        syncWebFilePilot()
+        syncFolderPresentation()
         updateBrowserPanels()
         updateBrowserInspectorActivity()
         if shown != .stash, shown != .everything, shown != .webImages {
-            if let pilot = webFilePilot, pilot.running {
-                if !pilot.ownsInput { window.makeFirstResponder(pilot.web) }
-            } else { window.makeFirstResponder(browser) }
+            window.makeFirstResponder(browser)
         }
         if let handoff, let range = handoff.filterSelection, handoff.history.current == browser.location {
             missionHeader?.refresh()
@@ -2090,7 +2075,7 @@ import UniformTypeIdentifiers
         homeSources?.collections.stopRecent()
         zoomTransit.prepareCover()
         browserTab.transition(to: .hidden)
-        webFilePilot?.sync()
+        folderPresentation?.sync()
         homeView?.isHidden = true
         directFolder?.sync()
         if directFolder?.container.coveringViewer != true { directFolder?.container.isHidden = true }
@@ -2260,17 +2245,13 @@ import UniformTypeIdentifiers
         let header = MissionNavigationBar(home: view)
         missionHeader = header
         header.sidebarVisibility = { [weak self] in
-            guard let page = self?.webFilePilot, page.running else { return nil }
+            guard let page = self?.folderPresentation, page.running else { return nil }
             return page.sidebarVisible
         }
         header.onStart = { [weak view] in view?.browser.show(MissionStartPage.location, selecting: nil) }
         header.onSettings = { (NSApp.delegate as? AppDelegate)?.openSettings(page: nil) }
         header.onProgress = { [weak view] in view?.browser.showProgressPopover() }
-        header.filterReturnView = { [weak self] in
-            guard let self, let pilot = webFilePilot, pilot.running,
-                  !pilot.web.isHiddenOrHasHiddenAncestor, pilot.web.window === window else { return nil }
-            return pilot.web
-        }
+        header.filterReturnView = { [weak view] in view?.browser }
         header.onNewTab = { [weak self] url in
             guard let self else { return }
             registry?.browseInNewTab(url, beside: self)
@@ -2308,76 +2289,16 @@ import UniformTypeIdentifiers
     /// Home: the sidebar and the browser, made on first show; nil until then.
     private var homeView: HomeView?
     private lazy var browserTab = BrowserTab()
-    private(set) var webFilePilot: WebFilePilot?
-    var webFilePilotEnabled = false {
-        didSet { session.pilotLimitsThumbnails = webFilePilotEnabled }
-    }
+    private(set) var folderPresentation: NativeFolderPresentation?
 
-    func toggleWebFilePilot() {
-        webFilePilotEnabled.toggle()
-        if !isShowingHome { applyToolbarVisibility() }
-        if let host = directFolder { handoffFolder(to: host.location); return }
-        syncWebFilePilot()
-        if webFilePilotEnabled, webFilePilot == nil { chooseStartFolder() }
-    }
-
-    private func syncWebFilePilot() {
-        if let host = directFolder {
-            let visible = isShowingHome && browserWindowIsVisible && !isTabOverviewVisible
-            browserTab.transition(to: visible ? .visible : (isShowingHome ? .parked : .hidden))
-            host.sync()
-            return
-        }
-        guard let homeView, let folders = homeSources?.folders, browserTab.phase != .closed else { return }
+    private func syncFolderPresentation() {
         let visible = isShowingHome && browserWindowIsVisible && !isTabOverviewVisible
+        guard browserTab.phase != .closed else { return }
         browserTab.transition(to: visible ? .visible : (isShowingHome ? .parked : .hidden))
-        missionHeader?.allowsNameFilter = !isShowingStart
-        if !webFilePilotEnabled {
-            guard let webFilePilot else { return }
-            webFilePilot.stop()
-            homeSources?.home.startPage?.setWebPresentation(false)
-            self.webFilePilot = nil
-            missionHeader?.refresh()
-            if isShowingStart { updateStartPage() }
-            if isShowingHome {
-                folders.isPaused = false
-                window?.makeFirstResponder(homeView.browser)
-            }
-            return
-        }
-        let supportsWeb: Bool
-        if WebFilePilot.gridSurface(homeView.browser.location) != nil { supportsWeb = true }
-        else { supportsWeb = homeView.browser.location == MissionStartPage.location }
-        if webFilePilot == nil, visible, supportsWeb {
-            let pilot = WebFilePilot(home: homeView, folders: folders)
-            webFilePilot = pilot
-            bindGridAppearance(pilot)
-            pilot.onSidebarVisibility = { [weak self] visible in self?.missionHeader?.updateSidebar(visible) }
-            pilot.labOwner = self
-            pilot.startStore = session.thumbnails
-            pilot.recents = { [weak self] in
-                self?.session.recent?.shown(limit: min(24, Settings.shared.config.recentCount)) ?? []
-            }
-            pilot.navigateStart = { [weak self] in self?.navigateFromStart($0) }
-            pilot.openRecent = { [weak self] in self?.recentChosen($0, $1) }
-            pilot.native = { [weak self] in
-                guard let self, webFilePilotEnabled else { return }
-                toggleWebFilePilot()
-            }
-            pilot.overview = { [weak self] in
-                guard Settings.shared.inputMap.keys.action(keyCode: 17, character: "t", modifiers: [], isRepeat: false) == .toggleStrip else { return }
-                if let window = self?.window { self?.registry?.showTabOverview(in: window) }
-            }
-            pilot.filter = { [weak self] in self?.missionHeader?.showFilter() }
-            pilot.onFolderPictureChange = { [weak self] in self?.scheduleCompactPictureRefresh() }
-        }
-        webFilePilot?.sync()
-        if let pilot = webFilePilot, pilot.running { missionHeader?.updateSidebar(pilot.sidebarVisible) }
-        else { missionHeader?.updateSidebar(homeView.isSidebarVisible) }
-        homeSources?.home.startPage?.setWebPresentation(webFilePilot != nil && isShowingStart)
-        if let page = webFilePilot, page.showsStart, let window,
-           window.firstResponder === homeSources?.home.startPage || window.firstResponder === homeView.browser {
-            window.makeFirstResponder(page.web)
+        if let host = directFolder { host.sync() }
+        else if let homeView {
+            missionHeader?.allowsNameFilter = !isShowingStart
+            missionHeader?.updateSidebar(homeView.isSidebarVisible)
         }
     }
 
@@ -2399,134 +2320,11 @@ import UniformTypeIdentifiers
     var benchTrackingNumbers: Bool { viewerToolbar.trackingNumbers }
     func closeBenchNumbers() { viewerToolbar.dismissNumbers() }
     #endif
-    private let nativeViewerCommands = Bundle.main.object(forInfoDictionaryKey: "LoupeNativeViewerCommands") as? Bool == true
-        || CommandLine.arguments.contains("--native-viewer-commands")
-
     private func toggleNearbyPhotos() {
         guard !isClosed, !isShowingHome, !hasCustomViewer, !isTabOverviewVisible,
               viewerToolbar.hasPhoto, let window else { return }
         window.makeFirstResponder(viewerView)
         viewerView.neighbors.toggle()
-    }
-
-    private let accessoryLab = Bundle.main.object(forInfoDictionaryKey: "LoupeToolbarAccessory") as? Bool == true
-        || CommandLine.arguments.contains("--accessory-lab")
-    private var titleCommands: ViewerTitleAccessory?
-    private(set) var commandPanel: ViewerCommandPanel?
-
-    private func publishViewerCommands() {
-        guard let panel = commandPanel, panel.active else { return }
-        panel.publish(viewerToolbar.panelState(config: effectiveConfig, pinned: viewerToolbarPinned,
-                                               strip: strip.isPinned, stats: !statsBar.isHidden))
-    }
-
-    private func prepareViewerCommands(in window: NSWindow) {
-        guard commandPanel == nil, let content = window.contentView,
-              let guide = window.contentLayoutGuide as? NSLayoutGuide else { return }
-        if !accessoryLab && missionSessions != nil && directFolder?.page.ready != true { return }
-        let panel = ViewerCommandPanel(frame: .zero, shared: accessoryLab || missionSessions == nil ? nil : directFolder?.page.web)
-        commandPanel = panel
-        if accessoryLab { panel.hostWindow = window }
-        content.addSubview(panel, positioned: .below, relativeTo: cheatSheet)
-        NSLayoutConstraint.activate([panel.topAnchor.constraint(equalTo: guide.topAnchor),
-            panel.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            panel.trailingAnchor.constraint(equalTo: content.trailingAnchor)])
-        panel.changed = { [weak self] in self?.applyToolbarVisibility() }
-        panel.heightChanged = { [weak self] in self?.updateCommandInset() }
-        windowedToolbarReveal.trackingNumbers = { [weak self] in self?.viewerToolbar.trackingNumbers ?? false }
-        let afterPopup: () -> Void = { [weak self] in self?.windowedToolbarReveal.interactionEnded() }
-        viewerToolbar.onNumbersClosed = afterPopup
-        panel.onTrayClosed = afterPopup
-        panel.command = { [weak self, weak panel, weak window] id, value, point, keyboard in
-            guard let self, let panel, let window, !isShowingHome, !hasCustomViewer, !isClosed, !isTabOverviewVisible else { return }
-            if id == "neighbors", NeighborOverview.enabled {
-                panel.collapse()
-                toggleNearbyPhotos()
-                return
-            }
-            if id == "zoomWindow" {
-                panel.collapse()
-                MissionTitleAction.zoom(window)
-                return
-            }
-            if id == "toolbarStyle" {
-                panel.collapse()
-                MissionToolbarMenu.shared.popUp(point, in: panel.web, owner: window)
-                return
-            }
-            if panel.ownsInput && !keyboard {
-                window.makeFirstResponder(viewerView)
-            }
-            if id == "pin" { panel.collapse(); toggleToolbarPin() }
-            else {
-                viewerToolbar.performPanelCommand(id, value: value, at: point, in: panel.web, config: effectiveConfig)
-            }
-            publishViewerCommands()
-        }
-    }
-
-    private func placeCommands(_ panel: ViewerCommandPanel, in window: NSWindow, native: Bool) {
-        if native {
-            guard titleCommands == nil else { return }
-            let item = ViewerTitleAccessory()
-            titleCommands = item
-            panel.removeFromSuperview()
-            item.install(panel, in: window)
-        } else if let item = titleCommands, let content = window.contentView,
-                  let guide = window.contentLayoutGuide as? NSLayoutGuide {
-            titleCommands = nil
-            item.uninstall()
-            content.addSubview(panel, positioned: .below, relativeTo: cheatSheet)
-            NSLayoutConstraint.activate([panel.topAnchor.constraint(equalTo: guide.topAnchor),
-                panel.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-                panel.trailingAnchor.constraint(equalTo: content.trailingAnchor)])
-        }
-    }
-
-    private func updateCommandInset() {
-        titleCommands?.sync(pinned: viewerToolbarPinned)
-        // Only a pinned row reserves space. Overflow and pointer reveal float over the image.
-        let reserve = titleCommands == nil || isFullScreen
-        let inset = reserve && commandPanel?.active == true && viewerToolbarPinned ? commandPanel?.headerHeight ?? 0 : 0
-        for constraint in [viewerAtTop, viewerAtScreenTop, pillsAtTop, pillsAtScreenTop] where constraint.constant != inset {
-            constraint.constant = inset
-        }
-    }
-
-    private func parkViewerCommands() {
-        guard let panel = commandPanel, panel.active else { return }
-        if let window { windowedToolbarReveal.setEnabled(false, for: window) }
-        viewerToolbar.dismissNumbers()
-        panel.present(false, visible: false)
-        if let window, titleCommands != nil { placeCommands(panel, in: window, native: false) }
-        if !accessoryLab && missionSessions != nil { directFolder?.mountGrid(panel.web) }
-        windowedToolbarReveal.panel = nil
-        windowTabs.panel = nil
-        refreshMissionTabs()
-    }
-
-    private func presentViewerCommands(in window: NSWindow, visibility: ViewerToolbarVisibility) -> Bool {
-        guard !nativeViewerCommands, webFilePilotEnabled, visibility.wanted, viewerToolbar.hasPhoto else {
-            parkViewerCommands()
-            return false
-        }
-        prepareViewerCommands(in: window)
-        guard let panel = commandPanel, panel.ready else { parkViewerCommands(); return false }
-        let starting = !panel.active
-        if starting { windowedToolbarReveal.setEnabled(false, for: window) }
-        let native = accessoryLab && (isFullScreen || visibility.pinned)
-        if native { windowedToolbarReveal.setEnabled(false, for: window) }
-        if accessoryLab { placeCommands(panel, in: window, native: native) }
-        windowedToolbarReveal.panel = native ? nil : panel
-        windowTabs.panel = panel
-        panel.present(true, visible: !isTabOverviewVisible && (native || visibility.pinned || (!starting && panel.shown)))
-        if starting { refreshMissionTabs() } else { updateCommandInset() }
-        if windowToolbarController.toolbar.isVisible { windowToolbarController.toolbar.isVisible = false }
-        windowedToolbarReveal.setEnabled(!native && !visibility.pinned && !isTabOverviewVisible &&
-            !isEnteringFullScreen && !isExitingFullScreen, for: window, fullScreen: isFullScreen)
-        toolbarWasWanted = visibility.wanted
-        publishViewerCommands()
-        return true
     }
 
     private let windowTabs = MissionWindowTabs()
@@ -2538,8 +2336,8 @@ import UniformTypeIdentifiers
         let browsing = isShowingHome
         missionHeader?.isHidden = !browsing
         windowTabs.update(window: window, browser: browserTabMount, showingBrowser: browsing,
+                          nativeBrowserToolbar: directFolder?.fileToolbar != nil,
                           registry: registry, owner: self)
-        updateCommandInset()
     }
 
     private var isShowingStart: Bool {
@@ -2550,11 +2348,6 @@ import UniformTypeIdentifiers
         if let host = directFolder { host.page.refreshStart(); return }
         guard let page = homeSources?.home.startPage else { return }
         guard isShowingStart, browserWindowIsVisible, !isTabOverviewVisible else { page.pause(); return }
-        if let webFilePilot, webFilePilotEnabled {
-            page.pause()
-            webFilePilot.refreshStart()
-            return
-        }
         page.present(session.recent?.shown(limit: min(3, Settings.shared.config.recentCount)) ?? [])
     }
 
@@ -2632,12 +2425,12 @@ import UniformTypeIdentifiers
             if tab.start, let page = host.gridMount.startPage { tab.startState = page.state }
             tab.surface = nil
             tab.surfaceTitle = nil
-            tab.history = host.webTab.collection.history
+            tab.history = host.browserTab.collection.history
             if case .folder(let url) = host.location {
                 tab.folder = url
-                let collection = host.webTab.collection
-                tab.history.remember(selection: host.webSelection, scroll: CGFloat(host.webTab.scrollOffset), anchor: host.webAnchor)
-                tab.saved = SessionSnapshot.Browser(selection: host.webSelection, anchor: host.webAnchor,
+                let collection = host.browserTab.collection
+                tab.history.remember(selection: host.browserSelection, scroll: CGFloat(host.browserTab.scrollOffset), anchor: host.browserAnchor)
+                tab.saved = SessionSnapshot.Browser(selection: host.browserSelection, anchor: host.browserAnchor,
                     style: tabGridStyle.own, selectedItems: collection.selectionBookmark,
                     filter: collection.filter, recursive: host.target.includesSubfolders)
             } else if !tab.start {
@@ -2672,7 +2465,7 @@ import UniformTypeIdentifiers
         let directViewer = FolderShell67.enabled && directFolder != nil && tab.viewer != nil
         if !directViewer { showHome(tab: .folders, startPage: tab.start) }
         if tab.start && !directViewer { directFolder?.gridMount.startPage?.restore(tab.startState) }
-        if !tab.start { directFolder?.webTab.collection.history = tab.history }
+        if !tab.start { directFolder?.browserTab.collection.history = tab.history }
         if let url = tab.viewer {
             returnsTo = .folders
             if isShowingHome { hideHome() }
@@ -2716,7 +2509,7 @@ import UniformTypeIdentifiers
     }
 
     private(set) var directFolder: DirectFolderHost?
-    var useDirectFolders = Bundle.main.object(forInfoDictionaryKey: "LoupeDirectFolders") as? Bool == true
+    var useDirectFolders = MissionWorkspace.enabled { didSet { session.pilotLimitsThumbnails = useDirectFolders } }
     private var lastDirectFolder: URL?
 
     private func createBrowserSources() -> (BrowserPlaces, FolderBrowserSource, CollectionSource, LoupeHomeSource) {
@@ -2805,14 +2598,9 @@ import UniformTypeIdentifiers
                 host?.extraSources.append(("Everything", .source(HomeCollections.everything)))
             }
         }
-        host.page.onDocumentReady = { [weak self, weak host] in
-            guard let self, let host, directFolder === host, missionSessions != nil, !isShowingHome else { return }
-            if !accessoryLab { commandPanel?.documentReloaded() }
-            applyToolbarVisibility()
-        }
         host.onDrop = { [weak self] in self?.openDroppedBrowserURL($0) }
         directFolder = host
-        webFilePilot = host.page
+        folderPresentation = host.page
         host.page.labOwner = self
         missionHeader = host.header
         browserTabMount = host.tabMount
@@ -2837,7 +2625,22 @@ import UniformTypeIdentifiers
             guard let self else { return }
             self.registry?.browseInNewTab(folder, beside: self)
         }
-        host.onFallback = { [weak self] place in self?.handoffFolder(to: place) }
+        host.onFallback = { [weak self, weak host] place in
+            guard let self, let host else { return }
+            guard let sessions = self.missionSessions else {
+                self.handoffFolder(to: place)
+                return
+            }
+            // An unavailable source must not dismantle the native browser that
+            // captures and restores this window's logical tabs.
+            let tab = sessions.selected
+            let location = host.location
+            DispatchQueue.main.async { [weak self, weak host] in
+                guard let self, let host, self.directFolder === host, self.isShowingHome,
+                      self.missionSessions?.selected == tab, host.location == location else { return }
+                host.load(.source(HomeCollections.recent))
+            }
+        }
         host.onChange = { [weak self, weak host] in
             guard let self, let host, self.directFolder === host, self.isShowingHome else { return }
             if !self.activatingMission, let sessions = self.missionSessions, case .folder(let url) = host.location,
@@ -2877,7 +2680,7 @@ import UniformTypeIdentifiers
                     self.refreshMissionTabs()
                 }
             }
-            self.homeWindowText = (title, host.webTab.collection.footer.line)
+            self.homeWindowText = (title, host.browserTab.collection.footer.line)
             self.updateRecentResumeDetails()
             self.updateTitle()
             self.registry?.tabOverviewContentChanged()
@@ -2886,7 +2689,6 @@ import UniformTypeIdentifiers
         host.page.recents = { [weak self] in self?.session.recent?.shown(limit: min(24, Settings.shared.config.recentCount)) ?? [] }
         host.page.navigateStart = { [weak self] in self?.navigateFromStart($0) }
         host.page.openRecent = { [weak self] in self?.recentChosen($0, $1) }
-        host.page.native = { [weak self] in self?.toggleWebFilePilot() }
         host.page.overview = { [weak self] in
             if let window = self?.window { self?.registry?.showTabOverview(in: window) }
         }
@@ -2901,7 +2703,7 @@ import UniformTypeIdentifiers
         homeSources = nil
         recentResumeDetails = nil
         directFolder = nil
-        webFilePilot = nil
+        folderPresentation = nil
         browserTabMount = nil
         missionHeader = nil
         browserTab = BrowserTab()
@@ -2914,8 +2716,8 @@ import UniformTypeIdentifiers
     private func handoffFolder(to place: BrowserLocation) {
         guard let host = directFolder else { return }
         if case .folder = place, host.location == place {
-            let collection = host.webTab.collection
-            pendingFolderHandoff = (collection.history, host.webSelection, host.webAnchor,
+            let collection = host.browserTab.collection
+            pendingFolderHandoff = (collection.history, host.browserSelection, host.browserAnchor,
                                     collection.filter, host.target.includesSubfolders, collection.selectionBookmark,
                                     isShowingHome, host.header.filterSelection)
             restoreBrowserAt = nil
@@ -2942,7 +2744,7 @@ import UniformTypeIdentifiers
         else if !activatingMission, returning, let reveal, let album = PhotosLocation.album(in: reveal), tab == .folders || tab == .recent {
             let place = BrowserLocation.source(PhotosLocation.collection(album))
             let sameAlbum = host.location == place
-            host.load(place, selecting: reveal.absoluteString, anchor: sameAlbum ? host.webAnchor : nil, keepFilter: sameAlbum)
+            host.load(place, selecting: reveal.absoluteString, anchor: sameAlbum ? host.browserAnchor : nil, keepFilter: sameAlbum)
         } else if tab != .folders, let location = HomeCollections.location(of: tab) {
             if returning && host.location == location {
                 if tab == .recent { host.reload() } else { host.sync() }
@@ -3052,7 +2854,7 @@ import UniformTypeIdentifiers
         browser.onLocation = { [weak self, weak browser, weak collections] location in
             guard let self else { return }
             if let browser { self.applyFileViewSelection(to: browser) }
-            self.syncWebFilePilot()
+            self.syncFolderPresentation()
             if self.isShowingHome { self.updateCompactTab() }
             if self.photosTask != nil, let album = self.photosAlbum,
                location != .source(PhotosLocation.collection(album)) { self.stopPhotos() }
@@ -3149,7 +2951,7 @@ import UniformTypeIdentifiers
         } else {
             homeView?.browser.chooseCardStyle(style)
         }
-        webFilePilot?.updateAppearance()
+        folderPresentation?.updateAppearance()
     }
 
     /// View › Thumbnails…: the progress popover with the folder's counts (from the pill when it shows, else the sort).
@@ -3186,11 +2988,11 @@ import UniformTypeIdentifiers
     /// without a toast: the slider shows it).
     private func resizeBrowserCards(_ resize: HomeResize) {
         let next: CGFloat?
-        if let host = directFolder { next = resize.size(from: host.webSize, range: 60...480) }
+        if let host = directFolder { next = resize.size(from: host.cardSize, range: 60...480) }
         else if let view = homeView?.browser { next = view.cardSize(after: resize, range: 60...480) }
         else { return }
         let size = next.map { Int($0.rounded()) } ?? Config().browserCardSize
-        if let host = directFolder { host.webSize = CGFloat(size) }
+        if let host = directFolder { host.cardSize = CGFloat(size) }
         else { homeView?.browser.cardSize = CGFloat(size) }
         cardSizeSave?.cancel()
         pendingCardSize = nil
@@ -3383,7 +3185,7 @@ import UniformTypeIdentifiers
 
     private static let metadataKey = "MissionGridMetadata"
 
-    private func bindGridAppearance(_ page: WebFilePilot) {
+    private func bindGridAppearance(_ page: NativeFolderPresentation) {
         page.gridAppearance = { [weak self] location in
             let config = Settings.shared.config
             let style = self?.tabGridStyle.style(memory: config.gridStyleMemory, global: config.gridStyle,
@@ -3413,7 +3215,7 @@ import UniformTypeIdentifiers
 
     /// Square / Aspect for where Home's browser is: the tab's, the folder's or loupe.conf's (`grid-style-memory`).
     private func applyGridStyle() {
-        webFilePilot?.updateAppearance()
+        folderPresentation?.updateAppearance()
         guard let view = homeView?.browser else { return }
         let config = Settings.shared.config
         view.style = tabGridStyle.style(memory: config.gridStyleMemory, global: config.gridStyle,
@@ -3427,7 +3229,11 @@ import UniformTypeIdentifiers
     }
 
     private func applyBrowserSettings() {
-        guard let homeView else { webFilePilot?.updateAppearance(); return }
+        guard let homeView else {
+            folderPresentation?.applySidebarPreference()
+            folderPresentation?.updateAppearance()
+            return
+        }
         let config = Settings.shared.config
         let view = homeView.browser
         applyFileViewSelection(to: view)
@@ -3709,11 +3515,11 @@ import UniformTypeIdentifiers
         guard stepsPerRevolution > 0 else { return }
         let inward = Settings.shared.config.thumbZoomInvert ? delta : -delta
         let notches = Double(inward) * 12 / Double(stepsPerRevolution)
-        if let host = directFolder, host.webGrid, host.page.running {
+        if let host = directFolder, host.showsGrid, host.page.running {
             gridWheelRemainder += notches
             let steps = gridWheelRemainder.rounded(.towardZero)
             gridWheelRemainder -= steps
-            if steps != 0 { resizeBrowserCards(.to(host.webSize + CGFloat(steps) * HomeResize.step)) }
+            if steps != 0 { resizeBrowserCards(.to(host.cardSize + CGFloat(steps) * HomeResize.step)) }
         } else { homeView?.browser.resize(notches: notches) }
     }
 
@@ -3940,7 +3746,8 @@ import UniformTypeIdentifiers
             case .sessions: host.load(.source(HomeCollections.sessions))
             case .webImages: host.load(.source(HomeCollections.webImages))
             case .chooseFolder: chooseStartFolder()
-            case .compare, .tools: handoffFolder(to: MissionStartPage.location); navigateFromStart(route)
+            case .compare: chooseComparisonPhotos()
+            case .tools: host.gridMount.startPage?.selectCategory(4)
             }
             return
         }
@@ -3953,20 +3760,22 @@ import UniformTypeIdentifiers
         case .webImages: browser.show(.source(HomeCollections.webImages), selecting: nil)
         case .chooseFolder: chooseStartFolder(); return
         case .tools: homeSources?.home.startPage?.showTools(); return
-        case .compare:
-            guard let window, window.attachedSheet == nil else { return }
-            let picker = NSOpenPanel()
-            picker.allowedContentTypes = [.image]
-            picker.allowsMultipleSelection = true
-            picker.message = "Select two photos to compare."
-            picker.beginSheetModal(for: window) { [weak self] result in
-                guard result == .OK, let self, !self.isClosed else { return }
-                guard picker.urls.count == 2 else { self.toast.show("Select exactly two photos"); return }
-                self.registry?.openComparison(picker.urls, from: self)
-            }
-            return
+        case .compare: chooseComparisonPhotos(); return
         }
         browser.takeFocus()
+    }
+
+    private func chooseComparisonPhotos() {
+        guard let window, window.attachedSheet == nil else { return }
+        let picker = NSOpenPanel()
+        picker.allowedContentTypes = [.image]
+        picker.allowsMultipleSelection = true
+        picker.message = "Select two photos to compare."
+        picker.beginSheetModal(for: window) { [weak self] result in
+            guard result == .OK, let self, !self.isClosed else { return }
+            guard picker.urls.count == 2 else { self.toast.show("Select exactly two photos"); return }
+            self.registry?.openComparison(picker.urls, from: self)
+        }
     }
 
     private func updateRecentResumeDetails() {
@@ -4202,10 +4011,7 @@ import UniformTypeIdentifiers
         askPhotoFacts(status.photo)
         statsBar.update(status)
         let shownMode = (session.zoomTarget ?? session.transform).mode
-        let hadPhoto = viewerToolbar.hasPhoto
         viewerToolbar.updateStatus(status, zoomMode: shownMode)
-        if !nativeViewerCommands && webFilePilotEnabled && hadPhoto != viewerToolbar.hasPhoto { applyToolbarVisibility() }
-        else { publishViewerCommands() }
         if !status.navigationKey.isEmpty, status.navigationKey != lastNavigationKey {
             lastNavigationKey = status.navigationKey
             statsBar.reveal()
@@ -4634,7 +4440,6 @@ import UniformTypeIdentifiers
         if smartZoomEffect != .none { viewerView.holdSmartZoomView() }
         if session.smartZoom.mode == .off && !requestsSubjectPanAnalysis { subjects.keepOnly([]); subjectsAsked = nil }
         viewerToolbar.updateColour(config)
-        publishViewerCommands()
         applyResampling()
         session.setColor(ColorSettings(config: config), reach: config.cachePreviews)
         session.updateSpreadRules()   // `D`, `⌥D` here or in another window, a reload: the pair follows at once
@@ -4883,7 +4688,7 @@ import UniformTypeIdentifiers
         } else {
             windowToolbarController.resetFullScreenAutohiding()
             if let window { windowToolbarController.setFullScreenTabBarAutohiding(false, in: window) }
-            if !isShowingHome, commandPanel?.active != true {
+            if !isShowingHome {
                 windowToolbarController.toolbar.isVisible = !hasCustomViewer && toolbarWanted
             }
             toolbarWasWanted = toolbarWanted
@@ -4897,14 +4702,6 @@ import UniformTypeIdentifiers
     /// value) and Stash's page keep every key, so F types there; the viewer takes its own keys (`ViewerView`).
     private func windowKey(_ event: NSEvent) -> Bool {
         guard let window, window.isKeyWindow else { return false }
-        if event.keyCode == 53, let panel = commandPanel, panel.shown, !viewerToolbar.trackingNumbers {
-            if panel.tracking && panel.ownsInput { return false } // WebKit closes More and restores its button.
-            if panel.tracking || panel.ownsInput {
-                panel.collapse()
-                window.makeFirstResponder(viewerView)
-                return true
-            }
-        }
         if let pdfReader, event.keyCode == 53, event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
             if !event.isARepeat {
                 if returnsTo == nil { window.performClose(nil) } else { goBack(pdfReader) }
@@ -4942,7 +4739,7 @@ import UniformTypeIdentifiers
             }
             return false
         }
-        if let pilot = webFilePilot, pilot.running {
+        if let pilot = folderPresentation, pilot.running {
             if pilot.ownsInput { return false }
             if event.keyCode == 44, !(window.firstResponder is NSTextView),
                event.modifierFlags.intersection([.command, .option, .control]).isEmpty {
@@ -5450,13 +5247,12 @@ import UniformTypeIdentifiers
         guard !isClosed, !isShowingHome, !hasCustomViewer, let window else { return }
         let visibility = toolbarVisibility
         if isFullScreen {
-            if (!nativeViewerCommands && webFilePilotEnabled) || commandPanel?.active == true || visibility.wanted != toolbarWasWanted {
+            if visibility.wanted != toolbarWasWanted {
                 toolbarWasWanted = visibility.wanted
                 applyFullScreenToolbar()
             }
             return
         }
-        if presentViewerCommands(in: window, visibility: visibility) { return }
         windowedToolbarReveal.setEnabled(visibility.revealsInWindow, for: window)
         if !visibility.revealsInWindow {
             toolbarWasWanted = visibility.wanted
@@ -5502,19 +5298,6 @@ import UniformTypeIdentifiers
         guard case .apply(let enabled, let autoHide) = ViewerToolbarVisibility.fullScreenDecision(
             for: surface, selected: selected, visibility: toolbarVisibility
         ) else { return }
-        if surface == .viewer, presentViewerCommands(in: window, visibility: toolbarVisibility) {
-            if titleCommands != nil {
-                titleCommands?.sync(pinned: viewerToolbarPinned)
-                if toolbar.isVisible { toolbar.isVisible = false }
-                return
-            }
-            windowToolbarController.setFullScreenTabBarAutohiding(true, in: window)
-            if !isEnteringFullScreen, window.styleMask.contains(.fullScreen) {
-                windowToolbarController.setFullScreenAutohiding(true)
-            }
-            if toolbar.isVisible { toolbar.isVisible = false }
-            return
-        }
         windowToolbarController.setFullScreenTabBarAutohiding(autoHide, in: window)
         // willEnterFullScreen arrives before the native host is ready. didEnter
         // applies the policy again once AppKit has finished creating that host.
@@ -5532,7 +5315,7 @@ import UniformTypeIdentifiers
     private func applyStatsLayout() {
         let visible = trackpadStatusOverride ?? toolbarVisibility.showsStatus(
             requested: isFullScreen ? fullScreenStatus : statsMode != .hidden,
-            toolbarVisible: isFullScreen ? nil : (commandPanel?.active == true ? commandPanel?.shown == true : window?.toolbar?.isVisible),
+            toolbarVisible: isFullScreen ? nil : window?.toolbar?.isVisible,
             toolbarArriving: isExitingFullScreen && windowedToolbarWanted,
             allowsTogether: Settings.shared.config.statsBarWithToolbar)
         statsBar.isHidden = !visible
@@ -5740,14 +5523,14 @@ import UniformTypeIdentifiers
     /// WindowRegistry includes native tab selection, whose occlusion notifications alone are unreliable.
     // AppKit selects the new window before reporting that it is unoccluded.
     // Keep the prepared document in place through that one handoff.
-    var revealingWebTab = false
+    var revealingBrowserTab = false
     func browserVisibilityChanged(_ visible: Bool) {
         guard !isClosed else { return }
-        if revealingWebTab, !visible, let window, window.tabGroup?.selectedWindow === window { return }
+        if revealingBrowserTab, !visible, let window, window.tabGroup?.selectedWindow === window { return }
         if !visible { zoomTransit.end(); zoomTransit.forget62() }
         let changed = browserWindowIsVisible != visible
         browserWindowIsVisible = visible
-        syncWebFilePilot()
+        syncFolderPresentation()
         if changed && isShowingStart { updateStartPage() }
         if changed && isShowingRecentCards {
             if visible { directFolder?.reload(); homeView?.browser.reload() }

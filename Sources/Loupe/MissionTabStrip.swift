@@ -79,6 +79,59 @@ typealias MissionTabMount = HomeScreenKit.MissionTabMount
     func acceptsTabWindow(_ window: NSWindow) -> Bool { window.windowController is ViewerWindowController }
 }
 
+/// A separate native title row keeps the tabs above the toolbar and the window
+/// controls beside them. AppKit owns fullscreen movement of both rows.
+@MainActor private final class MissionExpandedTitleRow: NSTitlebarAccessoryViewController {
+    private weak var ownerWindow: NSWindow?
+    private var originalStyle: NSWindow.ToolbarStyle = .unified
+    private var height = MissionTabStrip.height
+
+    override func loadView() { view = NSView() }
+
+    func install(in window: NSWindow) {
+        guard ownerWindow !== window else { return }
+        ownerWindow = window
+        originalStyle = window.toolbarStyle
+        window.toolbarStyle = .expanded
+        layoutAttribute = .trailing
+        updateGeometry()
+        window.addTitlebarAccessoryViewController(self)
+        for notification in [NSWindow.didResizeNotification, NSWindow.didEnterFullScreenNotification,
+                             NSWindow.didExitFullScreenNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(windowGeometryChanged),
+                                                   name: notification, object: window)
+        }
+    }
+
+    func resize(_ height: CGFloat) {
+        self.height = height
+        updateGeometry()
+    }
+
+    @objc private func windowGeometryChanged(_ notification: Notification) { updateGeometry() }
+
+    private func updateGeometry() {
+        guard let window = ownerWindow else { return }
+        // Measured expanded title row on macOS 27: traffic lights end at 69 pt;
+        // leave their normal 9 pt edge inset on the other side as well.
+        let width = max(0, window.frame.width - 78)
+        let size = NSSize(width: width, height: height)
+        if view.frame.size != size { view.setFrameSize(size) }
+        WindowToolbarController.setExpandedTitleRowHeight(height, in: window)
+    }
+
+    func uninstall() {
+        guard let window = ownerWindow else { return }
+        ownerWindow = nil
+        NotificationCenter.default.removeObserver(self)
+        removeFromParent()
+        // -1 restores AppKit's automatic titlebar height, including subsequent
+        // fullscreen changes. A height of zero places the traffic lights too high.
+        WindowToolbarController.setExpandedTitleRowHeight(-1, in: window)
+        window.toolbarStyle = originalStyle
+    }
+}
+
 /// Keep AppKit's accessory attached across transitions. Only the strip changes parent.
 @MainActor final class MissionWindowTabs {
     private final class ViewerMount: NSView {
@@ -89,12 +142,12 @@ typealias MissionTabMount = HomeScreenKit.MissionTabMount
 
     private let host = LoupeTabHost()
     private(set) var strip: MissionTabStrip?
-    weak var panel: ViewerCommandPanel?
     private var accessory: NSTitlebarAccessoryViewController?
+    private var expandedTitleRow: MissionExpandedTitleRow?
     private weak var browser: MissionTabMount?
     private var updating = false
 
-    func update(window: NSWindow, browser: MissionTabMount?, showingBrowser: Bool,
+    func update(window: NSWindow, browser: MissionTabMount?, showingBrowser: Bool, nativeBrowserToolbar: Bool,
                 registry: WindowRegistry?, owner: ViewerWindowController) {
         guard !updating else { return }
         updating = true
@@ -103,23 +156,36 @@ typealias MissionTabMount = HomeScreenKit.MissionTabMount
         host.registry = registry
         self.browser = browser
         for item in window.titlebarAccessoryViewControllers where item.layoutAttribute == .bottom
-                && item !== accessory && !(item is ViewerTitleAccessory) && !item.isHidden {
+                && item !== accessory && !item.isHidden {
             item.isHidden = true
         }
         let viewer = !showingBrowser && (owner.missionSessions?.tabs.count ?? window.tabGroup?.windows.count ?? 1) > 1
-        panel?.resizeTabs(viewer ? MissionTabStrip.height : 0)
-        if !viewer || panel != nil, let accessory {
+        let expanded = WindowToolbarController.supportsExpandedTitleRow(in: window)
+            && (viewer || (showingBrowser && nativeBrowserToolbar))
+        if !expanded, let expandedTitleRow {
+            expandedTitleRow.uninstall()
+            self.expandedTitleRow = nil
+        }
+        if !viewer || expanded, let accessory {
             if !accessory.isHidden { accessory.isHidden = true }
             if accessory.fullScreenMinHeight != 0 { accessory.fullScreenMinHeight = 0 }
         }
-        browser?.isHidden = !showingBrowser
+        browser?.isHidden = !showingBrowser || expanded
+        browser?.reserve(showingBrowser && !expanded ? MissionTabStrip.height : 0)
         guard viewer || showingBrowser else {
             strip?.isHidden = true
             return
         }
         let destination: NSView
-        if viewer, let panel { destination = panel.tabs }
-        else if viewer {
+        if expanded {
+            if expandedTitleRow == nil {
+                let row = MissionExpandedTitleRow()
+                expandedTitleRow = row
+                row.install(in: window)
+            }
+            guard let expandedTitleRow else { return }
+            destination = expandedTitleRow.view
+        } else if viewer {
             if accessory == nil {
                 let item = NSTitlebarAccessoryViewController()
                 item.layoutAttribute = .bottom
@@ -148,7 +214,7 @@ typealias MissionTabMount = HomeScreenKit.MissionTabMount
             destination.addSubview(bar)
         }
         bar.isHidden = false
-        if viewer, panel == nil, let accessory {
+        if viewer, !expanded, let accessory {
             if accessory.isHidden { accessory.isHidden = false }
             // AppKit may reset the accessory to the standard titlebar row on insertion.
             if destination.frame.height != MissionTabStrip.height { resize(MissionTabStrip.height) }
@@ -157,8 +223,8 @@ typealias MissionTabMount = HomeScreenKit.MissionTabMount
     }
 
     private func resize(_ height: CGFloat) {
+        if let expandedTitleRow { expandedTitleRow.resize(height); return }
         browser?.reserve(height)
-        if let panel { panel.resizeTabs(height); return }
         guard let accessory else { return }
         let view = accessory.view
         view.invalidateIntrinsicContentSize()

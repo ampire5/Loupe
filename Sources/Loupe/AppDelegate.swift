@@ -204,7 +204,7 @@ import UniformTypeIdentifiers
         refreshStashItem()
         finishLaunchOpening(in: controller, after: launchFrontmost)
         #if DEBUG
-        WebFileBench.checkMissionLaunch(controller)
+        NativeWorkspaceRelaunchBench.checkLaunch(controller)
         #endif
         DispatchQueue.main.async { Settings.shared.applyAppIcon() }
         // `LOUPE_CHEATSHEET` (debug): the `?` sheet open from the start, to look at it without pressing a key.
@@ -674,10 +674,6 @@ import UniformTypeIdentifiers
         if registry.current?.missionSessions == nil || !registry.tabKey(.previous) { NSApp.keyWindow?.selectPreviousTab(sender) }
     }
 
-    @objc func toggleWebFilePilot(_ sender: Any?) {
-        (NSApp.keyWindow?.windowController as? ViewerWindowController)?.toggleWebFilePilot()
-    }
-
     @objc func showTabOverview(_ sender: Any?) { registry.showTabOverview() }
 
     #if DEBUG
@@ -879,11 +875,6 @@ import UniformTypeIdentifiers
             return (target as? NSMenuItemValidation)?.validateMenuItem(nativeItem) ?? true
         }
         if item.action == #selector(reopenClosedTab(_:)) { return registry.canReopenTab }
-        if item.action == #selector(toggleWebFilePilot(_:)) {
-            guard let viewer = NSApp.keyWindow?.windowController as? ViewerWindowController else { return false }
-            item.state = viewer.webFilePilotEnabled ? .on : .off
-            return viewer.isShowingHome || viewer.webFilePilotEnabled
-        }
         if item.action == #selector(showTabOverview(_:)) { return registry.canShowTabOverview }
         if item.action == #selector(showNextTab(_:)) || item.action == #selector(showPreviousTab(_:)) {
             if let viewer = NSApp.keyWindow?.windowController as? ViewerWindowController,
@@ -1138,8 +1129,6 @@ import UniformTypeIdentifiers
             let text = GridTextMenu.shared.make()
             view.addItem(withTitle: text.title, action: nil, keyEquivalent: "").submenu = text
         }
-        let pilot = view.addItem(withTitle: "WebKit File View (Pilot)", action: #selector(toggleWebFilePilot(_:)), keyEquivalent: "w")
-        pilot.keyEquivalentModifierMask = [.control, .option, .command]
         view.addItem(.separator())
         let slots = NSMenu(title: "Slots")
         for (title, selector, key) in [("Left Slot", #selector(ViewerWindowController.toggleLeftSlot(_:)), "\u{f702}"),

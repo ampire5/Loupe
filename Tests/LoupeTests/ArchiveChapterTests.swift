@@ -10,7 +10,7 @@ struct ArchiveChapterTests {
             BrowserEntry(url: URL(fileURLWithPath: "/example/" + name, isDirectory: kind == .folder),
                          name: name, kind: kind)
         }
-        #expect(WebFilePilot.chapterContainers(entries, archives: true).map(\.name) == ["A", "B.zip", "C.cbz", "E.cbr"])
-        #expect(WebFilePilot.chapterContainers(entries, archives: false).map(\.name) == ["A"])
+        #expect(NativeFolderPresentation.chapterContainers(entries, archives: true).map(\.name) == ["A", "B.zip", "C.cbz", "E.cbr"])
+        #expect(NativeFolderPresentation.chapterContainers(entries, archives: false).map(\.name) == ["A"])
     }
 }

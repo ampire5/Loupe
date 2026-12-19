@@ -6,6 +6,10 @@
 # Homebrew's libjxl lacks JxlDecoderGetDCImage.
 DEPS_ARCH=${DEPS_ARCH:-$(uname -m)}
 DEPS_TRIPLE=$DEPS_ARCH-apple-macosx26.0
+# Swift Build can stamp the deployment version as the link SDK even while
+# compiling against a newer SDK. AppKit uses the link SDK to opt into titlebar
+# layout changes. Preserve the deployment target and record the actual SDK.
+DEPS_LINKER_ARGS=(-Xlinker -platform_version -Xlinker macos -Xlinker 26.0 -Xlinker "$(xcrun --sdk macosx --show-sdk-version)")
 export DEPS_ARCH DEPS_TRIPLE
 export LOUPE_DEPS="${LOUPE_DEPS:-$PWD/.deps/$DEPS_ARCH}"
 export PKG_CONFIG_PATH="$LOUPE_DEPS/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"

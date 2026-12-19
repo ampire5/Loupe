@@ -1,6 +1,6 @@
 import AppKit
 import LoupeCore
-import HomeScreenWeb
+import HomeScreenKit
 
 /// Folder identity is independent of the visible range, selection and destination size.
 /// Prefer the card actually shown in the parent over a reconstructed fallback.

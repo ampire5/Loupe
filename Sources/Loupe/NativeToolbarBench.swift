@@ -138,7 +138,7 @@ import LoupeRender
                 if nativeHost(homeToolbar) != nil && nativeHost(homeToolbar) !== window { break }
                 try? await Task.sleep(for: .milliseconds(10))
             }
-            check("round \(round): same toolbar with Home items", homeToolbar === viewerToolbar && homeToolbar?.isVisible == true && homeToolbar?.items.contains(where: { $0.itemIdentifier.rawValue.hasPrefix("home.") }) == true)
+            check("round \(round): same toolbar with Home items", homeToolbar === viewerToolbar && homeToolbar?.isVisible == true && homeToolbar?.items.contains(where: { $0.itemIdentifier.rawValue.hasPrefix("file.navigation.") || $0.itemIdentifier.rawValue.hasPrefix("home.") }) == true)
             check("round \(round): Home hosted by native full-screen window", nativeHost(homeToolbar) != nil && nativeHost(homeToolbar) !== window)
             let returnStart = ThreadCPU.milliseconds()
             controller.hideHome()
@@ -167,11 +167,14 @@ import LoupeRender
             try? await Task.sleep(for: .milliseconds(100))
         }
         controller.showHome(tab: .folders)
-        controller.browserView?.show(.folder(fixture), selecting: nil)
+        if let host = controller.directFolder { host.load(.folder(fixture)) }
+        else { controller.browserView?.show(.folder(fixture), selecting: nil) }
         try? await Task.sleep(for: .milliseconds(150))
         window.contentView?.superview?.layoutSubtreeIfNeeded()
-        if let sort = window.toolbar?.items.first(where: { $0.itemIdentifier.rawValue == "home.sort" })?.view as? NSSegmentedControl,
-           let action = sort.action {
+        let folderSort = controller.directFolder?.gridMount.chrome?.header.subviews.compactMap { $0 as? NSSegmentedControl }
+            .first { $0.accessibilityLabel() == "Sort by" }
+        let compatibilitySort = window.toolbar?.items.first(where: { $0.itemIdentifier.rawValue == "home.sort" })?.view as? NSSegmentedControl
+        if let sort = folderSort ?? compatibilitySort, let action = sort.action {
             let start = ThreadCPU.milliseconds()
             sort.selectedSegment = 1
             NSApp.sendAction(action, to: sort.target, from: sort)
@@ -320,6 +323,9 @@ import LoupeRender
         Settings.shared.saveAsDefault(["home-sidebar": "yes"])
         recentController.showHome(tab: .recent)
         func sidebarIsOpen() -> Bool {
+            if let host = recentController.directFolder {
+                return host.isSidebarVisible && (host.gridMount.panel?.bounds.width ?? 0) > 80
+            }
             guard let home = recentWindow.contentView?.subviews.compactMap({ $0 as? HomeView }).first else { return false }
             return home.isSidebarVisible && home.browser.convert(home.browser.bounds, to: home).minX > 80
         }
@@ -366,8 +372,14 @@ import LoupeRender
             let rect = view.convert(view.bounds, to: nil)
             check("summary is centred in the full-screen header", abs(rect.midX - host.frame.width / 2) < 2)
         } else { check("centred full-screen summary is attached", false) }
-        let tabAccessories = window.titlebarAccessoryViewControllers.filter { $0.layoutAttribute == .bottom }
-        check("shown tabs retain their native visible height", !tabAccessories.isEmpty && tabAccessories.allSatisfy { $0.fullScreenMinHeight == $0.view.frame.height })
+        let tabAccessories = window.titlebarAccessoryViewControllers.filter { !$0.isHidden && $0.view.subviews.contains { $0 is MissionTabStrip } }
+        check("shown tabs retain their native visible height", !tabAccessories.isEmpty && tabAccessories.allSatisfy { $0.layoutAttribute == .trailing || $0.fullScreenMinHeight == $0.view.frame.height })
+        if let tabs = tabAccessories.first(where: { $0.layoutAttribute == .trailing })?.view,
+           let status = viewerToolbar?.items.first(where: { $0.itemIdentifier.rawValue == "viewer.status" })?.view {
+            let tabFrame = tabs.convert(tabs.bounds, to: nil)
+            let statusFrame = status.convert(status.bounds, to: nil)
+            check("tabs are above the native viewer toolbar", tabs.window === status.window && tabFrame.minY >= statusFrame.maxY - 1)
+        }
         controller.toggleViewerToolbar(nil)
         try? await Task.sleep(for: .milliseconds(300))
         report.append("tabbed shortcut hide: toolbar=\(viewerToolbar?.isVisible.description ?? "nil") inset=\(window.contentView?.safeAreaInsets.top ?? -1) minima=\(tabAccessories.map(\.fullScreenMinHeight)) current=\(window.titlebarAccessoryViewControllers.map(\.fullScreenMinHeight))")
@@ -388,7 +400,8 @@ import LoupeRender
         check("switching from the full-screen viewer preserves the File View sidebar", sidebarIsOpen())
         check("native tab switching keeps the saved sidebar preference", Settings.shared.config.homeSidebar)
         recentController.showHome(tab: .folders)
-        recentController.browserView?.show(.folder(fixture), selecting: nil)
+        if let host = recentController.directFolder { host.load(.folder(fixture)) }
+        else { recentController.browserView?.show(.folder(fixture), selecting: nil) }
         recentController.toggleHomeSidebar(nil)
         window.tabGroup?.selectedWindow = window
         window.makeKeyAndOrderFront(nil)
@@ -403,7 +416,7 @@ import LoupeRender
         check("return from Recent restores viewer auto-hide", window.contentView?.safeAreaInsets.top == 0)
         Settings.shared.saveAsDefault(["fullscreen-tabs": "shown"])
         try? await Task.sleep(for: .milliseconds(300))
-        check("changing tab policy restores the stable header live", (window.contentView?.safeAreaInsets.top ?? 0) > 0 && tabAccessories.allSatisfy { $0.fullScreenMinHeight == $0.view.frame.height })
+        check("changing tab policy restores the stable header live", (window.contentView?.safeAreaInsets.top ?? 0) > 0 && tabAccessories.allSatisfy { $0.layoutAttribute == .trailing || $0.fullScreenMinHeight == $0.view.frame.height })
         Settings.shared.saveAsDefault(["fullscreen-tabs": originalTabPolicy])
         window.toggleFullScreen(nil)
         for _ in 0..<250 {

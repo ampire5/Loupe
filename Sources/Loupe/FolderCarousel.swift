@@ -5,7 +5,7 @@ import LoupeCore
 /// catalog window is retained, and moving it never opens a folder.
 @MainActor final class FolderCarousel {
     weak var grid: Native55?
-    private weak var page: WebFilePilot?
+    private weak var page: NativeFolderPresentation?
     private var source: URL?
     private var generation = 0
     private var revision = 0
@@ -43,7 +43,7 @@ import LoupeCore
         Self.visibleDepth(depth, neighborCount: neighborCount)
     }
 
-    func start(_ page: WebFilePilot, source: URL) {
+    func start(_ page: NativeFolderPresentation, source: URL) {
         if self.page === page, self.source == source, generation == page.generation { return }
         reset()
         self.page = page

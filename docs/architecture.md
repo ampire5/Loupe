@@ -54,8 +54,8 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
   `StripVisibilityMotion` animates the row and its tool capsule on their layers, leaving the overlay layout in place.
   AppKit feedback marks panel changes, zoom
   stops and limits, photo boundaries and committed folder changes. Logitech feedback uses MouseService.
-- `WindowToolbarController` retains the native toolbar and applies the native bottom tab accessory's fullscreen
-  minimum height. Switching sources preserves common native spacers and items shared by identity in the same order.
+- `WindowToolbarController` retains the native toolbar and hosts the guarded AppKit compatibility operations
+  for title-row height and fullscreen reveal. Switching sources preserves common native spacers and items shared by identity in the same order.
   `ViewerToolbarController` reflects the session's zoom state in the native controls. Switching between Manual and
   SmartZoom replaces only the preset group in the active toolbar. When File View is active, the viewer's next
   toolbar layout picks up the current group on return. The zoom percentage opens the full controls in narrow windows.
@@ -592,12 +592,12 @@ For a neighbour with a full allocation, `ImageCache` retains the original decode
 its preview already requires decoding every pixel. The existing gate and full upload
 reservation still apply. Preview-only neighbours and inexpensive previews are unchanged.
 
-## Navigation release candidate
+## Navigation session migration
 
-`scripts/make-app.sh --navigation-rc` enables the logical workspace and Metal grid
-under the ordinary Loupe identity, with its file types, URL scheme and regular cache.
-The separate experimental build keeps its own workspace. The candidate uses the
-existing release database. At launch, `MissionWorkspace` reads its own windows.json
+The default application bundle uses the logical workspace and Metal grid under
+the ordinary Loupe identity, with its file types, URL scheme and regular cache.
+The separate Zoom Lab keeps its own workspace. The application uses the existing
+release database. At launch, `MissionWorkspace` reads its own windows.json
 and falls back to converting the previous native session when no logical snapshot is
 available. It applies the restore preference, preserving selected identity when
 grouping pinned tabs. See `MissionTabImportTests` and `MissionWorkspaceStartupTests`.
@@ -696,289 +696,98 @@ ThumbnailDatabase installs its existing SQLite busy timeout before accessing eit
 header. A short lock at startup must not immediately disable the disk cache for the session.
 See ThumbnailDatabaseTests.openingWaitsForBriefCatalogHeaderLock.
 
-## WebKit folder pilot
+## Native browser and logical tabs
 
-`ViewerWindowController.syncWebFilePilot` lazily creates a `WebFilePilot` per opted-in Start, folder, Recent, Favorites, Places or Sessions tab.
-`WindowRegistry` still owns the tab group. A native navigation row can change tabs or switch
-back to AppKit independently of a page reply. Each local page gets a separate nonpersistent
-data store. Pages can share OS resources. No process affinity is required. The optional HomeScreenWeb product owns BrowserDocument, BrowserPage, BrowserImageStore and
-BrowserGridBridge. The Loupe adapter provides the trusted PilotStartPage fragment, photo
-labels, app commands, sort preferences, search providers and recovery policy.
-WebFilePilot accepts a WebFileWindowHost. The HomeView adapter in WebFileWindowHost.swift
-attaches the overlay, forwards window events, routes native menus and commands,
-and detaches the callbacks on teardown. The adapter still uses HomeBrowserView for native
-presentation, navigation effects, rename and the fallback. No native browser is required
-by HomeScreenWeb or by the standalone clip source test.
+`ViewerWindowController` mounts one `DirectFolderHost` per window. Start, Places,
+Favorites, folders, Photos, Recent and Sessions share `BrowserTab` and `LoupeHomeSource`.
+`NativeFolderPresentation` coordinates the native sidebar, Start view and Metal grid.
+`MissionNavigationBar` owns history, breadcrumbs, filtering and toolbar commands.
+A breadcrumb chevron requests only its parent from `FolderBrowserSource`; places
+retain source order, and folder entries use the parent's sort off the main actor.
+Navigation, parking, hiding and teardown cancel pending menu requests.
 
-FolderBrowserSource, PhotosBrowserSource and CollectionSource deliver through BrowserSourceTarget.
-LoupeHomeSource propagates that weak target to all three providers. Photos forwards
-album navigation and last-opened identity to the target. It stops picture requests and
-library observation on pause. On return the direct host supplies the selection in the
-new listing request, avoiding a second automatic reload. See PhotosBrowserTests.
-HomeBrowserView implements the normal command and card callbacks. BrowserTabSourceTarget
-writes facts, review state, summaries and last-viewed dates into the logical tab. Its host
-retains the target and supplies callbacks for visible images, invalidation and navigation.
-With LOUPE_WEB_FILE_PILOT=1 and LOUPE_DIRECT_FOLDERS=1 at packaging time,
-ViewerWindowController installs DirectFolderHost in the ordinary window. Start, Places,
-Favorites, folders, Photos, Recent and Sessions share BrowserTab and LoupeHomeSource without
-constructing HomeBrowserView. MissionNavigationBar reads history, crumbs and filter
-from the host. A breadcrumb chevron requests only its parent from FolderBrowserSource.
-Places retain their source order. Folder entries use the parent's sort off the main actor.
-Navigation, parking, hiding and teardown invalidate the menu and cancel its request.
-WebFilePilot reports sidebar visibility changes to the header through
-onSidebarVisibility, including changes initiated by the web page. DirectFolderHost
-and the compatibility host disable the name filter on Start. MissionSidebarAdapter supplies roots and favorites. NativeFileBrowserCommands
-validates the live provider and menu selection before dispatch. The window owns the
-viewer, plugins and comparison. BrowserInspectorController consumes the selected entry.
-Temporary occlusion parks demand. Opening a photo hides the grid and preserves the tab.
-A direct folder handoff snapshots history, primary and range selection, anchor,
-name and kind filter, recursion and the focused name field selection before retiring
-the old tab. HomeBrowserView.resumeFolder applies the listing state before the
-native listing can publish. A visible handoff takes priority over a photo underneath
-the browser. A different destination drops the snapshot. SessionSnapshot.Browser
-stores optional filter, recursion and BrowserSelection.Bookmark alongside the
-original primary ID, anchor and grid style. Older sessions decode without these fields.
-The direct header and View menu use the same progress panel. DirectFolderHost
-forwards FolderBrowserSource progress and validates the location before dispatching
-pause, preparation and cancellation. See DirectFolderProgressTests.
-ViewerWindowController resolves BrowserGridAppearance through TabGridStyle,
-folder settings and global grid names. Metadata visibility uses local preferences.
-BrowserDocument.routeNavigation handles focus recovery from window controls.
-The host still checks the active surface, phase and location before forwarding input.
-DirectToolPage hosts Everything, Web Images and Library in retained native views.
-It parks the responder and hides unused pages from accessibility while WebKit suspends
-its grid and thumbnail demand. Each tool lays out inside the available bounds so its
-intrinsic size cannot drive the window size. The navigation bar keeps Back, Forward,
-Start and Open while hiding grid commands. The controller handles service callbacks.
-See DirectToolPageTests. On explicit handoff to native browsing or an unsupported
-destination, the controller closes the direct
-tab, removes its observers and creates a fresh browser model for the legacy host.
-That window stays on the adapter afterward. Exercise DirectFolderBench via
-LOUPE_DIRECT_PROBE=1 and the isolated WebFileBench fixture.
+`FolderBrowserSource`, `PhotosBrowserSource` and `CollectionSource` deliver through
+the weak `BrowserSourceTarget` propagated by `LoupeHomeSource`.
+`BrowserTabSourceTarget` records facts, review state, summaries and last-viewed dates
+in the browser tab, and forwards visible images, invalidation and navigation to
+the host. `NativeFileBrowserCommands` validates the active provider and selection
+before dispatch. The window owns the viewer, plugin panels and comparison.
+`BrowserInspectorController` consumes the selected entry. DirectFolderHost validates
+the location when dispatching progress-panel pause, preparation and cancellation.
+See `DirectFolderProgressTests`.
 
-### Logical window pilot
+`BrowserTab` in HomeScreenModel owns `BrowserCollection`, `SidebarNavigation`,
+viewport anchor, listing loader and image demand. The loader chooses direct or
+recursive streams and rejects superseded responses, reconciling cached listings
+with verification, partial updates and failures. `BrowserGridBridge` in HomeScreenKit
+keeps generations, resident identities and the bounded demand window. It retains
+unchanged visible revisions during verification. `BrowserGridPatches` coalesces
+image updates into native frame invalidation. The native grid checks its hit map
+against the current listing before accepting an action. Type-ahead searches a
+cancellable snapshot off the main actor and rejects stale hits. F2 opens
+`GridRenameEditor` with the selected name and selection length, and the commit
+checks the current focus, generation and selection revision before invoking the
+source rename. Leaving the grid or changing generations cancels editing.
 
-The opt-in LoupeLogicalTabs bundle flag selects MissionWorkspace. The packaging switch
-LOUPE_LOGICAL_TABS=1 enables its direct browser and web dependencies together.
-Other launches retain native routing. The pilot uses its own state database, thumbnail
-cache and logical windows file. Settings shared by the app still use the ordinary config.
+The source prepares streamed indexes, file positions and stamps off main before
+publishing. Provisional catalog listings also prepare their indexes and never
+supply verified stamps. The two most recent complete snapshots retain their indexes.
+`FolderBrowserSource` submits the viewport to the bounded thumbnail store and cover
+queue. `ThumbnailStore.encodedCell` checks revision before returning stored JPEG.
+Native covers reuse decoded mosaics. `BrowserImageStore` encodes image-only fallbacks
+on a serial utility task and drops obsolete slots. Parked windows share one extra
+image window's slot and byte limits. The preceding parked browser trims its images
+one main-queue turn after parking, only if it has remained parked. A viewer
+transition releases thumbnail demand. Closing cancels the listing and pending
+sidebar work, then detaches the native presentation.
 
-WindowRegistry owns window transfers and the overview. MissionTabSessions allocates IDs
-per window. ViewerWindowController captures the outgoing filter, selection, anchor, grid
-style, history and viewer state before rebinding DirectFolderHost. WebFilePilot invalidates
-the previous page identity even for two tabs in the same location. The browser listing
-gate drops late responses. Inactive tabs own value snapshots and optional small previews.
-ViewerSession.openLogicalTab explicitly restores the view even for identical file URLs.
-The native renderer stays in its window. Moving a tab gives the receiving window a new
-local ID and transfers the snapshot before releasing the sender.
+`DirectToolPage` retains Everything, Web Images and Library pages, suspending
+the inactive grid and parking unused tool views outside hit testing and
+accessibility. An unsupported browser destination can hand off to HomeView.
+That handoff records history, selection, anchor, filter, recursion and filter
+field selection before retiring the direct host. HomeBrowserView resumes
+the listing state before publishing. Older `SessionSnapshot.Browser` records
+still decode without these optional fields.
 
-ViewerCommandPanel borrows the grid WKWebView and mounts the command row in a shadow root.
-BrowserDocument owns navigation and process recovery. The grid returns to its mount on
-exit. MissionToolbarStyle is an app preference. Its notification updates the native bar,
-grid and viewer row. DirectFolderHost forwards Finder drops to the same cancellable
-controller path as HomeView. Dedicated plugin pages and legacy fallback are separate.
+### Logical windows
 
-AppDelegate restores only the active session of each window at launch and warms other
-covers from the catalog, serially. MissionTabSessionStore coalesces pending writes and
-atomically replaces windows.json off the main thread. Quit drains the writer. Folder
-history stacks survive an in-process move. Relaunch restores the current location only.
-The HomeView adapter and native viewer controls remain required for unsupported routes,
-failure recovery and command state. Do not infer parity from the one-view grid benchmark.
+Normal application bundles enable `MissionWorkspace` and use the ordinary Loupe
+application support directory. Its logical windows file takes precedence over
+the previous native session snapshot. When that file is absent, startup imports
+the previous session, or its pinned projection when full restoration is disabled.
+The isolated Zoom Lab retains its own profile.
 
-ViewerWindow uses MissionTitleAction to route unmodified single presses on empty
-navigation, folder header and tab strip backgrounds to AppKit window dragging.
-Double-clicks on those same backgrounds zoom the window.
-Native controls, resize edges and the system title bar keep their input. The file header
-validates its current generation and the viewer validates the active command panel before
-forwarding zoomWindow. ViewerCommandPanel sizes More from the measured tray and closes
-it on loss of window focus. See MissionTitleTests and ViewerCommandPanelTests.
-Inside More, vertical arrows on buttons follow the rendered rows. Up from the
-first row returns to More. Range inputs retain their native arrow handling.
-See ViewerCommandLayoutTests for both toolbar styles.
+`WindowRegistry` owns transfers and overview. `MissionTabSessions` allocates IDs
+per window. `ViewerWindowController` captures the outgoing filter, selection,
+anchor, grid style, history and viewer state before reusing the direct browser.
+The presentation invalidates the previous listing identity even for two tabs
+in the same location. Inactive tabs hold value snapshots and optional small
+previews. `ViewerSession.openLogicalTab` restores the view even when file URLs
+are identical. A transfer assigns a local receiving ID and moves the snapshot
+before releasing the sender. The renderer stays in its window.
 
-Logical window menu commands route through WindowRegistry and the active
-MissionTabSessions. Ctrl-Tab and its reverse leave editors with marked text,
-modal sheets and the overview alone. Reopen Closed Tab retains a per-window
-stack bounded by ClosedTabs.limit. A reopened tab gets a new ID and returns to
-its earlier index within the unpinned group. A transfer moves the existing state
-into the receiving pin group without recording a close. A pinned tab cannot
-be closed with Close Tab. Close Window is independent.
+`MissionTabSessionStore` coalesces pending writes and atomically replaces
+windows.json off main. Quit drains the writer. Startup opens only the active
+session of each window and warms other covers from the catalog serially.
+Folder history survives in-process transfers; relaunch restores the current location.
 
-The Open sheet accepts files and folders in logical windows and checks the
-window and originating tab before routing a result. Copy Path and Show in Finder
-use fileMenuURLs from the visible selection, PDF or current photo. An empty grid
-selection never borrows a URL from the viewer underneath. MissionRelaunchBench
-exercises the menu routes, filter editor and return to the grid before relaunch.
-
-Exercise MissionBench with LOUPE_STRESS=mission, the existing --web-file-bench fixture
-and --mission-qa for the extended UI and move assertions. MissionNetworkBench takes an
-optional mounted LOUPE_COMPARE_SHARE. Measure cached images and completed listings
-separately. MissionRelaunchBench uses a separate debug bundle and an isolated workspace.
-
-The debug WebFolderProbe attaches the same WebFilePilot and FolderBrowserSource directly to
-an NSWindow. It supplies test navigation and image demand without native browser construction.
-It deliberately omits menus, file mutations and the viewer. Run LOUPE_INDEPENDENT_PROBE=1
-with the isolated WebFileBench fixture. See BrowserTabSourceTargetTests.
-
-WebFilePilot defers anchor restoration until a listing can resolve the saved ID. During a
-refresh only a plain pointer selection may cross one generation when the displayed location,
-index and stable identity agree. Opening, modified selection and file operations retain their
-normal generation checks. BrowserGridBridge validates Favorites reorder against the current
-sidebar revision and both root tokens before HomeView calls the native persistence handler.
-Pinch and Command-wheel use the same size commit as the grid slider.
-The initial local document is the only permitted navigation. A reload rotates the script
-handler and stale callbacks cannot publish into the replacement document. Its script works with listing indices, not file URLs.
-
-Each viewer controller retains a HomeScreenModel `BrowserTab` shared by HomeView and WebFilePilot.
-It owns BrowserCollection, SidebarNavigation, the viewport anchor, BrowserListingLoader and
-BrowserImageDemand. HomeSource conforms to BrowserListingSource. The loader chooses direct
-or recursive streams and rejects superseded responses. BrowserTab+Listing handles cached
-verification, late partials, failures and the transition to complete. BrowserTab.cards
-holds facts, summary, review and availability state. BrowserGridBridge.card projects
-these values with the current resident image URL. HomeBrowserView applies listing events
-and routes media demand to the native source. WebKit reports bounded visible and preload IDs
-to the tab. The browser suppresses native cards during external presentation.
-The controller maps visibility and overview to visible, parked or hidden. Parking drops demand
-while allowing reuse of the bounded JPEG window. Opening the viewer releases that window.
-Closing the tab cancels the subscription and pending sidebar reads before detaching WebKit.
-The compatibility adapter can change renderers in place. Direct handoff replaces the tab model. BrowserGridBridge validates listing generations, sequence numbers and resident identities
-before forwarding image demand. It projects sidebar ranges and resolves typed card actions.
-WebFilePilot supplies the current focus state and routes actions to native commands.
-The mission header resolves the visible content responder on filter dismissal. The page reports
-folder disclosure with its place and generation. BrowserCollection applies the same visible offset to
-selection, contextual actions and native bulk commands, then echoes disclosure on listing refresh.
-HomeScreenWeb BrowserGridPatches coalesces resident slot updates. WebFilePilot supplies the payload
-and completes each send. Clearing the window retires scheduled work and late acknowledgments.
-HomeScreenModel TabOverviewNavigation owns filtering, focus, grid steps and pinned ordering.
-TabOverviewController caches the live IDs and search text and still owns AppKit window operations. The sidebar model
-resolves actions into destinations. BrowserGridBridge.sidebarAction checks the visible revision and resolves ordinary rows
-or search results through the same command path. HomeView.routeSidebar dispatches destinations.
-BrowserTab.navigate prepares history and parent transitions. The host still resolves volume
-roots, loads the destination, routes new tabs and builds menus. `BrowserPage` keeps a visible DOM range and requests
-a small directional margin via the reply handler. A newer listing supersedes the generation.
-Unchanged visible revisions can survive catalog verification. Sidebar replies use a separate
-revision. The sidebar range carries the ancestors of its first visible row from HomeScreenKit's
-indexed parent links. Choosing an ancestor scrolls and focuses the tree. A single click on a folder name
-opens it. The disclosure only expands or collapses a branch. Grid cards select on a single
-click and open on a double-click. Local search uses the loaded tree, global search uses the configured
-Everything host. Each page keeps separate local and global folder orders.
-HomeScreenModel SidebarSearch owns per-tab debouncing, result limits and cancellation. Parking
-preserves completed results and resumes an interrupted query on return. Loupe adapts indexed
-sort fields to its provider. Local ranking, name and path comparison happen before the bounded result cutoff.
-Everything receives the requested name, path or modified-date order in its first request.
-The page waits for the matching search ID before accepting rows after a sort change.
-
-In the compatibility pilot, Start and folder presentation share the same local document and sidebar. The native Start view
-keeps the existing browser route and suspends its controls, accessibility and image requests.
-PilotStartPage builds each category on its first visit. WebFilePilot validates the Start revision
-and indices before forwarding actions to navigateFromStart or recentChosen. It rechecks recent
-identity before opening. A separate Start revision lets root changes refresh Files and Favorites
-without replacing recent cards. The JPEG store is shared between these mutually exclusive surfaces.
-Switching destinations cancels cover preparation and retires the previous image slots.
-
-Recent, Favorites and Sessions opt in via pilotSourceIDs. Places has its own opt-in.
-The host enables these on attach and restores native presentation on detach.
-BrowserCollection owns the ordered entries and date groups. HomeBrowserView supplies supported sort keys and menu actions.
-WebFilePilot validates BrowserLocation and the generation, then forwards the bounded viewport
-through LoupeHomeSource to CollectionSource for Recent and Sessions or FolderBrowserSource
-for Favorites and Places. Arrow movement checks unavailable offscreen candidates through
-BrowserGridBridge.keyboardDestination. Type-ahead rejects hits after a change of focus,
-selection, fold, listing generation or tab lifetime.
-Only directories request disk space. Switching sources invalidates the previous range.
-The WebKit grid commits the photo target through browser-card-size. Linked folder posters share the photo geometry, including square mode.
-The direct and compatibility hosts resolve folder-cards through FolderBrowserSource.
-The existing View menu changes the inherited folder setting. BrowserGridAppearance
-sends folderStyle on reset and appearance changes without reopening the collection.
-Horizontal cards and list rows scale their covers separately from photo geometry.
-See BrowserFolderLayoutTests, DirectFolderBench and the
-[comparative benchmark](bench/2026-12-17-browser-comparison.md). The Start width, independent
-folder width and link state are app preferences. TabOverviewController owns its own width preference.
-
-WindowRegistry.stageBrowserTab inserts a pilot tab into the existing group before building the
-strip. It reveals the tab after the first Start or grid layout message, with a bounded fallback.
-The previous selection is checked again to avoid taking focus after a different tab was chosen.
-A short handoff guard bridges AppKit's delayed occlusion notification. See the Pilot 5 trace
-in the WebKit bench document for the timing data and remaining presentation checks.
-
-The browser handles enclosing-folder and open-selection commands from both native and WebKit input.
-WebKit reports whether its grid owns DOM focus. MainMenu redirects clipboard and Select All
-actions only while the key viewer has a focused local grid. Before a file command commits,
-WebFilePilot verifies DOM focus again and checks the activation epoch, listing generation
-and BrowserCollection selection revision.
-F2 and the card menu share HomeBrowserView.beginRename. For pilot folders it sends the
-editable name and selection length to the page. WebFilePilot binds the editor token to a
-single native selection and generation. Only a proposed name crosses back. The kit calls
-the existing source rename and reconciles the listing. Changing the selection rejects
-a stale commit. Closing the page or changing generations dismisses the editor.
-ViewerWindowController.fileViewKey routing reaches WebFilePilot.routeNavigation when
-window chrome has focus. The key window hands arrows to pilot.navigateGrid
-with a place token. Command-Up and Command-Down reach the host directly.
-WebKit handles its own focused controls, sidebar, text fields and grid.
-DirectFolderBench replays these routes with an injected key-window state
-only when the desktop cannot activate the debug probe.
-Arrow navigation uses the rendered row geometry. Home and End may leave the resident
-window, so keyboard destinations are checked against the current native listing and
-place token. Type selection searches a cancellable snapshot off the main actor. It
-does not send the collection to the page.
-A place token survives listing refreshes within the folder. Card actions still require the listing
-generation. The native tab strip and the document route overview to the same window registry.
-Parked pages discard scheduled grid and tree work. When an active page has suspended animation frames,
-incoming events coalesce via a microtask. The footer reads selection and JPEG window counters in the
-existing replies plus a cached mount snapshot on folder changes. ThumbnailStore.cachedVolumeSpace
-uses MNT_NOWAIT off the main actor. Stale capacity replies are ignored.
-
-For streamed folder listings, FolderBrowserSource builds the entry lookup, file positions and stamps
-on the concurrent executor before publishing. It rechecks cancellation and the listing token after
-the await. Provisional catalog listings also prepare their index before admission and
-never supply verified stamps. The two most recent complete snapshots retain their indexes
-alongside the listing. Older in-memory restores still construct positions on demand.
-See the [migration audit](browser-migration-pilot36.md) and [measurements](bench/2026-12-17-browser-pilot36.md).
-See [Pilot 30 measurements](bench/2026-12-17-browser-optimization.md).
-
-`FolderBrowserSource` submits the viewport to the existing store and cover queue. In a pilot
-tab `ViewerSession` limits filmstrip generation to the visible request too. `ThumbnailStore.encodedCell`
-checks revision before returning stored JPEG bytes. `BrowserImageStore` encodes mosaics and
-image-only fallbacks on a serial utility task. It drops obsolete slots and batches notifications.
-The scheme handler only serves resident bytes under opaque addresses with no-store.
-On tab or window occlusion and during overview, native requests pause and WebKit keeps its DOM.
-Parked windows together share one additional image window's slot and compressed-byte limits.
-When parking a new window, WebFilePilot defers trimming the preceding parked page
-one main queue turn so a just-resumed page can opt out. Only still-paused sources
-release their decoded mosaics and older snapshot indexes. Their listings, current
-index and cover IDs survive. The next visible request can ask for evicted covers again.
-See [the fullscreen and inactive-tab measurements](bench/pilot37.md).
-On return, listing revisions determine reuse. Eviction, opening the viewer, or leaving the folder
-releases this window. Closing unregisters the bridge. The first content-process
-termination reloads and restores the anchor. A repeated failure returns to native browsing.
-
-See the kit’s `BrowserGridBridgeTests` and `BrowserImageStoreTests`, `HomeBrowserPilotTests`, `WebFileBench` and the
-[measurement protocol and remaining checks](bench/2026-12-13-web-file-view.md).
-
-### Debug tab experiment
-
-WebFileBench routes classic, single, pool and state replays to LabTwenty. LabDeck
-keeps 20 logical folder sessions separately from one or three DirectFolderHost
-instances inside one viewer. LabTabPool owns LRU assignment only. A slot transition
-parks its old tab before rebinding. The new session supplies its selection,
-filter and viewport. The isolated lab uses a separate bundle ID and disposable
-fixture. Release keeps the window registry and the native tab group.
-See [the experiment and its limitations](bench/pilot40.md).
-
-### Live UI development
-
-Build a separate debug app with `scripts/make-app.sh --live-ui`. It has its own bundle ID
-and does not register document or URL handlers. It uses the real host and filesystem.
-Open `build/Loupe Live UI.app` and edit the trusted checkout used to build it.
-The grid and sidebar live in HomeScreenKit's `Sources/HomeScreenWeb/WebUI/grid.{html,css,js}`.
-The Start fragment lives in Loupe's `Sources/Loupe/WebUI/start.{html,css,js}`.
-The kit must be a writable development checkout for grid edits. A moved checkout needs a rebuild.
-The debugger can also opt in with `LOUPE_LIVE_UI=1` when running the WebKit pilot.
-
-In Debug, WebFilePilot shares a BrowserLiveUI session, suspends updates for parked tabs,
-and restores the folder anchor from the browser model after a document reload. Unsaved
-inline edits and other document-local state can reset on HTML or JS changes. CSS updates
-leave the page in place. Swift changes still require a rebuild. No local HTTP server is used.
-The Release app uses SwiftPM embedded resources. Its binary excludes the watcher and switches.
+`MissionTitleAction` routes unmodified presses on empty navigation and tab strip
+backgrounds to AppKit dragging. Double-clicks zoom the window. Logical window menu
+commands route through the registry and active session. Ctrl-Tab and its reverse
+leave marked text, modal sheets and overview alone. Reopen Closed Tab retains
+a bounded per-window stack; reopening creates a new ID and returns to the
+previous index in the unpinned group. A pinned tab cannot be closed by Close Tab.
+The Open sheet validates the window and initiating tab before routing its result.
+Copy Path and Show in Finder use the visible selection, PDF or current photo.
+An empty browser selection never borrows a URL from the viewer underneath.
+See `NewTabRoutingTests`, `BrowserTabSourceTargetTests` and
+`NativeFolderWindowBench` for native routes and populated collection fixtures.
+`NativeWorkspaceRelaunchBench` uses a separate debug bundle identified by
+local.loupe.mission-check. Run with LOUPE_DEBUG=1, isolated LOUPE_RELAUNCH_DIR,
+LOUPE_CONFIG_DIR and LOUPE_CACHE_DIR, session-restore=last, and
+LOUPE_NATIVE_RELAUNCH_FIXTURE containing Roll 001 with 100 photos. LOUPE_RELAUNCH_PHASE=seed exercises native filter focus and tab commands,
+then terminates normally to flush the workspace. The restore phase verifies
+persisted tab identity, pin order, photo, toolbar style and return to Start.
 
 ## Tab overview
 
@@ -987,52 +796,23 @@ coordinator and at most one interactive HomeScreenKit MissionTabStrip.
 MissionWindowTabs retains one LoupeTabHost adapter with weak controller and
 registry references. It supplies the group's tab previews, uses the registry
 as the drag domain and routes commands back through its live tab checks.
-Browser hosts reserve a
-MissionTabMount below their 48 pt MissionNavigationBar. The grouped viewer mounts that same strip above the
-pilot command row in both window modes when available. Native fallback uses
-a retained bottom titlebar accessory. A single viewer hides the strip.
+On macOS 27 and later with a main executable linked against SDK 27 or higher, the grouped viewer and native File View mount the shared strip in a trailing accessory
+of an expanded native toolbar. A guarded AppKit titlebar-height operation fits the tab strip to its retained,
+resizable thumbnail height. The build scripts record the actual SDK while keeping macOS 26 as the deployment target.
+The toolbar remains in the separate row below it. Window resize and completed
+fullscreen transitions reconcile the title row's width and height without polling. Unmounting restores the
+window's previous toolbar style and AppKit default titlebar height. On earlier systems or if the operation
+is unavailable or the main executable records an older link SDK, File View uses its content mount and the grouped viewer retains a native bottom accessory.
+A single viewer hides the strip. Browser compatibility hosts reserve their own content mount.
 
-ViewerWindowController owns one lazy ViewerCommandPanel per pilot window with a
-photo. Its WKWebView loads embedded WebUI/viewer.html. The view sends command IDs,
-slider values and popover anchors to its owner. ViewerToolbarController dispatches
-through the existing Actions, status popovers and native menus. The session, folder
-config and native status remain authoritative. The panel coalesces state updates
-to one in flight and one latest pending snapshot. It never receives image pixels.
-Toolbar Lab 1 opts in via LoupeToolbarAccessory (or --accessory-lab).
-ViewerTitleAccessory hosts the retained strip and a dedicated ViewerCommandPanel
-WKWebView in the title bar. The browser keeps its own web view. The main viewer
-window remains the command owner even when AppKit moves the accessory to a
-separate fullscreen window. AppKit handles fullscreen reveal with autoHideToolbar
-and fullScreenMinHeight. The windowed pinned row uses contentLayoutGuide without
-a second inset. Windowed unpinned rows retain the floating overlay. Parking the
-viewer removes the accessory and returns the strip to the browser. The debug
-MissionBench --accessory-lab exercise optionally enters a real Space with
---check-native-fullscreen.
-
-In the default pilot, WindowToolbarRevealController tracks the top edge and the current panel height.
-In fullscreen the selected viewer uses an invisible full-width reveal band 24–76 pt
-below the content view top. A 90 ms dwell reveals the group. Movement inside
-the band does not restart the timer. Crossing the top 4 pt or tracking a menu
-disarms reveal until the pointer retreats below 96 pt. Menu tracking, numeric
-popovers and overflow suspend hiding. On dismissal the controller checks the
-pointer after layout, including when no mouse move arrives. It checks again at
-the end of the hide delay. Pinned panels bypass pointer tracking.
-StripVisibilityMotion animates both rows as one layer. Only the pinned header
-reserves image space, excluding overflow. Home and custom viewers park the row.
-An unready page or failed WebKit
-process leaves the native toolbar in charge. ViewerCommandPanel attempts one
-document reload after process loss and discards replies from obsolete navigations
-or activations. Only a visible panel in the selected key window can dispatch
-commands. The row moves only groups that cross an overflow boundary. Keyboard activation
-is carried with the command so asynchronous dispatch preserves focus. See
-ViewerCommandPanelTests and ViewerCommandLayoutTests. DirectFolderBench covers real WebKit
-dispatch, tab transfer and simulated fullscreen policy changes. WindowToolbarRevealTests
-uses injected pointer positions to check edge arbitration and cancellation. ViewerToolbarWorkflowTests covers the action mapping. The window keeps one compact picture callback.
-The strip stores its height in UserDefaults (54–100 pt, initially 63). Dragging
-the bottom edge updates the browser inset and viewer mount. A hidden accessory
-must reserve no full-screen height. enterBrowser and updateBrowserPanels apply
-the same toolbar and panel policy to direct and compatibility hosts.
-See NewTabRoutingTests.directGridSharesItsStripAcrossGroupedViewerAndFallback. The strip resolves dragged IDs against the live registry. Reordering removes
+The native `ViewerToolbarController` dispatches commands through `Actions`, numeric popovers and native menus.
+The windowed `WindowToolbarRevealController` uses the native content layout edge, cancels pending hides during
+menu tracking and numeric popovers, and rechecks the pointer after dismissal or the hide delay. AppKit owns
+the fullscreen reveal of both native rows. `ViewerToolbarVisibility` chooses auto-hide or pinning from logical
+tab count, current surface and settings. See `WindowToolbarRevealTests` for intent, cancellation and pointer
+reveal; `ViewerToolbarWorkflowTests` for native action routing; `NewTabRoutingTests` for strip retention.
+The strip stores its height in UserDefaults and updates the active mount when its bottom edge is dragged.
+The strip resolves dragged IDs against the live registry. Reordering removes
 the old membership before insertion because a duplicate AppKit tab item can otherwise survive a
 later detach and crash on return. See `NewTabRoutingTests` for the reorder, detach, rejoin and
 filter retention sequence. The compact picture also backs the native tab accessory. `CompactTabPreview` downscales an already displayed
@@ -1084,7 +864,8 @@ is visible. See `--tab-overview-bench`.
 
 File View's ordered selection and the viewer's two-step toolbar and File menu actions route to `WindowRegistry`.
 The registry holds the selected photo URL, which supplies the filename in both menus, and opens a transient
-viewer tab for a fixed pair. When names collide, both menus and the panes show distinguishing origins.
+viewer tab for a fixed pair. In a logical-tab workspace the comparison opens in a separate
+transient window outside logical sessions. When names collide, both menus and the panes show distinguishing origins.
 Compact origins switch together and the canvas accessibility label keeps the full distinguishing text.
 Session
 snapshots and Reopen Closed Tab skip comparison tabs. Source viewers keep their own playlists and transforms.
@@ -1228,10 +1009,9 @@ See `PDFFileTests` and the [real-window benchmark](bench/2026-12-12-pdf.md).
 ### Zoom Lab presentation
 
 Build with matching HomeScreenKit sources and LOUPE_LOGICAL_TABS=1 LOUPE_ZOOM_LAB=1 scripts/make-app.sh.
-The lab bundle enables LoupeNativeFolderShell and LoupeNativeViewerCommands and keeps
-its workspace separate from Mission. The native ViewerToolbarController supplies the
-viewer commands including Nearby Photos. ViewerCommandPanel remains for the web pilot.
-WebFilePilot keeps folder navigation and model ownership. WindowScene55 owns the window grid,
+The lab bundle keeps its workspace separate from Mission. The native ViewerToolbarController supplies the
+viewer commands including Nearby Photos.
+NativeFolderPresentation keeps folder navigation and model ownership. WindowScene55 owns the window grid,
 Atlas55 prepares bounded visible textures, and RenderLoop presents the grid or viewer on the
 same drawable. ZoomTransit borrows the selected card until viewer presentation. A logical
 tab change cancels pending navigation and drops the prior transition origin.
@@ -1258,7 +1038,7 @@ A downward right drag scales the current grid into FolderCarousel. Each discrete
 wheel event retargets the same flight by one folder. Horizontal and phased input
 track displacement. Clicking the center or pressing Return opens the focused folder. An upward
 right drag commits the folder hit at mouse-down, including either side card.
-Missing the cards leaves the carousel open. WebFilePilot validates the generation and location around
+Missing the cards leaves the carousel open. NativeFolderPresentation validates the generation and location around
 sibling lookup. The carousel keeps a moving window of up to seven folders
 and a reference to one raster per folder. The preview saturates at the carousel depth.
 While no sibling is known, the original grid and heading stay fully visible.
@@ -1292,7 +1072,7 @@ window teardown cancel the wait. See FolderChapterTests, AdaptiveFolderCoverTest
 NativeFolderWindowBench and NativeColdOpeningBench.
 
 Native folder mosaics travel as CGImage references from FolderBrowserSource
-through WebFilePilot to Atlas55. The pilot retains the current demand window
+through NativeFolderPresentation to Atlas55. The pilot retains the current demand window
 and reuses a texture key when the very same raster arrives again. Visible
 cards outrank prefetch. On dense grids folders can use the remaining native
 BrowserImageDemand capacity up to 512 IDs while encoded photo slots remain
@@ -1335,18 +1115,19 @@ The header shares a mount snapshot refreshed off the main thread at creation
 and after mount notifications.
 
 NativeStart69 owns the five Start categories and recycles StartCard69 buttons.
+Compare invokes the shared photo picker while keeping the native browser and its logical tab intact.
+An unavailable source falls back to Recent within the current logical tab.
 The logical tab keeps the category, offsets and selected recent in memory.
-WebFilePilot validates the current Start revision, handles actions and supplies
+NativeFolderPresentation validates the current Start revision, handles actions and supplies
 CGImage covers from ThumbnailStore. Leaving Start cancels the serial worker.
 In Zoom Lab 7.6.2 DirectFolderHost.attachShell installs the native shell.
 Places, Recent, Favorites, Sessions and Photos use the same Metal viewport as
 folders. BrowserTab owns the listing and input actions. Native55 positions the
-Recent date sections, and WebFilePilot passes the current collection images
+Recent date sections, and NativeFolderPresentation passes the current collection images
 directly to the atlas. Folder-specific gestures and photo opening flights
 remain scoped to local folder listings. FolderChrome67 owns header and status.
-BrowserDocument still owns the image store. The native shell never requests
-its WKWebView. The alternate web pilot, debug editor and plugins retain their
-own WebKit routes. NativeFolderWindowBench --native-document-lifetime checks
+NativeFolderPresentation retains the bounded image store. NativeFolderWindowBench
+--native-document-lifetime checks
 both the real routes and populated collection fixtures without opening Photos.
 The native File View uses the same window NSToolbar as the photo viewer.
 WindowToolbarController switches item sources on entry and return. DirectFolderHost
@@ -1358,7 +1139,7 @@ History belongs to MissionNavigationBar. The folder title opens that same bar’
 sibling menu on demand. Sorting and thumbnail shape use single-selection AppKit
 segments. Sizing uses one slider. The native collection grid and status use the same shell as folders.
 For local photos FolderGridLayout resolves automatic labels onto square tiles
-and below fitted images. WebFilePilot reads BrowserCardState facts, reuses
+and below fitted images. NativeFolderPresentation reads BrowserCardState facts, reuses
 FileFactsText badges and passes original pixel dimensions to Atlas55. The Metal
 pass uses the existing caption texture cache. It never probes a file or measures
 the original from its thumbnail. Metadata and filename visibility are independent.
@@ -1372,7 +1153,7 @@ discards stale receipts. Viewer-to-viewer navigation defers folder restoration
 until the browser returns. PDFKit bypasses photo transitions and owns the
 current document URL and reading position. See [6.8 measurements](bench/zoom68.md).
 
-WebFilePilot coordinates the Swift listing, preferences and anchor with WindowScene55.
+NativeFolderPresentation coordinates the Swift listing, preferences and anchor with WindowScene55.
 FolderGridLayout in LoupeCore derives both sections in constant space. Native55 owns
 scrolling, visible indices, hit testing and keyboard focus. GridRenameEditor owns the
 transient AppKit field. BrowserGridBridge and BrowserImageStore are Swift types shared

@@ -204,7 +204,7 @@ struct ChapterTravel {
         return true
     }
 
-    func input(_ delta: CGFloat, ended: Bool, phased: Bool, page: WebFilePilot, source folder: URL,
+    func input(_ delta: CGFloat, ended: Bool, phased: Bool, page: NativeFolderPresentation, source folder: URL,
                height: CGFloat, fresh: Bool) -> Bool {
         if source != nil && source != folder { reset() }
         if !active {
@@ -256,7 +256,7 @@ struct ChapterTravel {
 
     // The catalog is enough for a warm directory. Cold enumeration and sorting
     // never run on the UI thread. Only the entering viewport crosses back.
-    private func loadContent(_ page: WebFilePilot) {
+    private func loadContent(_ page: NativeFolderPresentation) {
         guard content == nil, let url = destination, let input = grid?.chapterPresentation else { return }
         let ticket = sequence, tail = direction < 0
         let sort = page.chapterSort(url), store = page.startStore
@@ -320,7 +320,7 @@ struct ChapterTravel {
         }
     }
 
-    func advance(_ page: WebFilePilot) -> Bool {
+    func advance(_ page: NativeFolderPresentation) -> Bool {
         let now = CACurrentMediaTime()
         let dt = max(0, min(0.05, now - (lastTick ?? now - 1.0/60)))
         lastTick = now

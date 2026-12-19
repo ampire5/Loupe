@@ -24,7 +24,7 @@ import ImageIO
 
     private enum Failure: Error { case check(Int, String) }
 
-    private static func checkFolderCovers(_ grid: Native55, page: WebFilePilot, total: Int) async throws {
+    private static func checkFolderCovers(_ grid: Native55, page: NativeFolderPresentation, total: Int) async throws {
         let destinations: [(String, Double)] = [("top", 0), ("middle", 0.5), ("bottom", 1),
                                                 ("reverse-middle", 0.45), ("reverse-top", 0)]
         for (label, fraction) in destinations {
@@ -81,7 +81,7 @@ import ImageIO
 
     // Exercise real directory demand and Metal texture readiness independently
     // of window occlusion. This does not assert drawable presentation.
-    private static func checkCoverTextures(_ page: WebFilePilot, total: Int, legacy: Bool) async throws {
+    private static func checkCoverTextures(_ page: NativeFolderPresentation, total: Int, legacy: Bool) async throws {
         let atlas = Atlas55()
         page.benchEncodeCovers = legacy
         let size = CGSize(width: 744, height: 467)
@@ -197,7 +197,7 @@ import ImageIO
         let window = try require(viewer.window)
         defer { registry.isQuitting = true; window.close() }
         viewer.missionSessions = MissionTabSessions(folder: folder)
-        viewer.webFilePilotEnabled = true
+
         viewer.useDirectFolders = true
         window.setContentSize(NSSize(width: 1040, height: 720))
         window.center()
@@ -231,8 +231,14 @@ import ImageIO
             try check(window.toolbar?.items.contains(where: { $0 is NSToolbarItemGroup }) == true,
                       "Missing standard file toolbar items")
             try check(host.header.bounds.width >= 95, "Path missing from toolbar")
-            let tabs = host.tabMount.convert(host.tabMount.bounds, to: nil)
-            try check(tabs.maxY <= window.contentLayoutRect.maxY + 1, "Tabs overlap the titlebar")
+            let mount = window.titlebarAccessoryViewControllers.first { $0.layoutAttribute == .trailing && !$0.isHidden }?.view ?? host.tabMount
+            let tabs = mount.convert(mount.bounds, to: nil)
+            if WindowToolbarController.supportsExpandedTitleRow(in: window) {
+                let path = host.header.convert(host.header.bounds, to: nil)
+                try check(tabs.minY >= path.maxY - 1, "Tabs overlap the native toolbar")
+            } else {
+                try check(tabs.maxY <= window.contentLayoutRect.maxY + 1, "Tabs overlap the titlebar")
+            }
             print("System toolbar PASS", host.header.frame, tabs)
         }
         try await wait("listing") { page.total55 == (coverBench ? folderCount : 260) }
@@ -243,13 +249,12 @@ import ImageIO
             }
             try await wait("folder presentation") { page.native55?.confirmed62 != nil }
             let grid = try require(page.native55)
-            try check(page.count55 == folderCount && !page.requestedDocument, "Native folder-only fixture")
+            try check(page.count55 == folderCount, "Native folder-only fixture")
             try await checkFolderCovers(grid, page: page, total: folderCount)
             return
         }
         try await wait("Metal") { page.native55?.confirmed62 != nil && (page.native55?.ready ?? 0) > 0 }
         let grid = try require(page.native55)
-        try check(!page.requestedDocument, "Unexpected web document load")
         if CommandLine.arguments.contains("--native-toolbar-check") {
             let installed = window.toolbar
             viewer.hideHome()
@@ -270,6 +275,46 @@ import ImageIO
                 try await wait("path restored") { abs(host.header.bounds.width - width) < 2 }
                 print("Variable path and toolbar return PASS")
             }
+            if ProcessInfo.processInfo.environment["LOUPE_CHECK_LOGICAL_FULLSCREEN"] == "1",
+               WindowToolbarController.supportsExpandedTitleRow(in: window) {
+                let sessions = try require(viewer.missionSessions)
+                let original = sessions.selected
+                _ = viewer.missionAdd(folder)
+                viewer.missionSelect(original)
+                try await wait("logical tab restored") { page.total55 == 260 && grid.confirmed62 != nil && grid.ready > 0 }
+                grid.testPick()
+                try await wait("logical viewer") { !viewer.isShowingHome && viewer.session.image != nil }
+                let previousToolbar = Settings.shared.config.fullScreenToolbar.rawValue
+                let previousTabs = Settings.shared.config.fullScreenTabs.rawValue
+                Settings.shared.saveAsDefault(["fullscreen-toolbar": "shown", "fullscreen-tabs": "shown"])
+                defer { Settings.shared.saveAsDefault(["fullscreen-toolbar": previousToolbar, "fullscreen-tabs": previousTabs]) }
+                window.level = .normal
+                window.toggleFullScreen(nil)
+                try await wait("logical viewer fullscreen") {
+                    window.styleMask.contains(.fullScreen) && (window.contentView?.safeAreaInsets.top ?? 0) > 0
+                }
+                try await wait("logical fullscreen tab placement") {
+                    guard let tabs = window.titlebarAccessoryViewControllers.first(where: { $0.layoutAttribute == .trailing })?.view,
+                          let status = window.toolbar?.items.first(where: { $0.itemIdentifier.rawValue == "viewer.status" })?.view,
+                          tabs.window === status.window, tabs.window != nil else { return false }
+                    return tabs.bounds.height == MissionTabStrip.height
+                        && tabs.convert(tabs.bounds, to: nil).minY >= status.convert(status.bounds, to: nil).maxY - 1
+                }
+                Settings.shared.saveAsDefault(["fullscreen-tabs": "auto"])
+                try await wait("logical viewer auto-hides") { window.contentView?.safeAreaInsets.top == 0 }
+                Settings.shared.saveAsDefault(["fullscreen-tabs": "shown"])
+                try await wait("logical viewer pins again") { (window.contentView?.safeAreaInsets.top ?? 0) > 0 }
+                viewer.browseFolder(nil)
+                try await wait("logical fullscreen File View") {
+                    guard viewer.isShowingHome, let tabs = window.titlebarAccessoryViewControllers.first(where: { $0.layoutAttribute == .trailing })?.view,
+                          tabs.window === host.header.window, tabs.window != nil else { return false }
+                    return tabs.bounds.height == MissionTabStrip.height
+                        && tabs.convert(tabs.bounds, to: nil).minY >= host.header.convert(host.header.bounds, to: nil).maxY - 1
+                }
+                window.toggleFullScreen(nil)
+                try await wait("logical fullscreen exit") { !window.styleMask.contains(.fullScreen) }
+                print("Logical fullscreen viewer and File View toolbar order and reveal PASS")
+            }
             return
         }
         try await wait("key window") { window.isKeyWindow }
@@ -277,32 +322,28 @@ import ImageIO
         try check(page.hasGridFocus)
         let panel = try require(host.gridMount.panel)
         if CommandLine.arguments.contains("--native-document-lifetime") {
-            try check(page.existingWeb == nil && !page.requestedDocument, "Web view created by folder")
             let sessions = try require(viewer.missionSessions)
             let original = sessions.selected
             _ = viewer.missionAdd(folder, start: true)
             try await wait("native Start mounted") { host.gridMount.startPage?.window === window }
-            try check(page.existingWeb == nil, "Web view created by Start")
             try await checkStart(viewer, registry: registry, folder: folder)
             viewer.missionSelect(original)
             try await wait("native folder resumed") { page.native55?.confirmed62 != nil && page.total55 == 260 }
-            try check(page.existingWeb == nil, "Web view created on native return")
-            print("Folder and Start without WKWebView PASS")
+            print("Native Folder and Start PASS")
             let places: [BrowserLocation] = [.places, .source(HomeCollections.recent),
                 .source(HomeFavorites.sourceID), .source(HomeCollections.sessions)]
             for place in places {
                 host.load(place)
                 try await wait("native collection") {
                     host.location == place && host.gridMount.local && !host.gridMount.viewport.isHidden &&
-                        host.webTab.collection.listing != nil && (page.total55 == 0 || page.native55?.confirmed62 != nil)
+                        host.browserTab.collection.listing != nil && (page.total55 == 0 || page.native55?.confirmed62 != nil)
                 }
-                try check(!page.requestedDocument && page.existingWeb == nil, "Collection created WebKit")
                 try check(host.gridMount.chrome?.header.isHidden == false, "Missing native controls")
                 print("Collection PASS", host.locationTitle, page.total55)
             }
             // Exercise nonempty collections without touching the user's Photos library.
             let fixture = TestCollection()
-            let tab = host.webTab
+            let tab = host.browserTab
             let deliver = tab.images.deliver
             let bitmap = try require(CGContext(data: nil, width: 64, height: 48, bitsPerComponent: 8,
                 bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
@@ -322,14 +363,12 @@ import ImageIO
                     host.location == place && page.total55 == 12 && page.native55?.confirmed62 != nil &&
                         (page.native55?.ready ?? 0) > 0 && page.id55(0) != nil
                 }
-                try check(page.existingWeb == nil && !page.requestedDocument, "Unexpected web view in fixture")
                 try check(!recent || !page.dateGroups55.isEmpty, "Missing Recent date groups")
                 print("Metal collection fixture PASS", host.locationTitle, page.total55)
             }
             tab.images.deliver = deliver
             host.load(.folder(folder))
             try await wait("folder after collections") { page.total55 == 260 && page.native55?.confirmed62 != nil }
-            try check(page.existingWeb == nil, "Web view created returning from a collection")
             print("Native collections round trip PASS")
             return
         }
@@ -343,12 +382,12 @@ import ImageIO
         let zoomProbe = ProcessInfo.processInfo.environment["LOUPE_RMB_PROBE"] == "1"
         let returns = min(40, max(0, Int(ProcessInfo.processInfo.environment["LOUPE_RETURN_COUNT"] ?? "") ?? 0))
         if !chapterBench && !rapid && !zoomProbe && returns == 0 {
-            try check(panel.window === window && page.existingWeb == nil, "Native sidebar")
+            try check(panel.window === window, "Native sidebar")
             page.focusSearch(false)
             try check(panel.hasSearchFocus, "Native search")
             _ = panel.endSearch(restoreFocus: true)
             grid.focus()
-            try check(grid.superview === host.gridMount.viewport && page.existingWeb == nil)
+            try check(grid.superview === host.gridMount.viewport)
             let sidebarWasVisible = page.sidebarVisible
             let originalWidth = grid.bounds.width
             page.toggleSide()
@@ -369,7 +408,7 @@ import ImageIO
             registry.add(secondViewer)
             let secondWindow = try require(secondViewer.window)
             secondViewer.missionSessions = MissionTabSessions(folder: folder)
-            secondViewer.webFilePilotEnabled = true
+
             secondViewer.useDirectFolders = true
             secondWindow.level = .floating
             secondWindow.setFrame(window.frame.offsetBy(dx: 45, dy: -25), display: true)
@@ -414,14 +453,13 @@ import ImageIO
                 try await wait("scroll") { grid.frames > previous && grid.ready > 0 && (grid.report["lag"] as? Double ?? 1) < 1 }
             }
             let before = grid.frames
-            host.webSize = host.webSize > 180 ? 120 : 250
+            host.cardSize = host.cardSize > 180 ? 120 : 250
             try await wait("scale") { grid.frames > before && grid.ready > 0 && (grid.report["lag"] as? Double ?? 1) < 1 }
             try await Task.sleep(for: .milliseconds(100))
         }
         grid.activate(0, double: false)
         try await wait("selection") { page.primary55 != nil }
         try check(page.peakWindow <= 240)
-        try check(!page.requestedDocument && page.webFolderRanges == 0, "Unexpected web demand")
         if chapterBench {
             let originalLocation = host.location
             let center = grid.convert(CGPoint(x: grid.bounds.midX, y: grid.bounds.midY), to: nil)
@@ -582,7 +620,8 @@ import ImageIO
             }
             if CommandLine.arguments.contains("-mission-tab-preview-height") {
                 window.contentView?.layoutSubtreeIfNeeded()
-                let strip = try require(host.tabMount.subviews.compactMap { $0 as? MissionTabStrip }.first)
+                let mount = window.titlebarAccessoryViewControllers.first { $0.layoutAttribute == .trailing && !$0.isHidden }?.view ?? host.tabMount
+                let strip = try require(mount.subviews.compactMap { $0 as? MissionTabStrip }.first)
                 try check(strip.bounds.height == 186, "Maximum strip height in grid")
                 try await wait("tab viewer source") {
                     guard let id = page.id55(0) else { return false }
@@ -596,7 +635,7 @@ import ImageIO
                 }
                 viewer.browseFolder(nil)
                 try await wait("maximum strip restored") {
-                    viewer.isShowingHome && strip.superview === host.tabMount && strip.bounds.height == 186
+                    viewer.isShowingHome && strip.superview === (window.titlebarAccessoryViewControllers.first { $0.layoutAttribute == .trailing && !$0.isHidden }?.view ?? host.tabMount) && strip.bounds.height == 186
                 }
                 print("Maximum tab height PASS grid/viewer/grid", strip.bounds.height - 18)
             }
@@ -674,7 +713,6 @@ import ImageIO
             try await wait("viewer") { !viewer.isShowingHome && transit.result != "awaiting" }
             try await Task.sleep(for: .milliseconds(180))
             print("Flight", index, transit.result, transit.geometry, transit.frames58, transit.first58, transit.receiptMS)
-            try check(viewer.commandPanel == nil, "Unexpected web toolbar")
             try check(transit.result == "presented" && transit.frames58 > 1, "Missing animated opening")
             let frames = grid.frames
             viewer.browseFolder(nil)
@@ -693,19 +731,18 @@ import ImageIO
         let sessions = try require(viewer.missionSessions)
         let first = sessions.selected
         grid.seek(0.65)
-        try await wait("anchor") { (host.webAnchor?.index ?? 0) > 50 && (grid.report["lag"] as? Double ?? 1) < 1 }
-        let anchor = try require(host.webAnchor)
-        let selected = host.webSelection
+        try await wait("anchor") { (host.browserAnchor?.index ?? 0) > 50 && (grid.report["lag"] as? Double ?? 1) < 1 }
+        let anchor = try require(host.browserAnchor)
+        let selected = host.browserSelection
         let second = viewer.missionAdd(folder, start: true)
         try await wait("start page") { page.showsStart && !host.gridMount.local }
         try check(sessions.selected == second && page.native55 == nil)
         try await checkStart(viewer, registry: registry, folder: folder)
-        try check(!page.requestedDocument, "Start required WebKit")
         viewer.missionSelect(first)
         try await wait("restored tab") {
             host.gridMount.local && page.native55?.confirmed62 != nil && page.native55?.ready ?? 0 > 0
         }
-        try await wait("restored anchor") { host.webAnchor?.id == anchor.id && host.webSelection == selected }
+        try await wait("restored anchor") { host.browserAnchor?.id == anchor.id && host.browserSelection == selected }
         print("Tab restore PASS", anchor.index, page.native55?.topOffset ?? -1)
         try check(host.gridMount.panel === panel, "Sidebar rebuilt")
         let other = folder.deletingLastPathComponent().appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -732,22 +769,20 @@ import ImageIO
                       && liveGrid.confirmed62 != nil, "Lost panel or drawable during tab switch")
             try await wait("destination frame") {
                 page.total55 == (i.isMultiple(of: 2) ? 16 : 260) && liveGrid.frames > frames &&
-                liveGrid.ready > 0 && host.webAnchor != nil && liveGrid.confirmed62 != nil
+                liveGrid.ready > 0 && host.browserAnchor != nil && liveGrid.confirmed62 != nil
             }
             print("Folder switch CPU ms", i, cost)
             try await Task.sleep(for: .milliseconds(120))
         }
         try await checkPDF(viewer, folder: folder)
-        try check(!page.requestedDocument && page.existingWeb == nil, "Unexpected WebKit allocation before collections")
         viewer.showHome(tab: .folders)
-        print("Native zero web views PASS")
+        print("Native folder return PASS")
         host.load(.places)
-        try await wait("native Places") { host.gridMount.local && host.location == .places && host.webTab.collection.listing != nil }
-        try check(page.existingWeb == nil && host.gridMount.chrome?.header.isHidden == false, "Unexpected web collection")
+        try await wait("native Places") { host.gridMount.local && host.location == .places && host.browserTab.collection.listing != nil }
+        try check(host.gridMount.chrome?.header.isHidden == false, "Missing native controls")
         host.load(MissionStartPage.location)
         try await wait("native after Places") { page.showsStart && host.gridMount.startPage?.isHidden == false }
-        try check(page.existingWeb == nil, "Web view created after Places")
         print("Native collection round trip PASS")
-        print("Native grid PASS", "peak", page.peakWindow, "frames", grid.frames, "web loaded", page.requestedDocument, "web ranges", page.webFolderRanges)
+        print("Native grid PASS", "peak", page.peakWindow, "frames", grid.frames)
     }
 }

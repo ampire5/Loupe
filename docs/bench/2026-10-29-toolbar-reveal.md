@@ -120,3 +120,32 @@ first hover took 430 ms.
 | Fullscreen tab switched during transition | Leave the previous tab's toolbar alone. Apply the selected tab's policy again when the native host is ready. |
 | Fullscreen entry fails | Reset native auto-hide, restore windowed preference and reapply the windowed reveal controller. |
 | Close or exit before layout reconciliation | The deferred update leaves the closed window or windowed toolbar alone. |
+
+## December 19 — separate native tab and toolbar rows
+
+Measured in an isolated Loupe debug bundle on arm64 macOS 27.3, with a
+1040 × 720 window displaying a synthetic local folder. AppKit's expanded
+trailing accessory behaves differently depending on the linked SDK, even on
+the same running OS. The executable retained a macOS 26.0 deployment target
+in both runs.
+
+| Link SDK | Accessory frame in File View | Native path toolbar frame | Result |
+| --- | --- | --- | --- |
+| 26.0 | x 78, y 562, 962 × 158 | x 151, y 570, 666 × 32 | Toolbar overlaps accessory; its controls cannot reliably receive hits. |
+| 27.3 | x 78, y 602, 962 × 118 | x 151, y 570, 666 × 32 | Native toolbar lies entirely below the 118 pt tab strip. |
+
+The build scripts now pass the active SDK version to the linker. A guarded
+runtime check preserves the previous layout when either the OS or the link SDK
+is older. In a 3072 × 1728 real fullscreen window, the expanded title row was
+118 pt above a 51 pt toolbar. Pinned content ended at y 1559, while automatic
+hiding restored its top to y 1728. The direct-folder benchmark exercised
+logical tabs in both fullscreen viewer and File View, including live auto-hide
+and re-pinning and the return to windowed mode. The path control also grew
+and returned with a 260 pt window resize.
+
+The actual native-toolbar benchmark recorded main-thread CPU time for three
+File View visits and returns (92.982 / 11.441 ms, 61.313 / 10.483 ms,
+58.713 / 10.079 ms). Pinning the fullscreen header cost 0.976 ms and unpinning
+0.483 ms. The sort action cost 1.610 ms. These measurements are from the arm64
+Mac; the older SDK fallback and Intel performance have not been measured on
+an Intel Mac.

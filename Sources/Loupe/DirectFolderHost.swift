@@ -2,7 +2,6 @@ import AppKit
 import HomeScreenKit
 import LoupeCore
 import LoupeInspector
-import WebKit
 
 @MainActor final class FolderPresentationView: NSView {
     var onDrop: ((URL) -> Void)? {
@@ -47,9 +46,9 @@ import WebKit
 }
 
 /// Folder presentation inside an ordinary viewer window. The host retains the
-/// tab and its source target. WebKit never owns the filesystem or window.
-@MainActor final class DirectFolderHost: NSObject, WebFileWindowHost {
-    let webTab: BrowserTab
+/// tab and its source target.
+@MainActor final class DirectFolderHost: NSObject {
+    let browserTab: BrowserTab
     let source: LoupeHomeSource
     let collections: CollectionSource
     let details = RecentResumeDetails()
@@ -63,18 +62,15 @@ import WebKit
         get { dropContainer.onDrop }
         set {
             dropContainer.onDrop = newValue
-            updateGridDropRegistration()
         }
     }
-    private var gridDragTypes: [NSPasteboard.PasteboardType]?
     let header = MissionNavigationBar()
-    private var headerStyle: MissionHeaderStyle?
     private(set) var fileToolbar: NSToolbar?
     let tabMount = MissionTabMount()
     var focusLibrary: (() -> Void)?
     private(set) lazy var tools = DirectToolPage(source: source) { [weak self] in self?.focusLibrary?() }
     var showsTool: Bool { DirectToolPage.supports(location) }
-    var webPhotosInfo: HomeSourceInfo? {
+    var photosInfo: HomeSourceInfo? {
         guard case .source(let id) = location, PhotosLocation.owns(id) else { return nil }
         return source.photos.info(id)
     }
@@ -84,24 +80,24 @@ import WebKit
         case .source(HomeCollections.everything): "Everything"
         case .source(HomeCollections.stash): "Library"
         case MissionStartPage.location: "Start"
-        default: webPhotosInfo?.title ?? WebFilePilot.gridSurface(location)?.capitalized ?? "Places"
+        default: photosInfo?.title ?? NativeFolderPresentation.gridSurface(location)?.capitalized ?? "Places"
         }
     }
     let inspector: BrowserInspectorController
     private let places: BrowserPlaces
-    private var event: ((WebFileWindowEvent) -> Void)?
-    private(set) var page: WebFilePilot!
+    private var event: ((FolderPresentationEvent) -> Void)?
+    private(set) var page: NativeFolderPresentation!
     private var inspectorWidth: NSLayoutConstraint?
-    private var collection: BrowserCollection { webTab.collection }
+    private var collection: BrowserCollection { browserTab.collection }
     var location: BrowserLocation { collection.location }
-    var webAnchor: BrowserAnchor? { pendingAnchor ?? webTab.anchor }
-    var webSelection: String? { pendingSelection ?? collection.selection.primaryID }
-    var webMultiple: Bool { LoupeHomeSource.isLocalFileView(location) }
-    var webSortKeys: [BrowserSort.Key] {
+    var browserAnchor: BrowserAnchor? { pendingAnchor ?? browserTab.anchor }
+    var browserSelection: String? { pendingSelection ?? collection.selection.primaryID }
+    var allowsMultipleSelection: Bool { LoupeHomeSource.isLocalFileView(location) }
+    var sortKeys: [BrowserSort.Key] {
         switch location {
         case .folder: BrowserSort.Key.allCases
         case .source(HomeCollections.sessions), .source(HomeCollections.recent): [.date, .name]
-        default: webPhotosInfo?.sortKeys ?? []
+        default: photosInfo?.sortKeys ?? []
         }
     }
     private var options: BrowserCollection.Options {
@@ -109,13 +105,12 @@ import WebKit
               preservesOrder: location == .source(HomeFavorites.sourceID))
     }
     private var previousPlace: BrowserLocation?
-    var webSize: CGFloat { didSet { event?(.appearance) } }
-    private(set) var webInspector = false
-    var webFavorite: Bool { if case .folder(let url) = location { return places.isPinned(url) }; return false }
-    var webRequestsImages: Bool { webTab.phase == .visible && !webPaused }
-    var webPaused = false
-    var webGrid = false
-    var pilotSidebarActive = false
+    var cardSize: CGFloat { didSet { event?(.appearance) } }
+    private(set) var inspectorVisible = false
+    var isFavorite: Bool { if case .folder(let url) = location { return places.isPinned(url) }; return false }
+    var requestsImages: Bool { browserTab.phase == .visible && !presentationPaused }
+    var presentationPaused = false
+    var showsGrid = false
     var isSidebarVisible: Bool { page?.sidebarVisible ?? Settings.shared.config.homeSidebar }
     var sidebarWidth: CGFloat { CGFloat(Settings.shared.config.homeSidebarWidth) }
     var onFallback: ((BrowserLocation) -> Void)?
@@ -128,12 +123,12 @@ import WebKit
 
     init(tab: BrowserTab, folders: FolderBrowserSource, places: BrowserPlaces, source: LoupeHomeSource, collections: CollectionSource,
          store: ThumbnailStore, window: NSWindow) {
-        webTab = tab
+        browserTab = tab
         self.folders = folders
         self.source = source
         self.collections = collections
         self.places = places
-        webSize = CGFloat(Settings.shared.config.browserCardSize)
+        cardSize = CGFloat(Settings.shared.config.browserCardSize)
         target = BrowserTabSourceTarget(tab: tab)
         commands = NativeFileBrowserCommands(target: target, source: folders)
         sidebar = MissionSidebarAdapter(tab: tab, folders: folders)
@@ -147,7 +142,7 @@ import WebKit
         target.onCardChange = { [weak self] in self?.event?(.patch($0 ?? "")) }
         target.onNavigate = { [weak self] in self?.load($0, selecting: $1) }
         target.onReload = { [weak self] in self?.reload() }
-        target.onRename = { [weak self] in self?.performWebCommand(.rename) }
+        target.onRename = { [weak self] in self?.performFolderCommand(.rename) }
         tab.images.deliver = { [weak source] request in
             source?.wantImages(request.ids, visible: request.visibleCount, width: request.width)
         }
@@ -187,13 +182,13 @@ import WebKit
         header.onStart = { [weak self] in self?.load(MissionStartPage.location) }
         header.onNewTab = { [weak self] in self?.onNewTab?($0) }
         header.onSettings = { (NSApp.delegate as? AppDelegate)?.openSettings(page: nil) }
-        header.filterReturnView = { [weak self] in self?.page?.native55?.inputView67 ?? self?.page?.existingWeb }
+        header.filterReturnView = { [weak self] in self?.page?.native55?.inputView67 }
         inspector.onClose = { [weak self] in self?.toggleInspector() }
         container.isHidden = true
         container.translatesAutoresizingMaskIntoConstraints = false
         container.appearance = NSAppearance(named: .darkAqua)
-        page = WebFilePilot(home: self, folders: folders)
-        if FolderShell67.enabled { installNativeSidebar() }
+        page = NativeFolderPresentation(home: self, folders: folders)
+        installNativeSidebar()
         page.onSidebarVisibility = { [weak header] in header?.updateSidebar($0) }
         refreshMounts()
         page.startStore = store
@@ -203,58 +198,12 @@ import WebKit
 
     let gridMount = FolderShell67()
 
-    private func updateGridDropRegistration() {
-        guard let web = page?.existingWeb else { return }
-        if onDrop != nil {
-            guard gridDragTypes == nil else { return }
-            // The embedded grid uses no DOM drop targets. AppKit should deliver
-            // Finder file URLs to the containing browser instead of to WebKit.
-            gridDragTypes = web.registeredDraggedTypes
-            web.unregisterDraggedTypes()
-        } else if let gridDragTypes {
-            web.registerForDraggedTypes(gridDragTypes)
-            self.gridDragTypes = nil
-        }
-    }
-
-    func mountGrid(_ content: NSView) {
-        guard content.superview !== gridMount else { return }
-        content.removeFromSuperview()
-        if FolderShell67.enabled {
-            gridMount.attach(content, width: sidebarWidth)
-            updateGridDropRegistration()
-            return
-        }
-        gridMount.addSubview(content)
-        content.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([content.leadingAnchor.constraint(equalTo: gridMount.leadingAnchor),
-            content.trailingAnchor.constraint(equalTo: gridMount.trailingAnchor),
-            content.topAnchor.constraint(equalTo: gridMount.topAnchor),
-            content.bottomAnchor.constraint(equalTo: gridMount.bottomAnchor)])
-    }
-
-    func attachWebGrid(_ content: NSView, sources: Set<String>, event: @escaping (WebFileWindowEvent) -> Void) {
-        mountGrid(content)
-        attachShell(event: event)
-    }
-
-    func attachShell(event: @escaping (WebFileWindowEvent) -> Void) {
+    func attachShell(event: @escaping (FolderPresentationEvent) -> Void) {
         self.event = event
         gridMount.configureWidth(sidebarWidth)
         let view = gridMount
-        if FolderShell67.enabled {
-            fileToolbar = header.makeWindowToolbar()
-            header.menu = MissionToolbarMenu.shared.make()
-        } else {
-            headerStyle = MissionHeaderStyle(header)
-            header.translatesAutoresizingMaskIntoConstraints = false
-            container.addSubview(header)
-            NSLayoutConstraint.activate([
-                header.topAnchor.constraint(equalTo: container.topAnchor),
-                header.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-                header.trailingAnchor.constraint(equalTo: container.trailingAnchor)
-            ])
-        }
+        fileToolbar = header.makeWindowToolbar()
+        header.menu = MissionToolbarMenu.shared.make()
         for child in [tabMount as NSView, view] {
             child.translatesAutoresizingMaskIntoConstraints = false
             container.addSubview(child)
@@ -275,7 +224,7 @@ import WebKit
         ])
     }
 
-    func detachWebGrid() { event = nil }
+    func detachPresentation() { event = nil }
 
     func stop() {
         mountTask?.cancel()
@@ -286,7 +235,7 @@ import WebKit
         for token in observers { NSWorkspace.shared.notificationCenter.removeObserver(token) }
         observers.removeAll()
         if tools.superview != nil { tools.park() }
-        webTab.transition(to: .closed)
+        browserTab.transition(to: .closed)
         gridMount.setSidebarActive(false)
         page.stop()
         inspector.loader.isActive = false
@@ -298,10 +247,10 @@ import WebKit
     }
 
     func sync() {
-        if webTab.phase != .visible { header.closeProgressPopover() }
+        if browserTab.phase != .visible { header.closeProgressPopover() }
         page.sync()
-        if webTab.phase != .visible { header.cancelSiblingMenu() }
-        if showsTool, webTab.phase == .visible {
+        if browserTab.phase != .visible { header.cancelSiblingMenu() }
+        if showsTool, browserTab.phase == .visible {
             if tools.superview == nil {
                 tools.translatesAutoresizingMaskIntoConstraints = false
                 container.addSubview(tools)
@@ -314,15 +263,15 @@ import WebKit
             }
             if !tools.show(location) { onFallback?(location); return }
         } else if tools.superview != nil { tools.park() }
-        inspector.loader.isActive = webInspector && webTab.phase == .visible && webGrid
+        inspector.loader.isActive = inspectorVisible && browserTab.phase == .visible && showsGrid
         if let edge = inspectorWidth {
-            edge.constant = webInspector && webGrid ? -min(320, max(0, container.bounds.width - 360)) : 0
-            if inspector.isViewLoaded { inspector.view.isHidden = !webInspector || !webGrid }
+            edge.constant = inspectorVisible && showsGrid ? -min(320, max(0, container.bounds.width - 360)) : 0
+            if inspector.isViewLoaded { inspector.view.isHidden = !inspectorVisible || !showsGrid }
         }
     }
 
     func toggleInspector() {
-        guard webGrid else { return }
+        guard showsGrid else { return }
         if !inspector.isViewLoaded {
             let view = inspector.view
             view.translatesAutoresizingMaskIntoConstraints = false
@@ -334,7 +283,7 @@ import WebKit
                 view.bottomAnchor.constraint(equalTo: container.bottomAnchor)
             ])
         }
-        webInspector.toggle()
+        inspectorVisible.toggle()
         inspector.loader.select(target.selectedEntry)
         sync()
         event?(.appearance)
@@ -346,7 +295,7 @@ import WebKit
         header.cancelSiblingMenu()
         let photos: Bool
         if case .source(let id) = place { photos = PhotosLocation.owns(id) } else { photos = false }
-        if !photos, place != MissionStartPage.location, !DirectToolPage.supports(place), WebFilePilot.gridSurface(place) == nil {
+        if !photos, place != MissionStartPage.location, !DirectToolPage.supports(place), NativeFolderPresentation.gridSurface(place) == nil {
             onFallback?(place)
             return
         }
@@ -368,14 +317,14 @@ import WebKit
         pendingSelection = selecting
         sidebar.follow(place, root: root)
         if place == MissionStartPage.location || DirectToolPage.supports(place) {
-            if collection.location != place { collection.history.remember(selection: collection.selection.primaryID, scroll: CGFloat(webTab.scrollOffset), anchor: webTab.anchor) }
+            if collection.location != place { collection.history.remember(selection: collection.selection.primaryID, scroll: CGFloat(browserTab.scrollOffset), anchor: browserTab.anchor) }
             collection.history.go(to: place)
-            webTab.resetListing()
-            webTab.cards.resetPlace()
-            webTab.images.clear()
+            browserTab.resetListing()
+            browserTab.cards.resetPlace()
+            browserTab.images.clear()
             sync()
-            guard webTab.phase != .closed else { return }
-            if showsTool && webTab.phase == .visible { tools.focusPage() }
+            guard browserTab.phase != .closed else { return }
+            if showsTool && browserTab.phase == .visible { tools.focusPage() }
             refreshHeader()
             onChange?()
             return
@@ -383,14 +332,14 @@ import WebKit
         let sort = source.sort(for: place)
         let info = BrowserCollection.Options(groupsByDate: place == .source(HomeCollections.recent) && sort.key == .date,
                                              preservesOrder: place == .source(HomeFavorites.sourceID))
-        webTab.open(place, from: source, recursive: target.includesSubfolders,
+        browserTab.open(place, from: source, recursive: target.includesSubfolders,
                     sort: sort, info: info, selecting: selecting, filter: filter, selectionBookmark: bookmark) { [weak self] in
             guard let self, self.location == place else { return }
             self.sync()
             self.publish()
         }
         if !rememberingViewport {
-            webTab.rememberViewport(anchor, offset: 0)
+            browserTab.rememberViewport(anchor, offset: 0)
             if selecting == nil { collection.select(.clear) }
         }
         sync()
@@ -398,7 +347,7 @@ import WebKit
         onChange?()
     }
 
-    func reload() { load(location, selecting: webSelection, anchor: webAnchor, keepFilter: true) }
+    func reload() { load(location, selecting: browserSelection, anchor: browserAnchor, keepFilter: true) }
 
     private func publish() {
         if case .folder = location, let listing = collection.listing, listing.complete {
@@ -416,12 +365,12 @@ import WebKit
 
     private func selectionChanged() {
         event?(.patch(""))
-        if webInspector { inspector.loader.select(target.selectedEntry) }
+        if inspectorVisible { inspector.loader.select(target.selectedEntry) }
         onChange?()
     }
 
     func selectAll() {
-        guard webMultiple, webTab.phase == .visible else { return }
+        guard allowsMultipleSelection, browserTab.phase == .visible else { return }
         collection.select(.all)
         selectionChanged()
     }
@@ -436,7 +385,7 @@ import WebKit
             }.value
             guard !Task.isCancelled, let self, roots != volumeRoots else { return }
             volumeRoots = roots
-            if webTab.phase == .visible { refreshHeader() }
+            if browserTab.phase == .visible { refreshHeader() }
         }
     }
 
@@ -453,7 +402,7 @@ import WebKit
         header.allowsNameFilter = location != MissionStartPage.location
         if case .folder(let url) = location { header.supportsRecursion = folders.supportsRecursiveListing(in: url) }
         else { header.supportsRecursion = false }
-        let name = (showsTool || webPhotosInfo != nil) ? locationTitle : current == MissionStartPage.location ? "Start" : WebFilePilot.gridSurface(current)?.capitalized ?? "Places"
+        let name = (showsTool || photosInfo != nil) ? locationTitle : current == MissionStartPage.location ? "Start" : NativeFolderPresentation.gridSurface(current)?.capitalized ?? "Places"
         path.append((name, current))
         header.kind = collection.filter.kind
         header.recursive = target.includesSubfolders
@@ -465,7 +414,7 @@ import WebKit
         switch command {
         case .back: move(.back)
         case .forward: move(.forward)
-        case .up: performWebCommand(.up)
+        case .up: performFolderCommand(.up)
         case .navigate(let place): load(place)
         case .chooseFolder: onChoose?()
         case .sidebar: page.toggleSide()
@@ -480,7 +429,7 @@ import WebKit
     }
 
     var canShowProgressPopover: Bool {
-        webTab.phase == .visible && header.canShowProgressPopover
+        browserTab.phase == .visible && header.canShowProgressPopover
     }
 
     func showProgressPopover() {
@@ -501,19 +450,19 @@ import WebKit
     func filter(_ value: BrowserFilter) {
         pendingAnchor = nil
         pendingSelection = nil
-        webTab.rearrange(filter: value, info: options) { [weak self] in self?.publish() }
+        browserTab.rearrange(filter: value, info: options) { [weak self] in self?.publish() }
     }
 
-    func performWebCommand(_ command: WebFileWindowCommand) {
+    func performFolderCommand(_ command: FolderPresentationCommand) {
         switch command {
         case .navigate(let place): load(place)
         case .card(let action, let id):
             pendingSelection = nil
-            webTab.perform(action, id: id, selectionChanged: { self.selectionChanged() }, open: open)
+            browserTab.perform(action, id: id, selectionChanged: { self.selectionChanged() }, open: open)
         case .openSelected: if let entry = target.selectedEntry { open(entry, .open) }
         case .sort(let key):
             _ = collection.chooseSort(key)
-            webTab.rearrange(info: options) { [weak self] in self?.publish() }
+            browserTab.rearrange(info: options) { [weak self] in self?.publish() }
             source.setSort(collection.sortChoice.current, for: location)
         case .history(let back): move(back ? .back : .forward)
         case .up:
@@ -526,64 +475,40 @@ import WebKit
         case .pickFolder: onChoose?()
         case .revealFolder: sidebar.follow(location)
         case .rename:
-            if let request = webTab.pilotRenameTarget() {
+            if let request = browserTab.pilotRenameTarget() {
                 event?(.rename(request.entry, request.index, request.selectionLength))
             }
         }
     }
 
     private func open(_ entry: BrowserEntry, _ click: HomeClick) {
-        if webPhotosInfo == nil && click == .open && entry.isContainer { load(.folder(entry.url)) }
+        if photosInfo == nil && click == .open && entry.isContainer { load(.folder(entry.url)) }
         else { source.open(entry, in: location, sort: collection.sortChoice.current, how: click) }
     }
 
     private func move(_ step: BrowserTab.Move) {
-        guard let arrival = webTab.navigate(step, offset: CGFloat(webTab.scrollOffset)) else { return }
+        guard let arrival = browserTab.navigate(step, offset: CGFloat(browserTab.scrollOffset)) else { return }
         target.includesSubfolders = false
-        webTab.cards.resetPlace()
+        browserTab.cards.resetPlace()
         load(arrival.location, selecting: arrival.selection, anchor: collection.history.anchor(for: arrival.location))
     }
 
-    func renameWebEntry(id: String, revision: Int, name: String) async throws {
-        if let result = try await webTab.commitPilotRename(id: id, revision: revision, name: name,
+    func renameFolderEntry(id: String, revision: Int, name: String) async throws {
+        if let result = try await browserTab.commitPilotRename(id: id, revision: revision, name: name,
                                                            rename: { try await self.folders.rename($0, to: $1) }) {
-            webTab.presentPilotRename(result) { [weak self] in self?.publish() }
+            browserTab.presentPilotRename(result) { [weak self] in self?.publish() }
         }
     }
 
-    func webMenu(id: String) -> NSMenu? {
+    func folderMenu(id: String) -> NSMenu? {
         guard let index = collection.index(of: id), index >= collection.visibleStart else { return nil }
         if !collection.selection.ids.contains(id) { collection.select(.single, id: id); selectionChanged() }
         return commands.menu(for: id)
     }
 
-    func routeSidebar(_ destination: SidebarNavigation.Destination?) {
-        switch destination {
-        case .here(let place, let root): load(place, root: root)
-        case .newTab(let url): onNewTab?(url)
-        case nil: break
-        }
-    }
-    func movePilotFavorite(_ folder: URL, before other: URL?) { sidebar.moveFavorite(folder, before: other) }
-
-    func pilotSidebarMenu(_ index: Int) -> NSMenu? {
-        let menu = NSMenu()
-        guard case .row(let row, _, _, _) = webTab.sidebar.presentation.line(at: index) else { return nil }
-        for action in sidebar.menu(at: index) {
-            let item = menu.addItem(withTitle: action.title, action: #selector(sideAction(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = (index, row.location, action.id)
-        }
-        return menu.items.isEmpty ? nil : menu
-    }
-    @objc private func sideAction(_ sender: NSMenuItem) {
-        guard webTab.phase == .visible, let (index, location, id) = sender.representedObject as? (Int, BrowserLocation, String),
-              case .row(let row, _, _, _) = webTab.sidebar.presentation.line(at: index), row.location == location else { return }
-        sidebar.performMenu(id, at: index)
-    }
-
     var extraSources: [(String, BrowserLocation)] = []
-    func showPilotSources(in view: NSView, at point: CGPoint) {
+
+    func showSources(in view: NSView, at point: CGPoint) {
         let menu = NSMenu()
         let rows: [(String, BrowserLocation)] = [("Files", .places), ("Start", MissionStartPage.location),
             ("Recent", .source(HomeCollections.recent)), ("Favorites", .source(HomeFavorites.sourceID)),
@@ -593,7 +518,7 @@ import WebKit
             let item = menu.addItem(withTitle: name, action: #selector(chooseSource(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = place
-            if location == place || (place == .source(PhotosLocation.root) && webPhotosInfo != nil) || (place == .places && webMultiple && location != .source(HomeFavorites.sourceID)) { item.state = .on }
+            if location == place || (place == .source(PhotosLocation.root) && photosInfo != nil) || (place == .places && allowsMultipleSelection && location != .source(HomeFavorites.sourceID)) { item.state = .on }
         }
         menu.popUp(positioning: nil, at: point, in: view)
     }
@@ -614,17 +539,17 @@ extension DirectFolderHost {
         panel.searchEnabled = true
         panel.searchSortEnabled = true
         panel.sortedGlobalSearch = page.sidebarLookup
-        panel.onPresentSources = { [weak self] in self?.showPilotSources(in: $0, at: $1) }
+        panel.onPresentSources = { [weak self] in self?.showSources(in: $0, at: $1) }
         var chosenRoot: SidebarTree.Root?
         panel.onChooseRoot = { chosenRoot = $0 }
         panel.onOpen = { [weak self] place in
             defer { chosenRoot = nil }
             self?.load(place, root: chosenRoot)
         }
-        panel.onExpand = { [weak self] in self?.webTab.sidebar.expand($0) }
-        panel.onCollapse = { [weak self] in self?.webTab.sidebar.collapse($0) }
-        panel.onToggleSection = { [weak self] in self?.webTab.sidebar.toggleSection($0) }
-        panel.onFoldFolders = { [weak self] in self?.webTab.sidebar.foldAll() }
+        panel.onExpand = { [weak self] in self?.browserTab.sidebar.expand($0) }
+        panel.onCollapse = { [weak self] in self?.browserTab.sidebar.collapse($0) }
+        panel.onToggleSection = { [weak self] in self?.browserTab.sidebar.toggleSection($0) }
+        panel.onFoldFolders = { [weak self] in self?.browserTab.sidebar.foldAll() }
         panel.onLocateFolder = { [weak self, weak panel] in
             guard let self else { return }
             sidebar.follow(location)

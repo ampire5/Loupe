@@ -102,13 +102,6 @@ import HomeScreenKit
         if let route = Route(rawValue: sender.tag) { navigate?(route) }
     }
 
-    func setWebPresentation(_ enabled: Bool) {
-        guard scroll.isHidden != enabled else { return }
-        scroll.isHidden = enabled
-        setAccessibilityHidden(enabled)
-        if enabled { pause() }
-    }
-
     func pause() { covers?.cancel(); covers = nil }
 
     func present(_ recent: [RecentEntry]) {

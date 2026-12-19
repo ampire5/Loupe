@@ -1,5 +1,4 @@
 import AppKit
-import ImageIO
 import LoupeCore
 import PDFKit
 import StashKitUI
@@ -630,10 +629,6 @@ import StashKitUI
                 if FolderShell67.enabled, controller.directFolder != nil {
                     return card(.fileView, name: folder.lastPathComponent, folder: folder.path, preview: .folderArtwork(folder))
                 }
-                if let key = controller.webFilePilot?.overviewPreview(for: folder) {
-                    return card(.fileView, name: folder.lastPathComponent, folder: folder.path,
-                                preview: .liveGrid(folder, key))
-                }
                 let cover = sources.folderCoverFiles
                 return card(.fileView, name: folder.lastPathComponent, folder: folder.path,
                             preview: cover.isEmpty ? .none : .folderCover(cover, revisions: sources.folderCoverStamps))
@@ -658,21 +653,6 @@ import StashKitUI
 
     func tabOverviewPictures(for card: TabOverviewCard, maxPixel: Int, owner: Int) async -> TabOverviewPreviewResult {
         guard !Task.isCancelled else { return TabOverviewPreviewResult() }
-        if case .liveGrid(let folder, let key) = card.preview {
-            guard let page = liveOverviewTab(card.id, owner: owner)?.webFilePilot,
-                  page.overviewPreview(for: folder) == key,
-                  let url = URL(string: key), let data = page.images.data(for: url) else { return .init() }
-            let image = await Task.detached(priority: .userInitiated) { () -> CGImage? in
-                guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-                return CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                    kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceShouldCacheImmediately: true,
-                    kCGImageSourceThumbnailMaxPixelSize: maxPixel
-                ] as CFDictionary)
-            }.value
-            guard let image, !Task.isCancelled, page.overviewPreview(for: folder) == key else { return .init() }
-            return TabOverviewPreviewResult(images: [image])
-        }
         if case .pdfPage = card.preview {
             guard let image = overviewPDFRaster(for: card, owner: owner) else { return TabOverviewPreviewResult() }
             return TabOverviewPreviewResult(images: [await TabOverviewModel.resizedPreview(image, maxPixel: maxPixel)])
@@ -688,7 +668,7 @@ import StashKitUI
         case .folderArtwork(let folder):
             guard let image = await FolderArtwork.shared.resolve(folder, store: store), !Task.isCancelled else { return .init() }
             return .init(images: [await TabOverviewModel.resizedPreview(image, maxPixel: maxPixel)])
-        case .none, .liveGrid, .pdfPage: return TabOverviewPreviewResult()
+        case .none, .pdfPage: return TabOverviewPreviewResult()
         case .pdfCover(let url, let view):
             guard await TabOverviewModel.pendingPDFStartsAtFirstPage(view),
                   let receipt = await store.tabOverviewThumbnail(url, maxPixel: maxPixel, applyingOrientation: true)
@@ -842,12 +822,11 @@ import StashKitUI
     }
 
     private func stageBrowserTab(beside front: ViewerWindowController, folder: URL?) -> Bool {
-        guard front.webFilePilotEnabled, let anchor = front.window,
+        guard let anchor = front.window,
               let group = anchor.tabGroup, let index = group.windows.firstIndex(of: anchor),
               let controller = makeController?(), let window = controller.window else { return false }
-        controller.webFilePilotEnabled = true
         // Join the group before creating the strip, so AppKit never builds a temporary
-        // one-window group. Keep the previous tab selected until the new document lays out.
+        // one-window group. Keep the previous tab selected until the new presentation lays out.
         group.insertWindow(window, at: index + 1)
         controller.syncFullScreen()
         controller.browserVisibilityChanged(true)
@@ -863,24 +842,24 @@ import StashKitUI
                     refreshVisibility()
                     return
                 }
-                controller.revealingWebTab = true
+                controller.revealingBrowserTab = true
                 group.selectedWindow = window
                 // The staged trace showed a 70 ms gap until the occlusion notification.
                 DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(140)) { [weak self, weak controller] in
                     guard let self, let controller, hasViewer(controller) else { return }
-                    controller.revealingWebTab = false
+                    controller.revealingBrowserTab = false
                     controller.browserVisibilityChanged(Self.isVisible(controller))
                 }
                 if anchor.isKeyWindow || window.isKeyWindow || NSApp.keyWindow == nil {
                     controller.showWindow(nil)
-                    if let pilot = controller.webFilePilot { pilot.focusContent(in: window) }
+                    if let pilot = controller.folderPresentation { pilot.focusContent(in: window) }
                     else { window.makeFirstResponder(controller.browserView) }
                 }
             }
-            if !controller.revealingWebTab { controller.browserVisibilityChanged(Self.isVisible(controller)) }
+            if !controller.revealingBrowserTab { controller.browserVisibilityChanged(Self.isVisible(controller)) }
             refreshVisibility()
         }
-        if let page = controller.webFilePilot { page.revealWhenReady(reveal) }
+        if let page = controller.folderPresentation { page.revealWhenReady(reveal) }
         else { reveal() }
         return true
     }
@@ -979,7 +958,6 @@ import StashKitUI
         guard let anchorWindow = anchor?.window, let controller = makeController?(), let window = controller.window else {
             return nil
         }
-        controller.webFilePilotEnabled = anchor?.webFilePilotEnabled == true
         anchorWindow.addTabbedWindow(window, ordered: .above)
         scheduleMissionTabRefresh()
         // `key` false: a tab of a restored session (`restoreWindow`), whose selected tab alone may be made key.
@@ -989,11 +967,24 @@ import StashKitUI
     }
 
     func openComparison(_ files: [URL], from source: ViewerWindowController) {
-        guard files.count == 2, files[0] != files[1],
-              let controller = makeTab(beside: source, key: false) else { return }
+        guard files.count == 2, files[0] != files[1] else { return }
+        let controller: ViewerWindowController
+        var fullScreen = false
+        if MissionWorkspace.enabled || source.missionSessions != nil {
+            // Keep the comparison transient and outside the logical tab's native window.
+            guard let (comparison, followFullScreen) = makeWindow(from: source, key: false) else { return }
+            controller = comparison
+            controller.missionSessions = nil
+            controller.window?.tabbingMode = .disallowed
+            fullScreen = followFullScreen
+        } else {
+            guard let tab = makeTab(beside: source, key: false) else { return }
+            controller = tab
+        }
         controller.showComparison(files)
         controller.showWindow(nil)
         controller.bringToFront()
+        if fullScreen { controller.enterFullScreen() }
         // A native toolbar menu may open a selected tab without delivering its key notification
         // in this turn. Route cache ownership explicitly, as with an ordinary file opened in a tab.
         DispatchQueue.main.async { [weak self, weak controller] in
@@ -1352,7 +1343,10 @@ import StashKitUI
     /// done), else the last key one left. A later key change re-activates as usual.
     private func closed(_ controller: ViewerWindowController) {
         guard let i = index(of: controller) else { return }
-        if !isQuitting, entries.count == 1 { MissionWorkspace.save([controller]) }
+        if !isQuitting, controller.missionSessions != nil,
+           !entries.contains(where: { $0.controller !== controller && $0.controller.missionSessions != nil }) {
+            MissionWorkspace.save([controller])
+        }
         controller.stopPresentationsForWindowClose()
         if sessions != nil, beforeCloses == nil {
             beforeCloses = snapshot()

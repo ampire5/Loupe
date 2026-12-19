@@ -14,7 +14,7 @@ import Testing
                                                 folderSettings: FolderSettings(database: nil), recent: nil)
         defer { controller.window?.close() }
         controller.useDirectFolders = true
-        controller.webFilePilotEnabled = true
+
         controller.browserVisibilityChanged(true)
         controller.startEmpty()
         let host = try #require(controller.directFolder)
