@@ -2,7 +2,7 @@
 # Builds build/Loupe.app (release, for $DEPS_ARCH: the Mac's own architecture unless set, scripts/libjxl-env.sh). Only
 # the Loupe product is built. Its decoders (libjpeg-turbo, Loupe's own libjxl and their dependencies) are linked in
 # statically (scripts/build-deps.sh), so the app bundles no dylibs; libheif is not linked by the app.
-# Usage: scripts/make-app.sh [--install] [--distribution] [--label NAME] [--live-ui]
+# Usage: scripts/make-app.sh [--install] [--distribution] [--label NAME] [--live-ui | --navigation-rc]
 # Playback is declared in the installed app (--install) and in distribution bundles (--distribution).
 # --label, or env LOUPE_BUILD_LABEL, names the build in Loupe › About Loupe, e.g. L7.
 set -euo pipefail
@@ -10,12 +10,14 @@ cd "$(dirname "$0")/.."
 install=0
 distribution=0
 live_ui=0
+navigation_rc=0
 configuration=release
 label=${LOUPE_BUILD_LABEL:-}
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --install) install=1 ;;
         --distribution) distribution=1 ;;
+        --navigation-rc) navigation_rc=1 ;;
         --live-ui) live_ui=1 ;;
         --label) label=${2:?--label needs a name}; shift ;;
         --label=*) label=${1#--label=} ;;
@@ -23,6 +25,11 @@ while [[ $# -gt 0 ]]; do
     esac
     shift
 done
+if [[ $navigation_rc == 1 ]]; then
+    [[ $live_ui == 0 && ${LOUPE_ZOOM_LAB:-0} == 0 ]] || exit 2
+    LOUPE_LOGICAL_TABS=1
+    label=${label:-Navigation RC}
+fi
 if [[ $live_ui == 1 ]]; then
     if [[ $install == 1 || $distribution == 1 ]]; then
         echo "error: --live-ui creates a development app only" >&2
@@ -47,6 +54,7 @@ if [[ ${LOUPE_ZOOM_LAB:-0} == 1 ]]; then
     [[ ${LOUPE_LOGICAL_TABS:-0} == 1 && $live_ui == 0 && $install == 0 && $distribution == 0 ]] || exit 2
     app="build/Loupe Zoom Lab.app"
 fi
+if [[ $navigation_rc == 1 ]]; then app="build/Loupe.app"; fi
 if [[ $live_ui == 1 ]]; then app="build/Loupe Live UI.app"; fi
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
@@ -157,7 +165,7 @@ if [[ ${LOUPE_WEB_FILE_PILOT:-0} == 1 ]]; then
     if [[ ${LOUPE_LOGICAL_TABS:-0} == 1 ]]; then
         plist="$app/Contents/Info.plist"
         plutil -replace LoupeLogicalTabs -bool true "$plist"
-        if [[ $live_ui != 1 ]]; then
+        if [[ $live_ui != 1 && $navigation_rc == 0 ]]; then
             plutil -replace CFBundleIdentifier -string local.loupe.mission46 "$plist"
             plutil -replace CFBundleDisplayName -string "Loupe Mission" "$plist"
             plutil -replace CFBundleName -string "Loupe Mission" "$plist"
@@ -171,17 +179,21 @@ if [[ ${LOUPE_WEB_FILE_PILOT:-0} == 1 ]]; then
     fi
 fi
 # Document icons, one per format (CFBundleTypeIconFile in Info.plist), from the image lab's doc_icons.sh.
-if [[ ${LOUPE_ZOOM_LAB:-0} == 1 ]]; then
+if [[ ${LOUPE_ZOOM_LAB:-0} == 1 || $navigation_rc == 1 ]]; then
     cp Sources/Loupe/WebUI/renderer.js "$app/Contents/Resources/"
     plist="$app/Contents/Info.plist"
     plutil -replace LoupeToolbarAccessory -bool true "$plist"
     plutil -replace LoupeZoomLab -bool true "$plist"
     plutil -replace LoupeNativeFolderShell -bool true "$plist"
     plutil -replace LoupeNativeViewerCommands -bool true "$plist"
-    plutil -replace CFBundleIdentifier -string local.loupe.zoom763 "$plist"
-    for key in CFBundleName CFBundleDisplayName; do
-        plutil -replace "$key" -string "Loupe Zoom Lab" "$plist"
-    done
+    if [[ $navigation_rc == 1 ]]; then
+        plutil -replace LoupeNavigationRC -bool true "$plist"
+    else
+        plutil -replace CFBundleIdentifier -string local.loupe.zoom763 "$plist"
+        for key in CFBundleName CFBundleDisplayName; do
+            plutil -replace "$key" -string "Loupe Zoom Lab" "$plist"
+        done
+    fi
 fi
 cp Resources/DocumentIcons/*.icns "$app/Contents/Resources/"
 # App icon: the Icon Composer package (art.png rendered outside this repository) is compiled by

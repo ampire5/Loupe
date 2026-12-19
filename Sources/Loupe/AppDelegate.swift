@@ -240,7 +240,7 @@ import UniformTypeIdentifiers
     /// empty cache and leaves the user's alone.
     private static let thumbnailDirectory: URL? = {
         guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
-        var directory = caches.appendingPathComponent(MissionWorkspace.enabled ? "Loupe Mission" : "Loupe", isDirectory: true)
+        var directory = caches.appendingPathComponent(MissionWorkspace.enabled && !MissionWorkspace.usesReleaseProfile ? "Loupe Mission" : "Loupe", isDirectory: true)
         if DebugLog.isEnabled, let path = ProcessInfo.processInfo.environment["LOUPE_CACHE_DIR"], !path.isEmpty {
             directory = URL(fileURLWithPath: path, isDirectory: true)
         }
@@ -320,7 +320,8 @@ import UniformTypeIdentifiers
         guard canUseLaunchViewer(controller), generation == externalOpenGeneration else { return }
         if MissionWorkspace.enabled {
             Task { [weak self, weak controller] in
-                let windows = await MissionWorkspace.store.loadWindows()
+                let windows = await MissionWorkspace.startupWindows(
+                    sessions: self?.sessions, restoreAll: Settings.shared.config.sessionRestore == .last)
                 guard let self, let controller, !self.isTerminating, self.canUseLaunchViewer(controller),
                       generation == self.externalOpenGeneration else { return }
                 guard let first = windows.first, controller.missionSessions?.restore(first) == true else {

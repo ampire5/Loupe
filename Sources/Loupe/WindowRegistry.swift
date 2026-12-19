@@ -467,7 +467,7 @@ import StashKitUI
         entries[index].pinnedInOverview.toggle()
         let pinned = entries[index].pinnedInOverview
         entries[index].controller.setTabPinned(pinned)
-        if !pinned, !isQuitting, restoresUnderway == 0, let sessions {
+        if !MissionWorkspace.usesReleaseProfile, !pinned, !isQuitting, restoresUnderway == 0, let sessions {
             let current = snapshot()
             if !current.windows.isEmpty, current.isOnlyHome {
                 sessions.saveLast(current, replacingPinnedHome: true)
@@ -1092,7 +1092,7 @@ import StashKitUI
 
     /// Last Session in 2 s (one snapshot for a burst of changes).
     private func scheduleLastSave() {
-        guard sessions != nil, !lastSaveScheduled else { return }
+        guard !MissionWorkspace.usesReleaseProfile, sessions != nil, !lastSaveScheduled else { return }
         lastSaveScheduled = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
             guard let self else { return }
@@ -1104,6 +1104,7 @@ import StashKitUI
 
     /// Captures the open windows on the main actor before the app flushes the session queue.
     func stageLastForQuit() {
+        guard !MissionWorkspace.usesReleaseProfile else { return }
         guard let sessions, !entries.isEmpty, restoresUnderway == 0 else { return }
         sessions.saveLast(snapshot())
     }
@@ -1369,7 +1370,7 @@ import StashKitUI
         }
         if entries.isEmpty {
             // The last window (all its tabs) keeps its place in Last Session.
-            if !isQuitting, let sessions, let before = beforeCloses {
+            if !MissionWorkspace.usesReleaseProfile, !isQuitting, let sessions, let before = beforeCloses {
                 sessions.saveLast(before)
                 Task { await sessions.flush() }
             }

@@ -77,6 +77,72 @@ import LoupeCore
         }, selected: selected, nextID: nextID)
     }
 
+    /// Migrates the legacy window's visible tab destinations without consulting the filesystem.
+    static func importing(_ window: SessionSnapshot.Window) -> Snapshot? {
+        guard !window.tabs.isEmpty else { return nil }
+        let root = URL(fileURLWithPath: "/", isDirectory: true)
+        let pins = Set(window.pinnedTabs ?? [])
+
+        func fileURL(_ path: String?) -> URL? {
+            guard let path, path.hasPrefix("/"), path != "/" else { return nil }
+            return URL(fileURLWithPath: path, isDirectory: false)
+        }
+
+        func folderURL(_ path: String?) -> URL? {
+            guard let path, path.hasPrefix("/") else { return nil }
+            return URL(fileURLWithPath: path, isDirectory: true)
+        }
+
+        func parkedFolder(_ under: SessionSnapshot.Tab?) -> URL? {
+            switch under {
+            case .file(let path, _): fileURL(path)?.deletingLastPathComponent()
+            case .homeOver(_, let path, let previous, _): folderURL(path) ?? parkedFolder(previous)
+            default: nil
+            }
+        }
+
+        var pinned: [Snapshot.Entry] = []
+        var unpinned: [Snapshot.Entry] = []
+        for (index, old) in window.tabs.enumerated() {
+            var entry = Snapshot.Entry(id: index + 1, folder: root, saved: nil, scroll: nil,
+                                       pinned: pins.contains(index), viewer: nil, view: nil,
+                                       start: false, source: nil, places: nil, surfaceTitle: nil)
+
+            func showHome(_ home: HomeTab, folder: URL?) {
+                entry.folder = folder ?? root
+                if case .source(let key) = HomeCollections.location(of: home) {
+                    entry.source = key
+                    entry.surfaceTitle = WindowTitle.title(of: home)
+                } else if folder == nil {
+                    entry.places = true
+                    entry.surfaceTitle = WindowTitle.title(of: home)
+                }
+            }
+
+            switch old {
+            case .file(let path, let view):
+                if let file = fileURL(path) {
+                    entry.viewer = file
+                    entry.view = view
+                    entry.folder = file.deletingLastPathComponent()
+                } else {
+                    entry.start = true
+                }
+            case .home(let home):
+                showHome(home, folder: nil)
+            case .homeOver(let home, let path, let under, let browser):
+                showHome(home, folder: folderURL(path) ?? parkedFolder(under))
+                entry.saved = browser
+            case .gallery:
+                showHome(.stash, folder: nil)
+            }
+            if entry.pinned { pinned.append(entry) } else { unpinned.append(entry) }
+        }
+        let tabs = pinned + unpinned
+        let selected = window.tabs.indices.contains(window.selected) ? window.selected + 1 : tabs[0].id
+        return Snapshot(tabs: tabs, selected: selected, nextID: window.tabs.count + 1)
+    }
+
     @discardableResult
     func restore(_ snapshot: Snapshot) -> Bool {
         let ids = Set(snapshot.tabs.map(\.id))

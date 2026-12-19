@@ -1,7 +1,9 @@
 import AppKit
+import LoupeCore
 
 /// Only explicitly flagged builds use logical sessions. Normal launches retain native routing.
 enum MissionWorkspace {
+    static let usesReleaseProfile = Bundle.main.object(forInfoDictionaryKey: "LoupeNavigationRC") as? Bool == true
     static let enabled = Bundle.main.object(forInfoDictionaryKey: "LoupeLogicalTabs") as? Bool == true
     static let directory: URL = {
         #if DEBUG
@@ -10,10 +12,22 @@ enum MissionWorkspace {
             return URL(fileURLWithPath: path, isDirectory: true)
         }
         #endif
+        if usesReleaseProfile { return URL.applicationSupportDirectory.appendingPathComponent("Loupe", isDirectory: true) }
         let lab = Bundle.main.object(forInfoDictionaryKey: "LoupeZoomLab") as? Bool == true
         return URL.applicationSupportDirectory.appendingPathComponent(lab ? "Loupe Zoom Lab" : "Loupe Mission", isDirectory: true)
     }()
     @MainActor static let store = MissionTabSessionStore(url: directory.appendingPathComponent("windows.json"))
+
+    @MainActor static func startupWindows(sessions: SessionStore?, restoreAll: Bool) async -> [MissionTabSessions.Snapshot] {
+        let saved = await store.loadWindows()
+        guard usesReleaseProfile else { return saved }
+        if !saved.isEmpty {
+            return saved.compactMap { $0.forStartup(restoreAll: restoreAll) }
+        }
+        guard let legacy = await sessions?.last() else { return [] }
+        let source = restoreAll ? legacy : legacy.pinnedOnly
+        return source.windows.compactMap { MissionTabSessions.importing($0) }
+    }
 
     @MainActor static func configure(_ viewer: ViewerWindowController) {
         let sessions = MissionTabSessions(folder: URL(fileURLWithPath: "/", isDirectory: true))
@@ -61,5 +75,16 @@ extension WindowRegistry {
         window.setFrame(NSRect(origin: .zero, size: size), display: false)
         window.setFrameTopLeftPoint(point)
         if !transferMission(id, from: source, to: target, gap: nil, newWindow: true) { window.close() }
+    }
+}
+
+extension MissionTabSessions.Snapshot {
+    func forStartup(restoreAll: Bool) -> Self? {
+        guard !restoreAll else { return self }
+        var snapshot = self
+        snapshot.tabs = tabs.filter(\.pinned)
+        guard let first = snapshot.tabs.first else { return nil }
+        if !snapshot.tabs.contains(where: { $0.id == selected }) { snapshot.selected = first.id }
+        return snapshot
     }
 }

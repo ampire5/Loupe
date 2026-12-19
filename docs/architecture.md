@@ -589,6 +589,21 @@ For a neighbour with a full allocation, `ImageCache` retains the original decode
 its preview already requires decoding every pixel. The existing gate and full upload
 reservation still apply. Preview-only neighbours and inexpensive previews are unchanged.
 
+## Navigation release candidate
+
+`scripts/make-app.sh --navigation-rc` enables the logical workspace and Metal grid
+under the ordinary Loupe identity, with its file types, URL scheme and regular cache.
+The separate experimental build keeps its own workspace. The candidate uses the
+existing release database. At launch, `MissionWorkspace` reads its own windows.json
+and falls back to converting the previous native session when no logical snapshot is
+available. It applies the restore preference, preserving selected identity when
+grouping pinned tabs. See `MissionTabImportTests` and `MissionWorkspaceStartupTests`.
+
+The registry leaves the native last-session record intact for rollback. Other state,
+including file positions, is still shared. Conversion keeps the visible destination.
+It cannot reconstruct native window geometry, a parked viewer beneath Home, gallery
+playback or per-window aspect zoom memories. Named sessions remain in the database.
+
 ## Photo transitions
 
 `ViewerView` records step input before StepGate and applies the wheel pause only to consecutive wheel events.
@@ -600,7 +615,7 @@ snapshot. `RenderLoop` uses one bounded GPU copy of an earlier positively presen
 output geometry and color. Dissolve accepts a matching unnamed profile when the
 uploaded image already uses the sRGB transfer curve. The layer composites the next photo in linear light for Dissolve, or moves
 both photo frames for Short Slide. The current photo can register a presentation once its pixels appear.
-The saved style and duration are in Interface. Off and Reduce Motion keep the direct rendering path.
+The saved style and duration are in Interface. Duration accepts 0–1500 ms and defaults to 300 ms. Off and Reduce Motion keep the direct rendering path.
 See `PhotoTransitionPolicyTests`, `PhotoTransitionCompositeTests`, `--photo-transition-bench` and
 `--file-view-history-bench --during-photo-transition`.
 
@@ -617,7 +632,10 @@ includes the photo source revision, decoded image identity and SmartZoom setting
 late subject results pass the same visit check before `CinematicController` can use them. The viewer
 binds a one-shot appearance request to the carried single-photo render snapshot. `RenderLoop` resolves
 the request after unblended photo pixels are encoded successfully and positively presented. Movement
-also waits for any photo transition that owns the visit.
+also waits for any photo transition that owns the visit. The presentation timeout
+includes the configured transition duration. Manual camera routes allow two seconds
+after presentation for late analysis while the same visit remains untouched.
+Slideshow routes retain the shorter subject window. See `CinematicArrivalTests`.
 
 `CinematicPath` interpolates the center and scale within the selected profile and movement limits. It visits up to four distinct subject groups, preferring pan at an already enlarged scale, and returns once to the first stop on a multi-stop route. Slideshow routes retain the two-stop limit.
 `ViewerView` gives the camera temporary ownership of the visible transform, keeps the tab's framing
