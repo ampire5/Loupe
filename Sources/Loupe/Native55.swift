@@ -114,6 +114,7 @@ private final class Canvas55: NSView {
         else if grid?.overview == true { grid?.clickOverview(at: e.locationInWindow) }
     }
     override func rightMouseDown(with e: NSEvent) {
+        grid?.interruptReturn()
         if grid?.canOverview == true {
             window?.makeFirstResponder(self)
             press = e
@@ -470,9 +471,13 @@ private final class Canvas55: NSView {
     func revealReturn(_ index: Int) {
         guard active, index >= first, index < total else { return }
         let box = rect(index)
-        guard box.minY < topOffset || box.maxY > topOffset + bounds.height else { return }
-        scroll(box.midY - bounds.height / 2)
+        if box.minY < topOffset || box.maxY > topOffset + bounds.height {
+            scroll(box.midY - bounds.height / 2)
+        }
         invalidateFrame()
+        // The asynchronous listing reset already coalesced layout. Start the
+        // first demand here instead of spending a display period on a blank tick.
+        if display != nil, !working, page?.labOwner?.zoomTransit.pendingReturn != nil { tick() }
     }
     func editorFrame(_ index: Int) -> CGRect? {
         guard active, index >= first, index < total else { return nil }
@@ -920,7 +925,16 @@ private final class Canvas55: NSView {
     }
     func borrow(_ key:String)->CardSurface58? {atlas.borrow(key)}
     func selectedRect(_ key:String)->CGRect? {shown.first{$0.1==key}?.2}
+    fileprivate func interruptReturn() { page?.labOwner?.zoomTransit.cancelReturn() }
+
+    private func reopen() -> Bool {
+        guard let owner = page?.labOwner else { return false }
+        return owner.zoomTransit.reopen(owner)
+    }
+
     func navigate(_ direction: NavigationPinch.Direction, at windowPoint: CGPoint) {
+        if direction != .inward && reopen() { return }
+        interruptReturn()
         guard active, let page, gen == page.generation, motion == nil else { return }
         if direction == .inward { page.up55(); return }
         let point = convert(windowPoint, from: nil)
@@ -940,6 +954,13 @@ private final class Canvas55: NSView {
     }
     private var lastPressedCard: String?
     func pick(_ point:CGPoint,_ event:NSEvent) {
+        if page?.labOwner?.zoomTransit.hasReturn == true, event.type == .leftMouseDown,
+           event.modifierFlags.intersection([.control, .command, .shift, .option]).isEmpty {
+            // A single press on a moving image must never pick an old grid cell.
+            if event.clickCount > 0, event.clickCount.isMultiple(of: 2) { _ = reopen() }
+            return
+        }
+        interruptReturn()
         if chapter.active { cancelChapter(); return }
         let p=CGPoint(x:point.x,y:point.y-topOffset)
         if let n=shown.firstIndex(where:{ item in
@@ -955,6 +976,9 @@ private final class Canvas55: NSView {
         }
     }
     func key(_ e:NSEvent)->Bool {
+        if (e.keyCode == 36 || e.keyCode == 76), !e.isARepeat,
+           e.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty, reopen() { return true }
+        if (123...126).contains(e.keyCode) { interruptReturn() }
         guard let page else {return false}
         if chapter.active {
             if e.keyCode == 36 || e.keyCode == 76 { confirmChapter(); return true }

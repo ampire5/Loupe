@@ -506,6 +506,7 @@ import HomeScreenModel
     }
 
     private func cancelZoomWork() {
+        if labOwner?.directFolder?.page === self { labOwner?.zoomTransit.cancelReturn() }
         returnCardID = nil
         neighborTask?.cancel(); neighborTask=nil; pending56=nil
     }

@@ -621,6 +621,7 @@ import UniformTypeIdentifiers
                self.viewerView.neighbors.handle(event) { return true }
             if event.type == .scrollWheel, self?.strip.isCoveragePressed == true { return true }
             if let reader = self?.pdfReader { return reader.handle(event) }
+            if event.type == .scrollWheel, self?.isShowingHome == true { self?.zoomTransit.cancelReturn() }
             if self?.windowPlaybackInput(event) == true { return true }
             return self?.continuePhotoClicks(event) ?? false
         }
@@ -1602,8 +1603,8 @@ import UniformTypeIdentifiers
             window?.title = homeWindowText.title
             window?.subtitle = homeWindowText.subtitle
         } else {
-            window?.title = text
-            window?.subtitle = ""
+            if window?.title != text { window?.title = text }
+            if window?.subtitle.isEmpty == false { window?.subtitle = "" }
         }
     }
 
@@ -1996,6 +1997,7 @@ import UniformTypeIdentifiers
         guard isShowingHome else { return }
         if let window { registry?.dismissTabOverview(in: window, restoreFocus: false) }
         homeSources?.collections.stopRecent()
+        zoomTransit.cancelReturn()
         zoomTransit.prepareCover()
         browserTab.transition(to: .hidden)
         folderPresentation?.sync()

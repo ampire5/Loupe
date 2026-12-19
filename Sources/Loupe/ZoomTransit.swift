@@ -148,8 +148,9 @@ import QuartzCore
                     result=time>0 ? "presented":"fallback"
                     receiptMS=Int((time-started)*1000)
                     if live {visited=url}
+                    let manual = self.opening?.hasManualInput == true
                     end()
-                    if live && time > 0 { view.beginCinematicAfterGridOpening(url) }
+                    if !manual && live && time > 0 { view.beginCinematicAfterGridOpening(url) }
                 }
             }
             originGrid62=grid
@@ -249,21 +250,76 @@ import QuartzCore
         return true
     }
 
+    private(set) var firstReturnTime: Double?
     private(set) var returning61=false
+    var hasReturn: Bool { returning61 || pendingReturn != nil }
+    var activeProgress: Double? { opening?.last62 }
+    func cancelReturn() {
+        guard hasReturn else { return }
+        back = "interrupted"
+        end()
+    }
+
+    /// The viewer is still mounted underneath this return. Keep its current
+    /// session, zoom and cache instead of opening the file a second time.
+    func reopen(_ owner: ViewerWindowController) -> Bool {
+        guard hasReturn, owner.isShowingHome, let native = waitingGrid61,
+              let window = owner.window, window === native.window,
+              let url = owner.session.playlist?.current, owner.session.entry?.url == url,
+              let id = owner.directFolder?.browserTab.collection.selection.primaryID,
+              BrowseTarget.location(for: url).select == id else { return false }
+        let previous = opening
+        let progress = previous?.last62 ?? 1
+        cancelReturn()
+        owner.hideHome()
+        let view = owner.viewerView
+        guard let previous, previous.owner == url, previous.reverse62 != nil,
+              progress < 1, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            result = "presented"
+            return true
+        }
+        let ticket = serial
+        self.view = view
+        originCard = id
+        originGrid62 = native
+        windowSize62 = window.frame.size
+        scale62 = window.backingScaleFactor
+        result = "awaiting"
+        view.zoomVisitChanged = { [weak self, weak view] in
+            guard let self, serial == ticket else { return }
+            if view?.session.playlist?.current != url || view?.session.entry?.failure != nil {
+                result = "superseded"
+                end()
+            }
+        }
+        let forward = Opening58(origin: CACurrentMediaTime(), background: previous.background62,
+                                resume: progress, tile: previous.tile, owner: url,
+                                source: previous.source, clip: previous.clip, fill: previous.fill) { [weak self] done, time, _ in
+            guard let self, serial == ticket, done else { return }
+            result = time > 0 ? "presented" : "fallback"
+            end()
+        }
+        last62 = forward
+        opening = forward
+        view.openScene(forward)
+        return true
+    }
+
     weak var waitingGrid61:Native55?
     func returnToGrid(view: ViewerView, folder: DirectFolderHost, url: URL) {
-        let grid = folder.page.native55, document = folder.container
-        let web = grid?.superview ?? document
+        firstReturnTime = nil
+        let grid = folder.page.native55
+        let document = grid?.superview ?? folder.container
         defer { forget62() }
         let key = originCard ?? url.path
         if Flight59.enabled, let old = last62 {
             print("Reverse conditions", old.owner == url, old.background62 != nil,
-                  originGrid62?.valid62(key) == true, view.window === web.window,
+                  originGrid62?.valid62(key) == true, view.window === document.window,
                   view.window?.frame.size == windowSize62, view.window?.backingScaleFactor == scale62,
                   view.session.playlist?.current == url, old.last62)
         }
         if let old=last62,old.owner==url,let grid=old.background62,
-           let native=originGrid62,native.valid62(key),view.window===web.window,
+           let native=originGrid62,native.valid62(key),view.window===document.window,
            view.window?.frame.size==windowSize62, view.window?.backingScaleFactor==scale62,
            view.session.playlist?.current==url,old.last62>0,
            !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
@@ -278,7 +334,8 @@ import QuartzCore
             if let index = folder.browserTab.collection.index(of: id), folder.page.currentCard(index, id) {
                 folder.page.returnCardID = id
                 back = "restore"
-                if view.session.entry?.url == url, view.session.image != nil,
+                if !(last62?.owner == url && last62?.last62 == 0),
+                   view.session.entry?.url == url, view.session.image != nil,
                    view.session.shownLayout == nil, !view.session.spreadRules(url).on,
                    !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                     pendingReturn = (id, url)
@@ -296,11 +353,11 @@ import QuartzCore
         if last62 != nil {back="restore";return}
         guard self.view == nil, visited == url, view.session.entry?.url == url,
               !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
-              let cover = (web.superview as? FolderPresentationView)?.layer ?? web.layer, web.window === view.window else { return }
+              let cover = (document.superview as? FolderPresentationView)?.layer ?? document.layer, document.window === view.window else { return }
         guard let grid, let target = grid.destination(key, in: view) else { back = "unavailable"; return }
         let ticket = serial
         self.view = view
-        page = web
+        page = document
         returning61 = true
         (source, clip) = target
         guard animate(view, view.session.transform, reverse: true) else { back = "instant"; end(); return }
@@ -323,6 +380,11 @@ import QuartzCore
     /// combine a newly loaded thumbnail with a previous frame's hit map.
     func acceptDestination(_ frame: GridFrame61, scene: VisibleGrid60, native: Native55, view: ViewerView) -> Bool {
         guard let pending = pendingReturn else { return false }
+        guard view.session.entry?.url == pending.url, view.session.shownLayout == nil,
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            end()
+            return false
+        }
         guard waitingGrid61 === native, view.session.playlist?.current == pending.url,
               view.window === native.window, abs(scene.top - native.topOffset) < 1,
               let hit = scene.hits.first(where: { $0.1 == pending.id }),
@@ -354,10 +416,20 @@ import QuartzCore
         self.view = view
         returning61 = true
         waitingGrid61 = native
+        let windowSize = view.window?.frame.size
+        let scale = view.window?.backingScaleFactor
         back = "metal-running"
         let reverse = Opening58(origin: CACurrentMediaTime(), background: grid, reverse: progress,
                                 tile: tile, owner: url, source: source, clip: clip, fill: fill) { [weak self] done, time, _ in
-            guard let self, serial == ticket, returning61, done else { return }
+            guard let self, serial == ticket, returning61 else { return }
+            guard self.view?.window?.frame.size == windowSize,
+                  self.view?.window?.backingScaleFactor == scale,
+                  self.view?.session.playlist?.current == url else {
+                cancelReturn()
+                return
+            }
+            if time > 0, firstReturnTime == nil { firstReturnTime = time }
+            guard done else { return }
             back = time > 0 ? "metal" : "fallback"
             if time > 0 {
                 grid.presented(time)
@@ -428,6 +500,7 @@ import QuartzCore
         CATransaction.commit()
         view = nil
         pendingReturn = nil
+        if back == "metal-running" { back = "interrupted" }
         returning61=false
         waitingGrid61?.invalidateFrame()
         waitingGrid61=nil

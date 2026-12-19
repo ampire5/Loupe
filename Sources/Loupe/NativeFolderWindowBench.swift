@@ -7,6 +7,12 @@ import ImageIO
 
 /// An opt-in check on an active display. Never touch the user's library.
 @MainActor enum NativeFolderWindowBench {
+    // A benchmark can coexist with another full-screen app without taking
+    // keyboard focus. Ordinary focus-sensitive window checks keep their policy.
+    static var auxiliaryWindow: Bool {
+        CommandLine.arguments.contains("--navigation-probe") || CommandLine.arguments.contains("--navigation-window")
+    }
+
     private final class TestCollection: HomeScreenModel.BrowserListingSource {
         func folders(in folder: URL) async throws -> [BrowserEntry] { [] }
         func list(_ location: BrowserLocation) -> AsyncThrowingStream<BrowserListing, Error> {
@@ -393,7 +399,7 @@ import ImageIO
         viewer.useDirectFolders = true
         window.setContentSize(NSSize(width: 1040, height: 720))
         window.center()
-        if CommandLine.arguments.contains("--navigation-probe") {
+        if auxiliaryWindow {
             window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .canJoinAllApplications]
         }
         window.level = .floating

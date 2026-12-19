@@ -89,9 +89,18 @@ final class Opening58: Sendable {
     let background62:GridFrame61?
     let reverse62:Double?
 
-    private let presented62=OSAllocatedUnfairLock(initialState:0.0)
-    func confirm62(_ p:Double) {presented62.withLock { $0=p }}
-    var last62:Double {presented62.withLock {$0}}
+    private let presented: OSAllocatedUnfairLock<(time: Double, progress: Double)>
+    func confirm62(_ p: Double, at time: Double) {
+        presented.withLock { if time > $0.time { $0 = (time, p) } }
+    }
+    var last62: Double { presented.withLock { $0.progress } }
+    private let motion: GridFlight
+    private let takeover = OSAllocatedUnfairLock<(time: Double, progress: Double)?>(initialState: nil)
+    var hasManualInput: Bool { takeover.withLock { $0 != nil } }
+    func manualInput() {
+        guard reverse62 == nil else { return }
+        takeover.withLock { if $0 == nil { $0 = (CACurrentMediaTime(), last62) } }
+    }
     let trace:Flight59?
     let tile:CardSurface58
     let owner:URL
@@ -100,20 +109,22 @@ final class Opening58: Sendable {
     let fill:Bool
     let shown:@MainActor @Sendable (Bool,CFTimeInterval,Bool)->Void
     private let start=OSAllocatedUnfairLock<CFTimeInterval?>(initialState:nil)
-    init(origin:Double,background:GridFrame61?=nil,reverse:Double?=nil,tile:CardSurface58,owner:URL,source:CGRect,clip:CGRect,fill:Bool,
+    init(origin:Double,background:GridFrame61?=nil,reverse:Double?=nil, resume: Double = 0, tile:CardSurface58,owner:URL,source:CGRect,clip:CGRect,fill:Bool,
          shown:@escaping @MainActor @Sendable (Bool,CFTimeInterval,Bool)->Void) {
         background62=background;reverse62=reverse
+        motion = GridFlight(from: reverse ?? resume, to: reverse == nil ? 1 : 0)
+        presented = OSAllocatedUnfairLock(initialState: (0, reverse ?? resume))
         trace=Flight59.enabled ? Flight59(origin):nil
         self.tile=tile;self.owner=owner;self.source=source;self.clip=clip;self.fill=fill;self.shown=shown
     }
     func fraction(_ now:Double)->Double {
         let origin=start.withLock { s in if let s {return s};s=now;return now }
-        if let from=reverse62 {
-            let t=max(0,min(1,(now-origin)/max(0.06,0.26*sqrt(from))))
-            return from*(1-t*t*(3-2*t))
-        }
-        let t=max(0,min(1,(now-origin)/0.29))
-        return t*t*(3-2*t)
+        let normal = motion.progress(elapsed: now - origin)
+        guard let input = takeover.withLock({ $0 }) else { return normal }
+        // Keep processing the live transform immediately. Finish the surrounding
+        // grid fade over the existing minimum reversal interval, without rewinding.
+        let t = min(1, max(0, (now - input.time) / 0.06))
+        return max(normal, input.progress + (1 - input.progress) * t)
     }
     func geometry(_ target:ViewTransform,_ p:Double)->(ViewTransform,CGRect,CGRect) {
         let size=target.viewSize
@@ -1069,7 +1080,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
                 flight?.mark("receipt",seq)
                 if time <= 0 { flight?.mark("discarded",seq) }
                 if time>0 {
-                    opening.confirm62(p)
+                    opening.confirm62(p, at: time)
                     flight?.mark("present",seq,time)
                     DispatchQueue.main.async {
                         flight?.mark("main",seq)

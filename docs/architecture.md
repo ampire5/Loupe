@@ -1176,6 +1176,20 @@ same texture into an immutable buffer, preserving painter order.
 
 ZoomTransit retains the browser card ID separately from the normalized playlist URL.
 Return validates that exact card, generation, display scale and window geometry.
+After a photo step, NativeFolderPresentation resolves the current BrowserTab identity
+and Native55 keeps a fully visible card in place or centers the destination row.
+ZoomTransit can consume that viewport's prepared frame before normal submission.
+A single pending return waits at most 180 ms for its texture. A missing texture
+falls back to normal grid presentation. Reduce Motion still reveals the target.
+Only a confirmed return frame installs the new hit map. Scroll, leaving the listing,
+hiding the window or replacing the logical tab cancels outstanding work.
+
+GridFlight interpolates from the last presented progress. Return, an outward
+pinch or a double-click during the reverse flight can resume the retained viewer
+without reopening its file. A manual zoom or pan changes the live transform and
+finishes the remaining grid fade within the minimum reversal interval. The render
+thread rejects older progress receipts and the main actor rejects stale completions.
+See GridFlightTests and [continuous navigation measurements](bench/2026-12-20-continuous-navigation.md).
 Opening58 maps one source rectangle and crop to the current ViewTransform.
 RenderLoop composites a resident viewer image under the fading thumbnail
 using the same geometry, converting to the grid color space during overlap.
