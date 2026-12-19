@@ -212,10 +212,29 @@ import ImageIO
         func wait(_ label: String, _ condition: () -> Bool) async throws {
             let deadline = ContinuousClock.now + .seconds(8)
             while !condition(), .now < deadline { try await Task.sleep(for: .milliseconds(25)) }
-            if !condition() { print("Surface", page.native55?.report as Any, page.metrics) }
+            if !condition() {
+                print("Window", window.frame, window.isVisible, window.isKeyWindow, window.isMiniaturized,
+                                    window.occlusionState.rawValue, window.contentLayoutRect, "Toolbar", host.header.frame,
+                                    "Home", viewer.isShowingHome, viewer.zoomTransit.back, page.running)
+                print("Surface", page.native55?.report as Any, page.metrics)
+            }
             try check(condition(), "Timeout at \(label), count \(page.total55), frames \(page.native55?.frames ?? 0), ready \(page.native55?.ready ?? 0), visible \(window.occlusionState.contains(.visible))")
         }
         print("Starting listing"); fflush(nil)
+        if host.fileToolbar != nil {
+            try await wait("toolbar layout") { host.header.window === window && host.header.bounds.width > 0 }
+            window.contentView?.layoutSubtreeIfNeeded()
+            let toolbar = try require(window.toolbar)
+            try check(toolbar.visibleItems?.count == toolbar.items.count, "Unexpected toolbar overflow at 1040 points")
+            try check(window.toolbar?.isVisible == true && host.header.window === window,
+                      "File navigation must be mounted in the window toolbar")
+            try check(window.toolbar?.items.contains(where: { $0 is NSToolbarItemGroup }) == true,
+                      "Missing standard file toolbar items")
+            try check(host.header.bounds.width >= 95, "Path missing from toolbar")
+            let tabs = host.tabMount.convert(host.tabMount.bounds, to: nil)
+            try check(tabs.maxY <= window.contentLayoutRect.maxY + 1, "Tabs overlap the titlebar")
+            print("System toolbar PASS", host.header.frame, tabs)
+        }
         try await wait("listing") { page.total55 == (coverBench ? folderCount : 260) }
         if coverBench {
             if let mode = ProcessInfo.processInfo.environment["LOUPE_COVER_TEXTURES"], !mode.isEmpty {
@@ -231,6 +250,28 @@ import ImageIO
         try await wait("Metal") { page.native55?.confirmed62 != nil && (page.native55?.ready ?? 0) > 0 }
         let grid = try require(page.native55)
         try check(!page.requestedDocument, "Unexpected web document load")
+        if CommandLine.arguments.contains("--native-toolbar-check") {
+            let installed = window.toolbar
+            viewer.hideHome()
+            try check(window.toolbar === installed && window.toolbar?.items.contains(where: { $0.view === host.header }) == false,
+                      "Viewer should retain the window toolbar without file commands")
+            viewer.showHome(tab: .folders)
+            try check(window.toolbar === installed, "Window toolbar was replaced")
+            if host.fileToolbar != nil {
+                try await wait("restored file toolbar") {
+                    window.toolbar?.isVisible == true && host.header.window === window && !host.header.isHiddenOrHasHiddenAncestor
+                }
+                let original = window.frame
+                let width = host.header.bounds.width
+                window.setFrame(NSRect(x: original.minX, y: original.minY, width: original.width + 260,
+                                       height: original.height), display: true)
+                try await wait("path grew with window") { host.header.bounds.width > width + 200 }
+                window.setFrame(original, display: true)
+                try await wait("path restored") { abs(host.header.bounds.width - width) < 2 }
+                print("Variable path and toolbar return PASS")
+            }
+            return
+        }
         try await wait("key window") { window.isKeyWindow }
         grid.focus()
         try check(page.hasGridFocus)

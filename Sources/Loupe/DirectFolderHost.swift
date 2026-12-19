@@ -69,6 +69,7 @@ import WebKit
     private var gridDragTypes: [NSPasteboard.PasteboardType]?
     let header = MissionNavigationBar()
     private var headerStyle: MissionHeaderStyle?
+    private(set) var fileToolbar: NSToolbar?
     let tabMount = MissionTabMount()
     var focusLibrary: (() -> Void)?
     private(set) lazy var tools = DirectToolPage(source: source) { [weak self] in self?.focusLibrary?() }
@@ -240,9 +241,21 @@ import WebKit
     func attachShell(event: @escaping (WebFileWindowEvent) -> Void) {
         self.event = event
         gridMount.configureWidth(sidebarWidth)
-        headerStyle = MissionHeaderStyle(header)
         let view = gridMount
-        for child in [header as NSView, tabMount, view] {
+        if FolderShell67.enabled {
+            fileToolbar = header.makeWindowToolbar()
+            header.menu = MissionToolbarMenu.shared.make()
+        } else {
+            headerStyle = MissionHeaderStyle(header)
+            header.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(header)
+            NSLayoutConstraint.activate([
+                header.topAnchor.constraint(equalTo: container.topAnchor),
+                header.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                header.trailingAnchor.constraint(equalTo: container.trailingAnchor)
+            ])
+        }
+        for child in [tabMount as NSView, view] {
             child.translatesAutoresizingMaskIntoConstraints = false
             container.addSubview(child)
         }
@@ -250,10 +263,7 @@ import WebKit
         let edge = view.trailingAnchor.constraint(equalTo: container.trailingAnchor)
         inspectorWidth = edge
         NSLayoutConstraint.activate([
-            header.topAnchor.constraint(equalTo: container.topAnchor),
-            header.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            header.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            tabMount.topAnchor.constraint(equalTo: header.bottomAnchor),
+            tabMount.topAnchor.constraint(equalTo: fileToolbar == nil ? header.bottomAnchor : container.topAnchor),
             tabMount.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             tabMount.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             view.topAnchor.constraint(equalTo: tabMount.bottomAnchor), edge,

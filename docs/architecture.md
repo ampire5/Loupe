@@ -1348,9 +1348,15 @@ BrowserDocument still owns the image store. The native shell never requests
 its WKWebView. The alternate web pilot, debug editor and plugins retain their
 own WebKit routes. NativeFolderWindowBench --native-document-lifetime checks
 both the real routes and populated collection fixtures without opening Photos.
+The native File View uses the same window NSToolbar as the photo viewer.
+WindowToolbarController switches item sources on entry and return. DirectFolderHost
+retains the file source. MissionNavigationBar owns navigation actions, grouped
+history, and the flexible breadcrumb and filter item. The tab mount follows the
+window content layout guide. Only the compatibility host embeds a separate row.
+NativeFolderWindowBench checks item visibility, tab geometry and the path after return.
 History belongs to MissionNavigationBar. The folder title opens that same bar’s
 sibling menu on demand. Sorting and thumbnail shape use single-selection AppKit
-segments. Sizing uses one slider. Collection cards and their status remain web content.
+segments. Sizing uses one slider. The native collection grid and status use the same shell as folders.
 For local photos FolderGridLayout resolves automatic labels onto square tiles
 and below fitted images. WebFilePilot reads BrowserCardState facts, reuses
 FileFactsText badges and passes original pixel dimensions to Atlas55. The Metal

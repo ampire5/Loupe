@@ -412,6 +412,8 @@ import UniformTypeIdentifiers
         viewerToolbar.attach(to: window)
         windowToolbarController.show(viewerToolbar.nsToolbar)
         window.toolbar = windowToolbarController.toolbar
+        NotificationCenter.default.addObserver(self, selector: #selector(updateFileToolbarMode),
+            name: .missionToolbarStyleChanged, object: nil)
         toolbarWasWanted = windowToolbar
         windowToolbarController.toolbar.isVisible = toolbarWasWanted
 
@@ -2058,7 +2060,20 @@ import UniformTypeIdentifiers
         strip.setPhotosWorkVisible(false)
         session.setPhotosViewerVisible(false)
         window.titleVisibility = .hidden
-        if windowToolbarController.toolbar.isVisible { windowToolbarController.toolbar.isVisible = false }
+        if let source = directFolder?.fileToolbar {
+            window.titlebarAppearsTransparent = false
+            windowToolbarController.show(source)
+            updateFileToolbarMode()
+            windowToolbarController.toolbar.isVisible = true
+        } else if windowToolbarController.toolbar.isVisible {
+            windowToolbarController.toolbar.isVisible = false
+        }
+    }
+
+    @objc private func updateFileToolbarMode() {
+        guard isShowingHome, directFolder?.fileToolbar != nil else { return }
+        let mode: NSToolbar.DisplayMode = MissionToolbarStyle.current == .compact ? .iconOnly : .iconAndLabel
+        if windowToolbarController.toolbar.displayMode != mode { windowToolbarController.toolbar.displayMode = mode }
     }
 
     private func updateBrowserPanels() {
@@ -2091,6 +2106,7 @@ import UniformTypeIdentifiers
         updateBrowserInspectorActivity()
         applyInfoPanel()
         refreshMissionTabs()
+        windowToolbarController.toolbar.displayMode = viewerToolbar.nsToolbar.displayMode
         windowToolbarController.show(viewerToolbar.nsToolbar)
         // Restore whether the viewer's toolbar is enabled. In full screen it stays
         // attached and AppKit reveals it with the native window controls.
@@ -2801,9 +2817,10 @@ import UniformTypeIdentifiers
         missionHeader = host.header
         browserTabMount = host.tabMount
         if let container = window.contentView {
+            let top = host.fileToolbar == nil ? container.topAnchor : (window.contentLayoutGuide as! NSLayoutGuide).topAnchor
             container.addSubview(host.container, positioned: .below, relativeTo: cheatSheet)
             NSLayoutConstraint.activate([
-                host.container.topAnchor.constraint(equalTo: container.topAnchor),
+                host.container.topAnchor.constraint(equalTo: top),
                 host.container.bottomAnchor.constraint(equalTo: container.bottomAnchor),
                 host.container.leadingAnchor.constraint(equalTo: container.leadingAnchor),
                 host.container.trailingAnchor.constraint(equalTo: container.trailingAnchor)
@@ -5474,7 +5491,11 @@ import UniformTypeIdentifiers
         guard !isClosed, isFullScreen, let window, let toolbar = window.toolbar else { return }
         let selected = window.tabGroup?.selectedWindow.map { $0 === window } ?? true
         if isShowingHome {
-            if toolbar.isVisible { toolbar.isVisible = false }
+            let pinned = directFolder?.fileToolbar != nil
+            if pinned && !isEnteringFullScreen && window.styleMask.contains(.fullScreen) {
+                windowToolbarController.setFullScreenAutohiding(false)
+            }
+            if toolbar.isVisible != pinned { toolbar.isVisible = pinned }
             return
         }
         let surface: ViewerToolbarVisibility.Surface = hasCustomViewer ? .comparison : .viewer
