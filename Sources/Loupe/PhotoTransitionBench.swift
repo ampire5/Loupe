@@ -161,6 +161,21 @@ import QuartzCore
             let size = session.transform.viewSize
             print("configured", config.style, config.durationMS, "camera off", size)
             try await wait("no configured outgoing frame") { captured(files[0], after: 0) }
+            if CommandLine.arguments.contains("--cadence-check") {
+                var presented: [Bool] = []
+                for i in 0..<6 {
+                    try await ensureForeground()
+                    let target = files[1 - i % 2]
+                    let input = try key(i.isMultiple(of: 2) ? 1 : -1)
+                    try await Task.sleep(for: .milliseconds(340))
+                    let frames = visible(target, after: input)
+                    try require(session.entry?.url == target && !frames.isEmpty, "missing admitted step")
+                    presented.append(frames.contains { ($0.frame.fraction ?? 0) > 0 && $0.frame.visible })
+                }
+                print("cadence at 340 ms", presented)
+                try require(presented.suffix(4).allSatisfy { $0 }, "unstable cadence after settling")
+                return
+            }
             let input: Double
             if CommandLine.arguments.contains("--wheel-step") {
                 guard let cg = CGEvent(scrollWheelEvent2Source: nil, units: .line,

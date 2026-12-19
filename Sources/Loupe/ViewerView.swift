@@ -860,7 +860,6 @@ import UniformTypeIdentifiers
                                                                 invertedFromDevice: event.isDirectionInvertedFromDevice)
         let fresh = EndBump.isFreshNotch(at: event.timestamp, previous: lastWheelNotch)
         lastWheelNotch = event.timestamp
-        let motion = photoStep(.wheel, at: event.timestamp, repeated: !momentum.isEmpty)
         let waited = wheelGate.pending
         guard wheelGate.request(now: event.timestamp) else {
             if let waited, !wheelGate.isActive {
@@ -874,16 +873,18 @@ import UniformTypeIdentifiers
         if let waited { DebugLog.log("wheel gate open: \(waited.wait) not shown after \(StepGate.waitLimit) s") }
         DebugLog.log("wheel dy \(dy) inverted \(event.isDirectionInvertedFromDevice) -> \(down ? "next" : "previous")")
         wakeWheelLink()
+        let motion = photoStep(.wheel, at: event.timestamp, repeated: !momentum.isEmpty)
         let wait = Settings.shared.config.wheelStep
         let step = down ? 1 : -1
         let moved = session.go(by: step, wait: wait, transition: motion.transition, cinematic: motion.cinematic)
-        if moved { wheelGate.stepped(waitFor: wait, now: event.timestamp) }
+        if moved { photoTransitionCadence = motion.cadence; wheelGate.stepped(waitFor: wait, now: event.timestamp) }
         folderEnd(moved: moved, direction: step, fresh: fresh)
         // A step that went nowhere (an end of the folder) leaves the photo on screen: that may end the wait at once.
         stepGatesPhotoShown()
     }
 
     private struct PhotoStepMotion {
+        var cadence = PhotoTransitionPolicy.Cadence()
         var transition: PhotoTransitionIntent.Step?
         var cinematic = false
     }
@@ -959,8 +960,12 @@ import UniformTypeIdentifiers
         let wantsTransition = config.style != .instant && config.durationMS > 0
         let wantsCamera = cinematicConfiguration.enabled && canRouteCinematic
         guard wantsTransition || wantsCamera else { return .init() }
-        let rapid = photoTransitionCadence.record(at: timestamp, wheel: source == .wheel)
-        var motion = PhotoStepMotion(cinematic: wantsCamera && !rapid && !repeated)
+        // Evaluate against a copy. Only a successful change of file commits
+        // this proposal, so a dropped event or a folder edge cannot extend a burst.
+        var cadence = photoTransitionCadence
+        let time = timestamp > 0 ? timestamp : ProcessInfo.processInfo.systemUptime
+        let rapid = source != .slideshow && cadence.record(at: time)
+        var motion = PhotoStepMotion(cadence: cadence, cinematic: wantsCamera && !rapid && !repeated)
         let allowed = wantsTransition && PhotoTransitionPolicy.allows(durationMS: config.durationMS, repeated: repeated,
             scrubbing: session.isScrubbing,
             reduceMotion: reducePhotoMotion, rapid: rapid)
@@ -969,7 +974,9 @@ import UniformTypeIdentifiers
                      + " -> \(allowed ? "eligible" : "cut")")
         if allowed {
             renderLoop.setPhotoTransitionStyle(config.style)
-            motion.transition = .init(source: source, configuration: config, timestamp: timestamp)
+            var paced = config
+            if source != .slideshow { paced.durationMS = cadence.durationMS(limit: config.durationMS) }
+            motion.transition = .init(source: source, configuration: paced, timestamp: timestamp)
         }
         return motion
     }
@@ -987,7 +994,6 @@ import UniformTypeIdentifiers
     func cancelPhotoTransition() {
         cancelCinematicRoute()
         session.cancelPhotoTransition()
-        photoTransitionCadence = .init()
     }
 
     private var canRouteCinematic: Bool {
@@ -1666,7 +1672,9 @@ import UniformTypeIdentifiers
     func cancelPlaybackNavigation() { playbackThreeFingerSwipe.reset() }
 
     private func stepThreeFingerSwipe(next: Bool, motion: PhotoStepMotion = .init()) {
-        if !session.go(by: next ? 1 : -1, transition: motion.transition, cinematic: motion.cinematic), session.playlist != nil {
+        if session.go(by: next ? 1 : -1, transition: motion.transition, cinematic: motion.cinematic) {
+            photoTransitionCadence = motion.cadence
+        } else if session.playlist != nil {
             navigationFeedback(for: "end of photo list", pattern: .alignment)
         }
     }
@@ -3207,7 +3215,7 @@ import UniformTypeIdentifiers
             moved = session.go(by: step, wait: wait, longImageStep: longImageStep,
                                transition: motion.transition, cinematic: motion.cinematic)
         }
-        if moved { keyGate.stepped(waitFor: wait, now: now) }
+        if moved { photoTransitionCadence = motion.cadence; keyGate.stepped(waitFor: wait, now: now) }
         if endFeedback, let fresh { folderEnd(moved: moved, direction: step, fresh: fresh) }
         // A step that went nowhere (an end of the folder) leaves the photo on screen: that may end the wait at once.
         stepGatesPhotoShown()

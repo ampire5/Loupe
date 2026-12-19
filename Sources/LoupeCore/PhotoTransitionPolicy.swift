@@ -4,21 +4,30 @@ package enum PhotoTransitionPolicy {
         durationMS > 0 && !repeated && !scrubbing && !reduceMotion && !rapid
     }
 
-    /// Observes requests at the input boundary, including those a step gate drops. A wheel burst
-    /// uses the existing wheel push separator. Distinct presses and gestures have their own boundaries.
+    /// Classify accepted manual steps, independent of their device. Input never
+    /// waits for a timer. Separate entry/release thresholds avoid flapping.
     package struct Cadence {
-        private var lastInput: Double?
-        private var lastWheelInput: Double?
+        private var lastStep: Double?
+        private var fast = false
+        private var interval: Double?
+
+        /// Leave a settling interval for the next outgoing capture. With
+        /// 500 ms effects and 340 ms steps the unbounded effect lost every
+        /// second source on M4 Max (see --cadence-check).
+        package func durationMS(limit: Int) -> Int {
+            guard let interval, interval < Double(limit) / 600 else { return limit }
+            return min(limit, Int((interval * 600).rounded()))
+        }
 
         package init() {}
 
-        package mutating func record(at time: Double, wheel: Bool) -> Bool {
-            guard time.isFinite, time >= 0, lastInput.map({ time >= $0 }) ?? true else { return true }
-            defer {
-                lastInput = time
-                lastWheelInput = wheel ? time : nil
-            }
-            return wheel && !EndBump.isFreshNotch(at: time, previous: lastWheelInput)
+        package mutating func record(at time: Double) -> Bool {
+            guard time.isFinite, time >= 0, lastStep.map({ time >= $0 }) ?? true else { return true }
+            defer { lastStep = time }
+            guard let lastStep else { return false }
+            interval = time - lastStep
+            fast = time - lastStep < (fast ? 0.24 : 0.16)
+            return fast
         }
     }
 }

@@ -28,7 +28,7 @@ extension PhotoTransitionPolicyTests {
     @Test func heldInputIsInstantEvenWhenTheNotchesAreSpacedApart() {
         var cadence = PhotoTransitionPolicy.Cadence()
         for time in [10.0, 10.5, 11.0] {
-            let rapid = cadence.record(at: time, wheel: true)
+            let rapid = cadence.record(at: time)
             #expect(!rapid)
             #expect(!PhotoTransitionPolicy.allows(durationMS: 90, repeated: true, scrubbing: false,
                                                   reduceMotion: false, rapid: rapid))
@@ -37,61 +37,57 @@ extension PhotoTransitionPolicyTests {
 
     @Test func aDistinctPressAfterAConsumedReadingRepeatStartsAFreshEffect() {
         var cadence = PhotoTransitionPolicy.Cadence()
-        let firstPress = cadence.record(at: 10.00, wheel: false)
+        let firstPress = cadence.record(at: 10.00)
         #expect(!firstPress)
         // Reading consumes this repeat before the file gate. Repeat admission still bypasses motion.
-        let heldAtEdge = cadence.record(at: 10.20, wheel: false)
+        let heldAtEdge = cadence.record(at: 10.20)
         #expect(!PhotoTransitionPolicy.allows(durationMS: 180, repeated: true, scrubbing: false,
                                               reduceMotion: false, rapid: heldAtEdge))
-        let freshPress = cadence.record(at: 10.40, wheel: false)
+        let freshPress = cadence.record(at: 10.40)
         #expect(PhotoTransitionPolicy.allows(durationMS: 180, repeated: false, scrubbing: false,
                                              reduceMotion: false, rapid: freshPress))
     }
 
-    @Test(arguments: [true, false]) func droppedWheelInputStillMakesTheNextAdmittedStepRapid(oncePerFrame: Bool) {
+    @Test(arguments: [true, false]) func droppedInputDoesNotExtendBurst(oncePerFrame: Bool) {
         var cadence = PhotoTransitionPolicy.Cadence()
         var gate = StepGate(oncePerFrame: oncePerFrame)
-        let isolated = cadence.record(at: 10.00, wheel: true)
-        let first = gate.request(now: 10.00)
-        #expect(!isolated && first)
-        gate.stepped(waitFor: .sharp, now: 10.00)
-        let rapidRepeat = cadence.record(at: 10.20, wheel: true)
-        let repeatAdmitted = gate.request(now: 10.20)
-        #expect(rapidRepeat && !repeatAdmitted)
-
+        func request(_ time: Double) -> Bool? {
+            var proposed = cadence
+            let bypass = proposed.record(at: time)
+            guard gate.request(now: time) else { return nil }
+            cadence = proposed
+            return bypass
+        }
+        #expect(request(10.0) == false)
+        gate.stepped(waitFor: .sharp, now: 10.0)
+        #expect(request(10.12) == nil)
         gate.photoShown(.sharp)
         gate.frame()
-        let rapidReversal = cadence.record(at: 10.40, wheel: true)
-        let reversalAdmitted = gate.request(now: 10.40)
-        #expect(rapidReversal && reversalAdmitted)
-        gate.frame()
-        let afterPause = cadence.record(at: 10.80, wheel: true)
-        let isolatedAdmitted = gate.request(now: 10.80)
-        #expect(!afterPause && isolatedAdmitted)
+        #expect(request(10.21) == false)
     }
 
-    @Test func separatePressesAndWheelPushesHaveIndependentCadence() {
+    @Test func acceptedStepsShareOneRhythmAcrossDevices() {
         var cadence = PhotoTransitionPolicy.Cadence()
-        let firstPress = cadence.record(at: 10.00, wheel: false)
-        #expect(!firstPress)
-        let secondPress = cadence.record(at: 10.19, wheel: false)
-        #expect(!secondPress)
-        let thirdPress = cadence.record(at: 10.38, wheel: false)
-        #expect(!thirdPress)
-        let firstNotch = cadence.record(at: 10.45, wheel: true)
-        #expect(!firstNotch)
-        let sameBurst = cadence.record(at: 10.50, wheel: true)
-        #expect(sameBurst)
-        let keyboard = cadence.record(at: 10.55, wheel: false)
-        #expect(!keyboard)
-        let newBurst = cadence.record(at: 10.60, wheel: true)
-        #expect(!newBurst)
+        let times = [10.0, 10.19, 10.38, 10.46, 10.65, 10.88, 11.14, 11.32]
+        let bypass = times.map { cadence.record(at: $0) }
+        #expect(bypass == [false, false, false, true, true, true, false, false])
+    }
+
+    @Test func shorterStepsLeaveAStillFrameAndPauseRestoresFullDuration() {
+        var cadence = PhotoTransitionPolicy.Cadence()
+        _ = cadence.record(at: 1)
+        #expect(cadence.durationMS(limit: 500) == 500)
+        _ = cadence.record(at: 1.34)
+        #expect(cadence.durationMS(limit: 500) == 204)
+        #expect(cadence.durationMS(limit: 90) == 90)
+        _ = cadence.record(at: 2.5)
+        #expect(cadence.durationMS(limit: 500) == 500)
     }
 
     @Test func clockDiscontinuitiesDoNotStartAnEffectOrMoveTheLastInputBack() {
         var cadence = PhotoTransitionPolicy.Cadence()
         for (time, expected) in [(20.0, false), (.nan, true), (19.0, true), (20.1, true), (20.5, false)] {
-            let rapid = cadence.record(at: time, wheel: true)
+            let rapid = cadence.record(at: time)
             #expect(rapid == expected, "time \(time)")
         }
     }
