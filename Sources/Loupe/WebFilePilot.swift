@@ -93,8 +93,8 @@ import WebKit
     func chapterSort(_ folder: URL) -> BrowserSort { folders?.sort(for: .folder(folder)) ?? .standard }
     private var chapterEnd: URL?
     func openChapter(_ target: URL, from source: URL, fromEnd: Bool = false) {
-        guard chapterSource == source, target != source,
-              target.quicklyStandardized.deletingLastPathComponent() == source.quicklyStandardized.deletingLastPathComponent(),
+        guard chapterSource == source, target.quicklyStandardized.path != source.quicklyStandardized.path,
+              target.quicklyStandardized.deletingLastPathComponent().path == source.quicklyStandardized.deletingLastPathComponent().path,
               let host = labOwner?.directFolder, host.page === self else { return }
         chapterEnd = fromEnd ? target : nil
         host.load(.folder(target), rememberingViewport: false)
@@ -107,8 +107,18 @@ import WebKit
         guard parent.path != path,
               let entries = try? await folders.folders(in: parent), !Task.isCancelled else { return [:] }
         let sort = folders.sort(for: .folder(parent))
+        let archives = Settings.shared.config.archiveFolders
         let job = Task.detached(priority: .userInitiated) { () -> [Int: Sibling] in
-            let sorted = sort.order(entries.filter { $0.kind == .folder })
+            var candidates = entries.filter { $0.kind == .folder }
+            // The cached parent listing may predate the current directory,
+            // especially when browsing a share directly. Retry names only if
+            // the catalog cannot locate the directory we are already showing.
+            if !candidates.contains(where: { $0.url.quicklyStandardized.path == path }), !Task.isCancelled {
+                if let live = try? BrowserListingSource.names(parent, archives: archives, part: { _ in !Task.isCancelled }) {
+                    candidates = live.filter { $0.kind == .folder }
+                }
+            }
+            let sorted = sort.order(candidates)
             guard !Task.isCancelled,
                   let center = sorted.firstIndex(where: { $0.url.quicklyStandardized.path == path }) else { return [:] }
             var result: [Int: Sibling] = [:]

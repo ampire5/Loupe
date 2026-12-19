@@ -180,6 +180,7 @@ private final class Canvas55: NSView {
     private var inwardAmount: CGFloat = 0
     var previewingChapter: Bool { chapter.active }
     var chapterReady: Bool { chapter.canConfirm }
+    var chapterAtDivider: Bool { chapter.atDivider }
 
     @discardableResult func confirmChapter() -> Bool { chapter.confirm() }
 

@@ -11,13 +11,14 @@ import HomeScreenModel
     private var freshGesture = false
     private var entering = false
     private var settle: Task<Void, Never>?
-    private var lastWheelEvent: TimeInterval?
+    private var wheelBurst = ChapterWheelBurst()
 
     func resetInput() {
         captured = false
         coast = false
         freshGesture = false
-        lastWheelEvent = nil
+        // Retain the wheel timestamp across a listing change. A physical wheel
+        // can still deliver the tail of the burst that opened the new directory.
         entering = false
         settle?.cancel(); settle = nil
     }
@@ -36,8 +37,7 @@ import HomeScreenModel
         if event.phase.isEmpty {
             // A wheel has no gesture boundaries. Only actual input following a
             // quiet interval may cross the preview stop.
-            freshGesture = lastWheelEvent.map { event.timestamp - $0 > 0.205 } ?? true
-            lastWheelEvent = event.timestamp
+            freshGesture = wheelBurst.event(at: event.timestamp)
             captured = false
             coast = false
         }
@@ -52,7 +52,7 @@ import HomeScreenModel
         let y = horizontal ? -event.scrollingDeltaX : -event.scrollingDeltaY
         if captured || ((horizontal || abs(y) > abs(event.scrollingDeltaX)) &&
             event.modifierFlags.intersection([.shift,.command,.option,.control]).isEmpty) {
-            let delta = event.hasPreciseScrollingDeltas ? y : y * verticalLineScroll
+            let delta = event.hasPreciseScrollingDeltas ? y : y * max(1, verticalLineScroll)
             let fresh = freshGesture
             if delta != 0 { freshGesture = false }
             if grid.overview {
@@ -67,9 +67,17 @@ import HomeScreenModel
             }
             // A continuous burst may reveal the gate. Crossing it needs a new
             // gesture that starts there, including on a precise trackpad.
-            if fresh && delta != 0 { entering = grid.chapterReady }
+            if fresh && delta != 0 {
+                if event.phase.isEmpty, settle != nil {
+                    settle?.cancel(); settle = nil
+                    grid.settleChapter()
+                }
+                entering = grid.chapterAtDivider
+            }
+            let wheelAtFirstEdge = event.phase.isEmpty && wheelBurst.canReveal && !grid.previewingChapter
             let movement = grid.gatedChapterDelta(delta, entering: entering)
-            if grid.chapterInput(movement, ended: end, phased: !event.phase.isEmpty, fresh: fresh) {
+            if grid.chapterInput(movement, ended: end, phased: !event.phase.isEmpty, fresh: fresh || wheelAtFirstEdge) {
+                if event.phase.isEmpty, delta != 0 { wheelBurst.revealed() }
                 settle?.cancel()
                 if end { grid.settleChapter() }
                 else if event.phase.isEmpty && !entering && grid.previewingChapter {
@@ -86,6 +94,22 @@ import HomeScreenModel
         captured = false
         super.scrollWheel(with: event)
     }
+}
+
+/// Physical wheels have no native gesture boundaries. A burst can reveal a
+/// divider after scrolling through the source, but crossing needs a new burst.
+struct ChapterWheelBurst {
+    private var lastEvent: TimeInterval?
+    private(set) var canReveal = false
+
+    mutating func event(at timestamp: TimeInterval) -> Bool {
+        let fresh = lastEvent.map { timestamp - $0 > 0.205 } ?? true
+        if fresh { canReveal = true }
+        lastEvent = timestamp
+        return fresh
+    }
+
+    mutating func revealed() { canReveal = false }
 }
 
 /// Scroll distance stays in viewport points. The initial wheel burst can
@@ -131,7 +155,8 @@ struct ChapterTravel {
     var active: Bool { source != nil }
     var sampleCount: Int { cards.count }
     var committing: URL? { finishing ? destination : nil }
-    var canConfirm: Bool { destination != nil && travel.distance >= ChapterTravel.header && !finishing }
+    var atDivider: Bool { active && travel.distance >= ChapterTravel.header && !finishing }
+    var canConfirm: Bool { destination != nil && atDivider }
     var progress: CGFloat { min(1, distance / max(1, grid?.bounds.height ?? 1)) }
     var shift: CGFloat { -CGFloat(direction) * distance }
 

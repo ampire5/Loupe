@@ -3,6 +3,22 @@ import Testing
 @testable import Loupe
 
 struct FolderChapterTests {
+    @Test func wheelBurstCanRevealAfterScrollingInsideFolder() {
+        var burst = ChapterWheelBurst()
+        let fresh0 = burst.event(at: 1)
+        #expect(fresh0)
+        let fresh1 = burst.event(at: 1.05)
+        #expect(!fresh1)
+        #expect(burst.canReveal)
+        burst.revealed()
+        let fresh2 = burst.event(at: 1.10)
+        #expect(!fresh2)
+        #expect(!burst.canReveal)
+        let fresh3 = burst.event(at: 1.40)
+        #expect(fresh3)
+        #expect(burst.canReveal)
+    }
+
     @Test func wheelNeedsFreshTravelAfterDivider() {
         var travel = ChapterTravel()
         let first = travel.move(2000, height: 600, phased: false, fresh: true, ready: false)
