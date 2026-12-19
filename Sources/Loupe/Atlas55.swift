@@ -30,6 +30,7 @@ struct Cell55: Sendable {
     var opacity:Float = 1
     var plain=false
     var overlay=false
+    var glassCaption = false
     var mosaic: CGImage? = nil
     var hasImage: Bool { jpeg != nil || mosaic != nil }
 }
@@ -487,7 +488,11 @@ private final class AtlasWorker55: @unchecked Sendable {
             if onImage && !cell.title.isEmpty && media.height >= 38 {
                 solid(titleRect, radius: 5, color: SIMD4(0.005, 0.006, 0.01, 0.74))
             }
+            if cell.glassCaption && !cell.title.isEmpty {
+                solid(titleRect, radius: 6, color: SIMD4(0.005, 0.006, 0.01, 0.84))
+            }
             var titleColor = onImage ? SIMD4<Float>(0.97, 0.97, 0.98, 1) : primary
+            if cell.glassCaption { titleColor = SIMD4(0.949, 0.949, 0.969, 1) }
             titleColor.w = cell.opacity
             if !onImage || media.height >= 38 {
                 label(cell.title, in: titleRect, fontSize: cell.overlay && media.isEmpty && cell.caption.height >= 32 ? 23 : type.nameSize, color: titleColor)

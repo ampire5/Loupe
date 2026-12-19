@@ -31,6 +31,18 @@ import LoupeCore
 
     var neighborCount: Int { folders.keys.filter { $0 != 0 }.count }
 
+    static func gestureDepth(_ distance: CGFloat, overview: Bool) -> CGFloat {
+        min(1, max(0, (overview ? 1 : 0) + distance / 140))
+    }
+
+    static func visibleDepth(_ depth: CGFloat, neighborCount: Int) -> CGFloat {
+        neighborCount > 0 ? min(1, max(0, depth)) : 0
+    }
+
+    func visibleDepth(_ depth: CGFloat) -> CGFloat {
+        Self.visibleDepth(depth, neighborCount: neighborCount)
+    }
+
     func start(_ page: WebFilePilot, source: URL) {
         if self.page === page, self.source == source, generation == page.generation { return }
         reset()
@@ -180,6 +192,9 @@ import LoupeCore
 
     private func hit(_ point: CGPoint, size: CGSize) -> Int? {
         guard valid(), size.width > 0 else { return nil }
+        if neighborCount == 0 {
+            return CGRect(origin: .zero, size: size).contains(point) && folders[0] != nil ? 0 : nil
+        }
         let target = Int((position + (point.x - size.width / 2) / (size.width * 0.54)).rounded())
         let distance = CGFloat(target) - position
         let scale = 1 - 0.15 * min(1, abs(distance))
@@ -203,15 +218,14 @@ import LoupeCore
     }
 
     func project(_ cells: inout [Cell55], size: CGSize, depth: CGFloat) {
-        guard valid(), depth > 0, size.width > 0, size.height > 0, let source else { return }
+        let p = visibleDepth(depth)
+        guard valid(), p > 0, size.width > 0, size.height > 0, let source else { return }
         if let motion {
             let t = min(1, (CACurrentMediaTime() - motion.start) / 0.22)
             position = motion.from + (motion.to - motion.from) * (1 - pow(1 - t, 3))
             if t < 1 { grid?.invalidateFrame() }
             else { self.motion = nil; updatePosition(motion.to) }
         }
-        let p = min(1, max(0, depth))
-        let fade = min(1, max(0, 2 - depth))
         let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let geometryProgress: CGFloat = reduced ? (p >= 0.5 ? 1 : 0) : p
         let viewport = CGRect(origin: .zero, size: size)
@@ -232,7 +246,7 @@ import LoupeCore
             cells[i].rect = transform(cells[i].rect)
             cells[i].caption = transform(cells[i].caption)
             cells[i].detailRect = transform(cells[i].detailRect)
-            cells[i].opacity *= Float(fade * (1 - p * 0.36 * homeDistance))
+            cells[i].opacity *= Float(1 - p * 0.36 * homeDistance)
             if p > 0.12 { cells[i].plain = true }
         }
         let nearest = Int(position.rounded())
@@ -249,7 +263,7 @@ import LoupeCore
             let height = baseHeight * scale
             let box = CGRect(x: center.x + offset * step - width / 2,
                              y: center.y - height / 2, width: width, height: height)
-            let opacity = Float(p * fade * (1 - 0.36 * distance))
+            let opacity = Float(p * (1 - 0.36 * distance))
             if index != 0 {
                 let image = covers[folder]?.image
                 var backdrop = Cell55(key: covers[folder]?.key ?? "carousel-folder-\(folder.path)",
@@ -269,14 +283,16 @@ import LoupeCore
                                 width: max(1, min(size.width - 8, box.maxX) - max(8, box.minX)), height: 34),
                 title: title, selected: false, folder: false, cover: false)
             caption.overlay = true
-            caption.opacity = opacity
+            caption.opacity = Float(p)
+            caption.glassCaption = true
             cells.append(caption)
         }
         var hint = Cell55(key: "carousel-hint-\(source.path)", jpeg: nil, rect: .zero,
             caption: CGRect(x: size.width * 0.2, y: size.height - 36, width: size.width * 0.6, height: 24),
             title: "Scroll or drag to browse   ·   Click or right-drag up to open", selected: false, folder: false, cover: false)
         hint.overlay = true
-        hint.opacity = Float(p * fade)
+        hint.opacity = Float(p)
+        hint.glassCaption = true
         cells.append(hint)
     }
 }

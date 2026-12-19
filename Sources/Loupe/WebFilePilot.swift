@@ -100,6 +100,10 @@ import WebKit
         host.load(.folder(target), rememberingViewport: false)
     }
 
+    nonisolated static func chapterContainers(_ entries: [BrowserEntry], archives: Bool) -> [BrowserEntry] {
+        entries.filter { $0.kind == .folder || (archives && $0.kind == .archive) }
+    }
+
     private func siblingWindow(around source: URL, radius: Int) async -> [Int: Sibling] {
         guard let folders else { return [:] }
         let path = source.quicklyStandardized.path
@@ -107,15 +111,15 @@ import WebKit
         guard parent.path != path,
               let entries = try? await folders.folders(in: parent), !Task.isCancelled else { return [:] }
         let sort = folders.sort(for: .folder(parent))
-        let archives = Settings.shared.config.archiveFolders
+        let archives = Settings.shared.config.archiveFolders || ArchivePath.isArchive(source)
         let job = Task.detached(priority: .userInitiated) { () -> [Int: Sibling] in
-            var candidates = entries.filter { $0.kind == .folder }
+            var candidates = Self.chapterContainers(entries, archives: archives)
             // The cached parent listing may predate the current directory,
             // especially when browsing a share directly. Retry names only if
             // the catalog cannot locate the directory we are already showing.
             if !candidates.contains(where: { $0.url.quicklyStandardized.path == path }), !Task.isCancelled {
                 if let live = try? BrowserListingSource.names(parent, archives: archives, part: { _ in !Task.isCancelled }) {
-                    candidates = live.filter { $0.kind == .folder }
+                    candidates = Self.chapterContainers(live, archives: archives)
                 }
             }
             let sorted = sort.order(candidates)

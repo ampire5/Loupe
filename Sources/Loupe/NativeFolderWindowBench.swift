@@ -127,7 +127,9 @@ import ImageIO
         let fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let folder = coverBench ? fixture.appendingPathComponent("folders", isDirectory: true)
             : chapterBench ? fixture.appendingPathComponent("A", isDirectory: true) : fixture
-        let sibling = fixture.appendingPathComponent("B", isDirectory: true)
+        let archiveFixture = ProcessInfo.processInfo.environment["LOUPE_CHAPTER_TEST_ZIP"]
+        let sibling = fixture.appendingPathComponent(archiveFixture == nil ? "B" : "B.zip",
+                                                     isDirectory: archiveFixture == nil)
         defer { try? FileManager.default.removeItem(at: fixture) }
         try await Task.detached {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -155,7 +157,9 @@ import ImageIO
             } else {
                 for index in 0..<260 { try (data as Data).write(to: folder.appendingPathComponent("photo\(index).jpg")) }
             }
-            if chapterBench {
+            if chapterBench, let archiveFixture {
+                try FileManager.default.copyItem(at: URL(fileURLWithPath: archiveFixture), to: sibling)
+            } else if chapterBench {
                 try FileManager.default.createDirectory(at: sibling, withIntermediateDirectories: true)
                 for index in 0..<3 {
                     try (data as Data).write(to: sibling.appendingPathComponent("photo\(index).jpg"))
@@ -404,7 +408,7 @@ import ImageIO
             viewer.browseFolder(nil)
             try await wait("inward return") { viewer.isShowingHome && !viewer.zoomTransit.returning61 && grid.ready > 0 }
             print("Inward PASS")
-            try drag(110)
+            try drag(archiveFixture == nil ? 110 : 420)
             try check(grid.overview, "Right drag missed overview")
             try await wait("overview neighbors") { grid.overviewNeighborCount >= 1 }
             grid.moveOverview(500, ended: false, drag: true)

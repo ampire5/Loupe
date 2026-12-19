@@ -205,7 +205,7 @@ private final class Canvas55: NSView {
             // Keep the side card in place until the gesture commits.
             overviewDepth = 1
         } else {
-            overviewDepth = min(2, max(0, (overview ? 1 : 0) + distance / 140))
+            overviewDepth = FolderCarousel.gestureDepth(distance, overview: overview)
         }
         invalidateFrame()
     }
@@ -873,7 +873,7 @@ private final class Canvas55: NSView {
             let drawCells=scene.cells,drawIDs=scene.hits,y=scene.top,h=scene.size.height
             let loaded=grid.readyCount,cost=grid.retainedBytes
             CATransaction.begin();CATransaction.setDisableActions(true)
-            heading.alphaValue = max(0, 1 - chapter.progress - overviewDepth)
+            heading.alphaValue = max(0, 1 - chapter.progress - carousel.visibleDepth(overviewDepth))
             heading.frame=CGRect(x:pad,y:top+photoY-y-24+chapter.shift,width:bounds.width-pad,height:19)
             let atPhotos=y>0 && (y>=top+photoY-34 || y+h>=extent-1)
             if previousSection != atPhotos || !statusPending {
