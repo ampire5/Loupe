@@ -4,6 +4,30 @@ import Testing
 @testable import Loupe
 
 @MainActor struct GridCaptionTests {
+    @Test func metadataBadgeFitsAndCentersActualInk() {
+        for size in GridTextSize.allCases {
+            for scale: CGFloat in [1, 2] {
+                for title in ["JPEG", "1.2 MB", "1600 × 1200", "↓ 82%", "gyp", "✓"] {
+                    let fontSize = size.badgeSize
+                    let line = GridBadgeText.line(title, fontSize: fontSize * scale)
+                    let points = GridBadgeText.size(line, fontSize: fontSize, scale: scale)
+                    let pixels = CGSize(width: points.width * scale, height: points.height * scale)
+                    let origin = GridBadgeText.origin(line, in: pixels)
+                    let ink = GridBadgeText.inkBounds(line).offsetBy(dx: origin.x, dy: origin.y)
+                    #expect(abs(ink.midX - pixels.width / 2) < 0.01)
+                    #expect(abs(ink.midY - pixels.height / 2) < 0.01)
+                    #expect(ink.minX >= GridBadgeText.padding * scale - 0.01)
+                    #expect(ink.minY >= GridBadgeText.verticalPadding * scale - 0.01)
+                }
+                func width(_ title: String) -> CGFloat {
+                    let line = GridBadgeText.line(title, fontSize: size.badgeSize * scale)
+                    return GridBadgeText.size(line, fontSize: size.badgeSize, scale: scale).width
+                }
+                #expect(width("iiii") < width("WWWW"))
+            }
+        }
+    }
+
     @Test func parkedAtlasKeepsVisibleNames() async throws {
         guard MTLCreateSystemDefaultDevice() != nil else { return }
         let atlas = Atlas55()

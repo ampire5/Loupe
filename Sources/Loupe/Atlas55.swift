@@ -34,6 +34,38 @@ struct Cell55: Sendable {
     var hasImage: Bool { jpeg != nil || mosaic != nil }
 }
 
+enum GridBadgeText {
+    static let padding: CGFloat = 4
+    static let verticalPadding: CGFloat = 2
+
+    static func line(_ title: String, fontSize: CGFloat) -> CTLine {
+        let font = CTFontCreateUIFontForLanguage(.system, fontSize, nil)
+            ?? CTFontCreateWithName("Helvetica" as CFString, fontSize, nil)
+        let attributes = [kCTFontAttributeName: font,
+                          kCTForegroundColorAttributeName: CGColor(gray: 1, alpha: 1)] as CFDictionary
+        return CTLineCreateWithAttributedString(CFAttributedStringCreate(nil, title as CFString, attributes))
+    }
+
+    static func inkBounds(_ line: CTLine) -> CGRect {
+        let bounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+        if !bounds.isEmpty { return bounds }
+        var ascent: CGFloat = 0, descent: CGFloat = 0
+        let width = CTLineGetTypographicBounds(line, &ascent, &descent, nil)
+        return CGRect(x: 0, y: -descent, width: width, height: ascent + descent)
+    }
+
+    static func size(_ line: CTLine, fontSize: CGFloat, scale: CGFloat) -> CGSize {
+        let ink = inkBounds(line)
+        return CGSize(width: ceil(ink.width + 2 * padding * scale) / scale,
+                      height: ceil(max(fontSize * scale, ink.height) + 2 * verticalPadding * scale) / scale)
+    }
+
+    static func origin(_ line: CTLine, in size: CGSize) -> CGPoint {
+        let ink = inkBounds(line)
+        return CGPoint(x: size.width * 0.5 - ink.midX, y: size.height * 0.5 - ink.midY)
+    }
+}
+
 fileprivate struct Quad60 {
     var box: SIMD4<Float>
     var uv: SIMD4<Float>
@@ -145,6 +177,7 @@ private final class AtlasWorker55: @unchecked Sendable {
         var height: Int
         var scale: CGFloat
         var fontSize: CGFloat
+        var isBadge: Bool = false
     }
 
     private enum TextureKey: Hashable {
@@ -390,9 +423,9 @@ private final class AtlasWorker55: @unchecked Sendable {
                 return .some(caption(key))
             })
         }
-        func label(_ title: String, in rect: CGRect, fontSize: CGFloat, color: SIMD4<Float>) {
+        func label(_ title: String, in rect: CGRect, fontSize: CGFloat, color: SIMD4<Float>, isBadge: Bool = false) {
             guard let key = captionKey(title, in: rect, viewport: viewport,
-                                       scale: scale, fontSize: fontSize),
+                                       scale: scale, fontSize: fontSize, isBadge: isBadge),
                   let texture = textTexture(key, required: true) else { return }
             let textureRect = CGRect(origin: rect.origin, size: CGSize(
                 width: CGFloat(key.width) / scale, height: CGFloat(key.height) / scale
@@ -465,38 +498,43 @@ private final class AtlasWorker55: @unchecked Sendable {
             label(detail, in: cell.detailRect, fontSize: type.detailSize, color: detailColor)
             guard media.width >= 42, media.height >= 26, media.intersects(viewport) else { continue }
             var y = media.minY + 6
-            let badgeWidth = min(104, media.width - (cell.unseen ? 24 : 10))
-            if !cell.mediaBadges.isEmpty {
-                let right = media.maxX - (cell.unseen ? 20 : 6)
-                let bottom = onImage ? titleRect.minY - 4 : media.maxY - 10
-                var x = media.minX + 6
-                let first = y
-                for value in cell.mediaBadges {
-                    let width = ceil(CGFloat(value.count) * type.badgeSize * 0.62) + 9
-                    if x + width > right, x > media.minX + 6 {
-                        x = media.minX + 6
-                        y += 19
-                    }
-                    guard x + width <= right, y + 16 <= bottom else { continue }
-                    let rect = CGRect(x: x, y: y, width: width, height: 16)
-                    solid(rect, radius: 4, color: SIMD4(0.007, 0.007, 0.008, 0.82))
-                    label(value, in: rect.insetBy(dx: 1, dy: 0), fontSize: type.badgeSize,
-                          color: SIMD4(0.8, 0.82, 0.85, cell.opacity))
-                    x += width + 4
+            let left = media.minX + 6
+            let right = media.maxX - (cell.unseen ? 20 : 6)
+            let bottom = onImage ? titleRect.minY - 4 : media.maxY - (cell.progress > 0 ? 10 : 6)
+            let badgeWidth = right - left
+            let badgeFont = type.badgeSize
+            var x = left
+            var rowHeight: CGFloat = 0
+            for value in cell.mediaBadges {
+                let size = badgeSize(value, fontSize: badgeFont, scale: scale)
+                guard size.width <= badgeWidth else { continue }
+                if x + size.width > right {
+                    x = left
+                    y += rowHeight + 3
+                    rowHeight = 0
                 }
-                if x > media.minX + 6 || y != first { y += 19 }
+                guard y + size.height <= bottom else { break }
+                let rect = CGRect(origin: CGPoint(x: x, y: y), size: size)
+                solid(rect, radius: 4, color: SIMD4(0.007, 0.007, 0.008, 0.82))
+                label(value, in: rect, fontSize: badgeFont,
+                      color: SIMD4(0.8, 0.82, 0.85, cell.opacity), isBadge: true)
+                x += size.width + 4
+                rowHeight = max(rowHeight, size.height)
             }
-            func badge(_ title: String, width: CGFloat, color: SIMD4<Float>) {
-                guard y + 14 <= (onImage ? titleRect.minY - 3 : media.maxY - (cell.progress > 0 ? 10 : 4)) else { return }
-                let rect = CGRect(x: media.minX + 5, y: y, width: min(badgeWidth, width), height: 14)
+            if rowHeight > 0 { y += rowHeight + 3 }
+            func badge(_ title: String, color: SIMD4<Float>) {
+                let size = badgeSize(title, fontSize: badgeFont, scale: scale)
+                guard y + size.height <= bottom, badgeWidth > 2 * GridBadgeText.padding else { return }
+                let rect = CGRect(x: left, y: y, width: min(badgeWidth, size.width), height: size.height)
                 solid(rect, radius: 4, color: color)
-                label(title, in: rect, fontSize: type.badgeSize, color: SIMD4(0.91, 0.93, 0.97, cell.opacity))
-                y += 16
+                label(title, in: rect, fontSize: badgeFont,
+                      color: SIMD4(0.91, 0.93, 0.97, cell.opacity), isBadge: true)
+                y += size.height + 3
             }
-            if cell.last { badge("Last viewed", width: 72, color: SIMD4(0.07, 0.24, 0.62, 1)) }
-            if cell.paired { badge("Paired", width: 44, color: SIMD4(0.24, 0.13, 0.44, 1)) }
+            if cell.last { badge("Last viewed", color: SIMD4(0.07, 0.24, 0.62, 1)) }
+            if cell.paired { badge("Paired", color: SIMD4(0.24, 0.13, 0.44, 1)) }
             if cell.dimmed || !cell.state.isEmpty {
-                badge(cell.state.isEmpty ? "Unavailable" : cell.state, width: badgeWidth,
+                badge(cell.state.isEmpty ? "Unavailable" : cell.state,
                       color: cell.dimmed ? SIMD4(0.34, 0.14, 0.055, 1) : SIMD4(0.09, 0.12, 0.17, 1))
             }
         }
@@ -624,13 +662,29 @@ private final class AtlasWorker55: @unchecked Sendable {
         return texture
     }
 
+    private struct BadgeSizeKey: Hashable {
+        let title: String
+        let fontSize: CGFloat
+        let scale: CGFloat
+    }
+    private var badgeSizes: [BadgeSizeKey: CGSize] = [:]
+
+    private func badgeSize(_ title: String, fontSize: CGFloat, scale: CGFloat) -> CGSize {
+        let key = BadgeSizeKey(title: title, fontSize: fontSize, scale: scale)
+        if let size = badgeSizes[key] { return size }
+        let size = GridBadgeText.size(GridBadgeText.line(title, fontSize: fontSize * scale), fontSize: fontSize, scale: scale)
+        if badgeSizes.count >= entryLimit { badgeSizes.removeAll(keepingCapacity: true) }
+        badgeSizes[key] = size
+        return size
+    }
+
     private func captionKey(_ title: String, in rect: CGRect, viewport: CGRect,
-                            scale: CGFloat, fontSize: CGFloat) -> CaptionKey? {
+                            scale: CGFloat, fontSize: CGFloat, isBadge: Bool = false) -> CaptionKey? {
         let width = rect.width * scale, height = rect.height * scale
         guard !title.isEmpty, rect.intersects(viewport), width >= 1, height >= 1,
               width <= 4096, height <= 128 else { return nil }
         return CaptionKey(title: title, width: Int(width.rounded()),
-                          height: Int(height.rounded()), scale: scale, fontSize: fontSize)
+                          height: Int(height.rounded()), scale: scale, fontSize: fontSize, isBadge: isBadge)
     }
 
     private func caption(_ key: CaptionKey) -> MTLTexture? {
@@ -639,21 +693,34 @@ private final class AtlasWorker55: @unchecked Sendable {
               let pixels = context.data else { return nil }
         context.clear(CGRect(x: 0, y: 0, width: key.width, height: key.height))
         let size = key.fontSize * key.scale
-        let font = CTFontCreateUIFontForLanguage(.system, size, nil)
-            ?? CTFontCreateWithName("Helvetica" as CFString, size, nil)
-        let attributes = [kCTFontAttributeName: font,
-                          kCTForegroundColorAttributeName: CGColor(gray: 1, alpha: 1)] as CFDictionary
         func makeLine(_ string: String) -> CTLine {
-            CTLineCreateWithAttributedString(CFAttributedStringCreate(nil, string as CFString, attributes))
+            GridBadgeText.line(string, fontSize: size)
         }
         let line = makeLine(key.title)
-        let width = Double(key.width) - 6 * key.scale
+        let padding = key.isBadge ? GridBadgeText.padding : 3
+        let width = Double(key.width) - 2 * padding * key.scale
         guard width > 0 else { return nil }
-        let rendered = CTLineCreateTruncatedLine(line, width, .end, makeLine("…")) ?? line
-        var ascent: CGFloat = 0, descent: CGFloat = 0
-        CTLineGetTypographicBounds(rendered, &ascent, &descent, nil)
-        context.textPosition = CGPoint(x: 3 * key.scale,
-                                       y: (CGFloat(key.height) - ascent + descent) * 0.5)
+        let rendered: CTLine
+        if key.isBadge {
+            let ellipsis = makeLine("…")
+            if GridBadgeText.inkBounds(line).width <= width + 0.5 {
+                rendered = line
+            } else if let truncated = CTLineCreateTruncatedLine(line, width, .end, ellipsis) {
+                rendered = truncated
+            } else {
+                rendered = ellipsis
+            }
+        } else {
+            rendered = CTLineCreateTruncatedLine(line, width, .end, makeLine("…")) ?? line
+        }
+        if key.isBadge {
+            context.textPosition = GridBadgeText.origin(rendered, in: CGSize(width: key.width, height: key.height))
+        } else {
+            var ascent: CGFloat = 0, descent: CGFloat = 0
+            CTLineGetTypographicBounds(rendered, &ascent, &descent, nil)
+            context.textPosition = CGPoint(x: 3 * key.scale,
+                                           y: (CGFloat(key.height) - ascent + descent) * 0.5)
+        }
         CTLineDraw(rendered, context)
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm,
                                                                   width: key.width, height: key.height,
