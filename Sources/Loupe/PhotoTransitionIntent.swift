@@ -2,7 +2,11 @@ import Foundation
 
 /// The optional effect for one photo replacement. The renderer can ignore an intent it cannot use.
 struct PhotoTransitionIntent: Equatable, Sendable {
-    enum Style: Equatable, Sendable { case instant, dissolve, slide }
+    enum Style: Hashable, Sendable {
+        case instant, dissolve, slide, morph, dreamy, crossWarp
+        var blends: Bool { self != .instant && self != .slide }
+        var samplesBoth: Bool { blends && self != .dissolve }
+    }
     enum Source: String, Sendable { case keyboard, wheel, trackpad, mouseButton, menu, slideshow }
 
     struct Configuration: Equatable, Sendable {

@@ -95,6 +95,8 @@ final class PhotoTransitionRenderer {
         let outgoing: MTLTexture
         let fraction: Double
         let shift: Int
+        let incoming: MTLTexture?
+        let program: MTLRenderPipelineState?
 
         var transitionClip: CGRect {
             CGRect(x: max(0, shift), y: 0, width: outgoing.width - abs(shift), height: outgoing.height)
@@ -110,8 +112,12 @@ final class PhotoTransitionRenderer {
         func encode(target: MTLTexture, commands: MTLCommandBuffer) -> Bool {
             switch style {
             case .instant: return false
+            case .morph, .dreamy, .crossWarp:
+                guard let incoming, let program else { return false }
+                return PhotoPort.encode(outgoing: outgoing, incoming: incoming, target: target,
+                    fraction: Float(fraction), pipeline: program, commands: commands)
             case .dissolve:
-                guard let pipeline = PhotoTransitionRenderer.pipeline.withLock({ $0.state }) else { return false }
+                guard let pipeline = program else { return false }
                 return PhotoTransitionComposite.encodeDissolve(outgoing: outgoing, target: target,
                     fraction: Float(fraction), pipeline: pipeline, commands: commands)
             case .slide:
@@ -131,6 +137,8 @@ final class PhotoTransitionRenderer {
     private struct Active {
         let intent: PhotoTransitionIntent
         let started: CFTimeInterval
+        let incoming: MTLTexture?
+        let program: MTLRenderPipelineState?
     }
 
     // The real Metal display link can discard the first three drawables on resume. This is the same
@@ -185,9 +193,20 @@ final class PhotoTransitionRenderer {
             guard attempted != intent.generation else { return nil }
             attempted = intent.generation
             guard let capture, capture.owner == intent.from, capture.output == output,
-                  case .presented = capture.presentation.outcome,
-                  intent.style != .dissolve || Self.pipeline.withLock({ $0.state != nil }) else { return nil }
-            active = Active(intent: intent, started: time)
+                  case .presented = capture.presentation.outcome else { return nil }
+            let program = Self.pipeline.withLockUnchecked { $0.states[intent.style] }
+            guard !intent.style.blends || program != nil else { return nil }
+            var incoming: MTLTexture?
+            if intent.style.samplesBoth {
+                // Draw the new page directly here. No extra full-screen copy per tick.
+                let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm_srgb,
+                    width: output.width, height: output.height, mipmapped: false)
+                d.storageMode = .private
+                d.usage = [.shaderRead, .renderTarget, .pixelFormatView]
+                guard let texture = device.makeTexture(descriptor: d) else { return nil }
+                incoming = texture
+            }
+            active = Active(intent: intent, started: time, incoming: incoming, program: program)
         }
         guard let active else { return nil }
         let fraction = PhotoBlend.fraction(elapsedMS: (time - active.started) * 1000, durationMS: Double(intent.durationMS))
@@ -196,7 +215,8 @@ final class PhotoTransitionRenderer {
         let travel = fraction * fraction * (3 - 2 * fraction)
         let shift = intent.style == .slide
             ? PhotoBlend.slideShift(width: output.width, fraction: travel, direction: intent.direction) : 0
-        return Frame(style: intent.style, outgoing: outgoing, fraction: fraction, shift: shift)
+        return Frame(style: intent.style, outgoing: outgoing, fraction: fraction, shift: shift,
+                     incoming: active.incoming, program: active.program)
     }
 
     /// One BGRA8 surface for the 6144 × 3456 backing store of a scaled
@@ -266,28 +286,31 @@ final class PhotoTransitionRenderer {
         return true
     }
 
-    /// A single process-wide pipeline for the live layer's fixed format. Compilation is outside the first frame path.
+    /// Compile once per selected blend outside the frame path.
     private struct PreparedPipeline {
-        var requested = false
-        var state: MTLRenderPipelineState?
+        var requested: Set<PhotoTransitionIntent.Style> = []
+        var states: [PhotoTransitionIntent.Style: MTLRenderPipelineState] = [:]
     }
 
     private static let pipeline = OSAllocatedUnfairLock(uncheckedState: PreparedPipeline())
 
-    static func prepareDissolve(_ context: MetalContext) {
-        let requested = pipeline.withLock { ready -> Bool in
-            guard !ready.requested else { return false }
-            ready.requested = true
-            return true
-        }
-        guard requested else { return }
+    static func prepare(_ style: PhotoTransitionIntent.Style, context: MetalContext) {
+        guard style.blends, pipeline.withLock({ $0.requested.insert(style).inserted }) else { return }
         DispatchQueue.global(qos: .utility).async {
             do {
-                let state = try PhotoTransitionComposite.makeDissolvePipeline(device: context.device,
-                    pixelFormat: .bgra8Unorm_srgb)
-                pipeline.withLockUnchecked { $0.state = state }
+                let state: MTLRenderPipelineState
+                switch style {
+                case .instant, .slide: return
+                case .dissolve:
+                    state = try PhotoTransitionComposite.makeDissolvePipeline(device: context.device,
+                        pixelFormat: .bgra8Unorm_srgb)
+                case .morph: state = try PhotoPort.morph.makePipeline(device: context.device)
+                case .dreamy: state = try PhotoPort.dreamy.makePipeline(device: context.device)
+                case .crossWarp: state = try PhotoPort.crossWarp.makePipeline(device: context.device)
+                }
+                pipeline.withLockUnchecked { $0.states[style] = state }
             } catch {
-                DebugLog.log("photo dissolve unavailable: \(error)")
+                DebugLog.log("photo transition unavailable: \(error)")
             }
         }
     }

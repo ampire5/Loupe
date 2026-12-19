@@ -616,7 +616,7 @@ For repeated deliberate steps, the effect uses at most 60% of the last interval
 so the next photo has time to present a still frame. A pause restores the configured
 duration. Verify with `--photo-transition-bench --configured-step --cadence-check`.
 Slideshow steps are independent. See `PhotoTransitionPolicyTests`.
-A pending dissolve or slide retains its source instead of inserting a thumbnail placeholder.
+A pending photo blend or slide retains its source instead of inserting a thumbnail placeholder.
 Test first visits with `--photo-transition-bench --cold-pair` and two matching inputs first.
 `ViewerSession` owns one generation from input to the first renderable replacement. A newer intent or scrub
 retires the prior effect immediately. Renderer handoff occurs once with the replaced photo and the new
@@ -631,6 +631,14 @@ an isolated configuration and Cinematic Motion off for manual steps. Add `--whee
 for a discrete notch. Dissolve accepts a matching unnamed profile when the
 uploaded image already uses the sRGB transfer curve. The layer composites the next photo in linear light for Dissolve, or moves
 both photo frames for Short Slide. The current photo can register a presentation once its pixels appear.
+Morph, Dreamy and CrossWarp use the MIT-licensed MTTransitions fragments in
+`LoupeRender/PhotoPort.swift` (see `third_party/MTTransitions`). Selected pipelines compile
+off the render path. During these three effects only, the renderer draws the new page directly
+into one private surface of the same bounded size as the saved frame. The composite samples
+both surfaces into the drawable. Cancel, completion and memory pressure release the pair
+after GPU work retires. Missing pipeline, incompatible output or allocation failure cut
+directly to the new picture. No image analysis, flow maps or new decode work.
+See `PhotoPortTests` for endpoint, alpha and midpoint pixel checks.
 The saved style and duration are in Interface. Duration accepts 0–1500 ms and defaults to 300 ms. Off and Reduce Motion keep the direct rendering path.
 See `PhotoTransitionPolicyTests`, `PhotoTransitionCompositeTests`, `--photo-transition-bench` and
 `--file-view-history-bench --during-photo-transition`.

@@ -435,7 +435,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
 
     @MainActor private func publishPhotoTransitionStyle() {
         let style: PhotoTransitionIntent.Style = Self.photoTransitionPressure ? .instant : requestedTransitionStyle
-        if style == .dissolve { PhotoTransitionRenderer.prepareDissolve(context) }
+        PhotoTransitionRenderer.prepare(style, context: context)
         var newEpoch: UInt64?
         changeIfNeeded { s in
             guard s.transitionStyle != style else { return false }
@@ -1105,7 +1105,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
             motion = nil
         }
         let transform = motion?.transform(snapshot.transform) ?? snapshot.transform
-        let pictures = drawPages(snapshot, transform: transform, pair: pair, at: drawTime, into: commands, target: target)
+        let pictures = drawPages(snapshot, transform: transform, pair: pair, at: drawTime, into: commands, target: motion?.incoming ?? target)
         if let frame = motion, let intent {
             let clip = frame.transitionClip
             let expectedFirst = frame.fraction > 0 && photoPixelsVisible(snapshot.pages.first, pictureDrawn: true,
@@ -1119,7 +1119,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
             }
             if !hasCurrentTransition(snapshot) || !frame.encode(target: target, commands: commands) {
                 motion = nil
-                if frame.shift != 0 {
+                if frame.shift != 0 || frame.incoming != nil {
                     retryWithoutComposite(commands, generation: intent.generation, retries: snapshot.transitionRetries)
                     return
                 }
@@ -1309,7 +1309,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
                                   target: MTLTexture) -> PhotoTransitionRenderer.Output? {
         guard snapshot.transitionStyle != .instant, snapshot.photoOwner != nil, !snapshot.held,
               PhotoTransitionRenderer.canCapture(target) else { return nil }
-        if snapshot.transitionStyle == .dissolve {
+        if snapshot.transitionStyle.blends {
             // The tile renderer writes other transfer curves through an unorm alias. An sRGB blend
             // on those stored numbers would use the wrong linearization. Unequal tags also cut.
             // A decoder-generated ICC profile may have no CG name even though

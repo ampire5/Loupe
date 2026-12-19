@@ -65,6 +65,7 @@ extension SettingsPanel {
         SettingsSection("Photo Transitions", rows: [
             .choice("photo-transition", "Effect", [
                 (word: "off", title: "Off"), (word: "dissolve", title: "Dissolve"), (word: "slide", title: "Short Slide"),
+                (word: "morph", title: "Morph"), (word: "dreamy", title: "Dreamy"), (word: "cross-warp", title: "CrossWarp"),
             ], symbol: "square.on.square", description: "Applies to deliberate steps between photos.", nested: [
                 .number("photo-transition-duration", "Duration", unit: "ms", step: 10,
                         description: "0–1500 ms, default 300. Try 700 ms for a slower transition. Set to 0 for an immediate change."),

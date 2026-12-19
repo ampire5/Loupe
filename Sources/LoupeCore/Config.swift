@@ -24,7 +24,7 @@ public enum StripWindowMode: String, Sendable {
 }
 
 public enum PhotoTransitionStyle: String, Sendable {
-    case off, dissolve, slide
+    case off, dissolve, slide, morph, dreamy, crossWarp = "cross-warp"
 }
 
 /// `strip-scroll-direction`: which way a two-finger swipe over the strip moves the selection (the kit's

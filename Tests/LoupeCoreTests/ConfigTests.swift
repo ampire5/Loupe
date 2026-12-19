@@ -1448,7 +1448,8 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
     let defaults = Config()
     #expect(defaults.photoTransition == .off)
     #expect(defaults.photoTransitionDurationMilliseconds == 300)
-    for (word, duration) in [("off", 180), ("dissolve", 90), ("slide", 0), ("dissolve", 1500), ("slide", 700)] {
+    for (word, duration) in [("off", 180), ("dissolve", 90), ("slide", 0), ("dissolve", 1500), ("slide", 700),
+                             ("morph", 500), ("dreamy", 300), ("cross-warp", 400)] {
         let text = "photo-transition=\(word)\nphoto-transition-duration=\(duration)"
         let (config, warnings) = Config.parse(text)
         #expect(warnings.isEmpty)

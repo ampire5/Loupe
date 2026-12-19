@@ -4632,6 +4632,9 @@ import UniformTypeIdentifiers
         case .off: .instant
         case .dissolve: .dissolve
         case .slide: .slide
+        case .morph: .morph
+        case .dreamy: .dreamy
+        case .crossWarp: .crossWarp
         }
         let duration = style == .instant ? 0 : config.photoTransitionDurationMilliseconds
         viewerView.photoTransitionConfiguration = .init(style: style, durationMS: duration)
