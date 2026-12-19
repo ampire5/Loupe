@@ -53,8 +53,8 @@ final class FolderChrome67: NSObject {
     var liveSize: ((CGFloat, CGFloat, Bool) -> Void)?
     var onHeightChange: (() -> Void)?
 
-    private static let muted = NSColor(srgbRed: 166/255, green: 174/255, blue: 188/255, alpha: 1)
-    private static let accent = NSColor(srgbRed: 167/255, green: 210/255, blue: 1, alpha: 1)
+    private static let muted = NSColor.secondaryLabelColor
+    private static let accent = NSColor.controlAccentColor
 
     private var collection = false
     private let icon = NSImageView()
@@ -105,10 +105,7 @@ final class FolderChrome67: NSObject {
             divider.wantsLayer = true
             divider.layer?.backgroundColor = NSColor.separatorColor.cgColor
         }
-        icon.wantsLayer = true
-        icon.layer?.cornerRadius = 10
-        icon.layer?.backgroundColor = Self.accent.withAlphaComponent(0.09).cgColor
-        icon.contentTintColor = Self.accent
+        icon.contentTintColor = .secondaryLabelColor
         icon.imageScaling = .scaleNone
         icon.symbolConfiguration = .init(pointSize: 24, weight: .regular)
         icon.image = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
@@ -137,13 +134,14 @@ final class FolderChrome67: NSObject {
             button.action = #selector(performChromeAction(_:))
         }
         cache.contentTintColor = Self.muted
-        jump.contentTintColor = Self.accent
+        jump.contentTintColor = .labelColor
         fold.font = .systemFont(ofSize: 13, weight: .semibold)
         for (button, symbol, label) in [(metadata, "info.circle", "Show metadata"),
                                         (captions, "text.below.photo", "Show captions"),
                                         (inspector, "sidebar.trailing", "Inspector")] {
             button.title = ""
-            button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
+            button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)?.withSymbolConfiguration(
+                .init(pointSize: 14, weight: .regular))
             button.imagePosition = .imageOnly
             button.imageScaling = .scaleProportionallyDown
             button.toolTip = label
@@ -158,7 +156,7 @@ final class FolderChrome67: NSObject {
             }
         }
         for control in [sort, style] {
-            control.segmentStyle = .automatic
+            control.segmentStyle = .capsule
             control.target = self
             control.action = #selector(performChromeAction(_:))
         }

@@ -96,18 +96,19 @@ import HomeScreenKit
         choose.target = self
         choose.action = #selector(openFolder)
         link.isBordered = false
-        link.contentTintColor = .systemBlue
+        link.contentTintColor = .controlAccentColor
         link.target = self
         link.action = #selector(openGroup)
         for (i, name) in names.enumerated() {
             let tab = NSButton(title: name, target: self, action: #selector(changeCategory(_:)))
             tab.tag = i
             tab.isBordered = true
-            tab.bezelStyle = .toolbar
+            tab.bezelStyle = .rounded
+            tab.controlSize = .large
             tab.setButtonType(.pushOnPushOff)
             tab.image = NSImage(systemSymbolName: icons[i], accessibilityDescription: nil)
             tab.imagePosition = .imageLeading
-            tab.font = .systemFont(ofSize: 13, weight: .medium)
+            tab.font = .systemFont(ofSize: 15, weight: .semibold)
             tab.setAccessibilityLabel(name)
             tabs.append(tab)
             addSubview(tab)
@@ -147,6 +148,7 @@ import HomeScreenKit
         for (i, button) in tabs.enumerated() {
             let current = i == categoryIndex
             button.state = current ? .on : .off
+            button.contentTintColor = current ? .controlAccentColor : .labelColor
             button.setAccessibilitySelected(current)
         }
     }
@@ -194,12 +196,12 @@ import HomeScreenKit
         title.frame = NSRect(x: pad, y: 17, width: max(0, titleEnd - pad), height: 30)
         var x = pad, y = (compact ? slider.frame.maxY : topEnd) + 9
         for tab in tabs {
-            let w = min(width, ceil(tab.intrinsicContentSize.width) + 19)
-            if x > pad && x + w > pad + width { x = pad; y += 38 }
-            tab.frame = NSRect(x: x, y: y, width: w, height: 35)
-            x += w + 4
+            let w = min(width, max(112, ceil(tab.intrinsicContentSize.width) + 26))
+            if x > pad && x + w > pad + width { x = pad; y += 48 }
+            tab.frame = NSRect(x: x, y: y, width: w, height: 42)
+            x += w + 6
         }
-        y += 49
+        y += 60
         let linkWidth = link.isHidden ? 0 : min(width, link.intrinsicContentSize.width + 8)
         group.frame = NSRect(x: pad, y: y, width: max(0, width - linkWidth), height: 23)
         link.frame = NSRect(x: pad + width - linkWidth, y: y, width: linkWidth, height: 23)
