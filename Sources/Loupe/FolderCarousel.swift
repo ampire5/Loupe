@@ -10,7 +10,7 @@ import LoupeCore
     private var generation = 0
     private var revision = 0
     private var folders: [Int: URL] = [:]
-    private var covers: [URL: [(URL, Data, CGFloat)]] = [:]
+    private var covers: [URL: (image: CGImage, key: String)] = [:]
     private var counts: [URL: Int] = [:]
     private var request: Task<Void, Never>?
     private var idle: Task<Void, Never>?
@@ -91,24 +91,17 @@ import LoupeCore
             counts = counts.filter { allowed.contains($0.key) }
             grid?.invalidateFrame()
             guard let store = page.startStore else { return }
-            // Nearest covers first, at most 21 catalog JPEGs across the window.
+            // Nearest covers first, one shared image per visible folder.
             let ordered = window.keys.sorted { abs($0 - index) < abs($1 - index) }
             for offset in ordered {
                 guard !Task.isCancelled, revision == ticket, valid() else { return }
-                guard offset != 0, let folder = window[offset], covers[folder] == nil else { continue }
-                let samples = await store.folderSamples(folder, limit: 3)
+                guard let folder = window[offset], covers[folder] == nil else { continue }
+                let image = await FolderArtwork.shared.resolve(folder, store: store)
                 guard !Task.isCancelled, revision == ticket, valid() else { return }
-                var pictures: [(URL, Data, CGFloat)] = []
-                for url in samples {
-                    if let jpeg = await store.chapterJPEG(url) {
-                        let aspect = await Task.detached(priority: .utility) {
-                            AdaptiveFolderCover.aspect(ofJPEG: jpeg)
-                        }.value
-                        pictures.append((url, jpeg, aspect))
-                    }
-                    guard !Task.isCancelled, revision == ticket, valid() else { return }
+                if let image {
+                    let key = FolderArtwork.shared.textureKey(image, for: folder) ?? UUID().uuidString
+                    covers[folder] = (image, key)
                 }
-                covers[folder] = pictures
                 grid?.invalidateFrame()
             }
             let known = await store.knownCounts(Array(window.values))
@@ -257,23 +250,16 @@ import LoupeCore
             let box = CGRect(x: center.x + offset * step - width / 2,
                              y: center.y - height / 2, width: width, height: height)
             let opacity = Float(p * fade * (1 - 0.36 * distance))
-            if index != 0 {
-                var backdrop = Cell55(key: "carousel-folder-\(folder.path)", jpeg: nil, rect: box,
-                    caption: .zero, title: "", selected: index == nearest, folder: true, cover: false)
-                backdrop.opacity = opacity
+            if index != 0 || (covers[folder] != nil && p > 0.5) {
+                let image = covers[folder]?.image
+                var backdrop = Cell55(key: covers[folder]?.key ?? "carousel-folder-\(folder.path)",
+                    jpeg: nil, rect: box, caption: .zero, title: "", selected: index == nearest,
+                    folder: true, cover: true)
+                backdrop.mosaic = image
+                backdrop.opacity = index == 0 ? opacity * Float((p - 0.5) * 2) : opacity
                 backdrop.overlay = true
-                backdrop.plain = !(covers[folder]?.isEmpty ?? true)
+                backdrop.plain = image != nil
                 cells.append(backdrop)
-                let pictures = covers[folder] ?? []
-                let rects = AdaptiveFolderCover.cells(aspects: pictures.map { $0.2 }, in: box)
-                for (i, rect) in rects.enumerated() where i < pictures.count {
-                    var photo = Cell55(key: "carousel-\(pictures[i].0.path)", jpeg: pictures[i].1, rect: rect,
-                        caption: .zero, title: "", selected: false, folder: false, cover: true)
-                    photo.opacity = opacity
-                    photo.overlay = true
-                    photo.plain = true
-                    cells.append(photo)
-                }
             }
             let name = folder.lastPathComponent
             let title = counts[folder].map { "\(name) · \($0)" } ?? name

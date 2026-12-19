@@ -818,9 +818,6 @@ private final class Canvas55: NSView {
                     self.shownTop=offset
                     self.receipts.withLock { if $0.count>=600 {$0.removeFirst(300)};$0.append(time) }
                     self.expose61()
-                    if !self.chapter.active && self.overviewDepth == 0 && self.motion == nil {
-                        self.page?.labOwner?.receiveNativeTabGrid(scene)
-                    }
                     self.page?.nativeFramePresented()
                 },gpu:{ [weak self] ms in self?.gpuMS += ms }))
             self.record61(scene,grid,page)

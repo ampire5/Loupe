@@ -1291,9 +1291,11 @@ extension Notification.Name {
             guard self.shownCoverLayout == layout, self.coverSize?.width == side,
                   self.coverSize?.scale == scale, self.coverSize?.aspect == aspect else { return true }
             if let mosaic {
+                if adaptive { FolderArtwork.shared.publish(mosaic, for: entry.url) }
                 self.cards.delivered(id, mosaic)
                 self.sourceTarget?.setImage(mosaic, for: id)
             } else if noCover {
+                if adaptive { FolderArtwork.shared.publish(nil, for: entry.url) }
                 self.sourceTarget?.setImage(nil, for: id)
             }
             return true
@@ -1310,6 +1312,7 @@ extension Notification.Name {
                   self.pendingCoverage[id] == card.coverageRequest, self.shownCoverLayout == layout,
                   self.coverSize?.width == side, self.coverSize?.scale == scale,
                   self.coverSize?.aspect == aspect else { return }
+            if adaptive { FolderArtwork.shared.publish(picture, for: card.entry.url) }
             self.sourceTarget?.setImage(picture, for: id)
         }
         let subfolderWork = aheadWork(network: network, coverLocation: coverLocation)
@@ -2092,6 +2095,7 @@ extension Notification.Name {
     /// card goes to the cover queue again, its picture and facts made anew.
     private func refreshCover(_ entry: BrowserEntry) {
         guard entry.kind == .folder || entry.kind == .archive, coverPlace != nil else { return }
+        FolderArtwork.shared.publish(nil, for: entry.url)
         let id = entry.id, folder = entry.url, thumbnails = self.thumbnails
         folderCoverage[id] = nil
         pendingCoverage[id] = UUID()

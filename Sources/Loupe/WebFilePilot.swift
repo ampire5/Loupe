@@ -53,6 +53,7 @@ import WebKit
     private var neighborTask: Task<Void, Never>?
 
     /// Only the visible, unsearched and nonrecursive File View participates in edge navigation.
+    var chapterChrome: FolderChrome67? { shell?.chrome }
     var chapterSource: URL? {
         guard running, nativeFolder, tab.phase == .visible, !resetQueued,
               lastGrid == collection.location, !searching, !collection.filter.isActive,
@@ -649,7 +650,9 @@ import WebKit
                 if let image {
                     if nativeCovers[id]?.image === image { return }
                     coverRevision &+= 1
-                    nativeCovers[id] = (image, "cover-\(coverRevision)")
+                    let folder = tab.cards.entry(id, in: collection)?.url
+                    let shared = folder.flatMap { FolderArtwork.shared.textureKey(image, for: $0) }
+                    nativeCovers[id] = (image, shared ?? "cover-\(coverRevision)")
                 } else { nativeCovers.removeValue(forKey: id) }
                 native55?.invalidateFrame()
             } else { images.image(image, at: i) }
@@ -736,6 +739,15 @@ import WebKit
                 for (i, entry) in recent.enumerated() where entry.gallery == nil {
                     guard !Task.isCancelled, self?.generation == token, self?.showsStart == true else { return }
                     let base = i * 3
+                    if entry.kind == .folder, self?.nativeStart != nil {
+                        if pass == 0, self?.hasStartPicture(base) == false,
+                           let image = await FolderArtwork.shared.resolve(entry.url, store: startStore) {
+                            guard !Task.isCancelled, self?.generation == token else { return }
+                            self?.putStartPicture(image, at: base)
+                            continue
+                        }
+                        if self?.hasStartPicture(base) == true { continue }
+                    }
                     if pass == 0, let url = entry.coverURL, self?.hasStartPicture(base) == false {
                         var image = await startStore.catalogThumbnail(url, maxPixel: 384)
                         if image == nil, !Task.isCancelled { image = await startStore.cover(url, maxPixel: 384) }

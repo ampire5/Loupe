@@ -34,6 +34,7 @@ struct TabOverviewCard: Equatable {
         case none
         case files([URL], applyingOrientation: Bool, revisions: [FileStamp?])
         case liveGrid(URL, String)
+        case folderArtwork(URL)
         case folderCover([URL], revisions: [URL: FileStamp])
         case pdfCover(URL, savedView: String?)
         case pdfPage(page: Int, document: ObjectIdentifier, raster: ObjectIdentifier)
@@ -42,7 +43,7 @@ struct TabOverviewCard: Equatable {
             switch self {
             case .files(let urls, _, _), .folderCover(let urls, _): return urls
             case .pdfCover(let url, _): return [url]
-            case .none, .liveGrid, .pdfPage: return []
+            case .none, .folderArtwork, .liveGrid, .pdfPage: return []
             }
         }
 
@@ -66,7 +67,7 @@ struct TabOverviewCard: Equatable {
         switch preview {
         case .files(let urls, _, _): media = urls
         case .pdfCover(let url, _): media = [url]
-        case .none, .liveGrid, .folderCover, .pdfPage: media = []
+        case .none, .folderArtwork, .liveGrid, .folderCover, .pdfPage: media = []
         }
         // Cover photos represent folders. They aren't files open in those tabs.
         return ([name, folder] + media.map(ArchivePath.copyText)).joined(separator: "\n")

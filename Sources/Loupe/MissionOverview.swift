@@ -132,7 +132,7 @@ extension WindowRegistry {
             kind = .fileView
             name = tab.title.isEmpty ? tab.folder.path : tab.title
             folder = tab.folder.path
-            preview = .none
+            preview = tab.surface == nil && FolderShell67.enabled ? .folderArtwork(tab.folder) : .none
         }
         return TabOverviewCard(id: tab.id, number: number, name: name, folder: folder,
                                kind: kind, rank: 0, preview: preview, pinned: tab.pinned)
@@ -145,6 +145,15 @@ extension WindowRegistry {
             return .init()
         }
         switch card.preview {
+        case .folderArtwork(let folder):
+            let saved = sessions.tabs.first { $0.id == card.id }?.preview
+            let image = FolderArtwork.shared.image(folder) ?? saved
+            let resolved: CGImage?
+            if let image { resolved = image }
+            else { resolved = await FolderArtwork.shared.resolve(folder, store: owner.session.thumbnails) }
+            guard !Task.isCancelled, let resolved,
+                  liveLogicalOverviewCard(card.id, owner: owner, sessions: sessions)?.preview == card.preview else { return .init() }
+            return .init(images: [await TabOverviewModel.resizedPreview(resolved, maxPixel: maxPixel)])
         case .liveGrid, .pdfPage:
             let nativeCard = tabOverviewCard(for: owner, rank: card.rank, number: card.number, pinned: card.pinned)
             return await tabOverviewPictures(for: nativeCard, maxPixel: maxPixel, owner: nativeCard.id)

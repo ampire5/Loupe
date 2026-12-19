@@ -627,6 +627,9 @@ import StashKitUI
         }
         if controller.isShowingHome {
             if case .folder(let folder) = controller.directFolder?.location ?? controller.browserView?.location, folder.isFileURL {
+                if FolderShell67.enabled, controller.directFolder != nil {
+                    return card(.fileView, name: folder.lastPathComponent, folder: folder.path, preview: .folderArtwork(folder))
+                }
                 if let key = controller.webFilePilot?.overviewPreview(for: folder) {
                     return card(.fileView, name: folder.lastPathComponent, folder: folder.path,
                                 preview: .liveGrid(folder, key))
@@ -682,6 +685,9 @@ import StashKitUI
     static func tabOverviewThumbnails(for preview: TabOverviewCard.Preview, maxPixel: Int, store: ThumbnailStore,
                                               epoch: TabOverviewThumbnailEpoch) async -> TabOverviewPreviewResult {
         switch preview {
+        case .folderArtwork(let folder):
+            guard let image = await FolderArtwork.shared.resolve(folder, store: store), !Task.isCancelled else { return .init() }
+            return .init(images: [await TabOverviewModel.resizedPreview(image, maxPixel: maxPixel)])
         case .none, .liveGrid, .pdfPage: return TabOverviewPreviewResult()
         case .pdfCover(let url, let view):
             guard await TabOverviewModel.pendingPDFStartsAtFirstPage(view),
