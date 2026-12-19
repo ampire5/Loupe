@@ -61,6 +61,13 @@ import Testing
             bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
         let image = try #require(bitmap.makeImage())
+        let frame = FolderArtwork.fitted(image, in: CGRect(x: 0, y: 0, width: 200, height: 90))
+        #expect(frame == CGRect(x: 40, y: 0, width: 120, height: 90))
+        let preview = CompactTabPreview()
+        if FolderShell67.enabled {
+            preview.show(image, id: first.path, symbol: "folder")
+            #expect(preview.picture === image)
+        }
         cache.publish(image, for: first)
         let key = try #require(cache.textureKey(image, for: first))
         cache.publish(image, for: first)

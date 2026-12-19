@@ -401,7 +401,14 @@ enum SessionCardAction {
         let maxPixel = Int((pass.width * pass.scale).rounded())
         let cellPixels = pass.layout.cellPixels(width: pass.width, scale: pass.scale)
         if let e = shownRecent[id] {
-            guard !gone.contains(e.path), let file = e.coverURL else { return }
+            guard !gone.contains(e.path) else { return }
+            if FolderShell67.enabled, e.kind == .folder,
+               let cover = await FolderArtwork.shared.resolve(e.url, store: thumbnails) {
+                guard !Task.isCancelled, shownRecent[id]?.path == e.path else { return }
+                sourceTarget?.setImage(cover, for: id)
+                return
+            }
+            guard let file = e.coverURL else { return }
             let image = await thumbnails.cover(file, maxPixel: maxPixel)
             guard !Task.isCancelled, shownRecent[id]?.coverURL == file else { return }
             if let image { sourceTarget?.setImage(image, for: id) }

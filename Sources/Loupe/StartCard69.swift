@@ -38,7 +38,9 @@ final class StartCard69: NSButton {
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
 
+    private var folderArtwork = false
     func configure(title: String, detail: String, symbol: String, tint: NSColor, recent: Bool) {
+        folderArtwork = symbol == "folder"
         self.heading = title
         self.detail = detail
         self.tint = tint
@@ -200,7 +202,9 @@ final class StartCard69: NSButton {
         NSGraphicsContext.saveGraphicsState()
         defer { NSGraphicsContext.restoreGraphicsState() }
         NSBezierPath(rect: rect).addClip()
-        let scale = max(rect.width / CGFloat(picture.width), rect.height / CGFloat(picture.height))
+        let scale = pictures.count == 1 && folderArtwork
+            ? min(rect.width / CGFloat(picture.width), rect.height / CGFloat(picture.height))
+            : max(rect.width / CGFloat(picture.width), rect.height / CGFloat(picture.height))
         let width = CGFloat(picture.width) * scale
         let height = CGFloat(picture.height) * scale
         let image = NSImage(cgImage: picture, size: NSSize(width: picture.width, height: picture.height))

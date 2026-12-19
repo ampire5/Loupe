@@ -329,15 +329,16 @@ struct ChapterTravel {
         chrome?.previewChapter(destination?.lastPathComponent, detail: facts, reveal: reveal, direction: direction)
         let left: CGFloat = 20
         let wide = size.width >= 380
-        let x: CGFloat = wide ? 134 : left
+        let x: CGFloat = wide ? 115 : left
         let label = destination?.lastPathComponent ?? "…"
         let hint = content == nil ? "Scroll to continue" : loaded ? "" : "Loading…"
         let detail = [facts, hint].filter { !$0.isEmpty }.joined(separator: "   ·   ")
         if wide {
             var picture = Cell55(key: coverKey ?? "gate-\(sequence)-\(destination?.path ?? "")", jpeg: nil,
-                rect: CGRect(x: left, y: top + dyGate + 14, width: 100, height: 66),
+                rect: CGRect(x: left, y: top + dyGate + 20, width: 81, height: 54),
                 caption: .zero, title: "", selected: false, folder: true, cover: true,
                 opacity: opacity, overlay: true)
+            if let cover { picture.rect = FolderArtwork.fitted(cover, in: picture.rect) }
             picture.mosaic = cover
             cells.append(picture)
         }

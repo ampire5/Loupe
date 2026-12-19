@@ -95,7 +95,7 @@ import LoupeCore
             let ordered = window.keys.sorted { abs($0 - index) < abs($1 - index) }
             for offset in ordered {
                 guard !Task.isCancelled, revision == ticket, valid() else { return }
-                guard let folder = window[offset], covers[folder] == nil else { continue }
+                guard offset != 0, let folder = window[offset], covers[folder] == nil else { continue }
                 let image = await FolderArtwork.shared.resolve(folder, store: store)
                 guard !Task.isCancelled, revision == ticket, valid() else { return }
                 if let image {
@@ -250,13 +250,14 @@ import LoupeCore
             let box = CGRect(x: center.x + offset * step - width / 2,
                              y: center.y - height / 2, width: width, height: height)
             let opacity = Float(p * fade * (1 - 0.36 * distance))
-            if index != 0 || (covers[folder] != nil && p > 0.5) {
+            if index != 0 {
                 let image = covers[folder]?.image
                 var backdrop = Cell55(key: covers[folder]?.key ?? "carousel-folder-\(folder.path)",
                     jpeg: nil, rect: box, caption: .zero, title: "", selected: index == nearest,
                     folder: true, cover: true)
+                if let image { backdrop.rect = FolderArtwork.fitted(image, in: box) }
                 backdrop.mosaic = image
-                backdrop.opacity = index == 0 ? opacity * Float((p - 0.5) * 2) : opacity
+                backdrop.opacity = opacity
                 backdrop.overlay = true
                 backdrop.plain = image != nil
                 cells.append(backdrop)

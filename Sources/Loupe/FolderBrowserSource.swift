@@ -123,6 +123,7 @@ extension Notification.Name {
     func setPilotCoverAspect(_ aspect: CGFloat) {
         guard aspect.isFinite, aspect > 0, let target = sourceTarget as? BrowserTabSourceTarget else { return }
         target.folderCoverAspect = aspect
+        FolderArtwork.shared.setFallbackAspect(aspect)
     }
     /// The last call to the cover queue sent: each goes after it, so the queue sees them in order.
     private var coverSend: Task<Void, Never>?
@@ -182,6 +183,7 @@ extension Notification.Name {
         self.places = places
         self.settings = settings
         self.positions = positions
+        FolderArtwork.shared.configure(positions: positions)
         historyEpoch = positions.fileViews.currentEpoch
         self.recent = recent
         actions = BrowserFileActions(stores: stores)

@@ -237,6 +237,28 @@ private final class FakeListing: @unchecked Sendable {
         #expect(samples.map(\.lastPathComponent) == ["01.jpg", "04.jpg", "07.jpg", "10.jpg"])
     }
 
+    @Test func navigationArtworkMatchesParentFolderMosaic() async throws {
+        let dir = tempDir()
+        defer { try? fm.removeItem(at: dir) }
+        let reader = ThumbReader(), listing = FakeListing()
+        let folder = URL(fileURLWithPath: "/photos/f")
+        let names = (1...10).map { String(format: "%02d.jpg", $0) }
+        photos(reader, in: folder.path, names)
+        reader.add(folder.appendingPathComponent("05.jpg"), TestJPEGs.gradient(width: 30, height: 60))
+        listing.set(folder.path, files: names)
+        let store = store(reader, dir: dir)
+        await store.setCoverListing(listing.lister)
+        let size = CGSize(width: 96, height: 64)
+        let artwork = try #require(await store.navigationFolderArtwork(folder, size: size, lastViewed: "05.jpg"))
+        let parentCells = try #require(await store.folderCover(folder, archive: false, in: loc(folder.path),
+                                                              maxPixel: 96, lastViewed: "05.jpg"))
+        #expect(parentCells.count == 4)
+        #expect(parentCells.first.map { $0.width < $0.height } == true)
+        let parent = try #require(AdaptiveFolderCover.make(parentCells, size: size))
+        #expect(artwork.width == 96 && artwork.height == 64)
+        #expect(artwork.dataProvider?.data as Data? == parent.dataProvider?.data as Data?)
+    }
+
     /// The photo last viewed in the folder goes first.
     @Test func lastViewedFirst() async {
         let dir = tempDir()

@@ -32,6 +32,12 @@ import HomeScreenKit
         }
         guard let image, image !== original else { return }
         original = image
+        if symbol == "folder", FolderShell67.enabled {
+            pending = nil
+            picture = image
+            needsDisplay = true
+            return
+        }
         pending = image
         guard conversion == nil else { return }
         // Replace the pending source while scrolling. Never queue intermediate selections.
@@ -65,7 +71,7 @@ import HomeScreenKit
             let rect: CGRect
             if symbol == "folder", FolderShell67.enabled {
                 let size = CGSize(width: picture.width, height: picture.height)
-                let factor = max(bounds.width / size.width, bounds.height / size.height)
+                let factor = min(bounds.width / size.width, bounds.height / size.height)
                 let drawn = CGSize(width: size.width * factor, height: size.height * factor)
                 rect = CGRect(x: bounds.midX - drawn.width / 2, y: bounds.midY - drawn.height / 2,
                               width: drawn.width, height: drawn.height)

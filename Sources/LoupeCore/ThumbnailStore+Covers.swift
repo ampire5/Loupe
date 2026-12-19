@@ -33,6 +33,29 @@ extension ThumbnailStore {
         return await coverCell(url, at: location, maxPixel: maxPixel, requiredStamp: stamp)
     }
 
+    /// Produce the same adaptive mosaic as a folder card, including its remembered photo
+    /// and subfolder fallback. Keep navigation artwork preparation in the utility lane.
+    package func navigationFolderArtwork(_ folder: URL, size: CGSize,
+                                         lastViewed: String?) async -> CGImage? {
+        do { try await coverLimit.acquireSlot(forCurrent: false, rank: Self.coverReadPriority) }
+        catch { return nil }
+        defer { coverLimit.releaseSlot(forCurrent: false) }
+        let location: ThumbnailLocation?
+        let network: Bool
+        switch await folderLocation(folder) {
+        case .located(let root): (location, network) = (root, root.isNetwork)
+        case .unknown(let onShare): (location, network) = (nil, onShare)
+        case .notNow: return nil
+        }
+        guard !Task.isCancelled,
+              let images = await folderCover(folder, archive: ArchivePath.isArchive(folder), in: location,
+                                             network: network, maxPixel: Int(size.width), lastViewed: lastViewed),
+              !Task.isCancelled else { return nil }
+        return await Self.offActor(qos: Self.coverQoS) {
+            AdaptiveFolderCover.make(images, size: size)
+        }
+    }
+
     /// The cover of `url`, decoded to fill a cell of `maxPixel` (its short side covers it, up to the thumbnail's own
     /// size: `ThumbnailMaker.decodeFillCell`); nil when the file cannot be read. A folder some window
     /// lists answers from the strip's thumbnails; else a stored thumbnail whose stamp is still the file's; else one

@@ -264,7 +264,7 @@ import UniformTypeIdentifiers
 
     private enum CompactPictureRequest: Equatable, Sendable {
         case pilot(String)
-        case folder(URL, fallback: String?)
+        case folder(URL)
         case files([URL], applyingOrientation: Bool)
     }
     func setTabPinned(_ pinned: Bool) {
@@ -1703,10 +1703,10 @@ import UniformTypeIdentifiers
             }
             presentCompactPicture(nil, id: id, symbol: "folder")
             if compactTab.picture == nil {
-                let key = FolderShell67.enabled ? host.page.images.firstPreview : host.page.overviewPreview(for: folder)
+                let key = FolderShell67.enabled ? nil : host.page.overviewPreview(for: folder)
                 let data = key.flatMap(URL.init(string:)).flatMap { host.page.images.data(for: $0) }
                 if FolderShell67.enabled {
-                    loadCompactPicture(.folder(folder, fallback: key), id: id, symbol: "folder", pilotJPEG: data)
+                    loadCompactPicture(.folder(folder), id: id, symbol: "folder")
                 } else if let key, let data {
                     loadCompactPicture(.pilot(key), id: id, symbol: "folder", pilotJPEG: data)
                 }
@@ -1768,7 +1768,7 @@ import UniformTypeIdentifiers
             guard let self, !Task.isCancelled, self.compactPictureID == id, !self.isClosed else { return }
             self.compactPictureTask = nil
             if let image {
-                if case .folder(let folder, _) = request {
+                if case .folder(let folder) = request {
                     if FolderArtwork.shared.image(folder) == nil { FolderArtwork.shared.publish(image, for: folder) }
                     self.compactTab.show(FolderArtwork.shared.image(folder) ?? image, id: id, symbol: symbol)
                 } else { self.compactTab.show(image, id: id, symbol: symbol) }
@@ -1786,9 +1786,8 @@ import UniformTypeIdentifiers
             switch request {
             case .pilot:
                 return pilotJPEG.flatMap { ThumbnailMaker.decodeCell($0, maxPixel: Self.maxPixel) }
-            case .folder(let folder, _):
-                if let image = await FolderArtwork.shared.resolve(folder, store: store) { return image }
-                return pilotJPEG.flatMap { ThumbnailMaker.decodeCell($0, maxPixel: Self.maxPixel) }
+            case .folder(let folder):
+                return await FolderArtwork.shared.resolve(folder, store: store)
             case .files(let urls, let applyingOrientation):
                 for url in urls {
                     guard !Task.isCancelled else { return nil }
