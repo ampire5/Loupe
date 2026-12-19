@@ -11,18 +11,15 @@ typealias MissionTabMount = HomeScreenKit.MissionTabMount
     var window: NSWindow? { owner?.window }
     var dragDomain: AnyObject? { owner == nil ? nil : registry }
     var tabs: [MissionTabStrip.Tab] {
-        guard let owner, let registry else { return [] }
-        if let sessions = owner.missionSessions {
-            return sessions.tabs.map { tab in
-                let live = tab.id == sessions.selected
-                let folder = tab.viewer == nil && !tab.start && tab.surface == nil
-                let artwork = folder ? FolderArtwork.shared.tabImage(tab.folder) : nil
-                return MissionTabStrip.Tab(id: tab.id, title: tab.title, subtitle: tab.viewer == nil ? "" : tab.folder.lastPathComponent,
-                    symbol: tab.viewer == nil ? "folder" : "photo", picture: artwork ?? (live ? owner.missionTabImage ?? tab.preview : tab.preview),
-                    isSelected: live, isPinned: tab.pinned)
-            }
+        guard let owner, let sessions = owner.missionSessions else { return [] }
+        return sessions.tabs.map { tab in
+            let live = tab.id == sessions.selected
+            let folder = tab.viewer == nil && !tab.start && tab.surface == nil && tab.gallery == nil
+            let artwork = folder ? FolderArtwork.shared.tabImage(tab.folder) : nil
+            return MissionTabStrip.Tab(id: tab.id, title: tab.title, subtitle: tab.viewer == nil ? "" : tab.folder.lastPathComponent,
+                symbol: tab.gallery != nil ? "photo.on.rectangle" : (tab.viewer == nil ? "folder" : "photo"), picture: artwork ?? (live ? owner.missionTabImage ?? tab.preview : tab.preview),
+                isSelected: live, isPinned: tab.pinned)
         }
-        return registry.missionTabs(for: owner)
     }
 
     func scheduleTabRefresh() { registry?.scheduleMissionTabRefresh() }
@@ -31,49 +28,29 @@ typealias MissionTabMount = HomeScreenKit.MissionTabMount
         registry?.newTab(beside: owner)
     }
 
-    func showTabOverview() {
-        if let owner, owner.missionSessions != nil { owner.missionOverview(); return }
-        guard let window else { return }
-        registry?.showTabOverview(in: window)
-    }
-
-    func selectTab(_ id: Int) {
-        guard let owner else { return }
-        if owner.missionSessions != nil { owner.missionSelect(id); return }
-        registry?.selectMissionTab(id, beside: owner)
-    }
+    func showTabOverview() { owner?.missionOverview() }
+    func selectTab(_ id: Int) { owner?.missionSelect(id) }
 
     func toggleTabPin(_ id: Int) {
-        guard let owner else { return }
-        if let sessions = owner.missionSessions { sessions.pin(id); owner.refreshMissionTabs(); return }
-        registry?.toggleMissionTabPin(id, beside: owner)
+        guard let owner, let sessions = owner.missionSessions else { return }
+        sessions.pin(id)
+        owner.refreshMissionTabs()
     }
 
-    func closeTab(_ id: Int) {
-        guard let owner else { return }
-        if owner.missionSessions != nil { owner.missionClose(id); return }
-        registry?.closeMissionTab(id, beside: owner)
-    }
+    func closeTab(_ id: Int) { owner?.missionClose(id) }
 
     func moveTab(_ id: Int, from source: any MissionTabHost, gap: Int) -> Bool {
-        guard let registry, let owner, let source = source as? LoupeTabHost,
+        guard let registry, let owner, let sessions = owner.missionSessions, let source = source as? LoupeTabHost,
               source.registry === registry, let from = source.owner else { return false }
-        if let sessions = owner.missionSessions {
-            if from !== owner { return registry.transferMission(id, from: from, to: owner, gap: gap) }
-            guard sessions.move(id, to: gap) else { return false }
-            owner.refreshMissionTabs()
-            return true
-        }
-        return registry.moveMissionTab(id, from: from, to: owner, gap: gap)
+        if from !== owner { return registry.transferMission(id, from: from, to: owner, gap: gap) }
+        guard sessions.move(id, to: gap) else { return false }
+        owner.refreshMissionTabs()
+        return true
     }
 
     func detachTab(_ id: Int, at point: NSPoint) {
         guard let owner else { return }
-        if owner.missionSessions != nil {
-            registry?.detachLogicalTab(id, from: owner, at: point)
-            return
-        }
-        registry?.detachMissionTab(id, beside: owner, at: point)
+        registry?.detachLogicalTab(id, from: owner, at: point)
     }
 
     func acceptsTabWindow(_ window: NSWindow) -> Bool { window.windowController is ViewerWindowController }
@@ -155,11 +132,7 @@ typealias MissionTabMount = HomeScreenKit.MissionTabMount
         host.owner = owner
         host.registry = registry
         self.browser = browser
-        for item in window.titlebarAccessoryViewControllers where item.layoutAttribute == .bottom
-                && item !== accessory && !item.isHidden {
-            item.isHidden = true
-        }
-        let viewer = !showingBrowser && (owner.missionSessions?.tabs.count ?? window.tabGroup?.windows.count ?? 1) > 1
+        let viewer = !showingBrowser && (owner.missionSessions?.tabs.count ?? 1) > 1
         let expanded = WindowToolbarController.supportsExpandedTitleRow(in: window)
             && (viewer || (showingBrowser && nativeBrowserToolbar))
         if !expanded, let expandedTitleRow {

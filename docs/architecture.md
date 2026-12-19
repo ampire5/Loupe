@@ -22,8 +22,8 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
 
 - `AppDelegate` owns the process-wide image cache, thumbnail store, database and position/recent/session stores.
   It creates windows through `WindowRegistry`; windows do not create independent copies of these caches.
-- `WindowRegistry` retains viewer controllers, tracks native tab selection and visibility, and selects the cache's
-  active session. A native tab is a separate window/controller/session.
+- `WindowRegistry` retains one viewer controller per window, tracks window visibility and selects the cache's
+  active session. `MissionTabSessions` owns the selected logical tab and inactive tab snapshots for each window.
 - `ViewerWindowController` owns the AppKit view hierarchy, source adapters, panel presentation and one
   `ViewerSession`. `ViewerView` handles input/visual motion; `RenderLoop` owns the render thread.
   `ActiveViewerContent` owns the mounted PDF reader or photo comparison and their visibility,
@@ -60,7 +60,7 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
   SmartZoom replaces only the preset group in the active toolbar. When File View is active, the viewer's next
   toolbar layout picks up the current group on return. The zoom percentage opens the full controls in narrow windows.
   `ViewerWindowController` reconciles `fullscreen-tabs`, the temporary B override and stats layout
-  on native tab layout, selection and settings changes. In the viewer, the default auto mode hides tabs and toolbar
+  on tab strip layout, logical selection and settings changes. In the viewer, the default auto mode hides tabs and toolbar
   together. The shown mode keeps the whole header stable, and File View keeps its toolbar pinned.
   `ViewerToolbarVisibility` derives the windowed reveal, fullscreen and status decisions from the current intent.
   The controller applies native auto-hide before the final visibility command and leaves unselected tabs alone.
@@ -68,9 +68,7 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
   Returning from File View reapplies the viewer's windowed reveal policy as soon as the viewer toolbar is restored.
   Layout requests coalesce into one deferred main-queue update, skipped after close or
   fullscreen exit, to avoid mutating AppKit chrome during layout. This adds no polling or recurring timers.
-  When AppKit copies the outgoing tab's split divider position, File View treats sidebar collapse callbacks
-  from an inactive tab as temporary. The incoming File View restores the saved sidebar visibility on activation.
-  An incoming photo viewer collapses its parked sidebar again if the copied position opened it.
+  File View restores the saved sidebar preference when its window becomes active and when settings change.
 - `ViewerSession` owns playlist, displayed cache entries, transform, spread and navigation intent. Loading and
   residency belong to the shared cache. `close()` stops watchers/tasks and unregisters its cache/thumbnail requests.
   Manual zoom and pan update the tab's bounded `AspectZoomMemory`. Pan-only SmartZoom records manual zoom
@@ -126,7 +124,7 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
    Folder opens, new windows and session restoration keep their own routes. The retained page
    is a browser destination. The native fallback shows up to three recent collections.
    The web pilot uses PilotStartPage. Zoom Lab 6.9 uses NativeStart69 in the retained window shell.
-   Both cancel cover work when hidden and resume on return. `MissionTabStrip` observes the native tab group and reuses
+   Both cancel cover work when hidden and resume on return. `MissionTabStrip` observes logical tab state and reuses
    prepared pictures from `CompactTabPreview`. Home reserves the strip's height inside its
    split panes to keep the system titlebar above the File View controls.
    See `NewTabRoutingTests`, `MissionTabStripTests` and `RecentNavigationTests`.
@@ -171,7 +169,7 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
    The walk is cancelled when the browser changes listing. The thumbnail catalog keeps its last successful
    result in a separate table by volume and folder and serves it provisionally during a fresh walk.
    New-tab folder commands from both the sidebar and the grid go through
-   `WindowRegistry.browseInNewTab` and start the new native tab in Home's browser. The original
+   `WindowRegistry.browseInNewTab` and start the new logical tab in the window's browser. The original
    tab retains its listing, selection and viewport. `HomeBrowserView.showsFolderSectionControls`
    enables the sticky folder heading in mixed listings. The kit keeps the collapsed selection for
    restoration and excludes it from editing commands. See `NewTabRoutingTests` and the kit's
@@ -187,8 +185,8 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
 5. Session/position changes → app-owned stores → `StateDatabase`. The primary app opens the database and promotes
    the previous run on a worker before handing the stores to AppKit. AppKit captures window snapshots on the main
    actor. The session store runs listings, restoration reads and explicit mutations on its serial queue.
-   A restored fullscreen window enters fullscreen through its selected native tab. Sessions store pinned tab
-   indexes in native tab order alongside the selected tab. Pins keep Home windows in Last Session, and removing
+   A restored fullscreen window activates its saved logical tab. Sessions store pinned tab
+   indexes alongside the selected logical tab. Pins keep Home windows in Last Session, and removing
    the final pin can replace an otherwise plain Home session. On a normal launch with full-session restoration
    disabled, the app restores only those pins, retaining their window groups and selected tab when it was pinned.
    Startup reads the previous run's snapshot only. It and the Sessions listing leave the current run's debounced
@@ -373,7 +371,7 @@ metadata wait. `PhotoMetadataCache` coalesces readers of the same source version
 its last waiter leaves. Cold catalog location lookups share the same pool. A blocking call already started retains
 its slot until it returns. [Viewer metadata measurements](bench/2026-11-26-sessions-and-metadata.md#viewer-metadata).
 Navigation uses cancellation plus request identity checks because a cancelled filesystem/decode call may finish.
-For playback, WindowRegistry reports native tab visibility and activity. Navigation, leaving the viewer,
+For playback, WindowRegistry reports window visibility and activity. Navigation, leaving the viewer,
 hiding, and disconnect invalidate the remote scene and XPC connection. Cancelling an open also invalidates
 its selection check. The blocking descriptor open and viewer poster have separate single-slot pools shared by
 windows. They keep their slots until the blocking calls return. A poster alone does not start a playback or
@@ -533,7 +531,7 @@ and `--subject-pan-bench`.
 `FileViewReceipt` ties a successful renderer callback to a bounded write reservation and a visibility
 interval. The viewer admits the visible parts of a spread together. Comparison panes confirm
 independently. Their `FileViewVisit` survives a temporary cover so a later valid callback can complete
-the same visit. WindowRegistry supplies native tab visibility. Hidden content, uncommitted scrub
+the same visit. WindowRegistry supplies window visibility. Hidden content, uncommitted scrub
 previews and Web Images do not advance history.
 
 File View and coverage use the same chunked utility reads. A partial read can supply known dates
@@ -602,10 +600,9 @@ and falls back to converting the previous native session when no logical snapsho
 available. It applies the restore preference, preserving selected identity when
 grouping pinned tabs. See `MissionTabImportTests` and `MissionWorkspaceStartupTests`.
 
-The registry leaves the native last-session record intact for rollback. Other state,
-including file positions, is still shared. Conversion keeps the visible destination.
-It cannot reconstruct native window geometry, a parked viewer beneath Home, gallery
-playback or per-window aspect zoom memories. Named sessions remain in the database.
+The registry leaves the previous last-session record available for migration. File positions and other
+shared state use the existing database. Named sessions convert to logical windows on restore, keeping
+the selected destination, pinned order, and available viewer state.
 
 ## Photo transitions
 
@@ -751,7 +748,7 @@ still decode without these optional fields.
 
 ### Logical windows
 
-Normal application bundles enable `MissionWorkspace` and use the ordinary Loupe
+All viewer windows use `MissionWorkspace` with logical tabs. The release bundle uses the ordinary Loupe
 application support directory. Its logical windows file takes precedence over
 the previous native session snapshot. When that file is absent, startup imports
 the previous session, or its pinned projection when full restoration is disabled.
@@ -791,7 +788,7 @@ persisted tab identity, pin order, photo, toolbar style and return to Start.
 
 ## Tab overview
 
-AppKit owns window groups and Spaces. Each controller owns a MissionWindowTabs
+AppKit owns windows and Spaces. Each controller owns a MissionWindowTabs
 coordinator and at most one interactive HomeScreenKit MissionTabStrip.
 MissionWindowTabs retains one LoupeTabHost adapter with weak controller and
 registry references. It supplies the group's tab previews, uses the registry
@@ -812,10 +809,8 @@ the fullscreen reveal of both native rows. `ViewerToolbarVisibility` chooses aut
 tab count, current surface and settings. See `WindowToolbarRevealTests` for intent, cancellation and pointer
 reveal; `ViewerToolbarWorkflowTests` for native action routing; `NewTabRoutingTests` for strip retention.
 The strip stores its height in UserDefaults and updates the active mount when its bottom edge is dragged.
-The strip resolves dragged IDs against the live registry. Reordering removes
-the old membership before insertion because a duplicate AppKit tab item can otherwise survive a
-later detach and crash on return. See `NewTabRoutingTests` for the reorder, detach, rejoin and
-filter retention sequence. The compact picture also backs the native tab accessory. `CompactTabPreview` downscales an already displayed
+The strip resolves dragged logical IDs against the live registry. Reordering and transfers update the
+window's tab snapshots and preserve the selected identity and pin order. See `NewTabRoutingTests` for routing. The compact picture also backs the titlebar tab strip. `CompactTabPreview` downscales an already displayed
 browser card, strip cell or PDF preview on a shared serial actor. The controller can
 also read a resident pilot JPEG or an existing thumbnail cell. A visible pilot viewer includes the current item in normal thumbnail demand even with the filmstrip hidden. The shared raster is 202 × 144 pixels for the largest preview at 2x. Each tab keeps the latest pending
 source and one small raster. Changing the represented item clears the previous picture, and closing
@@ -837,20 +832,14 @@ With the browser focused and the standard strip binding, T opens the overview ou
 typing. In the photo viewer T continues to toggle the strip. See `CompactTabPreviewTests` and
 [the navigation measurements](bench/2026-12-13-recent-navigation.md).
 
-`WindowRegistry` owns the overview for the current AppKit tab group, using its live tab IDs and order.
+`WindowRegistry` owns the overview for the current logical window, using the live `MissionTabSessions` IDs and order.
 `TabOverviewController` presents a collection view inside the selected window and restores its previous
-first responder on dismissal. Opening the grid bypasses tab activation, including deferred opens.
-The window forwards navigation to the grid before sending input to the underlying viewer.
-Search matches the name, folder and open media paths, including both files of a spread or comparison
-and paths inside archives. File View cover images are excluded. Filtering and reordering preserve the focused tab ID.
-The controller resolves a selected card in the live group before acting. Pinning lives with the
-window until it closes. The registry puts pinned windows first in the native group on entry and
-during live group changes, then derives card order and numbers from AppKit. Reordering preserves the
-selected window and suppresses transient key and visibility updates during the native mutation.
-Filtering disables drag reordering when it hides any cards. The close button and File menu use the native close path for
-the focused card. The overview protects the last tab and retains native close confirmation and
-Reopen Closed Tab behavior.
-
+first responder on dismissal. Opening the grid leaves the current tab active. The window forwards navigation
+to the grid before sending input to the underlying viewer. Search matches tab titles and content locations.
+Filtering and reordering preserve the focused logical tab ID. Pins are stored in each tab snapshot and
+ordered ahead of unpinned tabs. Filtering disables drag reordering when it hides any cards. The close
+button and File menu close the focused logical tab through the registry, retaining close confirmation
+and Reopen Closed Tab behavior.
 Visible cells request one preview at a time from ready thumbnail data or a resident PDF page.
 For pilot folders the registry first uses an opaque resident JPEG slot, preferring the selection.
 The preview decodes off-main and validates the slot and folder before publishing.
@@ -858,7 +847,7 @@ The overview drops results after reuse or dismissal and releases its byte-bounde
 pressure. Thumbnail lookup cannot read the original. The overlay suspends photo history
 confirmation for the covered viewer and comparison panes. Preview invalidation uses the existing
 thumbnail catalog and PDF backing lifetimes, with one thumbnail subscription while the overview
-is visible. See `--tab-overview-bench`.
+is visible. See `NativeFolderWindowBench` for logical overview navigation and cancellation.
 
 ## Photo comparison
 
@@ -921,7 +910,7 @@ position cache. File View moves migrate the saved record and retire the old path
 `PDFLocationBookmarkTests` and `--pdf-bench FILE --location-bookmarks OTHER`.
 
 `PDFPageVisibility` confirms distinct cropped pages from two matching PDFKit viewport samples. The reader and
-both comparison panes sample their own visible clip after layout. Hidden windows and native tabs, the tab
+both comparison panes sample their own visible clip after layout. Hidden windows, inactive logical tabs, the tab
 overview and detached temporary previews stay outside coverage. `FolderPositions` stores the resulting ranges
 by document and file revision in `pdf_page_coverage`, separate from `pdf_views` and its saved anchors.
 It flushes with the existing position queue. File View moves carry the state to the actual relocated revision.
@@ -1008,7 +997,7 @@ See `PDFFileTests` and the [real-window benchmark](bench/2026-12-12-pdf.md).
 
 ### Zoom Lab presentation
 
-Build with matching HomeScreenKit sources and LOUPE_LOGICAL_TABS=1 LOUPE_ZOOM_LAB=1 scripts/make-app.sh.
+Build the isolated lab with `LOUPE_ZOOM_LAB=1 scripts/make-app.sh`.
 The lab bundle keeps its workspace separate from Mission. The native ViewerToolbarController supplies the
 viewer commands including Nearby Photos.
 NativeFolderPresentation keeps folder navigation and model ownership. WindowScene55 owns the window grid,

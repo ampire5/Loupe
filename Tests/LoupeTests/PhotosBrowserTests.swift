@@ -61,6 +61,44 @@ import Testing
         #expect(host.page.running && controller.directFolder === host && controller.browserView == nil)
     }
 
+    @Test func logicalTabSwitchRestoresPhotosAssetAndAlbum() async throws {
+        _ = NSApplication.shared
+        let thumbnails = ThumbnailStore(directory: nil, reader: FileReader(threads: 1), thumbSize: 320, limitBytes: 0)
+        let controller = ViewerWindowController(cache: ImageCache(loader: MetalPyramidLoader()), thumbnails: thumbnails,
+                                                thumbnailsReady: nil, positions: FolderPositions(database: nil),
+                                                folderSettings: FolderSettings(database: nil), recent: nil,
+                                                photosLibrary: AlbumsFixture())
+        defer { controller.window?.close() }
+        MissionWorkspace.configure(controller)
+        controller.browserVisibilityChanged(true)
+        controller.startEmpty()
+        let tabs = try #require(controller.missionSessions)
+        let first = tabs.selected
+        controller.open(.photos(album: "album-a", asset: "b"))
+        try #require(await waitUntil {
+            !controller.isShowingHome && controller.session.playlist?.current.flatMapAlbum == "album-a"
+                && controller.session.playlist.map(\.current).flatMap(PhotosLocation.asset(in:)) == "b"
+        })
+        let start = controller.missionAdd(URL(fileURLWithPath: "/", isDirectory: true), start: true)
+        #expect(tabs.selected == start && controller.isShowingHome)
+        let parked = try #require(tabs.tabs.first { $0.id == first }?.viewer)
+        #expect(PhotosLocation.album(in: parked) == "album-a")
+        #expect(PhotosLocation.asset(in: parked) == "b")
+
+        controller.missionSelect(first)
+        try #require(await waitUntil {
+            !controller.isShowingHome && controller.session.playlist?.current.flatMapAlbum == "album-a"
+                && controller.session.playlist.map(\.current).flatMap(PhotosLocation.asset(in:)) == "b"
+        })
+        controller.goBack(nil)
+        let place = BrowserLocation.source(PhotosLocation.collection("album-a"))
+        #expect(await waitUntil {
+            controller.directFolder?.location == place &&
+            controller.directFolder?.browserTab.collection.hasComplete == true
+        })
+        #expect(controller.browserView == nil)
+    }
+
     private func browser(in view: NSView?) -> HomeBrowserView? {
         guard let view else { return nil }
         if let home = view as? HomeView { return home.browser }

@@ -121,7 +121,6 @@ struct TabOverviewPreviewResult: Sendable {
     private var attachmentConstraints: [NSLayoutConstraint] = []
     private weak var previousResponder: NSResponder?
     private var previousTextSelection: NSRange?
-    private weak var originalGroup: NSWindowTabGroup?
     private(set) weak var window: NSWindow?
     private var currentID: Int?
     private var cards: [TabOverviewCard] = []
@@ -271,7 +270,6 @@ struct TabOverviewPreviewResult: Sendable {
         guard self.window == nil, let content = window.contentView else { return }
         let layoutGuide = window.contentLayoutGuide as? NSLayoutGuide
         self.window = window
-        originalGroup = window.tabGroup
         if let editor = window.firstResponder as? NSTextView, editor.isFieldEditor {
             previousResponder = editor.delegate as? NSResponder
             previousTextSelection = editor.selectedRange()
@@ -402,7 +400,6 @@ struct TabOverviewPreviewResult: Sendable {
         transitionPicture = nil
         root.layer?.removeAllAnimations()
         root.alphaValue = 1
-        originalGroup = nil
         if Self.onscreen === self { Self.onscreen = nil }
         let focus = previousResponder, textSelection = previousTextSelection
         previousResponder = nil
@@ -443,11 +440,7 @@ struct TabOverviewPreviewResult: Sendable {
         grid.reloadData()
     }
 
-    func stillOwnsGroup(of owner: NSWindow) -> Bool {
-        guard window === owner, owner.tabGroup === originalGroup else { return false }
-        guard let group = originalGroup, group.windows.count > 1 else { return true }
-        return group.selectedWindow === owner
-    }
+    func stillOwnsWindow(_ owner: NSWindow) -> Bool { window === owner }
 
     /// The window uses this at its first-responder boundary, including async focus requests from the covered tab.
     func allowsFirstResponder(_ responder: NSResponder?) -> Bool {
@@ -718,7 +711,7 @@ struct TabOverviewPreviewResult: Sendable {
 
     private func beginDrag(_ id: Int, from view: NSView, with event: NSEvent) {
         guard canReorderTabs, onMove != nil, drag == nil, filteredIDs.contains(id), let window,
-              stillOwnsGroup(of: window),
+              stillOwnsWindow(window),
               let image = NSImage(systemSymbolName: "rectangle.on.rectangle", accessibilityDescription: "Move Tab")
         else { return }
         let drag = Drag(id: id, order: filteredIDs)

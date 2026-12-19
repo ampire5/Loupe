@@ -4,8 +4,7 @@ import LoupeCore
 extension WindowRegistry {
     func showLogicalOverview(_ owner: ViewerWindowController) {
         guard !isQuitting, hasViewer(owner), let sessions = owner.missionSessions,
-              let window = owner.window, window.contentView != nil,
-              (window.tabGroup?.selectedWindow ?? window) === window else { return }
+              let window = owner.window, window.contentView != nil else { return }
         if let active = tabOverview(in: window) {
             active.requestAnimatedCancel()
             return
@@ -15,8 +14,7 @@ extension WindowRegistry {
         overview = controller
         overviewOwner = owner
         onTabOverviewVisibilityChange?(owner, true)
-        guard overviewOwner === owner, owner.missionSessions === sessions,
-              (window.tabGroup?.selectedWindow ?? window) === window else {
+        guard overviewOwner === owner, owner.missionSessions === sessions else {
             if overviewOwner === owner { dismissTabOverview(restoreFocus: true) }
             return
         }
@@ -56,16 +54,7 @@ extension WindowRegistry {
             refreshLogicalOverview(owner)
             return true
         }, protectsPinnedTabs: true)
-        if let group = window.tabGroup {
-            overviewGroupObservers = [
-                group.observe(\.windows) { [weak self] _, _ in
-                    MainActor.assumeIsolated { self?.scheduleTabOverviewRefresh() }
-                },
-                group.observe(\.selectedWindow) { [weak self] _, _ in
-                    MainActor.assumeIsolated { self?.scheduleTabOverviewRefresh() }
-                },
-            ]
-        }
+
     }
 
     func refreshLogicalOverview(_ owner: ViewerWindowController) {
@@ -84,7 +73,7 @@ extension WindowRegistry {
     private func ownsLogicalOverview(_ owner: ViewerWindowController, sessions: MissionTabSessions) -> Bool {
         guard overviewOwner === owner, owner.missionSessions === sessions, hasViewer(owner),
               let window = owner.window, !window.isMiniaturized else { return false }
-        return overview?.stillOwnsGroup(of: window) == true
+        return overview?.stillOwnsWindow(window) == true
     }
 
     private func logicalOverviewCards(_ owner: ViewerWindowController,
@@ -113,7 +102,17 @@ extension WindowRegistry {
         let name: String
         let folder: String
         let preview: TabOverviewCard.Preview
-        if let url = tab.viewer {
+        if tab.gallery != nil {
+            kind = .gallery
+            name = tab.title
+            folder = ""
+            preview = .none
+        } else if let url = tab.viewer, !url.isFileURL, PhotosLocation.asset(in: url) != nil {
+            kind = .photo
+            name = tab.title
+            folder = "Photos"
+            preview = .none
+        } else if let url = tab.viewer {
             name = ArchivePath.shortName(url)
             folder = (ArchivePath.split(url)?.archive ?? url.deletingLastPathComponent()).path
             if PDFFile.matches(url) {

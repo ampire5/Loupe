@@ -123,7 +123,6 @@ for pair in "LoupeBuildCommit=$commit" "LoupeBuildBranch=$branch" "LoupeBuildDat
     plutil -replace "${pair%%=*}" -string "${pair#*=}" "$app/Contents/Info.plist"
 done
 plist="$app/Contents/Info.plist"
-plutil -replace LoupeLogicalTabs -bool true "$plist"
 plutil -replace LoupeNavigationRC -bool true "$plist"
 plutil -replace LoupeZoomLab -bool true "$plist"
 if [[ ${LOUPE_ZOOM_LAB:-0} == 1 ]]; then

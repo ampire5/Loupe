@@ -81,10 +81,6 @@ import Testing
         }
         try open("Recent")
         #expect(browser.location == .source(HomeCollections.recent))
-        registry.showTabOverview(in: window)
-        #expect(viewer.isTabOverviewVisible)
-        registry.dismissTabOverview(in: window, restoreFocus: true)
-        #expect(!viewer.isTabOverviewVisible)
         #expect(viewer.browserView === browser)
         if let fixture {
             browser.show(.folder(URL(fileURLWithPath: fixture + "/demo/North Pass", isDirectory: true)), selecting: nil)

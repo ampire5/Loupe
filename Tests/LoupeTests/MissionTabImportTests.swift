@@ -56,6 +56,29 @@ import Testing
         #expect(entries[7]?.start == true)
     }
 
+    @Test func externalViewersAndZoomMemorySurviveNamedAndLogicalSnapshots() throws {
+        let gallery = SessionSnapshot.Tab.gallery(id: "g", list: Data([1, 2]), index: 4, count: 20,
+                                                   file: "photo.jpg", view: "gallery view")
+        let asset = PhotosLocation.assetURL(album: "album", asset: "asset", revision: "revision", filename: "photo.jpg")
+        let photos = SessionSnapshot.Tab.file(path: asset.absoluteString, view: "photos view")
+        var zoom = AspectZoomMemory()
+        zoom.enabledOverride = true
+        let named = SessionSnapshot.Window(frame: .zero, screen: nil, fullScreen: false,
+            selected: 0, tabs: [gallery, photos], zoomMemories: [1: zoom], pinnedTabs: [1])
+        let snapshot = try #require(MissionTabSessions.importing(named))
+        let sessions = MissionTabSessions(folder: URL(fileURLWithPath: "/", isDirectory: true))
+        #expect(sessions.restore(try JSONDecoder().decode(MissionTabSessions.Snapshot.self,
+            from: JSONEncoder().encode(snapshot))))
+        #expect(sessions.current.gallery == gallery)
+        #expect(sessions.tabs.first?.viewer == asset)
+        #expect(sessions.tabs.first?.zoomMemory == zoom)
+        let exported = sessions.namedWindow(frame: .zero, screen: nil, fullScreen: false)
+        #expect(exported.tabs == [photos, gallery])
+        #expect(exported.selected == 1)
+        #expect(exported.pinnedTabs == [0])
+        #expect(exported.zoomMemories == [0: zoom])
+    }
+
     @Test func emptyLegacyWindowDoesNotInventATab() {
         let window = SessionSnapshot.Window(frame: .zero, screen: nil, fullScreen: false, selected: 0, tabs: [])
         #expect(MissionTabSessions.importing(window) == nil)

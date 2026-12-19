@@ -83,6 +83,8 @@ import UniformTypeIdentifiers
     private var photosNeedsRefresh = false
     private var photosWantedAsset: String?
     private var photosPendingOpen = false
+    private var photosPendingRestore = false
+    private var photosPendingView: SavedView?
     private let photosLibrary: any PhotosLibraryAccess
     private let photosSorts: PhotosSortStore
     private let thumbnails: ThumbnailStore
@@ -195,7 +197,7 @@ import UniformTypeIdentifiers
     private var toolbarLayoutReconcileScheduled = false
     private var appliedFullScreenTabs = Settings.shared.config.fullScreenTabs
     private var fullScreenTabBarPinsToolbar: Bool {
-        Settings.shared.config.fullScreenTabs == .shown && (missionSessions?.tabs.count ?? window?.tabGroup?.windows.count ?? 1) > 1
+        Settings.shared.config.fullScreenTabs == .shown && (missionSessions?.tabs.count ?? 1) > 1
     }
     private var toolbarVisibility: ViewerToolbarVisibility {
         guard isFullScreen else { return windowedToolbarVisibility }
@@ -219,7 +221,7 @@ import UniformTypeIdentifiers
     /// The photo the status last spoke of, so only a move to another photo brings back a bar that hides by itself.
     private var lastNavigationKey = ""
     private static let statsModeKey = "statsMode"
-    /// The viewer windows' tabbing identifier, and the first window's frame autosave name.
+    /// The first viewer window's frame autosave name.
     static let frameName = "LoupeViewer"
     private static let fullScreenKey = "fullScreen"
     /// The info panel is open, in every window and across launches (M4a spec §3.1).
@@ -265,14 +267,6 @@ import UniformTypeIdentifiers
         case folder(URL)
         case files([URL], applyingOrientation: Bool)
     }
-    func setTabPinned(_ pinned: Bool) {
-        guard pinned != compactTab.pinned else { return }
-        compactTab.pinned = pinned
-        if pinned, compactTab.picture == nil {
-            compactPictureRequest = nil
-            scheduleCompactPictureRefresh()
-        }
-    }
     private let recentOpen = RecentCardOpens()
     private var recentViewerMembership: (visit: UUID, generation: Int)?
     private var dropOpen: Task<Void, Never>?
@@ -316,8 +310,7 @@ import UniformTypeIdentifiers
         window.titleVisibility = .hidden
         window.title = "Loupe"
         window.collectionBehavior = .fullScreenPrimary
-        window.tabbingMode = .preferred
-        window.tabbingIdentifier = Self.frameName
+        window.tabbingMode = .disallowed
         window.minSize = NSSize(width: 320, height: 240)
         window.backgroundColor = NSColor(cgColor: Settings.shared.config.background.cgColor)
         window.isReleasedWhenClosed = false
@@ -463,9 +456,6 @@ import UniformTypeIdentifiers
         windowedToolbarReveal.onVisibilityChange = { [weak self] in self?.applyStatsLayout() }
         windowedToolbarReveal.trackingNumbers = { [weak self] in self?.viewerToolbar.trackingNumbers ?? false }
         viewerToolbar.onNumbersClosed = { [weak self] in self?.windowedToolbarReveal.interactionEnded() }
-        let isReorderingOverviewTabs = { [weak self] in self?.registry?.isReorderingOverviewTabs == true }
-        viewerView.isReorderingOverviewTabs = isReorderingOverviewTabs
-        windowedToolbarReveal.isReorderingOverviewTabs = isReorderingOverviewTabs
         viewerView.onToggleToolbarPin = { [weak self] in self?.toggleToolbarPin() }
         viewerView.onShowToolbar = { [weak self] in self?.setViewerToolbar($0, pinInFullScreen: true) }
         viewerView.onShowStrip = { [weak self] in self?.strip.setStripVisibility($0) }
@@ -656,7 +646,6 @@ import UniformTypeIdentifiers
         observe(NSWindow.didExitFullScreenNotification) { $0.setFullScreen(false) }
         observe(NSWindow.didChangeScreenNotification) { $0.updateScreenSize() }
         let updateVisibility: @MainActor (ViewerWindowController) -> Void = {
-            guard $0.registry?.isReorderingOverviewTabs != true else { return }
             $0.updateDiagnosticsTimer()
             $0.layoutFolderSlots()
             $0.loadingIndicator.refreshAnimation()
@@ -669,18 +658,15 @@ import UniformTypeIdentifiers
         observe(NSWindow.didDeminiaturizeNotification, updateVisibility)
         observe(NSWindow.didChangeOcclusionStateNotification, updateVisibility)
         observe(NSWindow.didBecomeKeyNotification) {
-            guard $0.registry?.isReorderingOverviewTabs != true else { return }
             $0.session.isKeyWindow = true
             if $0.requestsSubjectPanAnalysis { $0.askSubjects() }
             $0.restoreHomeSidebarAfterTabSelection()
-            $0.syncFullScreen()   // a tab moved into or out of a full-screen window
             $0.applyFullScreenToolbar()
             $0.applyToolbarVisibility()   // `⌥⌘T` in another window or tab since this one was in front
         }
         observe(NSWindow.didResignKeyNotification) {
             if NeighborOverview.enabled { $0.viewerView.neighbors.cancel() }
             $0.folderPresentation?.cancelPendingEdits()
-            guard $0.registry?.isReorderingOverviewTabs != true else { return }
             $0.pausePhotoShowForInput()
             // A press whose release goes to another window must not fire later; a tab step's press goes on (`tabAction`).
             if !MouseButtons.shared.keepsPresses { MouseButtons.shared.cancelAll() }
@@ -847,7 +833,6 @@ import UniformTypeIdentifiers
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
-        guard registry?.isReorderingOverviewTabs != true else { return }
         refreshStandaloneCustomViewerVisibility()
         activeViewerContent.windowBecameKey()
         registry?.scheduleMissionTabRefresh()
@@ -926,14 +911,6 @@ import UniformTypeIdentifiers
         then?()
     }
 
-    /// A tab added to a full-screen window, or moved out of one, is in or out of full screen without the enter and exit
-    /// notifications: its layout follows the window here.
-    func syncFullScreen() {
-        guard let window, !isClosed else { return }
-        let on = window.styleMask.contains(.fullScreen)
-        if on != isFullScreen { setFullScreen(on) }
-    }
-
     /// The longest a launch holds the photo back for the full-screen animation (about 0.5–1 s on its own).
     private static let revealTimeout: TimeInterval = 3
 
@@ -980,13 +957,9 @@ import UniformTypeIdentifiers
     /// full screen is switched to.
     func bringToFront(activating: Bool = true) {
         guard let window else { return }
-        if !activating {
-            if let group = window.tabGroup, group.selectedWindow !== window { group.selectedWindow = window }
-            return
-        }
+        guard activating else { return }
         if NSApp.isHidden { NSApp.unhide(nil) }
         if window.isMiniaturized { window.deminiaturize(nil) }
-        if let group = window.tabGroup, group.selectedWindow !== window { group.selectedWindow = window }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate()
     }
@@ -1063,12 +1036,7 @@ import UniformTypeIdentifiers
         case .openInNewWindow: openInNewWindow(nil)
         case .home: showHome()
         case .nextTab, .previousTab:
-            guard let window, let group = window.tabGroup, group.windows.count > 1 else { return }
-            MouseButtons.shared.keepingPresses {
-                if action == .nextTab { window.selectNextTab(nil) } else { window.selectPreviousTab(nil) }
-            }
-            let landed = group.selectedWindow?.windowController as? ViewerWindowController
-            if landed?.isShowingHome != false { MouseButtons.shared.cancelAll() }
+            break
         default:
             assertionFailure("\(action) is no tab action")
         }
@@ -1377,7 +1345,7 @@ import UniformTypeIdentifiers
             return ArchivePath.split(url)?.archive ?? url.deletingLastPathComponent()
         }
         let gallery = stashGallery.flatMap { $0.folder.path == folder?.path ? $0.id : nil }
-        let group = window.map { $0.tabGroup.map(ObjectIdentifier.init) ?? ObjectIdentifier($0) }
+        let group = window.map(ObjectIdentifier.init)
         return TabFacts(tab: session.cacheID.raw, window: group.map { Int(bitPattern: $0) } ?? 0, current: current,
                         folder: folder, stashGallery: gallery, lastActive: rank)
     }
@@ -1472,24 +1440,6 @@ import UniformTypeIdentifiers
     /// A session tab not opened yet: it opens when the tab is first shown (`openPending`).
     private(set) var pending: SessionSnapshot.Tab?
 
-    /// A lazy restore can label its strip card before mounting the browser or opening the document.
-    var pendingMissionTabText: (title: String, subtitle: String, symbol: String)? {
-        guard let pending, !isShowingHome else { return nil }
-        switch pending {
-        case .homeOver(.folders, let path?, _, _):
-            let folder = URL(fileURLWithPath: path, isDirectory: true)
-            return (folder.lastPathComponent, folder.deletingLastPathComponent().lastPathComponent, "folder")
-        case .file(let path, _):
-            let file = URL(fileURLWithPath: path, isDirectory: false)
-            return (ArchivePath.shortName(file), file.deletingLastPathComponent().lastPathComponent,
-                    PDFFile.matches(file) ? "doc.richtext" : "photo")
-        case .gallery:
-            return (WindowTitle.text(of: pending), "", "photo")
-        case .home(let home), .homeOver(let home, _, _, _):
-            return (WindowTitle.title(of: home), "", home == .folders ? "folder" : "house")
-        }
-    }
-
     /// The session tab this tab was restored to but could not show (a file gone, a gallery Stash has not given yet):
     /// Last Session keeps it until something else is opened here.
     private var restoredTab: SessionSnapshot.Tab?
@@ -1550,8 +1500,12 @@ import UniformTypeIdentifiers
     /// The photo on screen (in a Stash gallery or not), or nil. With two pages on screen, the current page: a restored
     /// tab opens the pair containing it.
     private func viewerTab() -> SessionSnapshot.Tab? {
-        guard let current = session.playlist?.current, current.isFileURL else { return nil }
+        guard let current = session.playlist?.current else { return nil }
         let view = session.currentViewText
+        if PhotosLocation.album(in: current) != nil, PhotosLocation.asset(in: current) != nil {
+            return .file(path: current.absoluteString, view: view)
+        }
+        guard current.isFileURL else { return nil }
         if let gallery = stashGallery, gallery.folder == OpenRouter.folder(of: current) {
             return .gallery(id: gallery.id, list: stashList?.variables, index: stashList?.index, count: stashList?.count,
                             file: current.lastPathComponent, view: view)
@@ -1585,6 +1539,11 @@ import UniformTypeIdentifiers
         session.recordsRecent = false
         switch tab {
         case .file(let path, let view):
+            if let source = URL(string: path), let album = PhotosLocation.album(in: source),
+               let asset = PhotosLocation.asset(in: source) {
+                openPhotos(album: album, asset: asset, restoring: true, restoringView: view.flatMap(SavedView.init(text:)))
+                return
+            }
             let url = URL(fileURLWithPath: path)
             if PDFFile.matches(url) {
                 showPDF(url, view: view, restoring: true)
@@ -1597,8 +1556,10 @@ import UniformTypeIdentifiers
             let context = list.map { StashGalleryListContext(variables: $0, index: index ?? 0, count: count) }
             // As from a Recent card: Home stays while Stash is asked; a gallery that cannot be reached is a toast there.
             showHome(tab: .recent)
-            open(.stashGallery(id: id), stashPick: StashGalleryPick(id: id, list: context), returnTo: .stash)
+            galleryReturn = .stash
             restoredTab = tab   // until the gallery is entered
+            guard attachedStash() != nil else { return }
+            enterFromStash(StashGalleryPick(id: id, list: context), restoring: tab)
         case .home(let home):
             showHome(tab: home)
         case .homeOver(let home, let folder, let under, let browser):
@@ -1635,15 +1596,6 @@ import UniformTypeIdentifiers
             text = WindowTitle.text(home: home, file: pages.flatMap { p in list?.files[p.first] } ?? list?.current,
                                     companion: pages?.second.flatMap { k in list?.files[k] })
         }
-        let tabTitle = home != nil ? (homeWindowText.flatMap { $0.title.isEmpty ? nil : $0.title } ?? text) : text
-        window?.tab.title = tabTitle
-        window?.tab.attributedTitle = home.map { _ in
-            NSAttributedString(string: tabTitle, attributes: [
-                .font: NSFont.systemFont(ofSize: NSFont.systemFontSize, weight: .semibold),
-                .foregroundColor: NSColor.labelColor,
-            ])
-        }
-        if let tab = window?.tab, tab.accessoryView !== compactTab { tab.accessoryView = compactTab }
         updateCompactTab()
         registry?.scheduleMissionTabRefresh()
         if home != nil, let homeWindowText {
@@ -1663,27 +1615,6 @@ import UniformTypeIdentifiers
         }
         compactPictureID = id
         compactTab.show(picture, id: id, symbol: symbol)
-    }
-
-    func preparePendingCover() async {
-        guard !isClosed, let tab = pending, let text = pendingMissionTabText else { return }
-        let path: String, folder: Bool
-        switch tab {
-        case .homeOver(.folders, let value?, _, _): path = value; folder = true
-        case .file(let value, _): path = value; folder = false
-        default: return
-        }
-        let url = URL(fileURLWithPath: path, isDirectory: folder)
-        let pinned = compactTab.pinned
-        let restored = if folder && FolderShell67.enabled {
-            await FolderArtwork.shared.resolveTab(url, store: thumbnails)
-        } else {
-            await thumbnails.restoredTabCover(url, folder: folder, maxPixel: 202, allowPinnedJPEGMiss: pinned)
-        }
-        guard let picture = restored,
-              pending == tab, !isClosed, !isTerminating, !Task.isCancelled,
-              !pinned || compactTab.pinned else { return }
-        presentCompactPicture(picture, id: url.absoluteString + (folder ? "#" : ""), symbol: text.symbol)
     }
 
     private func updateCompactTab() {
@@ -1905,14 +1836,6 @@ import UniformTypeIdentifiers
         guard let homeView else { return }
         if isShowingHome {
             homeView.isSidebarVisible = Settings.shared.config.homeSidebar
-        } else if homeView.isParked, (window?.tabbedWindows?.count ?? 0) > 1 {
-            // The same AppKit divider transfer can open the parked split in a viewer tab.
-            // Collapse it again so the viewer toolbar doesn't reserve space for a sidebar.
-            let ancestors = sequence(first: homeView.browser as NSView, next: { $0.superview })
-            if let split = ancestors.first(where: { $0 is NSSplitView }) as? NSSplitView,
-               let sidebar = split.arrangedSubviews.first, !split.isSubviewCollapsed(sidebar) {
-                split.setPosition(0, ofDividerAt: 0)
-            }
         }
     }
 
@@ -2392,8 +2315,11 @@ import UniformTypeIdentifiers
         guard let sessions = missionSessions else { return }
         restoredCovers?.cancel()
         let pending = sessions.tabs.compactMap { tab -> (Int, URL, Bool)? in
-            guard tab.id != sessions.selected, !tab.start, tab.surface == nil, tab.preview == nil else { return nil }
-            return (tab.id, tab.viewer ?? tab.folder, tab.viewer == nil)
+            guard tab.id != sessions.selected, !tab.start, tab.surface == nil, tab.preview == nil,
+                  tab.gallery == nil || tab.viewer != nil else { return nil }
+            let url = tab.viewer ?? tab.folder
+            guard url.isFileURL else { return nil }
+            return (tab.id, url, tab.viewer == nil)
         }
         restoredCovers = Task(priority: .utility) { [weak self, weak sessions, thumbnails] in
             for (id, url, folder) in pending {
@@ -2415,12 +2341,24 @@ import UniformTypeIdentifiers
 
     func captureMission() {
         guard !activatingMission else { return }
-        guard let sessions = missionSessions, let host = directFolder else { return }
+        guard let sessions = missionSessions else { return }
         var tab = sessions.current
+        let zoomMemory = zoomMemorySnapshot
+        tab.zoomMemory = zoomMemory.isEmpty ? nil : zoomMemory
         if let picture = missionTabImage { tab.preview = picture }
-        if isShowingHome {
-            tab.viewer = nil
-            tab.view = nil
+        if isShowingHome, let host = directFolder {
+            if photosPendingOpen, let album = photosAlbum, let asset = photosWantedAsset {
+                tab.viewer = PhotosLocation.assetURL(album: album, asset: asset, revision: "")
+                tab.view = photosPendingView?.text
+                tab.gallery = nil
+            } else if let restoredTab, case .gallery = restoredTab {
+                tab.gallery = restoredTab
+                tab.viewer = nil
+            } else {
+                tab.viewer = nil
+                tab.view = nil
+                tab.gallery = nil
+            }
             tab.start = host.location == MissionStartPage.location
             if tab.start, let page = host.gridMount.startPage { tab.startState = page.state }
             tab.surface = nil
@@ -2438,9 +2376,23 @@ import UniformTypeIdentifiers
                 tab.surfaceTitle = host.locationTitle
                 tab.saved = nil
             }
-        } else if case .file(let path, let view) = sessionTab() {
-            tab.viewer = URL(fileURLWithPath: path)
-            tab.view = view
+        } else if photosPendingOpen, let album = photosAlbum, let asset = photosWantedAsset {
+            tab.viewer = PhotosLocation.assetURL(album: album, asset: asset, revision: "")
+            tab.view = photosPendingView?.text
+            tab.gallery = nil
+        } else if !isShowingHome {
+            switch sessionTab() {
+            case .file(let path, let view):
+                tab.viewer = URL(string: path).flatMap { PhotosLocation.asset(in: $0) != nil ? $0 : nil }
+                    ?? URL(fileURLWithPath: path)
+                tab.view = view
+                tab.gallery = nil
+            case .gallery:
+                tab.gallery = sessionTab()
+                tab.viewer = session.playlist?.current
+                tab.view = session.currentViewText
+            default: break
+            }
         }
         sessions.current = tab
     }
@@ -2452,6 +2404,13 @@ import UniformTypeIdentifiers
         defer { activatingMission = false }
         dropOpen?.cancel()
         dropOpen = nil
+        stopPhotos()
+        stashPicks.cancel()
+        stashGallery = nil
+        stashList = nil
+        restoredTab = nil
+        session.stashNavigator = nil
+        restoreZoomMemory(tab.zoomMemory ?? AspectZoomMemory())
         tabGridStyle.restore(tab.saved?.style, memory: Settings.shared.config.gridStyleMemory)
         browserTab.collection.history = tab.history
         browserTab.rememberViewport(tab.saved?.anchor, offset: Double(tab.history.scroll(for: .folder(tab.folder)) ?? 0))
@@ -2462,11 +2421,17 @@ import UniformTypeIdentifiers
 
         restoreBrowserAt = tab.start || tab.surface != nil ? nil : (tab.folder, tab.saved)
         // Keep the browser parked between viewers. Its saved location is consumed on return.
-        let directViewer = FolderShell67.enabled && directFolder != nil && tab.viewer != nil
+        let photos = tab.viewer.flatMap(PhotosLocation.album(in:)) != nil
+        let directViewer = FolderShell67.enabled && directFolder != nil && tab.viewer != nil && tab.gallery == nil && !photos
         if !directViewer { showHome(tab: .folders, startPage: tab.start) }
         if tab.start && !directViewer { directFolder?.gridMount.startPage?.restore(tab.startState) }
         if !tab.start { directFolder?.browserTab.collection.history = tab.history }
-        if let url = tab.viewer {
+        if let gallery = tab.gallery {
+            openSessionTab(gallery)
+        } else if let url = tab.viewer, let album = PhotosLocation.album(in: url),
+                  let asset = PhotosLocation.asset(in: url) {
+            openPhotos(album: album, asset: asset, restoring: true, restoringView: tab.view.flatMap(SavedView.init(text:)))
+        } else if let url = tab.viewer {
             returnsTo = .folders
             if isShowingHome { hideHome() }
             clearCustomViewer()
@@ -2509,7 +2474,7 @@ import UniformTypeIdentifiers
     }
 
     private(set) var directFolder: DirectFolderHost?
-    var useDirectFolders = MissionWorkspace.enabled { didSet { session.pilotLimitsThumbnails = useDirectFolders } }
+    var useDirectFolders = false { didSet { session.pilotLimitsThumbnails = useDirectFolders } }
     private var lastDirectFolder: URL?
 
     private func createBrowserSources() -> (BrowserPlaces, FolderBrowserSource, CollectionSource, LoupeHomeSource) {
@@ -2886,16 +2851,8 @@ import UniformTypeIdentifiers
         browser.onOtherMouse = { event, down in
             down ? MouseButtons.shared.otherMouseDown(event) : MouseButtons.shared.otherMouseUp(event)
         }
-        view.onSidebarToggle = { [weak self, weak view] in
-            guard let self, let view, let window = self.window, self.isShowingHome else { return }
-            if let group = window.tabGroup, registry?.isReorderingOverviewTabs == true ||
-                group.selectedWindow !== window || !window.isKeyWindow {
-                // AppKit copies the outgoing tab's divider position during a tab swap. HomeScreenKit
-                // reports that collapse through the toggle callback. Match the split view without
-                // saving a preference, so didBecomeKey can restore the user's setting.
-                view.isSidebarVisible.toggle()
-                return
-            }
+        view.onSidebarToggle = { [weak self] in
+            guard let self, self.isShowingHome else { return }
             self.toggleHomeSidebar(nil)
         }
         view.sidebarSearchEnabled = true
@@ -3412,6 +3369,8 @@ import UniformTypeIdentifiers
         photosNeedsRefresh = false
         photosWantedAsset = nil
         photosPendingOpen = false
+        photosPendingRestore = false
+        photosPendingView = nil
     }
 
     /// WindowRegistry supplies selected-tab visibility, including tab switches without an occlusion event.
@@ -3431,14 +3390,21 @@ import UniformTypeIdentifiers
            let asset = selected {
             let refreshing = !photosPendingOpen && current.flatMap(PhotosLocation.album(in:)) == album
             photosNeedsRefresh = false
-            openPhotos(album: album, asset: asset, refreshing: refreshing)
+            openPhotos(album: album, asset: asset, refreshing: refreshing,
+                       restoring: photosPendingRestore, restoringView: photosPendingView)
         }
     }
 
     private var photosViewerSort: BrowserSort?
 
-    private func openPhotos(album: String, asset: String, refreshing: Bool = false) {
+    private func openPhotos(album: String, asset: String, refreshing: Bool = false,
+                            restoring: Bool = false, restoringView: SavedView? = nil) {
         clearCustomViewer()
+        if missionSessions != nil, !refreshing {
+            if directFolder == nil { showHome(tab: .recent) }
+            let place = BrowserLocation.source(PhotosLocation.collection(album))
+            if isShowingHome, let host = directFolder, host.location != place { host.load(place) }
+        }
         let sort = refreshing && photosAlbum == album ? photosViewerSort ?? photosSorts.sort(for: PhotosLocation.collection(album))
             : photosSorts.sort(for: PhotosLocation.collection(album))
         photosViewerSort = sort
@@ -3449,6 +3415,8 @@ import UniformTypeIdentifiers
         photosAlbum = album
         photosWantedAsset = asset
         photosPendingOpen = !refreshing
+        photosPendingRestore = restoring
+        photosPendingView = restoringView
         photosTask = Task { [weak self] in
             do {
                 guard let library = self?.photosLibrary else { return }
@@ -3460,6 +3428,8 @@ import UniformTypeIdentifiers
                 guard let self, !self.isClosed, !Task.isCancelled, self.photosGeneration == generation else { return }
                 self.photosTask = nil
                 self.photosPendingOpen = false
+                self.photosPendingRestore = false
+                self.photosPendingView = nil
                 self.photosNeedsRefresh = false
                 guard !files.isEmpty else {
                     self.showHome(tab: .recent)
@@ -3481,7 +3451,10 @@ import UniformTypeIdentifiers
                 let previous = self.session.playlist.map(\.current)
                 let samePhoto = previous.flatMap(PhotosLocation.album(in:)) == album
                     && previous.flatMap(PhotosLocation.asset(in:)) == selected
-                self.session.openPhotos(files, current: current, refreshing: refreshing || samePhoto)
+                self.session.openPhotos(files, current: current, refreshing: refreshing || samePhoto,
+                                        restoring: restoring, view: PhotosLocation.asset(in: current) == asset ? restoringView : nil)
+                self.captureMission()
+                self.refreshMissionTabs()
                 if self.photosObservation == nil {
                     self.photosObservation = library.observeChanges { [weak self] in
                         Task { @MainActor in
@@ -3498,6 +3471,8 @@ import UniformTypeIdentifiers
                 guard let self, !Task.isCancelled, !self.isClosed, self.photosGeneration == generation else { return }
                 self.photosTask = nil
                 self.photosPendingOpen = false
+                self.photosPendingRestore = false
+                self.photosPendingView = nil
                 if refreshing {
                     self.showHome(tab: .recent)
                     self.directFolder?.load(.source(PhotosLocation.root))
@@ -3541,9 +3516,16 @@ import UniformTypeIdentifiers
         guard let registry, let sessions = registry.sessions, let window else { return }
         switch action {
         case .open:
-            registry.open(session: saved.snapshot, completion: { [weak self] in
-                guard let self, self.isShowingHome else { return }
-                self.window?.performClose(nil)
+            let initiatingSessions = missionSessions
+            let initiatingID = initiatingSessions?.selected
+            registry.open(session: saved.snapshot, completion: { [weak self, weak initiatingSessions] in
+                guard let self, !self.isClosed else { return }
+                if let initiatingID {
+                    guard let initiatingSessions, self.missionSessions === initiatingSessions,
+                          initiatingSessions.tabs.contains(where: { $0.id == initiatingID && !$0.pinned }) else { return }
+                    if initiatingSessions.tabs.count > 1 { self.missionClose(initiatingID) }
+                    else if self.isShowingHome { self.window?.performClose(nil) }
+                } else if self.isShowingHome { self.window?.performClose(nil) }
             })
         case .rename:
             Self.askName(on: window, title: "Rename “\(saved.name)”", initial: saved.name) { [weak self] name in
@@ -3876,7 +3858,7 @@ import UniformTypeIdentifiers
     /// File › Close Window (⇧⌘W), the `close-window` action: every tab of this window.
     @objc func closeWindow(_ sender: Any?) {
         guard let window else { return }
-        for tab in window.tabGroup?.windows ?? [window] { tab.performClose(sender) }
+        window.performClose(sender)
     }
 
     // MARK: Stash
@@ -3886,8 +3868,10 @@ import UniformTypeIdentifiers
         guard stash != nil else { return }
         DebugLog.log("stash pick gallery \(pick.id) list \(pick.list.map { "#\($0.index)" } ?? "none")")
         // Open in another tab (the one showing it, or a new one for a ⌘-click): this one stays on Stash (spec §2.3).
+        let initiatingTab = missionSessions?.selected
         if onStashPick?(pick) == true {
-            stashPicks.cancel()
+            // A logical destination in this window starts its own request during routing.
+            if missionSessions?.selected == initiatingTab { stashPicks.cancel() }
             return
         }
         enterFromStash(pick)
@@ -3895,16 +3879,30 @@ import UniformTypeIdentifiers
 
     /// The gallery of `pick`, whichever tab it was clicked in: asked of Stash, mapped to this Mac (mounting its share),
     /// opened like a folder; Stash goes away only once the gallery is entered, and only for the latest click.
-    private func enterFromStash(_ pick: StashGalleryPick) {
+    private func enterFromStash(_ pick: StashGalleryPick, restoring: SessionSnapshot.Tab? = nil) {
         stopPhotos()
         guard let library = stash else { return }
+        if missionSessions != nil {
+            restoredTab = restoring ?? .gallery(id: pick.id, list: pick.list?.variables, index: pick.list?.index,
+                count: pick.list?.count, file: nil, view: nil)
+        }
+        let savedFile: String?
+        let savedView: SavedView?
+        if case .gallery(_, _, _, _, let file, let view) = restoring {
+            savedFile = file
+            savedView = view.flatMap(SavedView.init(text:))
+        } else {
+            savedFile = nil
+            savedView = nil
+        }
         let token = stashPicks.begin()
         Task { [weak self] in
             let gallery: StashGallery?
             do {
                 gallery = try await library.client.gallery(id: pick.id)
             } catch {
-                self?.stashFailed(library, StashOpenError.noAnswer(error.localizedDescription).localizedDescription)
+                guard let self, self.stashPicks.isCurrent(token) else { return }
+                self.stashFailed(library, StashOpenError.noAnswer(error.localizedDescription).localizedDescription)
                 return
             }
             guard let self, self.stashPicks.isCurrent(token) else { return }
@@ -3919,7 +3917,8 @@ import UniformTypeIdentifiers
                 self.stashFailed(library, error.localizedDescription)
             case .success(let url):
                 guard self.stashPicks.isCurrent(token) else { return }
-                self.session.openFolder(url, isWanted: { [weak self] in self?.stashPicks.isCurrent(token) ?? false }) {
+                self.session.openFolder(url, isWanted: { [weak self] in self?.stashPicks.isCurrent(token) ?? false },
+                                        restoringFile: savedFile, restoringView: savedView, restoring: restoring != nil) {
                     [weak self] entered in
                     guard let self, self.stashPicks.isCurrent(token) else { return }
                     guard entered else {
@@ -3951,6 +3950,8 @@ import UniformTypeIdentifiers
         restoredTab = nil
         stashGallery = (id, url.standardizedFileURL)
         stashList = list
+        captureMission()
+        refreshMissionTabs()
         let tidy = Settings.shared.config.stashTitleTidy
         session.recent?.entered(url, kind: ArchivePath.isArchive(url) ? .archive : .folder,
                                 gallery: RecentGallery(id: id, list: list.map(Self.recentList)),
@@ -5266,14 +5267,12 @@ import UniformTypeIdentifiers
     /// changing toolbar hierarchy during layout, so coalesce into one deferred
     /// reconciliation. Closing/exiting before it runs makes it a no-op.
     private func scheduleToolbarLayoutReconciliation() {
-        guard isFullScreen, !isClosed, !toolbarLayoutReconcileScheduled, let window else { return }
-        if let selected = window.tabGroup?.selectedWindow, selected !== window { return }
+        guard isFullScreen, !isClosed, !toolbarLayoutReconcileScheduled, window != nil else { return }
         toolbarLayoutReconcileScheduled = true
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.toolbarLayoutReconcileScheduled = false
-            guard self.isFullScreen, !self.isClosed, let window = self.window else { return }
-            if let selected = window.tabGroup?.selectedWindow, selected !== window { return }
+            guard self.isFullScreen, !self.isClosed, self.window != nil else { return }
             let pinned = self.viewerToolbarPinned
             if self.lastLayoutToolbarPinned != pinned {
                 self.lastLayoutToolbarPinned = pinned
@@ -5285,7 +5284,6 @@ import UniformTypeIdentifiers
 
     private func applyFullScreenToolbar() {
         guard !isClosed, isFullScreen, let window, let toolbar = window.toolbar else { return }
-        let selected = window.tabGroup?.selectedWindow.map { $0 === window } ?? true
         if isShowingHome {
             let pinned = directFolder?.fileToolbar != nil
             if pinned && !isEnteringFullScreen && window.styleMask.contains(.fullScreen) {
@@ -5296,7 +5294,7 @@ import UniformTypeIdentifiers
         }
         let surface: ViewerToolbarVisibility.Surface = hasCustomViewer ? .comparison : .viewer
         guard case .apply(let enabled, let autoHide) = ViewerToolbarVisibility.fullScreenDecision(
-            for: surface, selected: selected, visibility: toolbarVisibility
+            for: surface, selected: true, visibility: toolbarVisibility
         ) else { return }
         windowToolbarController.setFullScreenTabBarAutohiding(autoHide, in: window)
         // willEnterFullScreen arrives before the native host is ready. didEnter
@@ -5520,13 +5518,8 @@ import UniformTypeIdentifiers
 
     /// The frame counter and the 0.5 s timer run while the panel is open and the window can be seen (not closed,
     /// miniaturized or fully occluded): M4a spec §3.5.
-    /// WindowRegistry includes native tab selection, whose occlusion notifications alone are unreliable.
-    // AppKit selects the new window before reporting that it is unoccluded.
-    // Keep the prepared document in place through that one handoff.
-    var revealingBrowserTab = false
     func browserVisibilityChanged(_ visible: Bool) {
         guard !isClosed else { return }
-        if revealingBrowserTab, !visible, let window, window.tabGroup?.selectedWindow === window { return }
         if !visible { zoomTransit.end(); zoomTransit.forget62() }
         let changed = browserWindowIsVisible != visible
         browserWindowIsVisible = visible
@@ -5567,7 +5560,6 @@ import UniformTypeIdentifiers
     }
 
     private func updatePlayback() {
-        // Reading the native tab group can synchronously lay out the window.
         guard let current = session.playlist?.current, let media = PlaybackMedia.candidate(current) else {
             if let embeddedPlayback {
                 embeddedPlayback.update(url: nil, mayPlay: false, active: false, autoplay: false)
@@ -5576,8 +5568,7 @@ import UniformTypeIdentifiers
             return
         }
         guard let window else { return }
-        let selectedTab = (window.tabGroup?.windows.count ?? 0) < 2 || window.tabGroup?.selectedWindow === window
-        let showing = (window.isVisible || window.isKeyWindow) && selectedTab && !window.isMiniaturized
+        let showing = (window.isVisible || window.isKeyWindow) && !window.isMiniaturized
             && !isShowingHome && !isClosed && registry?.isQuitting != true && !session.isScrubbing
         let url = showing ? current : nil
         if url != nil, media == .video { viewerView.cancelLongImageInput() }

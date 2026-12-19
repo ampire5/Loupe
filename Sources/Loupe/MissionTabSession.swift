@@ -13,13 +13,24 @@ import LoupeCore
         var pinned = false
         var viewer: URL?
         var view: String?
+        var gallery: SessionSnapshot.Tab?
+        var zoomMemory: AspectZoomMemory?
         var start = false
         var startState = NativeStart69.State()
         var surface: BrowserLocation?
         var preview: CGImage?
         var surfaceTitle: String?
 
-        var title: String { viewer?.lastPathComponent ?? (start ? "Start" : surfaceTitle ?? (folder.lastPathComponent.isEmpty ? "/" : folder.lastPathComponent)) }
+        var title: String {
+            viewer?.lastPathComponent ?? gallery.map { WindowTitle.text(of: $0) } ?? (start ? "Start" : surfaceTitle ?? (folder.lastPathComponent.isEmpty ? "/" : folder.lastPathComponent))
+        }
+
+        var sessionTab: SessionSnapshot.Tab {
+            if let gallery { return gallery }
+            if let viewer { return .file(path: viewer.isFileURL ? viewer.path : viewer.absoluteString, view: view) }
+            let home = surface.map(HomeCollections.tab(of:)) ?? (start ? .recent : .folders)
+            return .homeKeeping(home, folder: !start && surface == nil ? folder.path : nil, under: nil, browser: saved)
+        }
 
         init(id: Int, folder: URL) {
             self.id = id
@@ -37,6 +48,8 @@ import LoupeCore
             var pinned: Bool
             var viewer: URL?
             var view: String?
+            var gallery: SessionSnapshot.Tab? = nil
+            var zoomMemory: AspectZoomMemory? = nil
             var start: Bool
             var source: String?
             var places: Bool?
@@ -47,6 +60,15 @@ import LoupeCore
         var tabs: [Entry]
         var selected: Int
         var nextID: Int
+    }
+
+    private static func isPhotosAsset(_ url: URL) -> Bool {
+        PhotosLocation.album(in: url)?.isEmpty == false && PhotosLocation.asset(in: url)?.isEmpty == false
+    }
+
+    private static func isGallery(_ value: SessionSnapshot.Tab?) -> Bool {
+        if let value { if case .gallery = value { return true }; return false }
+        return true
     }
 
     private(set) var tabs: [Tab]
@@ -73,8 +95,18 @@ import LoupeCore
             if case .source(let key) = tab.surface { source = key } else { source = nil }
             return Snapshot.Entry(id: tab.id, folder: tab.folder, saved: saved,
                                   scroll: tab.history.scroll(for: location), pinned: tab.pinned,
-                                  viewer: tab.viewer, view: tab.view, start: tab.start, source: source, places: tab.surface == .places, surfaceTitle: tab.surfaceTitle)
+                                  viewer: tab.viewer, view: tab.view, gallery: tab.gallery, zoomMemory: tab.zoomMemory, start: tab.start, source: source, places: tab.surface == .places, surfaceTitle: tab.surfaceTitle)
         }, selected: selected, nextID: nextID)
+    }
+
+    func namedWindow(frame: CGRect, screen: String?, fullScreen: Bool) -> SessionSnapshot.Window {
+        let zoom = Dictionary(uniqueKeysWithValues: tabs.enumerated().compactMap { index, tab in
+            tab.zoomMemory.map { (index, $0) }
+        })
+        return SessionSnapshot.Window(frame: frame, screen: screen, fullScreen: fullScreen,
+            selected: tabs.firstIndex { $0.id == selected } ?? 0,
+            tabs: tabs.map(\.sessionTab), zoomMemories: zoom.isEmpty ? nil : zoom,
+            pinnedTabs: tabs.indices.filter { tabs[$0].pinned })
     }
 
     /// Migrates the legacy window's visible tab destinations without consulting the filesystem.
@@ -119,9 +151,14 @@ import LoupeCore
                 }
             }
 
+            entry.zoomMemory = window.zoomMemories?[index]
             switch old {
             case .file(let path, let view):
-                if let file = fileURL(path) {
+                if let photos = URL(string: path), Self.isPhotosAsset(photos) {
+                    entry.viewer = photos
+                    entry.view = view
+                    entry.source = PhotosLocation.album(in: photos).map(PhotosLocation.collection)
+                } else if let file = fileURL(path) {
                     entry.viewer = file
                     entry.view = view
                     entry.folder = file.deletingLastPathComponent()
@@ -134,7 +171,9 @@ import LoupeCore
                 showHome(home, folder: folderURL(path) ?? parkedFolder(under))
                 entry.saved = browser
             case .gallery:
-                showHome(.stash, folder: nil)
+                entry.gallery = old
+                entry.source = HomeCollections.stash
+                entry.surfaceTitle = WindowTitle.title(of: .stash)
             }
             if entry.pinned { pinned.append(entry) } else { unpinned.append(entry) }
         }
@@ -148,7 +187,7 @@ import LoupeCore
         let ids = Set(snapshot.tabs.map(\.id))
         guard snapshot.version == 1, let largestID = ids.max(), ids.contains(snapshot.selected),
               ids.count == snapshot.tabs.count, snapshot.nextID > largestID, snapshot.nextID < Int.max,
-              snapshot.tabs.allSatisfy({ $0.id > 0 && $0.folder.isFileURL && $0.viewer?.isFileURL != false }),
+              snapshot.tabs.allSatisfy({ $0.id > 0 && $0.folder.isFileURL && ($0.viewer.map { $0.isFileURL || Self.isPhotosAsset($0) } ?? true) && Self.isGallery($0.gallery) }),
               !zip(snapshot.tabs, snapshot.tabs.dropFirst()).contains(where: { !$0.0.pinned && $0.1.pinned })
         else { return false }
 
@@ -158,6 +197,8 @@ import LoupeCore
             tab.pinned = entry.pinned
             tab.viewer = entry.viewer
             tab.view = entry.view
+            tab.gallery = entry.gallery
+            tab.zoomMemory = entry.zoomMemory
             tab.start = entry.start
             tab.surface = entry.places == true ? .places : entry.source.map(BrowserLocation.source)
             tab.surfaceTitle = entry.surfaceTitle

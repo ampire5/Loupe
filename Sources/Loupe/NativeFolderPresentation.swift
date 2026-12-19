@@ -934,7 +934,6 @@ import HomeScreenModel
     var hasGridFocus: Bool {
         guard running, gridReady, native55?.focused == true, !resetQueued, !showsStart,
               let window = contentWindow, window.isKeyWindow, window.attachedSheet == nil,
-              (window.tabGroup?.selectedWindow ?? window) === window,
               lastGrid == collection.location else { return false }
         return true
     }

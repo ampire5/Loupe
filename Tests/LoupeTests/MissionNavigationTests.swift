@@ -25,7 +25,7 @@ struct IndexedFolderTests {
 }
 
 @MainActor struct CompactTabPreviewTests {
-    @Test func keepsOnlyTheCurrentPictureAndLeavesMouseEventsToAppKit() async throws {
+    @Test func keepsOnlyTheCurrentPicture() async throws {
         _ = NSApplication.shared
         let tab = CompactTabPreview()
         let context = try #require(CGContext(data: nil, width: 140, height: 96, bitsPerComponent: 8,
@@ -45,7 +45,6 @@ struct IndexedFolderTests {
             #expect(tab.picture?.width == 202)
             #expect(tab.picture?.height == 144)
         }
-        #expect(tab.hitTest(.zero) == nil)
         tab.show(nil, id: "another", symbol: "photo")
         #expect(tab.picture == nil)
         tab.show(input, id: "late", symbol: "photo")

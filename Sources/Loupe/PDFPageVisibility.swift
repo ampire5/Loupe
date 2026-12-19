@@ -121,7 +121,6 @@ import PDFKit
               let window = canvas.window, window.isVisible, !window.isMiniaturized,
               window.occlusionState.contains(.visible), !canvas.isHiddenOrHasHiddenAncestor,
               let viewport = attachment.viewport() else { return nil }
-        if let tabs = window.tabGroup, tabs.windows.count > 1, tabs.selectedWindow !== window { return nil }
         let clipped = canvas.convert(clip.bounds, from: clip)
         let bounds = canvas.visibleRect.intersection(viewport).intersection(clipped)
         guard !bounds.isEmpty else { return nil }

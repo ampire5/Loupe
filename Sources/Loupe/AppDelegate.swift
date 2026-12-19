@@ -83,6 +83,7 @@ import UniformTypeIdentifiers
             becomeSecondary(primary)
             return
         }
+        NSWindow.allowsAutomaticWindowTabbing = false
         controlSurface = ControlSurfacePort(name: "local.loupe.controlSurface") { [weak self] request in
             guard NSApp.modalWindow == nil, let viewer = self?.registry.current, viewer.window?.attachedSheet == nil else {
                 return ["status": "No viewer"]
@@ -229,7 +230,7 @@ import UniformTypeIdentifiers
         guard let cache, let thumbnails, let folderSettings else { preconditionFailure("made before the shared stores") }
         let controller = ViewerWindowController(cache: cache, thumbnails: thumbnails, thumbnailsReady: thumbnailsReady,
                                                 positions: positions, folderSettings: folderSettings, recent: recent)
-        if MissionWorkspace.enabled { MissionWorkspace.configure(controller) }
+        MissionWorkspace.configure(controller)
         registry.add(controller)
         return controller
     }
@@ -240,7 +241,7 @@ import UniformTypeIdentifiers
     /// empty cache and leaves the user's alone.
     private static let thumbnailDirectory: URL? = {
         guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
-        var directory = caches.appendingPathComponent(MissionWorkspace.enabled && !MissionWorkspace.usesReleaseProfile ? "Loupe Mission" : "Loupe", isDirectory: true)
+        var directory = caches.appendingPathComponent(!MissionWorkspace.usesReleaseProfile ? "Loupe Mission" : "Loupe", isDirectory: true)
         if DebugLog.isEnabled, let path = ProcessInfo.processInfo.environment["LOUPE_CACHE_DIR"], !path.isEmpty {
             directory = URL(fileURLWithPath: path, isDirectory: true)
         }
@@ -304,7 +305,7 @@ import UniformTypeIdentifiers
                 self.queueExternal(event)
             }
             if targets.isEmpty, let controller {
-                self.restoreLaunchFallback(in: controller, generation: generation, after: previousApp)
+                self.restoreLaunchFallback(in: controller, generation: generation)
             }
         }
     }
@@ -315,54 +316,30 @@ import UniformTypeIdentifiers
             && !controller.isShowingHome && !controller.isShowingComparison
     }
 
-    private func restoreLaunchFallback(in controller: ViewerWindowController, generation: Int,
-                                       after previousApp: NSRunningApplication?) {
+    private func restoreLaunchFallback(in controller: ViewerWindowController, generation: Int) {
         guard canUseLaunchViewer(controller), generation == externalOpenGeneration else { return }
-        if MissionWorkspace.enabled {
-            Task { [weak self, weak controller] in
-                let windows = await MissionWorkspace.startupWindows(
-                    sessions: self?.sessions, restoreAll: Settings.shared.config.sessionRestore == .last)
-                guard let self, let controller, !self.isTerminating, self.canUseLaunchViewer(controller),
-                      generation == self.externalOpenGeneration else { return }
-                guard let first = windows.first, controller.missionSessions?.restore(first) == true else {
-                    controller.startEmpty()
-                    return
-                }
-                controller.activateMission()
-                controller.warmMissionCovers()
-                var origin = controller.window?.frame.origin ?? .zero
-                for snapshot in windows.dropFirst() {
-                    await Task.yield()
-                    guard !self.isTerminating, generation == self.externalOpenGeneration else { break }
-                    let other = self.makeController()
-                    guard other.missionSessions?.restore(snapshot) == true else { other.window?.close(); continue }
-                    origin = other.window?.cascadeTopLeft(from: NSPoint(x: origin.x, y: origin.y + (controller.window?.frame.height ?? 0))) ?? origin
-                    other.window?.order(.below, relativeTo: controller.window?.windowNumber ?? 0)
-                    other.activateMission()
-                    other.warmMissionCovers()
-                    origin = other.window?.frame.origin ?? origin
-                }
-            }
-            return
-        }
-        guard let sessions else {
-            controller.startEmpty()
-            return
-        }
         Task { [weak self, weak controller] in
-            let last = await sessions.last()
-            guard let self, let controller, self.canUseLaunchViewer(controller),
+            let windows = await MissionWorkspace.startupWindows(
+                sessions: self?.sessions, restoreAll: Settings.shared.config.sessionRestore == .last)
+            guard let self, let controller, !self.isTerminating, self.canUseLaunchViewer(controller),
                   generation == self.externalOpenGeneration else { return }
-            let snapshot = Settings.shared.config.sessionRestore == .last ? last : last?.pinnedOnly
-            if let snapshot, !snapshot.windows.isEmpty {
-                self.registry.open(session: snapshot, first: controller, whileCurrent: { [weak self, weak controller] in
-                    guard let self, let controller else { return false }
-                    return generation == self.externalOpenGeneration && self.canUseLaunchViewer(controller)
-                }, canActivate: { [weak self] in
-                    self?.externalOpenGeneration == generation && WindowRegistry.canActivate(after: previousApp)
-                })
-            } else {
+            guard let first = windows.first, controller.missionSessions?.restore(first) == true else {
                 controller.startEmpty()
+                return
+            }
+            controller.activateMission()
+            controller.warmMissionCovers()
+            var origin = controller.window?.frame.origin ?? .zero
+            for snapshot in windows.dropFirst() {
+                await Task.yield()
+                guard !self.isTerminating, generation == self.externalOpenGeneration else { break }
+                let other = self.makeController()
+                guard other.missionSessions?.restore(snapshot) == true else { other.window?.close(); continue }
+                origin = other.window?.cascadeTopLeft(from: NSPoint(x: origin.x, y: origin.y + (controller.window?.frame.height ?? 0))) ?? origin
+                other.window?.order(.below, relativeTo: controller.window?.windowNumber ?? 0)
+                other.activateMission()
+                other.warmMissionCovers()
+                origin = other.window?.frame.origin ?? origin
             }
         }
     }
@@ -411,7 +388,7 @@ import UniformTypeIdentifiers
                 }
                 // A rejected handover path leaves an unused launch window eligible for its usual fallback.
                 if expectsTarget, let controller = self.launchViewer {
-                    self.restoreLaunchFallback(in: controller, generation: generation, after: event.previousApp)
+                    self.restoreLaunchFallback(in: controller, generation: generation)
                 }
                 return
             }
@@ -465,10 +442,8 @@ import UniformTypeIdentifiers
         isTerminating = true
         SettingsPanel.endEditing()
         registry.controllers.forEach { $0.flushCardSize() }
-        if MissionWorkspace.enabled {
-            let front = registry.current
-            MissionWorkspace.save(registry.controllers.sorted { a, b in a === front && b !== front })
-        }
+        let front = registry.current
+        MissionWorkspace.save(registry.controllers.sorted { a, b in a === front && b !== front })
         let initialDrain = Settings.shared.stopFileWorkForQuit()
         Task {
             var settingsWrites = initialDrain
@@ -482,7 +457,7 @@ import UniformTypeIdentifiers
             registry.openRequests.cancel()
             registry.stageLastForQuit()
             await sessions?.flush()
-            if MissionWorkspace.enabled { await MissionWorkspace.store.flush() }
+            await MissionWorkspace.store.flush()
             await WebImageFiles.clearTemporaryFiles()
             sender.reply(toApplicationShouldTerminate: true)
         }
@@ -505,11 +480,7 @@ import UniformTypeIdentifiers
     /// `Loupe.db` in Application Support, or nil (positions and folder settings then live in memory for this
     /// run) when it cannot be opened.
     nonisolated private static var stateDirectory: URL? {
-        if MissionWorkspace.enabled { return MissionWorkspace.directory }
-        #if DEBUG
-        if let directory = SettingsReloadBench.stateDirectory { return directory }
-        #endif
-        return StateDatabase.defaultDirectory
+        return MissionWorkspace.directory
     }
 
     nonisolated private static func openStateDatabase() -> StateDatabase? {
@@ -668,10 +639,10 @@ import UniformTypeIdentifiers
 
     /// Window › Next Tab (⌘⇧]) and Previous Tab (⌘⇧[): the key window's tab group, as ⌃Tab / ⌃⇧Tab.
     @objc func showNextTab(_ sender: Any?) {
-        if registry.current?.missionSessions == nil || !registry.tabKey(.next) { NSApp.keyWindow?.selectNextTab(sender) }
+        _ = registry.tabKey(.next)
     }
     @objc func showPreviousTab(_ sender: Any?) {
-        if registry.current?.missionSessions == nil || !registry.tabKey(.previous) { NSApp.keyWindow?.selectPreviousTab(sender) }
+        _ = registry.tabKey(.previous)
     }
 
     @objc func showTabOverview(_ sender: Any?) { registry.showTabOverview() }
@@ -851,8 +822,6 @@ import UniformTypeIdentifiers
         for name in names {
             folderNoteObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    if self?.registry.isReorderingOverviewTabs == true,
-                       name == NSWindow.didBecomeMainNotification || name == NSWindow.didBecomeKeyNotification { return }
                     self?.settingsStore?.folderContextDidChange()
                     SettingsPanel.refreshFolderOverrides()
                 }
@@ -879,7 +848,7 @@ import UniformTypeIdentifiers
         if item.action == #selector(showNextTab(_:)) || item.action == #selector(showPreviousTab(_:)) {
             if let viewer = NSApp.keyWindow?.windowController as? ViewerWindowController,
                let tabs = viewer.missionSessions { return tabs.tabs.count > 1 && !viewer.isTabOverviewVisible }
-            return (NSApp.keyWindow?.tabGroup?.windows.count ?? 0) > 1
+            return false
         }
         return true
     }
@@ -1238,15 +1207,12 @@ import UniformTypeIdentifiers
         main.addItem(submenu: Settings.shared.makeScalingMenu(), title: "Scaling")
         main.addItem(submenu: Settings.shared.makeColourMenu(), title: "Colour")
 
-        // AppKit adds the tab items (Show Tab Bar, Show All Tabs, Show Previous / Next Tab ⌃⇧Tab / ⌃Tab, Move Tab to
-        // New Window, Merge All Windows) and the window list to the windows menu.
+        // AppKit supplies the window list; the tab commands operate on logical sessions.
         let window = NSMenu(title: "Window")
         window.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         window.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
         window.addItem(.separator())
-        // ⌘⇧] / ⌘⇧[ (spec §2.1): AppKit gives only ⌃Tab / ⌃⇧Tab. Selectors of our own, so that AppKit, which adds
-        // its tab items (Show Next Tab ⌃Tab, Move Tab to New Window, …) only where they are missing, still adds them.
-        // `}` / `{` with ⌘, as Safari and Finder have them: the shifted bracket is what the keyboard sends.
+        // `}` / `{` with ⌘ match the shifted bracket keys used for tab navigation.
         window.addItem(withTitle: "Next Tab", action: #selector(showNextTab(_:)), keyEquivalent: "}")
         window.addItem(withTitle: "Previous Tab", action: #selector(showPreviousTab(_:)), keyEquivalent: "{")
         let overview = window.addItem(withTitle: "Tab Overview…", action: #selector(showTabOverview(_:)),

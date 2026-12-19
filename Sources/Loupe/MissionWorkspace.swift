@@ -1,12 +1,13 @@
 import AppKit
 import LoupeCore
 
-/// Only explicitly flagged builds use logical sessions. Normal launches retain native routing.
+/// All application windows use logical sessions. Lab and probe builds may use a separate state profile.
 enum MissionWorkspace {
-    static let usesReleaseProfile = Bundle.main.object(forInfoDictionaryKey: "LoupeNavigationRC") as? Bool == true
-    static let enabled = Bundle.main.object(forInfoDictionaryKey: "LoupeLogicalTabs") as? Bool == true
+    static let usesReleaseProfile = Bundle.main.object(forInfoDictionaryKey: "LoupeNavigationRC") as? Bool
+        ?? (Bundle.main.object(forInfoDictionaryKey: "LoupeZoomLab") as? Bool != true)
     static let directory: URL = {
         #if DEBUG
+        if let directory = SettingsReloadBench.stateDirectory { return directory }
         if Bundle.main.bundleIdentifier == "local.loupe.mission-check",
            let path = ProcessInfo.processInfo.environment["LOUPE_RELAUNCH_DIR"] {
             return URL(fileURLWithPath: path, isDirectory: true)
@@ -33,11 +34,11 @@ enum MissionWorkspace {
         let sessions = MissionTabSessions(folder: URL(fileURLWithPath: "/", isDirectory: true))
         sessions.current.start = true
         viewer.missionSessions = sessions
+        viewer.useDirectFolders = true
         viewer.window?.tabbingMode = .disallowed
     }
 
     @MainActor static func save(_ controllers: [ViewerWindowController]) {
-        guard enabled else { return }
         let snapshots = controllers.compactMap { controller -> MissionTabSessions.Snapshot? in
             controller.captureMission()
             return controller.missionSessions?.snapshot()

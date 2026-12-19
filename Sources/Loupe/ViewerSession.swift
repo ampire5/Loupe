@@ -923,22 +923,23 @@ import UniformTypeIdentifiers
     }
 
     /// The source supplies membership and order. No folder reads, watcher or filename sort are involved.
-    func openPhotos(_ files: [URL], current: URL, refreshing: Bool = false) {
-        openSource(files, current: current, refreshing: refreshing)
+    func openPhotos(_ files: [URL], current: URL, refreshing: Bool = false, restoring: Bool = false, view: SavedView? = nil) {
+        openSource(files, current: current, refreshing: refreshing, restoring: restoring, view: view)
     }
 
-    func openSource(_ files: [URL], current: URL, refreshing: Bool = false) {
+    func openSource(_ files: [URL], current: URL, refreshing: Bool = false, restoring: Bool = false, view: SavedView? = nil) {
         guard let list = Playlist(ordered: files, current: current) else { return }
         stashNavigator = nil
         cancelOpenFolder()
         cancelFolderRequest()
         uncountedFolder = nil
-        if refreshing, playlist?.isSourceOrdered == true {
+        if refreshing, !restoring, playlist?.isSourceOrdered == true {
             _ = apply(list)
             return
         }
         installFolderPlaylist(list)
-        navigated(direction: 1, from: nil, fresh: true, opened: true)
+        navigated(direction: 1, from: nil, fresh: true, opened: true,
+                  logicalTab: restoring ? LogicalTabArrival(view: view) : nil)
     }
 
     /// Opens a folder or a zip archive (Finder, Stash): its photos, landing on the one last viewed there (or the
@@ -947,6 +948,7 @@ import UniformTypeIdentifiers
     /// no photos (the stats line then says why).
     /// `isWanted` is asked once the listing is in: false (a newer Stash click) leaves the photos as they are.
     func openFolder(_ folder: URL, isWanted: (@MainActor () -> Bool)? = nil,
+                    restoringFile: String? = nil, restoringView: SavedView? = nil, restoring: Bool = false,
                     completion: (@MainActor (Bool) -> Void)? = nil) {
         cancelPhotoTransition()
         cancelOpenFolder()
@@ -961,11 +963,16 @@ import UniformTypeIdentifiers
             case .success(let target?):
                 let positions = self.positions
                 let sort = BrowserSort.forFolder(target.folder, settings: Settings.shared.folderSettings)
-                guard let list = try? await FolderPlaylistPreparation.shared.prepare(target, sort: sort, remembered: {
+                guard var list = try? await FolderPlaylistPreparation.shared.prepare(target, sort: sort, remembered: {
                     positions.recall(in: $0, among: $1)
                 }), !Task.isCancelled, self.wantsOpenFolder(token, isWanted: isWanted) else { return }
+                if let restoringFile, let file = list.files.first(where: { $0.lastPathComponent == restoringFile }) {
+                    _ = list.move(to: file)
+                }
+                let view = restoringFile == nil || list.current.lastPathComponent == restoringFile ? restoringView : nil
                 self.installFolderPlaylist(list)
-                self.navigated(direction: 1, from: nil, fresh: true)   // clears the message
+                self.navigated(direction: 1, from: nil, fresh: true, opened: restoring,
+                               logicalTab: restoring ? LogicalTabArrival(view: view) : nil)
                 completion?(true)
             case .success(nil):
                 self.folderMessage = "No photos in “\(name)”"

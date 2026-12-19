@@ -1,10 +1,9 @@
 import AppKit
 import HomeScreenKit
 
-/// AppKit owns hit testing, drag, tab selection, close controls and the accessible tab title.
+/// Supply the logical strip with the active document’s preview.
 /// Keep one tiny raster per tab. Sources are already displayed grid or strip pictures.
-@MainActor final class CompactTabPreview: NSView {
-    private static let size = NSSize(width: 32, height: 18)
+@MainActor final class CompactTabPreview {
     private var symbol = "folder"
     private var identity: String?
     private weak var original: CGImage?
@@ -14,13 +13,6 @@ import HomeScreenKit
     private(set) var picture: CGImage? {
         didSet { if oldValue !== picture { onPictureChanged?() } }
     }
-    var pinned = false {
-        didSet { if pinned != oldValue { needsDisplay = true } }
-    }
-
-    override var intrinsicContentSize: NSSize { Self.size }
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
     func show(_ image: CGImage?, id: String?, symbol: String) {
         if id != identity || self.symbol != symbol {
             identity = id
@@ -28,14 +20,12 @@ import HomeScreenKit
             picture = nil
             original = nil
             pending = nil
-            needsDisplay = true
         }
         guard let image, image !== original else { return }
         original = image
         if symbol == "folder", FolderShell67.enabled {
             pending = nil
             picture = image
-            needsDisplay = true
             return
         }
         pending = image
@@ -50,7 +40,6 @@ import HomeScreenKit
                 let result = await TabRasterizer.shared.make(input, size: size, preserveAspect: FolderShell67.enabled)
                 if self.original === input, !Task.isCancelled {
                     self.picture = result
-                    self.needsDisplay = true
                 }
             }
             self?.conversion = nil
@@ -64,34 +53,7 @@ import HomeScreenKit
         picture = nil
     }
 
-    override func draw(_ dirtyRect: NSRect) {
-        if let picture {
-            NSGraphicsContext.saveGraphicsState()
-            NSBezierPath(roundedRect: bounds, xRadius: 4, yRadius: 4).addClip()
-            let rect: CGRect
-            if FolderShell67.enabled {
-                let size = CGSize(width: picture.width, height: picture.height)
-                let factor = min(bounds.width / size.width, bounds.height / size.height)
-                let drawn = CGSize(width: size.width * factor, height: size.height * factor)
-                rect = CGRect(x: bounds.midX - drawn.width / 2, y: bounds.midY - drawn.height / 2,
-                              width: drawn.width, height: drawn.height)
-            } else {
-                rect = bounds
-            }
-            NSGraphicsContext.current?.cgContext.draw(picture, in: rect)
-            NSGraphicsContext.restoreGraphicsState()
-        }
-        if picture == nil || pinned {
-            let frame = NSRect(x: bounds.midX - 7, y: bounds.midY - 7, width: 14, height: 14)
-            if pinned, picture != nil {
-                NSColor.black.withAlphaComponent(0.65).setFill()
-                NSBezierPath(ovalIn: frame.insetBy(dx: -2, dy: -2)).fill()
-            }
-            let icon = NSImage(systemSymbolName: pinned ? "pin.fill" : symbol, accessibilityDescription: nil)
-            let color: NSColor = pinned ? .systemOrange : .secondaryLabelColor
-            icon?.withSymbolConfiguration(.init(hierarchicalColor: color))?.draw(in: frame)
-        }
-    }
+
 }
 
 /// Serial downsampling of existing display images. No access to files, stores or window state.
