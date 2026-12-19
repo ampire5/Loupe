@@ -7,7 +7,7 @@
 ## P0 · Measure and remove navigation stalls
 
 - [x] Add a repeatable `--native-folder-bench --navigation-probe` window replay in NativeFolderWindowBench. Use generated photos, measure admitted steps, actual photo presentations, input CPU and return to a confirmed hit map. Check a nearby destination and one beyond the original viewport.
-- [ ] Profile the baseline with sample. Separate input time, presentation and animation duration. Change a measured cost, rerun the same replay and document the result in docs/bench/2026-12-20-continuous-navigation.md.
+- [x] Profile the baseline with sample. Separate input time, presentation and animation duration. Change a measured cost, rerun the same replay and document the result in docs/bench/2026-12-20-continuous-navigation.md.
 
 ## P0 · Return to the current photograph
 
@@ -18,7 +18,24 @@
 ## P0 · Interrupt transitions
 
 - [x] Reverse from the last presented progress. Exercise return during opening, reopen during return, photo steps, zoom and pan. Reject late callbacks on tab changes, hide and close.
-- [ ] Check bounded work, return clock cleanup and input after interruption. Run rapid pairs, cold opening and the core suite. Update the architecture map and compare measurements.
+- [x] Check bounded work, return clock cleanup and input after interruption. Run rapid pairs, cold opening and the core suite. Update the architecture map and compare measurements.
+
+## Handoff
+
+See the [replay procedure and results](../../bench/2026-12-20-continuous-navigation.md).
+The baseline with instrumentation is `1d816fd`. The tested P0 implementation is
+`2eb4df5`. Preserve AppKit toolbar and tab ownership and the single Metal
+drawable shared by the viewer and grid. Rerun the navigation probe before
+changing transition behavior. Input CPU improved in Release. Input-to-photo
+latency is still around 64 ms on the tested display. Offscreen returns use
+about 129 ms to the first reverse drawable and 397 ms through final presentation.
+
+For the first P1 prototype start at NativeFolderPresentation.pick55, Native55's
+confirmed hit map, ViewerView and ZoomTransit. Keep preview ownership separate
+from a committed ViewerSession visit. Verify release, Escape, tab switching,
+late cache completion, focus loss and no writes to Recent or folder position.
+Do not reserve a gesture until checking the active input bindings. Measure
+hold-to-first-frame and release-to-grid before choosing the interaction.
 
 ## Next stages, in order
 
