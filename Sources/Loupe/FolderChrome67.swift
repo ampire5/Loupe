@@ -5,7 +5,7 @@ import AppKit
 final class FolderChrome67: NSObject {
     static func isHeader(_ view: NSView) -> Bool { (view as? Bar)?.doubleClick != nil }
 
-    private final class Bar: NSView {
+    private final class Bar: NSVisualEffectView {
         var arrange: (() -> Void)?
         var doubleClick: (() -> Void)?
         var contextualClick: ((NSPoint) -> Void)?
@@ -64,8 +64,8 @@ final class FolderChrome67: NSObject {
     private let selection = NSTextField(labelWithString: "")
     private let volume = NSTextField(labelWithString: "")
     private let details = NSTextField(labelWithString: "")
-    private let previousFolder = NSButton(title: "‹", target: nil, action: nil)
-    private let nextFolder = NSButton(title: "›", target: nil, action: nil)
+    var showSiblings: ((NSButton) -> Void)?
+    private let siblings = NSButton(image: NSImage(systemSymbolName: "chevron.down", accessibilityDescription: "Sibling folders") ?? NSImage(), target: nil, action: nil)
     private let favorite = NSButton(title: "☆", target: nil, action: nil)
     private let inspector = NSButton(title: "Inspector", target: nil, action: nil)
     private let metadata = NSButton(title: "", target: nil, action: nil)
@@ -75,7 +75,7 @@ final class FolderChrome67: NSObject {
     private let cache = NSButton(title: "", target: nil, action: nil)
     private let style = NSSegmentedControl(labels: ["Fit", "Square"], trackingMode: .selectOne,
                                            target: nil, action: nil)
-    private let sort = NSSegmentedControl(labels: ["Name", "Date", "Size"], trackingMode: .momentary,
+    private let sort = NSSegmentedControl(labels: ["Name", "Date", "Size"], trackingMode: .selectOne,
                                           target: nil, action: nil)
     private let photoSize = SizeSlider(value: 177, minValue: 60, maxValue: 480, target: nil, action: nil)
     private let line = NSView()
@@ -96,17 +96,14 @@ final class FolderChrome67: NSObject {
 
     override init() {
         super.init()
-        let background = NSColor(srgbRed: 20/255, green: 21/255, blue: 25/255, alpha: 1)
         for bar in [top, bottom] {
-            bar.appearance = NSAppearance(named: .darkAqua)
-            bar.wantsLayer = true
-            bar.layer?.backgroundColor = background.cgColor
+            bar.material = .headerView
+            bar.blendingMode = .withinWindow
+            bar.state = .followsWindowActiveState
         }
-        top.layer?.backgroundColor = NSColor(srgbRed: 28/255, green: 30/255, blue: 36/255, alpha: 1).cgColor
-        bottom.layer?.backgroundColor = NSColor(srgbRed: 32/255, green: 34/255, blue: 40/255, alpha: 1).cgColor
         for divider in [line, folderLine, footerLine] {
             divider.wantsLayer = true
-            divider.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.1).cgColor
+            divider.layer?.backgroundColor = NSColor.separatorColor.cgColor
         }
         icon.wantsLayer = true
         icon.layer?.cornerRadius = 10
@@ -132,12 +129,10 @@ final class FolderChrome67: NSObject {
         cache.setAccessibilityLabel("Thumbnail cache diagnostics")
         favorite.setAccessibilityLabel("Favorite folder")
         favorite.font = .systemFont(ofSize: 18, weight: .medium)
-        for (button, label) in [(previousFolder, "Previous folder"), (nextFolder, "Next folder")] {
-            button.toolTip = label
-            button.setAccessibilityLabel(label)
-            button.font = .systemFont(ofSize: 18, weight: .medium)
-        }
-        for button in [previousFolder, nextFolder, favorite, inspector, fold, jump, cache] {
+        siblings.toolTip = "Sibling folders"
+        siblings.setAccessibilityLabel("Sibling folders")
+        siblings.setAccessibilityRole(.menuButton)
+        for button in [siblings, favorite, inspector, fold, jump, cache] {
             button.bezelStyle = .recessed
             button.isBordered = false
             button.target = self
@@ -156,21 +151,27 @@ final class FolderChrome67: NSObject {
             button.imageScaling = .scaleProportionallyDown
             button.toolTip = label
             button.setAccessibilityLabel(label)
-            button.setButtonType(button === inspector ? .momentaryPushIn : .pushOnPushOff)
-            button.bezelStyle = .recessed
-            button.isBordered = false
+            button.setButtonType(.pushOnPushOff)
+            button.bezelStyle = .toolbar
+            button.isBordered = true
             button.target = self
             button.action = #selector(performChromeAction(_:))
             if button !== inspector {
                 button.state = .on
-                button.contentTintColor = Self.accent
             }
         }
         for control in [sort, style] {
-            control.segmentStyle = .rounded
+            control.segmentStyle = .automatic
             control.target = self
             control.action = #selector(performChromeAction(_:))
         }
+        sort.setAccessibilityLabel("Sort by")
+        sort.toolTip = "Sort by · Select again to reverse"
+        style.setAccessibilityLabel("Thumbnail shape")
+        style.setToolTip("Fit the entire photo (⌥T)", forSegment: 0)
+        style.setToolTip("Fill a square (⌥T)", forSegment: 1)
+        captions.toolTip = "Show captions (⌥N)"
+        photoSize.controlSize = .small
         style.selectedSegment = 0
         photoSize.setAccessibilityLabel("Thumbnail size")
         photoSize.toolTip = "Thumbnail size"
@@ -178,7 +179,7 @@ final class FolderChrome67: NSObject {
         photoSize.target = self
         photoSize.action = #selector(resize(_:))
         photoSize.finishedTracking = { [weak self] in self?.commitSize() }
-        for view: NSView in [icon, previousFolder, nextFolder, title, favorite, counts, sort, photoSize, inspector, style,
+        for view: NSView in [icon, siblings, title, favorite, counts, sort, photoSize, inspector, style,
                               metadata, captions, phase, line, fold, jump, folderLine, details] {
             top.addSubview(view)
         }
@@ -243,12 +244,10 @@ final class FolderChrome67: NSObject {
             style.selectedSegment = options["style"] as? String == "square" ? 1 : 0
             if let enabled = options["metadata"] as? Bool {
                 metadata.state = enabled ? .on : .off
-                metadata.contentTintColor = enabled ? Self.accent : Self.muted
             }
             if let names = options["names"] as? String {
                 if names != "off" { enabledNames = names }
                 captions.state = names == "off" ? .off : .on
-                captions.contentTintColor = names == "off" ? Self.muted : Self.accent
             }
         }
         if let enabled = state["favorite"] as? Bool {
@@ -256,10 +255,16 @@ final class FolderChrome67: NSObject {
             favorite.contentTintColor = enabled ? NSColor(srgbRed: 231/255, green: 185/255, blue: 102/255, alpha: 1) : Self.muted
             favorite.setAccessibilityLabel(enabled ? "Remove folder from Favorites" : "Favorite folder")
         }
-        if let enabled = state["inspector"] as? Bool { inspector.contentTintColor = enabled ? Self.accent : .labelColor }
+        if let enabled = state["inspector"] as? Bool { inspector.state = enabled ? .on : .off }
         if let sort = state["sort"] as? String { selectedSort = sort }
         if let direction = state["ascending"] as? Bool { ascending = direction }
+        let selectedIndex = sortKeys.firstIndex(of: selectedSort) ?? -1
+        if sort.selectedSegment != selectedIndex { sort.selectedSegment = selectedIndex }
+        let direction = ascending ? "Ascending" : "Descending"
+        sort.setAccessibilityValue(selectedIndex >= 0 ? selectedSort.capitalized + ", " + direction : "")
         for (index, key) in sortKeys.enumerated() {
+            let help = index == selectedIndex ? ", " + direction + " · Click to reverse" : ""
+            sort.setToolTip(key.capitalized + help + " (⌥" + String(index+1) + ")", forSegment: index)
             let label = key.capitalized + (key == selectedSort ? (ascending ? " ↑" : " ↓") : "")
             if sort.label(forSegment: index) != label { sort.setLabel(label, forSegment: index) }
         }
@@ -310,8 +315,7 @@ final class FolderChrome67: NSObject {
 
     @objc private func performChromeAction(_ sender: NSControl) {
         switch sender {
-        case previousFolder: emit("neighbor56", ["step": -1])
-        case nextFolder: emit("neighbor56", ["step": 1])
+        case siblings: showSiblings?(siblings)
         case favorite: emit("favorite")
         case inspector: emit("inspector")
         case sort:
@@ -320,10 +324,8 @@ final class FolderChrome67: NSObject {
             }
         case style: emit("gridOption", ["field": "style", "value": style.selectedSegment == 1 ? "square" : "aspect"])
         case metadata:
-            metadata.contentTintColor = metadata.state == .on ? Self.accent : Self.muted
             emit("gridOption", ["field": "metadata", "value": metadata.state == .on ? "true" : "false"])
         case captions:
-            captions.contentTintColor = captions.state == .on ? Self.accent : Self.muted
             emit("gridOption", ["field": "names", "value": captions.state == .on ? enabledNames : "off"])
         case fold:
             folded.toggle()
@@ -363,7 +365,7 @@ final class FolderChrome67: NSObject {
         let controlGap: CGFloat = 8
         let smallGap: CGFloat = 3
 
-        for button in [previousFolder, nextFolder, favorite, inspector] { button.isHidden = collection }
+        for button in [siblings, favorite, inspector] { button.isHidden = collection }
         counts.isHidden = counts.stringValue.isEmpty
         sort.isHidden = sortKeys.isEmpty
         phase.isHidden = phase.stringValue.isEmpty
@@ -390,7 +392,7 @@ final class FolderChrome67: NSObject {
         let iconSize: CGFloat = 44
         let iconBlock = iconSize + 10
         let actionWidth = min(28, floor(available / 4))
-        let folderActions: CGFloat = collection ? 0 : 3 * actionWidth + 8
+        let folderActions: CGFloat = collection ? 0 : 2 * actionWidth + 6
         let identityMinimum = iconBlock + max(112, countWidth) + folderActions
         let paired = available >= identityMinimum + controlsWidth + 14
         let mainHeight: CGFloat = paired ? 88 : 74
@@ -412,19 +414,12 @@ final class FolderChrome67: NSObject {
                               width: min(titleWidth, countWidth), height: 17)
 
         if !collection {
-            let actionY = (mainHeight - rowHeight) / 2
             let favoriteX = min(max(titleLeft, titleLeft + ceil(title.intrinsicContentSize.width) + 6),
                                 titleEnd + 2)
-            let actionRight = identityRight
-            favorite.frame = NSRect(x: max(pad, min(favoriteX, actionRight - folderActions + 2)),
-                                    y: title.frame.minY + 2, width: actionWidth, height: rowHeight)
-            previousFolder.frame = NSRect(x: actionRight - 2 * actionWidth - 2, y: actionY,
-                                          width: actionWidth, height: rowHeight)
-            nextFolder.frame = NSRect(x: actionRight - actionWidth, y: actionY,
-                                      width: actionWidth, height: rowHeight)
-            // A natural-width name leaves its favorite button immediately adjacent.
-            // Its label frame must end there too so hit-testing and truncation agree.
-            title.frame.size.width = max(0, min(titleWidth, favorite.frame.minX - titleLeft - 2))
+            let actionX = max(pad, min(favoriteX, identityRight - folderActions))
+            siblings.frame = NSRect(x: actionX, y: title.frame.minY + 2, width: actionWidth, height: rowHeight)
+            favorite.frame = siblings.frame.offsetBy(dx: actionWidth + 3, dy: 0)
+            title.frame.size.width = max(0, min(titleWidth, actionX - titleLeft - 2))
         }
 
         var x = paired ? right - controlsWidth : pad

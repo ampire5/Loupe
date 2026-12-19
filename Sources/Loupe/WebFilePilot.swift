@@ -16,6 +16,8 @@ import WebKit
     private let document: BrowserDocument
     private let gridBridge: BrowserGridBridge
     var web: WKWebView { document.web }
+    var existingWeb: WKWebView? { document.webIfCreated }
+    private var contentWindow: NSWindow? { shell?.window ?? existingWeb?.window }
     var images: BrowserImageStore { document.images }
     var recents: () -> [RecentEntry] = { [] }
     var navigateStart: ((MissionStartPage.Route) -> Void)?
@@ -167,6 +169,9 @@ import WebKit
         if !folder { focusOnMount = false }
         guard folder || shell.collectionHeader else { return }
         shell.changed = { [weak self] in self?.presentFolderGrid() }
+        shell.chrome?.showSiblings = { [weak self] sender in
+            self?.labOwner?.directFolder?.header.showCurrentSiblings(from: sender)
+        }
         shell.chrome?.send = { [weak self] message in _ = self?.receive(message) }
         shell.chrome?.liveSize = { [weak self] photo, folder, linked in
             if let self, self.shell?.collectionHeader == true {
@@ -416,8 +421,11 @@ import WebKit
         #endif
         page.onTermination = { [weak self] in self?.processTerminated() }
         page.onFailure = { [weak self] in if self?.nativeFolder != true { self?.native?() } }
-        home.attachWebGrid(web, sources: Self.gridSources) { [weak self] event in
-            self?.receiveWindowEvent(event)
+        let receiveEvent: (WebFileWindowEvent) -> Void = { [weak self] in self?.receiveWindowEvent($0) }
+        if nativeShell, let host = home as? DirectFolderHost {
+            host.attachShell(event: receiveEvent)
+        } else {
+            home.attachWebGrid(web, sources: Self.gridSources, event: receiveEvent)
         }
         images.changed = { [weak self] i in
             guard let self, running else { return }
@@ -432,6 +440,7 @@ import WebKit
 
     private(set) var requestedDocument = false
     private func load() {
+        if FolderShell67.enabled, let host = home as? DirectFolderHost { host.mountGrid(web) }
         requestedDocument = true
         documentEpoch &+= 1
         invalidateEditFocus()
@@ -454,7 +463,7 @@ import WebKit
         folders?.trimParkedImages()
         if native55?.frozen63 == true {
             native55?.pause(true)
-            web.isHidden=true
+            existingWeb?.isHidden=true
         }
         if labOwner?.directFolder?.container.coveringViewer == true { labOwner?.zoomTransit.end() }
         clearWindow()
@@ -567,7 +576,7 @@ import WebKit
         #endif
         home?.pilotSidebarActive = running
         shell?.setSidebarActive(running)
-        web.isHidden = nativeFolder || (shell != nil && start) || !running && labOwner?.directFolder?.container.coveringViewer != true
+        existingWeb?.isHidden = nativeFolder || (shell != nil && start) || !running && labOwner?.directFolder?.container.coveringViewer != true
             && native55?.frozen63 != true && !(tab.phase == .parked && start && startPublished)
         startWork?.cancel()
         startWork = nil
@@ -611,7 +620,7 @@ import WebKit
         sidebarSearch.clear()
         clearWindow()
         document.stop()
-        web.removeFromSuperview()
+        existingWeb?.removeFromSuperview()
         home?.detachWebGrid()
         folders?.onPilotJPEG = nil
     }
@@ -992,7 +1001,7 @@ import WebKit
 
     private func beginRename(_ entry: BrowserEntry, index: Int, length: Int) {
         guard running, gridReady, !resetQueued, case .folder = collection.location,
-              lastGrid == collection.location, web.window?.isKeyWindow == true else { return }
+              lastGrid == collection.location, contentWindow?.isKeyWindow == true else { return }
         let request = RenameRequest(id: entry.id, revision: collection.selection.revision, generation: generation)
         renameRequest = request
         if let grid = native55, let frame = grid.editorFrame(index) {
@@ -1004,6 +1013,7 @@ import WebKit
             }
             return
         }
+        guard let web = existingWeb else { renameRequest = nil; return }
         web.window?.makeFirstResponder(web)
         send("beginRename", ["token": request.token, "gen": generation, "i": index,
                              "name": entry.name, "length": length])
@@ -1013,15 +1023,15 @@ import WebKit
         guard let request = renameRequest, msg["token"] as? String == request.token else { return }
         renameRequest = nil
         guard let name = msg["name"] as? String else { return }
-        guard request.generation == generation, ownsInput, web.window?.isKeyWindow == true,
-              web.window?.attachedSheet == nil, !name.contains("\0") else {
+        guard request.generation == generation, ownsInput, contentWindow?.isKeyWindow == true,
+              contentWindow?.attachedSheet == nil, !name.contains("\0") else {
             send("endRename", ["token": request.token])
             return
         }
         let epoch = focusEpoch
         Task { @MainActor [weak self, weak browser] in
             guard let self, let browser, running, ownsInput, epoch == focusEpoch,
-                  web.window?.isKeyWindow == true, web.window?.attachedSheet == nil,
+                  contentWindow?.isKeyWindow == true, contentWindow?.attachedSheet == nil,
                   request.generation == generation, !resetQueued, lastGrid == collection.location else {
                 self?.send("endRename", ["token": request.token])
                 return
@@ -1049,7 +1059,7 @@ import WebKit
         guard running, gridReady, let browser = home, let op = msg["op"] as? String else { return nil }
         if op == "zoomWindow" {
             guard !showsStart, msg["gen"] as? Int == generation, (nativeFolder || !web.isHiddenOrHasHiddenAncestor),
-                  let window = web.window, window.isKeyWindow else { return nil }
+                  let window = contentWindow, window.isKeyWindow else { return nil }
             MissionTitleAction.zoom(window)
             return nil
         }
@@ -1223,7 +1233,7 @@ import WebKit
 
     var hasGridFocus: Bool {
         guard running, gridReady, (native55?.focused == true || (gridFocus && document.ownsInput)), !resetQueued, !showsStart,
-              let window = web.window, window.isKeyWindow, window.attachedSheet == nil,
+              let window = contentWindow, window.isKeyWindow, window.attachedSheet == nil,
               (window.tabGroup?.selectedWindow ?? window) === window,
               lastGrid == collection.location else { return false }
         return true
@@ -1251,7 +1261,7 @@ import WebKit
             guard event.type == .keyDown else { return false }
             if !native55.focused {
                 guard (123...126).contains(event.keyCode), !document.ownsInput,
-                      let window = web.window, window.isKeyWindow, window.attachedSheet == nil,
+                      let window = contentWindow, window.isKeyWindow, window.attachedSheet == nil,
                       !(window.firstResponder is NSTextInputClient),
                       !(window.firstResponder is NSControl) else { return false }
                 native55.focus()
@@ -1328,7 +1338,7 @@ import WebKit
             if msg["rev"] as? Int == sidebarRevision { menu(msg, inSidebar: true) }
         case "focusNative": focusSearch(msg["global"] as? Bool == true)
         case "endResize":
-            if let window = web.window, window.isKeyWindow,
+            if let window = contentWindow, window.isKeyWindow,
                web.bounds.contains(web.convert(window.mouseLocationOutsideOfEventStream, from: nil)) {
                 NSCursor.arrow.set()
             }

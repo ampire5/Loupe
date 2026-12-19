@@ -18,7 +18,7 @@ extension NativeFolderWindowBench {
             throw StartCheckError.failed("Missing Start host or sessions")
         }
         try await wait("native Start") {
-            host.gridMount.startPage?.window === window && host.page.web.isHidden
+            host.gridMount.startPage?.window === window && host.page.existingWeb == nil
         }
         guard let start = host.gridMount.startPage else { throw StartCheckError.failed("Missing Start page") }
         let selection = sessions.selected
@@ -44,7 +44,7 @@ extension NativeFolderWindowBench {
                 let cost = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - began) / 1e6
                 print("Start category CPU ms", round, category, cost)
                 fflush(nil)
-                try require(start.categoryIndex == category && host.gridMount.startPage === start && host.page.web.isHidden,
+                try require(start.categoryIndex == category && host.gridMount.startPage === start && host.page.existingWeb == nil,
                             "Start category did not switch in place")
                 if category == 2 {
                     try await wait("fixture recent card") { start.visibleCardCount > 0 }
@@ -68,7 +68,7 @@ extension NativeFolderWindowBench {
         registry.dismissTabOverview(in: window, restoreFocus: true)
         try await wait("restored Start") {
             registry.tabOverview(in: window) == nil && host.gridMount.startPage === start &&
-                !start.isHiddenOrHasHiddenAncestor && host.page.web.isHidden
+                !start.isHiddenOrHasHiddenAncestor && host.page.existingWeb == nil
         }
         try require(sessions.selected == selection && sessions.tabs.map(\.id) == tabIDs, "Overview changed sessions")
         print("Native Start and logical overview PASS")

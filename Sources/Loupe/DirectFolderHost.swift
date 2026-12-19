@@ -186,7 +186,7 @@ import WebKit
         header.onStart = { [weak self] in self?.load(MissionStartPage.location) }
         header.onNewTab = { [weak self] in self?.onNewTab?($0) }
         header.onSettings = { (NSApp.delegate as? AppDelegate)?.openSettings(page: nil) }
-        header.filterReturnView = { [weak self] in self?.page?.native55?.inputView67 ?? self?.page?.web }
+        header.filterReturnView = { [weak self] in self?.page?.native55?.inputView67 ?? self?.page?.existingWeb }
         inspector.onClose = { [weak self] in self?.toggleInspector() }
         container.isHidden = true
         container.translatesAutoresizingMaskIntoConstraints = false
@@ -203,7 +203,7 @@ import WebKit
     let gridMount = FolderShell67()
 
     private func updateGridDropRegistration() {
-        guard let web = page?.web else { return }
+        guard let web = page?.existingWeb else { return }
         if onDrop != nil {
             guard gridDragTypes == nil else { return }
             // The embedded grid uses no DOM drop targets. AppKit should deliver
@@ -221,6 +221,7 @@ import WebKit
         content.removeFromSuperview()
         if FolderShell67.enabled {
             gridMount.attach(content, width: sidebarWidth)
+            updateGridDropRegistration()
             return
         }
         gridMount.addSubview(content)
@@ -232,8 +233,13 @@ import WebKit
     }
 
     func attachWebGrid(_ content: NSView, sources: Set<String>, event: @escaping (WebFileWindowEvent) -> Void) {
-        self.event = event
         mountGrid(content)
+        attachShell(event: event)
+    }
+
+    func attachShell(event: @escaping (WebFileWindowEvent) -> Void) {
+        self.event = event
+        gridMount.configureWidth(sidebarWidth)
         headerStyle = MissionHeaderStyle(header)
         let view = gridMount
         for child in [header as NSView, tabMount, view] {

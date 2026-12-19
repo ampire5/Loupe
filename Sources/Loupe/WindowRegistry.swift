@@ -867,7 +867,8 @@ import StashKitUI
                 }
                 if anchor.isKeyWindow || window.isKeyWindow || NSApp.keyWindow == nil {
                     controller.showWindow(nil)
-                    window.makeFirstResponder(controller.webFilePilot?.web ?? controller.browserView)
+                    if let pilot = controller.webFilePilot { pilot.focusContent(in: window) }
+                    else { window.makeFirstResponder(controller.browserView) }
                 }
             }
             if !controller.revealingWebTab { controller.browserVisibilityChanged(Self.isVisible(controller)) }

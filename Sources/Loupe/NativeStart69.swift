@@ -89,6 +89,8 @@ import HomeScreenKit
         slider.target = self
         slider.action = #selector(resizeCards)
         slider.isContinuous = true
+        slider.controlSize = .small
+        choose.bezelStyle = .toolbar
         choose.image = NSImage(systemSymbolName: "folder.badge.plus", accessibilityDescription: nil)
         choose.imagePosition = .imageLeading
         choose.target = self
@@ -100,12 +102,12 @@ import HomeScreenKit
         for (i, name) in names.enumerated() {
             let tab = NSButton(title: name, target: self, action: #selector(changeCategory(_:)))
             tab.tag = i
-            tab.isBordered = false
+            tab.isBordered = true
+            tab.bezelStyle = .toolbar
+            tab.setButtonType(.pushOnPushOff)
             tab.image = NSImage(systemSymbolName: icons[i], accessibilityDescription: nil)
             tab.imagePosition = .imageLeading
             tab.font = .systemFont(ofSize: 13, weight: .medium)
-            tab.wantsLayer = true
-            tab.layer?.cornerRadius = 6
             tab.setAccessibilityLabel(name)
             tabs.append(tab)
             addSubview(tab)
@@ -144,13 +146,12 @@ import HomeScreenKit
         hint.stringValue = categoryIndex == 3 ? "No favorites yet." : "Open a folder to start browsing."
         for (i, button) in tabs.enumerated() {
             let current = i == categoryIndex
-            button.layer?.backgroundColor = current ? NSColor(srgbRed: 0.145, green: 0.212, blue: 0.294, alpha: 1).cgColor : nil
-            button.contentTintColor = current ? .white : .secondaryLabelColor
+            button.state = current ? .on : .off
             button.setAccessibilitySelected(current)
         }
     }
 
-    @objc private func changeCategory(_ sender: NSButton) { selectCategory(sender.tag) }
+    @objc private func changeCategory(_ sender: NSButton) { selectCategory(sender.tag); sender.state = .on }
     @objc private func openFolder() { action?("chooseFolder", -1, choose) }
     @objc private func openGroup() {
         if categoryIndex == 0 { selectCategory(2) }

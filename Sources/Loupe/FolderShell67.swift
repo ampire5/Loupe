@@ -22,13 +22,18 @@ import HomeScreenKit
     private var previousBounds = CGRect.null
     var changed: (() -> Void)?
 
+    func configureWidth(_ width: CGFloat) {
+        preferredWidth = min(440, max(188, width))
+        needsLayout = true
+    }
+
     func attach(_ view: NSView, width: CGFloat) {
         document = view
-        preferredWidth = min(440, max(188, width))
+        configureWidth(width)
         view.translatesAutoresizingMaskIntoConstraints = true
         view.autoresizingMask = []
         view.frame = bounds
-        addSubview(view)
+        addSubview(view, positioned: .below, relativeTo: edge)
     }
 
     private(set) var collectionHeader = false
@@ -112,7 +117,7 @@ import HomeScreenKit
 
     override func layout() {
         super.layout()
-        guard Self.enabled, let document else { return }
+        guard Self.enabled else { return }
         let width = min(preferredWidth, floor(bounds.width * 0.65))
         let inset = pinned ? width : 0
         edge?.update(in: self, pinned: pinned, width: width, enabled: sidebarActive)
@@ -122,7 +127,7 @@ import HomeScreenKit
             let content = CGRect(x: inset, y: height, width: bounds.width - inset, height: bounds.height - height)
             if let startPage, !startPage.isHidden {
                 if startPage.frame != content { startPage.frame = content }
-            } else if document.frame != content { document.frame = content }
+            } else if let document, document.frame != content { document.frame = content }
             return
         }
         let available = max(0, bounds.width - inset)
