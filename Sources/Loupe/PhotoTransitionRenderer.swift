@@ -50,6 +50,35 @@ final class PhotoTransitionPresentation: Sendable {
     }
 }
 
+/// Only identical stable redraws may prove visibility for the same successful
+/// blit. A failed blit invalidates every receipt, in either callback order.
+final class PhotoTransitionCaptureProof: Sendable {
+    typealias Outcome = PhotoTransitionPresentation.Outcome
+    private struct State {
+        var original: Outcome?
+        var visible: Outcome?
+        var pending = 0
+    }
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    func submittedDuplicate() { state.withLock { $0.pending += 1 } }
+
+    func completed(_ outcome: Outcome, duplicate: Bool = false) {
+        state.withLock { s in
+            if duplicate { s.pending -= 1 } else { s.original = outcome }
+            if case .presented = outcome { s.visible = outcome }
+        }
+    }
+
+    var outcome: Outcome? {
+        state.withLock { s in
+            guard let original = s.original else { return nil }
+            if original == .failed { return .failed }
+            return s.visible ?? (s.pending > 0 ? nil : original)
+        }
+    }
+}
+
 /// One private copy of the last eligible ordinary drawable. No source pyramid or drawable is retained.
 /// Its texture is read only after both completion and actual presentation, and remains immutable through the effect.
 /// All texture and playback state belongs to the render thread.
@@ -95,7 +124,7 @@ final class PhotoTransitionRenderer {
     private struct Capture {
         let owner: URL
         let output: Output
-        let presentation: PhotoTransitionPresentation
+        let presentation: PhotoTransitionCaptureProof
         let stable: Bool
     }
 
@@ -197,7 +226,14 @@ final class PhotoTransitionRenderer {
         if stable, captureGeneration == generation, let capture, capture.stable,
            capture.owner == owner, capture.output == output {
             switch capture.presentation.outcome {
-            case .presented, nil: return true
+            case .presented: return true
+            case nil:
+                let proof = capture.presentation
+                proof.submittedDuplicate()
+                _ = PhotoTransitionPresentation(commands: commands, drawable: drawable) { outcome in
+                    proof.completed(outcome, duplicate: true)
+                }
+                return true
             case .skipped, .failed: break
             }
         }
@@ -221,10 +257,12 @@ final class PhotoTransitionRenderer {
         blit.label = "Capture eligible photo output"
         blit.copy(from: target, to: surface)
         blit.endEncoding()
-        capture = Capture(owner: owner, output: output,
-                          presentation: PhotoTransitionPresentation(commands: commands, drawable: drawable) { outcome in
+        let proof = PhotoTransitionCaptureProof()
+        capture = Capture(owner: owner, output: output, presentation: proof, stable: stable)
+        _ = PhotoTransitionPresentation(commands: commands, drawable: drawable) { outcome in
+            proof.completed(outcome)
             DebugLog.log("photo transition capture \(generation) outcome \(outcome)")
-        }, stable: stable)
+        }
         return true
     }
 

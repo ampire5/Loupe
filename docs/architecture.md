@@ -622,6 +622,8 @@ Test first visits with `--photo-transition-bench --cold-pair` and two matching i
 retires the prior effect immediately. Renderer handoff occurs once with the replaced photo and the new
 snapshot. `RenderLoop` uses one bounded GPU copy of an earlier positively presented photo in compatible
 output geometry and color. A static generation keeps its capture during presentation retries.
+An identical redraw can confirm visibility if the original blit succeeded but its drawable
+was skipped. Receipts never cross a generation, owner, or output change.
 If a replacement arrives before the outgoing presentation callback, the render thread can
 defer up to two display ticks without blocking. The single BGRA8 surface is capped at 81 MiB
 for a 6144 × 3456 backing store. Use `--photo-transition-bench --configured-step` with
