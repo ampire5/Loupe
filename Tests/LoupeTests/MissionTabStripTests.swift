@@ -114,30 +114,38 @@ import Testing
         _ = NSApplication.shared
         let key = "mission-tab-preview-height"
         let defaults = UserDefaults.standard
+        let expandedKey = "mission-tab-last-expanded-height"
         let saved = defaults.object(forKey: key)
-        defer { defaults.set(saved, forKey: key) }
+        let savedExpanded = defaults.object(forKey: expandedKey)
+        defer {
+            defaults.set(saved, forKey: key)
+            defaults.set(savedExpanded, forKey: expandedKey)
+        }
         defaults.set(118, forKey: key)
 
         let strip = MissionTabStrip()
         strip.frame.size = NSSize(width: 840, height: 118)
         strip.layoutSubtreeIfNeeded()
         let edge = try #require(strip.hitTest(NSPoint(x: 420, y: 3)))
-        #expect(strip.hitTest(NSPoint(x: 200, y: 3)) !== edge)
+        #expect(strip.hitTest(NSPoint(x: 200, y: 3)) === edge)
+        #expect(strip.hitTest(NSPoint(x: 800, y: 3)) === edge)
         #expect(strip.hitTest(NSPoint(x: 420, y: 9)) !== edge)
         #expect(edge.accessibilityLabel() == "Tab Preview Size")
         var changes: [CGFloat] = []
         strip.onHeight = { changes.append($0) }
 
-        func mouse(_ type: NSEvent.EventType, _ y: CGFloat) throws -> NSEvent {
+        func mouse(_ type: NSEvent.EventType, _ y: CGFloat, clicks: Int = 1) throws -> NSEvent {
             try #require(NSEvent.mouseEvent(with: type, location: NSPoint(x: 420, y: y), modifierFlags: [],
                                             timestamp: 0, windowNumber: 0, context: nil,
-                                            eventNumber: 0, clickCount: 1, pressure: 1))
+                                            eventNumber: 0, clickCount: clicks, pressure: 1))
         }
 
         edge.mouseDown(with: try mouse(.leftMouseDown, 60))
         edge.mouseDragged(with: try mouse(.leftMouseDragged, 48))
         edge.mouseDragged(with: try mouse(.leftMouseDragged, -60))
         edge.mouseDragged(with: try mouse(.leftMouseDragged, 56))
+        #expect(defaults.integer(forKey: key) == 118)
+        #expect(strip.displayedHeight == 122)
         edge.mouseUp(with: try mouse(.leftMouseUp, 56))
         #expect(changes == [130, 186, 122])
         #expect(edge.accessibilityValue() as? Int == 122)
@@ -145,6 +153,31 @@ import Testing
         #expect(edge.accessibilityPerformIncrement())
         #expect(changes == [130, 186, 122, 121, 122])
         #expect(MissionTabStrip().intrinsicContentSize.height == 122)
+        edge.mouseDown(with: try mouse(.leftMouseDown, 60, clicks: 2))
+        #expect(strip.displayedHeight == MissionTabStrip.compactHeight)
+        #expect(defaults.integer(forKey: expandedKey) == 122)
+        edge.mouseDown(with: try mouse(.leftMouseDown, 60, clicks: 2))
+        #expect(strip.displayedHeight == 122)
+    }
+
+    @Test func verticalResizeKeepsWidthsAndManualScroll() throws {
+        _ = NSApplication.shared
+        let strip = MissionTabStrip()
+        strip.frame.size = NSSize(width: 840, height: 118)
+        strip.apply((0..<10).map { tab($0, title: "Folder \($0)", selected: $0 == 0) })
+        strip.layoutSubtreeIfNeeded()
+        let scroll = try #require(strip.subviews.compactMap { $0 as? NSScrollView }.first)
+        let card = try #require(button(in: strip, tip: "Folder 0")?.superview)
+        try #require(button(in: strip, tip: "Scroll Tabs Right")).performClick(nil)
+        let offset = scroll.documentVisibleRect.minX
+        let width = card.frame.width
+        #expect(offset > 0)
+        for height: CGFloat in [82, 140, 186, 118, MissionTabStrip.compactHeight] {
+            strip.frame.size.height = height
+            strip.layoutSubtreeIfNeeded()
+            #expect(card.frame.width == width)
+            #expect(scroll.documentVisibleRect.minX == offset)
+        }
     }
 
     private func tab(_ id: Int, title: String, selected: Bool = false, pinned: Bool = false) -> MissionTabStrip.Tab {

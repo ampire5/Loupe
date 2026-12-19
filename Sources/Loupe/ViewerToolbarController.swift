@@ -217,9 +217,24 @@ import LoupeCore
         Icons.symbol(name, pointSize: 14, description: description) ?? NSImage()
     }
 
+    // Expanded native toolbars on macOS 27 size glass buttons from their image.
+    // Widen the template canvas without stretching the symbol itself.
+    private func standaloneImage(_ name: String, _ description: String) -> NSImage {
+        let symbol = image(name, description)
+        let size = NSSize(width: max(36, symbol.size.width), height: symbol.size.height)
+        let padded = NSImage(size: size, flipped: false) { _ in
+            symbol.draw(in: NSRect(x: (size.width - symbol.size.width) / 2, y: 0,
+                                   width: symbol.size.width, height: symbol.size.height))
+            return true
+        }
+        padded.isTemplate = true
+        padded.accessibilityDescription = description
+        return padded
+    }
+
     private func button(_ item: Item, symbol: String, label: String, tip: String, action: Selector) -> NSToolbarItem {
         let toolbarItem = NSToolbarItem(itemIdentifier: item.identifier)
-        toolbarItem.image = image(symbol, label)
+        toolbarItem.image = item == .back ? image(symbol, label) : standaloneImage(symbol, label)
         toolbarItem.label = label
         toolbarItem.toolTip = tip
         toolbarItem.isBordered = true
@@ -231,7 +246,7 @@ import LoupeCore
     private func group(_ item: Item, _ parts: [(symbol: String, label: String, tip: String)],
                        mode: NSToolbarItemGroup.SelectionMode = .momentary, action: Selector) -> NSToolbarItemGroup {
         let group = NSToolbarItemGroup(itemIdentifier: item.identifier,
-                                       images: parts.map { image($0.symbol, $0.label) },
+                                       images: parts.map { parts.count == 1 ? standaloneImage($0.symbol, $0.label) : image($0.symbol, $0.label) },
                                        selectionMode: mode, labels: parts.map(\.label),
                                        target: self, action: action)
         group.controlRepresentation = .expanded

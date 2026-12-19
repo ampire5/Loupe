@@ -4,6 +4,19 @@ import Testing
 @testable import Loupe
 
 @MainActor @Suite(.serialized) struct ViewerToolbarWorkflowTests {
+    @Test func nativeStandaloneToolbarItemsReserveWidthForRoundBezel() throws {
+        _ = NSApplication.shared
+        let source = ViewerToolbarController(actions: .init(back: {}, step: { _ in }, zoom: { _ in },
+            colour: { _ in }, setValue: { _, _ in }, stats: {}, strip: {}, info: {}, smartZoom: {}, neighbors: {}))
+        for name in ["keepZoom", "smartZoom", "autoColour", "vibranceSwitch", "neighbors", "strip", "stats"] {
+            let item = try #require(source.toolbar(source.nsToolbar, itemForItemIdentifier: .init("viewer.\(name)"),
+                                                   willBeInsertedIntoToolbar: true))
+            let image = try #require((item as? NSToolbarItemGroup)?.subitems.first?.image ?? item.image)
+            #expect(image.isTemplate)
+            #expect(image.size.width >= 36, "\(name) must reserve space for the expanded native bezel")
+        }
+    }
+
     @Test func nativeViewerToolbarOffersBothZoomSteps() throws {
         _ = NSApplication.shared
         var zoomActions: [KeyAction] = []

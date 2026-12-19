@@ -93,8 +93,14 @@ typealias MissionTabMount = HomeScreenKit.MissionTabMount
         // leave their normal 9 pt edge inset on the other side as well.
         let width = max(0, window.frame.width - 78)
         let size = NSSize(width: width, height: height)
-        if view.frame.size != size { view.setFrameSize(size) }
-        WindowToolbarController.setExpandedTitleRowHeight(height, in: window)
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0
+            context.allowsImplicitAnimation = false
+            // AppKit may already resize the accessory when the title row changes.
+            // Reconcile the frame afterwards to avoid laying it out twice.
+            WindowToolbarController.setExpandedTitleRowHeight(height, in: window)
+            if view.frame.size != size { view.setFrameSize(size) }
+        }
     }
 
     func uninstall() {
@@ -112,8 +118,9 @@ typealias MissionTabMount = HomeScreenKit.MissionTabMount
 /// Keep AppKit's accessory attached across transitions. Only the strip changes parent.
 @MainActor final class MissionWindowTabs {
     private final class ViewerMount: NSView {
+        var reservedHeight = MissionTabStrip.height
         override var intrinsicContentSize: NSSize {
-            NSSize(width: NSView.noIntrinsicMetric, height: MissionTabStrip.height)
+            NSSize(width: NSView.noIntrinsicMetric, height: reservedHeight)
         }
     }
 
@@ -144,7 +151,8 @@ typealias MissionTabMount = HomeScreenKit.MissionTabMount
             if accessory.fullScreenMinHeight != 0 { accessory.fullScreenMinHeight = 0 }
         }
         browser?.isHidden = !showingBrowser || expanded
-        browser?.reserve(showingBrowser && !expanded ? MissionTabStrip.height : 0)
+        let height = strip?.displayedHeight ?? MissionTabStrip.height
+        browser?.reserve(showingBrowser && !expanded ? height : 0)
         guard viewer || showingBrowser else {
             strip?.isHidden = true
             return
@@ -181,6 +189,10 @@ typealias MissionTabMount = HomeScreenKit.MissionTabMount
             bar.autoresizingMask = [.width, .height]
             bar.onHeight = { [weak self] height in self?.resize(height) }
         }
+        // The fullscreen AppKit host takes 5–6 ms just to resize its title row
+        // on M4 Max; the measured complete frame exceeds a 120 Hz budget.
+        // Keep that gesture at 60 Hz. See docs/bench/2026-12-20-tab-resize.md.
+        bar.maximumResizeFrameRate = window.styleMask.contains(.fullScreen) ? 60 : nil
         if bar.superview !== destination {
             bar.removeFromSuperview()
             bar.frame = destination.bounds
@@ -190,7 +202,7 @@ typealias MissionTabMount = HomeScreenKit.MissionTabMount
         if viewer, !expanded, let accessory {
             if accessory.isHidden { accessory.isHidden = false }
             // AppKit may reset the accessory to the standard titlebar row on insertion.
-            if destination.frame.height != MissionTabStrip.height { resize(MissionTabStrip.height) }
+            if destination.frame.height != bar.displayedHeight { resize(bar.displayedHeight) }
         }
         if registry != nil { bar.refresh(host: host) }
     }
@@ -200,6 +212,7 @@ typealias MissionTabMount = HomeScreenKit.MissionTabMount
         browser?.reserve(height)
         guard let accessory else { return }
         let view = accessory.view
+        if let mount = view as? ViewerMount { mount.reservedHeight = height }
         view.invalidateIntrinsicContentSize()
         view.setFrameSize(NSSize(width: view.frame.width, height: height))
         if accessory.fullScreenMinHeight > 0 { accessory.fullScreenMinHeight = height }

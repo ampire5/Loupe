@@ -35,7 +35,7 @@ import HomeScreenKit
             while let self, let input = self.pending, !Task.isCancelled {
                 self.pending = nil
                 let size = FolderShell67.enabled
-                    ? MissionTabStrip.cardSize(stripHeight: MissionTabStrip.height)
+                    ? MissionTabStrip.cardSize(stripHeight: MissionTabStrip.cardHeightRange.upperBound + 18)
                     : CGSize(width: 101, height: 72)
                 let result = await TabRasterizer.shared.make(input, size: size, preserveAspect: FolderShell67.enabled)
                 if self.original === input, !Task.isCancelled {

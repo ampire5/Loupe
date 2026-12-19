@@ -112,6 +112,150 @@ import ImageIO
         print("Cover textures PASS")
     }
 
+    /// Replay the same vertical drag with eight real logical tabs and a populated File View.
+    /// Main-thread CPU includes the drag event, titlebar layout and the deferred refresh turn.
+    private static func checkTabResize(window: NSWindow, viewer: ViewerWindowController, folder: URL) async throws {
+        func require<T>(_ value: T?, line: Int = #line) throws -> T {
+            guard let value else { throw Failure.check(line, "Missing tab resize probe view") }
+            return value
+        }
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        func layoutChrome() {
+            window.contentView?.superview?.layoutSubtreeIfNeeded()
+            window.titlebarAccessoryViewControllers.forEach { $0.view.layoutSubtreeIfNeeded() }
+        }
+        let sessions = try require(viewer.missionSessions)
+        for _ in 0..<7 { _ = sessions.add(folder) }
+        viewer.refreshMissionTabs()
+        let fullscreen = ProcessInfo.processInfo.environment["LOUPE_TAB_RESIZE_FULLSCREEN"] == "1"
+        let toolbar = Settings.shared.config.fullScreenToolbar.rawValue
+        let tabs = Settings.shared.config.fullScreenTabs.rawValue
+        defer {
+            if fullscreen { Settings.shared.saveAsDefault(["fullscreen-toolbar": toolbar, "fullscreen-tabs": tabs]) }
+        }
+        func wait(_ label: String, until ready: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(8)
+            while !ready(), .now < deadline { try await Task.sleep(for: .milliseconds(25)) }
+            guard ready() else { throw Failure.check(#line, "Tab resize: " + label) }
+        }
+        if fullscreen || ProcessInfo.processInfo.environment["LOUPE_TAB_RESIZE_VIEWER"] == "1" {
+            viewer.open(folder.appendingPathComponent("photo0.jpg"))
+            try await wait("viewer ready") { !viewer.isShowingHome && viewer.session.image != nil }
+        }
+        if fullscreen {
+            Settings.shared.saveAsDefault(["fullscreen-toolbar": "shown", "fullscreen-tabs": "shown"])
+            window.level = .normal
+            window.toggleFullScreen(nil)
+            try await wait("fullscreen") {
+                window.styleMask.contains(.fullScreen) && (window.contentView?.safeAreaInsets.top ?? 0) > 0
+            }
+        }
+        layoutChrome()
+        let strip = try require(window.titlebarAccessoryViewControllers.flatMap { descendants($0.view) }
+            .compactMap { $0 as? MissionTabStrip }.first)
+        let edge = try require(descendants(strip).first { $0.accessibilityLabel() == "Tab Preview Size" })
+        let scroller = try require(descendants(strip).compactMap { $0 as? NSScrollView }.first)
+        var cpu: [Double] = []
+        var wall: [Double] = []
+        var origins: [CGFloat] = []
+        var heightChanges = 0
+        var lastHeight: CGFloat = 0
+        var resizeEvents = 0
+        var frameCPU: [Double] = []
+        var cycleCPU: [Double] = []
+        let resize = strip.onHeight
+        strip.onHeight = { height in
+            let started = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+            resize?(height)
+            frameCPU.append(Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - started) / 1e6)
+        }
+        defer { strip.onHeight = resize }
+        let observer = NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification,
+                                                               object: window, queue: .main) { _ in
+            MainActor.assumeIsolated { resizeEvents += 1 }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        func event(_ type: NSEvent.EventType, at point: NSPoint, clicks: Int = 1) throws -> NSEvent {
+            try require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: edge.window?.windowNumber ?? window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: clicks, pressure: 1))
+        }
+        for _ in 0..<4 {
+            layoutChrome()
+            let anchor = edge.convert(NSPoint(x: edge.bounds.midX, y: edge.bounds.midY), to: nil)
+            edge.mouseDown(with: try event(.leftMouseDown, at: anchor))
+            for offset in Array(1...48) + Array((0..<48).reversed()) {
+                let point = NSPoint(x: anchor.x, y: anchor.y - CGFloat(offset))
+                let started = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                let wallStart = ProcessInfo.processInfo.systemUptime
+                edge.mouseDragged(with: try event(.leftMouseDragged, at: point))
+                layoutChrome()
+                await Task.yield()
+                layoutChrome()
+                cpu.append(Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - started) / 1e6)
+                wall.append((ProcessInfo.processInfo.systemUptime - wallStart) * 1000)
+                origins.append(scroller.contentView.bounds.origin.x)
+                if strip.bounds.height != lastHeight {
+                    heightChanges += 1
+                    lastHeight = strip.bounds.height
+                }
+                try await Task.sleep(for: .milliseconds(8))
+                cycleCPU.append(Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - started) / 1e6)
+            }
+            edge.mouseUp(with: try event(.leftMouseUp, at: anchor))
+        }
+        let jumps = zip(origins, origins.dropFirst()).map { abs($1 - $0) }
+        func summary(_ values: [Double]) -> String {
+            let sorted = values.sorted()
+            guard !sorted.isEmpty else { return "none" }
+            return "median=\(sorted[sorted.count / 2]) p95=\(sorted[Int(Double(sorted.count - 1) * 0.95)]) max=\(sorted.last ?? 0)"
+        }
+        print("TAB_RESIZE actions=\(cpu.count) cpu_ms \(summary(cpu)) wall_ms \(summary(wall)) height_changes=\(heightChanges) window_resize_events=\(resizeEvents) scroll_jump_max=\(jumps.max() ?? 0) scroll_span=\(origins.min() ?? 0)...\(origins.max() ?? 0)")
+        print("TAB_RESIZE_FRAMES updates=\(frameCPU.count) mount_cpu_ms \(summary(frameCPU)) cycle_cpu_ms \(summary(cycleCPU))")
+        guard (jumps.max() ?? 0) <= 1 else { throw Failure.check(#line, "Horizontal tab jump during height resize") }
+
+        // Exercise double-click in the native titlebar, including an off-centre point.
+        let expanded = strip.displayedHeight
+        let scroll = scroller.contentView.bounds.minX
+        func toggle() throws {
+            layoutChrome()
+            let point = edge.convert(NSPoint(x: edge.bounds.width * 0.25, y: edge.bounds.midY), to: nil)
+            edge.mouseDown(with: try event(.leftMouseDown, at: point, clicks: 2))
+            layoutChrome()
+        }
+        try toggle()
+        try await wait("compact height") { abs(strip.bounds.height - MissionTabStrip.compactHeight) < 1 }
+        guard abs(scroller.contentView.bounds.minX - scroll) <= 1 else { throw Failure.check(#line, "Compact tab scroll jumped") }
+        try toggle()
+        try await wait("expanded height") { abs(strip.bounds.height - expanded) < 1 }
+        print("Compact and expanded titlebar PASS (\(MissionTabStrip.compactHeight), \(expanded))")
+        if !fullscreen, ProcessInfo.processInfo.environment["LOUPE_TAB_RESIZE_VIEWER"] == "1",
+           WindowToolbarController.supportsExpandedTitleRow(in: window) {
+            let titlebar = try require(window.standardWindowButton(.closeButton)?.superview)
+            let controls = descendants(titlebar)
+            let nearby = try require(controls.compactMap { $0 as? NSButton }.first { $0.accessibilityLabel() == "Nearby Photos" })
+            let toggles = controls.compactMap { $0 as? NSSegmentedControl }.filter { $0.segmentCount == 1 }
+            guard !toggles.isEmpty else { throw Failure.check(#line, "Missing native toolbar toggle") }
+            // AppKit's expanded toolbar glass uses a 46 pt bezel height. The
+            // controls' native widths also determine their visible bezel widths.
+            for control in [nearby as NSControl] + toggles.map({ $0 as NSControl }) {
+                guard control.frame.width >= ViewerToolbarStatusView.height - 1 else {
+                    throw Failure.check(#line, "Narrow native toolbar control: \(control.frame)")
+                }
+            }
+            print("Native standalone toolbar geometry PASS (\(nearby.frame.width) pt, \(toggles.map { $0.frame.width }))")
+        }
+        if ProcessInfo.processInfo.environment["LOUPE_TAB_RESIZE_CAPTURE"] == "1" {
+            print("TAB_RESIZE_CAPTURE_WINDOW \(window.windowNumber)")
+            fflush(nil)
+            try await Task.sleep(for: .seconds(5))
+        }
+        if fullscreen {
+            window.toggleFullScreen(nil)
+            try await wait("fullscreen exit") { !window.styleMask.contains(.fullScreen) }
+        }
+    }
+
     static func run() async throws {
         func require<T>(_ value: T?, line: Int = #line) throws -> T {
             guard let value else { throw Failure.check(line, "Missing value") }
@@ -119,6 +263,19 @@ import ImageIO
         }
         func check(_ value: Bool, _ label: String = "", line: Int = #line) throws {
             if !value { throw Failure.check(line, label) }
+        }
+        let tabResizeProbe = CommandLine.arguments.contains("--tab-resize-probe")
+        let heightKey = "mission-tab-preview-height"
+        let expandedKey = "mission-tab-last-expanded-height"
+        let defaults = UserDefaults.standard
+        let savedHeight = defaults.object(forKey: heightKey)
+        let savedExpanded = defaults.object(forKey: expandedKey)
+        if tabResizeProbe { defaults.set(118, forKey: heightKey) }
+        defer {
+            if tabResizeProbe {
+                defaults.set(savedHeight, forKey: heightKey)
+                defaults.set(savedExpanded, forKey: expandedKey)
+            }
         }
         let coldBench = ProcessInfo.processInfo.environment["LOUPE_COLD_OPENING_BENCH"] == "1"
         let chapterBench = ProcessInfo.processInfo.environment["LOUPE_CHAPTER_BENCH"] == "1"
@@ -255,6 +412,10 @@ import ImageIO
         }
         try await wait("Metal") { page.native55?.confirmed62 != nil && (page.native55?.ready ?? 0) > 0 }
         let grid = try require(page.native55)
+        if CommandLine.arguments.contains("--tab-resize-probe") {
+            try await checkTabResize(window: window, viewer: viewer, folder: folder)
+            return
+        }
         if CommandLine.arguments.contains("--native-toolbar-check") {
             let installed = window.toolbar
             viewer.hideHome()

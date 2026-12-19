@@ -804,8 +804,10 @@ as the drag domain and routes commands back through its live tab checks.
 On macOS 27 and later with a main executable linked against SDK 27 or higher, the grouped viewer and native File View mount the shared strip in a trailing accessory
 of an expanded native toolbar. A guarded AppKit titlebar-height operation fits the tab strip to its retained,
 resizable thumbnail height. The build scripts record the actual SDK while keeping macOS 26 as the deployment target.
-The toolbar remains in the separate row below it. Window resize and completed
-fullscreen transitions reconcile the title row's width and height without polling. Unmounting restores the
+The toolbar remains in the separate row below it, and the strip lets AppKit draw the shared backdrop.
+Window resize and completed fullscreen transitions reconcile the title row's width and height without polling.
+The private height operation runs before the accessory frame reconciliation with implicit animations disabled.
+Unmounting restores the
 window's previous toolbar style and AppKit default titlebar height. On earlier systems or if the operation
 is unavailable or the main executable records an older link SDK, File View uses its content mount and the grouped viewer retains a native bottom accessory.
 A single viewer hides the strip. Browser compatibility hosts reserve their own content mount.
@@ -816,7 +818,11 @@ menu tracking and numeric popovers, and rechecks the pointer after dismissal or 
 the fullscreen reveal of both native rows. `ViewerToolbarVisibility` chooses auto-hide or pinning from logical
 tab count, current surface and settings. See `WindowToolbarRevealTests` for intent, cancellation and pointer
 reveal; `ViewerToolbarWorkflowTests` for native action routing; `NewTabRoutingTests` for strip retention.
-The strip stores its height in UserDefaults and updates the active mount when its bottom edge is dragged.
+The strip keeps tab width and horizontal scrolling stable during a vertical drag. HomeScreenKit coalesces
+height changes to the display cadence while the pointer moves; the active mount consumes its local displayed
+height. The full-width bottom edge owns drag and double-click actions. Double-click toggles compact titles
+and the last expanded previews. Preferences and cross-window refresh are committed after the gesture.
+See [tab resize measurements](bench/2026-12-20-tab-resize.md).
 The strip resolves dragged logical IDs against the live registry. Reordering and transfers update the
 window's tab snapshots and preserve the selected identity and pin order. See `NewTabRoutingTests` for routing. The compact picture also backs the titlebar tab strip. `CompactTabPreview` downscales an already displayed
 browser card, strip cell or PDF preview on a shared serial actor. The controller can

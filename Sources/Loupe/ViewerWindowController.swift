@@ -4688,6 +4688,7 @@ import UniformTypeIdentifiers
         if on, !isFullScreen { fullScreenToolbarPin = windowedToolbarPin }
         if let window { windowedToolbarReveal.setEnabled(false, for: window) }
         isFullScreen = on
+        windowTabs.strip?.maximumResizeFrameRate = on ? 60 : nil
         isExitingFullScreen = false
         if on { fullScreenToolbarOverride = nil }   // `fullscreen-toolbar` decides at each entry
         if on {
