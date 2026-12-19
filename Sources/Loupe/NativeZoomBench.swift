@@ -34,6 +34,7 @@ extension NativeFolderWindowBench {
         let destination = BrowseTarget.location(for: photo)
         try require(photo.deletingLastPathComponent().quicklyStandardized == folder.quicklyStandardized,
                     "Viewer opened outside fixture folder")
+        NSApp.activate()
         viewer.window?.makeKeyAndOrderFront(nil)
         try await wait("viewer foreground") {
             viewer.window?.isKeyWindow == true && viewer.window?.occlusionState.contains(.visible) == true

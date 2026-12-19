@@ -215,21 +215,46 @@ import ImageIO
         grid.focus()
         try check(page.hasGridFocus)
         let panel = try require(host.gridMount.panel)
+        if CommandLine.arguments.contains("--native-document-lifetime") {
+            try check(page.existingWeb == nil && !page.requestedDocument, "Web view created by folder")
+            let sessions = try require(viewer.missionSessions)
+            let original = sessions.selected
+            _ = viewer.missionAdd(folder, start: true)
+            try await wait("native Start mounted") { host.gridMount.startPage?.window === window }
+            try check(page.existingWeb == nil, "Web view created by Start")
+            try await checkStart(viewer, registry: registry, folder: folder)
+            viewer.missionSelect(original)
+            try await wait("native folder resumed") { page.native55?.confirmed62 != nil && page.total55 == 260 }
+            try check(page.existingWeb == nil, "Web view created on native return")
+            print("Folder and Start without WKWebView PASS")
+            host.load(.places)
+            try await wait("first collection") { page.ready && page.existingWeb?.window === window }
+            let collection = try require(page.existingWeb)
+            try check(!collection.isHidden && collection.bounds.width > 0, "Collection not visible")
+            host.load(.folder(folder))
+            try await wait("native folder after collection") { collection.isHidden && page.native55?.confirmed62 != nil }
+            host.load(.places)
+            try await wait("retained collection") { !collection.isHidden && page.ready }
+            try check(page.existingWeb === collection, "Recreated collection")
+            print("Lazy document round trip PASS")
+            return
+        }
         if coldBench {
             try await checkColdOpening(viewer, grid: grid, host: host)
             return
         }
+        let windowProbe = CommandLine.arguments.contains("--native-window-switch")
         let rapid = ProcessInfo.processInfo.environment["LOUPE_RAPID_PAIRS"] == "1"
         // Focus-sensitive input probes must run independently of window switching.
         let zoomProbe = ProcessInfo.processInfo.environment["LOUPE_RMB_PROBE"] == "1"
         let returns = min(40, max(0, Int(ProcessInfo.processInfo.environment["LOUPE_RETURN_COUNT"] ?? "") ?? 0))
         if !chapterBench && !rapid && !zoomProbe && returns == 0 {
-            try check(panel.window === window && page.web.isHidden, "Native sidebar")
+            try check(panel.window === window && page.existingWeb == nil, "Native sidebar")
             page.focusSearch(false)
             try check(panel.hasSearchFocus, "Native search")
             _ = panel.endSearch(restoreFocus: true)
             grid.focus()
-            try check(grid.superview === host.gridMount.viewport && page.web.layer?.mask == nil)
+            try check(grid.superview === host.gridMount.viewport && page.existingWeb == nil)
             let sidebarWasVisible = page.sidebarVisible
             let originalWidth = grid.bounds.width
             page.toggleSide()
@@ -262,15 +287,17 @@ import ImageIO
                 (secondViewer.directFolder?.page.native55?.ready ?? 0) > 0
             }
             let otherGrid = try require(secondViewer.directFolder?.page.native55)
-            for step in 0..<4 {
+            for step in 0..<(windowProbe ? 20 : 4) {
                 let toFirst = step.isMultiple(of: 2)
                 let outgoing = toFirst ? secondViewer : viewer
                 let incoming = toFirst ? viewer : secondViewer
                 let target = toFirst ? grid : otherGrid
                 outgoing.browserVisibilityChanged(false)
+                if !NSApp.isActive { NSApp.activate() }
                 incoming.window?.makeKeyAndOrderFront(nil)
                 incoming.browserVisibilityChanged(true)
-                try check(target.confirmed62 != nil && !target.isHidden, "Cleared incoming frame")
+                try check(target.confirmed62 != nil && !target.isHidden,
+                          "Cleared incoming frame at step \(step), hidden \(target.isHidden), parked \(target.frozen63)")
                 try await wait("active grid") { incoming.window?.isKeyWindow == true && !target.frozen63 }
                 try await Task.sleep(for: .milliseconds(120))
             }
@@ -279,6 +306,7 @@ import ImageIO
             viewer.browserVisibilityChanged(true)
             try await wait("first grid active") { window.isKeyWindow && !grid.frozen63 && grid.confirmed62 != nil }
             print("Two windows PASS")
+            if windowProbe { return }
             let beforeResize = grid.bounds.width
             window.setContentSize(NSSize(width: 1140, height: 720))
             try await wait("native resize") { grid.bounds.width > beforeResize + 70 }
@@ -355,7 +383,7 @@ import ImageIO
             try await wait("chapter divider") { grid.previewingChapter }
             try check(grid.chapterSamples == 0, "Divider requested thumbnails early")
             _ = grid.chapterInput(4, ended: false, phased: true)
-            try await wait("chapter metadata") { grid.chapterReady }
+            // Continue without waiting for metadata. The lookup may still be in flight.
             _ = grid.chapterInput(36, ended: false, phased: true)
             try await wait("chapter cache") { grid.chapterSamples == 3 }
             print("Chapter catalog PASS", grid.chapterSamples)
@@ -612,8 +640,9 @@ import ImageIO
             try await Task.sleep(for: .milliseconds(120))
         }
         try await checkPDF(viewer, folder: folder)
-        try check(!page.requestedDocument, "Folder or Start loaded the collection document")
+        try check(!page.requestedDocument && page.existingWeb == nil, "Unexpected WebKit allocation before collections")
         viewer.showHome(tab: .folders)
+        print("Native zero web views PASS")
         host.load(.places)
         try await wait("collection document") { page.requestedDocument && page.ready && !page.web.isHidden }
         let sidebarHidden = try await page.web.evaluateJavaScript("['#sidebar', '#fileView > header'].every(s => getComputedStyle(document.querySelector(s)).display === 'none')") as? Bool

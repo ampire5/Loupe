@@ -6,7 +6,7 @@ import Testing
     @Test func retainedCardsUpdateTheirLabelsAndActions() throws {
         _ = NSApplication.shared
         let strip = MissionTabStrip()
-        strip.frame.size = NSSize(width: 840, height: 63)
+        strip.frame.size = NSSize(width: 840, height: 118)
         let first = tab(10, title: "Winter", selected: true)
         strip.apply([first, tab(20, title: "Studio")])
 
@@ -76,7 +76,7 @@ import Testing
     @Test func addButtonFollowsLastCardWhenTheRowFits() throws {
         _ = NSApplication.shared
         let strip = MissionTabStrip()
-        strip.frame.size = NSSize(width: 840, height: 63)
+        strip.frame.size = NSSize(width: 840, height: 118)
         strip.apply([tab(10, title: "Winter", selected: true)])
         strip.layoutSubtreeIfNeeded()
 
@@ -99,12 +99,13 @@ import Testing
         let label = try #require(chip.subviews.compactMap { $0 as? NSTextField }.first)
         let artwork = try #require(chip.subviews.first)
         var lastHeight: CGFloat = 0
-        for height: CGFloat in [54, 63, 100] {
+        for height: CGFloat in [82, 118, 186] {
             strip.frame.size = NSSize(width: 940, height: height)
             strip.layoutSubtreeIfNeeded()
             #expect(!label.isHidden && label.frame.width > 60)
             #expect(artwork.frame.height > lastHeight)
-            #expect(artwork.frame.maxX < label.frame.minX)
+            #expect(artwork.frame == chip.bounds)
+            #expect(artwork.frame.contains(label.frame))
             lastHeight = artwork.frame.height
         }
     }
@@ -115,10 +116,10 @@ import Testing
         let defaults = UserDefaults.standard
         let saved = defaults.object(forKey: key)
         defer { defaults.set(saved, forKey: key) }
-        defaults.set(63, forKey: key)
+        defaults.set(118, forKey: key)
 
         let strip = MissionTabStrip()
-        strip.frame.size = NSSize(width: 840, height: 63)
+        strip.frame.size = NSSize(width: 840, height: 118)
         strip.layoutSubtreeIfNeeded()
         let edge = try #require(strip.hitTest(NSPoint(x: 420, y: 3)))
         #expect(strip.hitTest(NSPoint(x: 200, y: 3)) !== edge)
@@ -135,15 +136,15 @@ import Testing
 
         edge.mouseDown(with: try mouse(.leftMouseDown, 60))
         edge.mouseDragged(with: try mouse(.leftMouseDragged, 48))
-        edge.mouseDragged(with: try mouse(.leftMouseDragged, 12))
+        edge.mouseDragged(with: try mouse(.leftMouseDragged, -60))
         edge.mouseDragged(with: try mouse(.leftMouseDragged, 56))
         edge.mouseUp(with: try mouse(.leftMouseUp, 56))
-        #expect(changes == [75, 100, 67])
-        #expect(edge.accessibilityValue() as? Int == 67)
+        #expect(changes == [130, 186, 122])
+        #expect(edge.accessibilityValue() as? Int == 122)
         #expect(edge.accessibilityPerformDecrement())
         #expect(edge.accessibilityPerformIncrement())
-        #expect(changes == [75, 100, 67, 66, 67])
-        #expect(MissionTabStrip().intrinsicContentSize.height == 67)
+        #expect(changes == [130, 186, 122, 121, 122])
+        #expect(MissionTabStrip().intrinsicContentSize.height == 122)
     }
 
     private func tab(_ id: Int, title: String, selected: Bool = false, pinned: Bool = false) -> MissionTabStrip.Tab {
