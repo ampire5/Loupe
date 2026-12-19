@@ -96,6 +96,7 @@ final class PhotoTransitionRenderer {
         let owner: URL
         let output: Output
         let presentation: PhotoTransitionPresentation
+        let stable: Bool
     }
 
     private struct Active {
@@ -115,6 +116,23 @@ final class PhotoTransitionRenderer {
     private var capture: Capture?
     private var active: Active?
     private var attempted: UInt64?
+    private var awaiting: UInt64?
+    private var deferredFrames = 0
+
+    // Presentation of a refinement can be reported just after the next drawable
+    // arrives. Keep the last picture visible without blocking the render thread.
+    func deferForPresentation(_ intent: PhotoTransitionIntent, output: Output) -> Bool {
+        guard active == nil, attempted != intent.generation, let capture,
+              capture.owner == intent.from, capture.output == output,
+              capture.presentation.outcome == nil else { return false }
+        if awaiting != intent.generation {
+            awaiting = intent.generation
+            deferredFrames = 0
+        }
+        guard deferredFrames < 2 else { return false }
+        deferredFrames += 1
+        return true
+    }
 
     init(device: MTLDevice) { self.device = device }
 
@@ -152,9 +170,14 @@ final class PhotoTransitionRenderer {
         return Frame(style: intent.style, outgoing: outgoing, fraction: fraction, shift: shift)
     }
 
-    /// The cap covers a 6016 × 3384 display at BGRA8 (77.7 MiB before row alignment).
+    /// One BGRA8 surface for the 6144 × 3456 backing store of a scaled
+    /// 3072 × 1728 desktop. The earlier 6016 × 3384 cutoff excluded full-screen steps.
+    static func fitsSurface(width: Int, height: Int) -> Bool {
+        width > 0 && height > 0 && width <= (81 * 1024 * 1024 / 4) / height
+    }
+
     static func canCapture(_ target: MTLTexture) -> Bool {
-        target.pixelFormat == .bgra8Unorm_srgb && target.width * target.height <= 6016 * 3384
+        target.pixelFormat == .bgra8Unorm_srgb && fitsSurface(width: target.width, height: target.height)
     }
 
     func requestCaptureRetry(generation: Int) -> Bool {
@@ -166,8 +189,18 @@ final class PhotoTransitionRenderer {
 
     /// Called only on an ordinary draw with resident, visible photo pixels. A failed or unpresented write can
     /// never lend its texture to a later effect.
-    func record(owner: URL, output: Output, generation: Int, target: MTLTexture,
+    func record(owner: URL, output: Output, generation: Int, stable: Bool, target: MTLTexture,
                 commands: MTLCommandBuffer, drawable: CAMetalDrawable) -> Bool {
+        // Presentation retries of the same static generation have identical pixels.
+        // Replacing their receipt with an in-flight one would turn an immediate
+        // key press into a cut. Never reuse across refinement, motion or retag.
+        if stable, captureGeneration == generation, let capture, capture.stable,
+           capture.owner == owner, capture.output == output {
+            switch capture.presentation.outcome {
+            case .presented, nil: return true
+            case .skipped, .failed: break
+            }
+        }
         capture = nil
         if captureGeneration != generation {
             captureGeneration = generation
@@ -191,7 +224,7 @@ final class PhotoTransitionRenderer {
         capture = Capture(owner: owner, output: output,
                           presentation: PhotoTransitionPresentation(commands: commands, drawable: drawable) { outcome in
             DebugLog.log("photo transition capture \(generation) outcome \(outcome)")
-        })
+        }, stable: stable)
         return true
     }
 

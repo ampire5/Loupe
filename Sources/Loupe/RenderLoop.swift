@@ -968,6 +968,15 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
             DebugLog.log("skip: drawable \(target.width)x\(target.height) != view \(viewSize)")
             return
         }
+        let intent = allowTransition ? snapshot.transition : nil
+        let output = allowTransition ? transitionOutput(snapshot, space: outputSpace, target: target) : nil
+        if let intent, let output, snapshot.opening == nil, snapshot.transitionRetries == 0,
+           snapshot.photoOwner == intent.to, intent.style == snapshot.transitionStyle,
+           photoTransitions?.deferForPresentation(intent, output: output) == true {
+            drawnPhotoTransitionRunning = true
+            DebugLog.log("photo transition waiting for outgoing presentation")
+            return
+        }
         flight?.mark("queue",seq)
         guard let renderer, let commands = context.queue.makeCommandBuffer() else {
             if let intent = snapshot.transition {
@@ -987,8 +996,6 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         let drawTime = CACurrentMediaTime()
         // Held: tagged for the image above all the same, so no retag on reveal; only the background is drawn.
         let shown = snapshot.held ? nil : snapshot.pages.leadImage
-        let intent = allowTransition ? snapshot.transition : nil
-        let output = allowTransition ? transitionOutput(snapshot, space: outputSpace, target: target) : nil
         if output != nil, photoTransitions == nil { photoTransitions = PhotoTransitionRenderer(device: context.device) }
         if output == nil { photoTransitions = nil }
         let clock = photoTime.isFinite && photoTime > 0 ? photoTime : drawTime
@@ -1124,6 +1131,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
            photoPixelsVisible(snapshot.pages.first, pictureDrawn: pictures.first, transform: transform, within: nil)
             || photoPixelsVisible(snapshot.pages.second, pictureDrawn: pictures.second, transform: transform, within: nil) {
             captured = photoTransitions?.record(owner: owner, output: output, generation: snapshot.generation,
+                                                stable: snapshot.opening == nil && !snapshot.pages.colorRunning(at: drawTime),
                                                 target: target, commands: commands, drawable: drawable) == true
         } else {
             captured = false

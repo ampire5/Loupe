@@ -66,7 +66,7 @@ import QuartzCore
         let view = controller.viewerView, session = controller.session
         defer { window.close() }
         let scale = window.backingScaleFactor
-        let contentSize = sixK ? NSSize(width: 6016 / scale, height: 3384 / scale) : NSSize(width: 940, height: 660)
+        let contentSize = sixK ? NSSize(width: 6144 / scale, height: 3456 / scale) : NSSize(width: 940, height: 660)
         window.setContentSize(contentSize)
         window.level = .floating
         window.collectionBehavior.insert(.canJoinAllSpaces)
@@ -77,8 +77,11 @@ import QuartzCore
         CATransaction.flush()
         session.setActivity(active: true, visible: true, lastActive: 1)
         _ = window.makeFirstResponder(view)
-        view.photoTransitionConfiguration = .init()
-        view.photoTransitionReduceMotionForBench = false
+        let configured = CommandLine.arguments.contains("--configured-step")
+        if !configured {
+            view.photoTransitionConfiguration = .init()
+            view.photoTransitionReduceMotionForBench = false
+        }
         let samples = OSAllocatedUnfairLock(initialState: [Sample]())
         view.setPhotoTransitionBenchPresentation { frame, outcome in
             samples.withLock {
@@ -150,6 +153,36 @@ import QuartzCore
             }
         }
         try await ensureForeground()
+        if configured {
+            let config = view.photoTransitionConfiguration
+            try require(!view.cinematicConfiguration.enabled && config.style != .instant && config.durationMS > 0,
+                        "expected an on-disk transition with Cinematic Motion disabled")
+            try await open(Array(files.prefix(2)))
+            let size = session.transform.viewSize
+            print("configured", config.style, config.durationMS, "camera off", size)
+            try await wait("no configured outgoing frame") { captured(files[0], after: 0) }
+            let input: Double
+            if CommandLine.arguments.contains("--wheel-step") {
+                guard let cg = CGEvent(scrollWheelEvent2Source: nil, units: .line,
+                                      wheelCount: 1, wheel1: -1, wheel2: 0, wheel3: 0) else {
+                    throw Failure(description: "missing wheel event")
+                }
+                cg.flags = []
+                guard let event = NSEvent(cgEvent: cg) else { throw Failure(description: "missing AppKit wheel") }
+                input = CACurrentMediaTime()
+                view.scrollWheel(with: event)
+            } else {
+                input = try key(1)
+            }
+            try await wait("configured photo step did not resolve") {
+                visible(files[1], after: input).contains { $0.frame.sharp && $0.frame.fraction == nil }
+            }
+            let frames = visible(files[1], after: input)
+            let intermediate = frames.filter { ($0.frame.fraction ?? 0) > 0 && $0.frame.visible }
+            try require(!intermediate.isEmpty, "no presented intermediate frame with camera disabled")
+            print("intermediate frames", intermediate.count, "last fraction", intermediate.last?.frame.fraction ?? 0)
+            return
+        }
         if CommandLine.arguments.contains("--cold-pair"), files.count >= 2 {
             // Two previously unseen photos with matching profiles. Navigate immediately
             // once the source is presented, before the destination can warm up.

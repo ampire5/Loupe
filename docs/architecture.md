@@ -612,7 +612,12 @@ Test first visits with `--photo-transition-bench --cold-pair` and two matching i
 `ViewerSession` owns one generation from input to the first renderable replacement. A newer intent or scrub
 retires the prior effect immediately. Renderer handoff occurs once with the replaced photo and the new
 snapshot. `RenderLoop` uses one bounded GPU copy of an earlier positively presented photo in compatible
-output geometry and color. Dissolve accepts a matching unnamed profile when the
+output geometry and color. A static generation keeps its capture during presentation retries.
+If a replacement arrives before the outgoing presentation callback, the render thread can
+defer up to two display ticks without blocking. The single BGRA8 surface is capped at 81 MiB
+for a 6144 × 3456 backing store. Use `--photo-transition-bench --configured-step` with
+an isolated configuration and Cinematic Motion off for manual steps. Add `--wheel-step`
+for a discrete notch. Dissolve accepts a matching unnamed profile when the
 uploaded image already uses the sRGB transfer curve. The layer composites the next photo in linear light for Dissolve, or moves
 both photo frames for Short Slide. The current photo can register a presentation once its pixels appear.
 The saved style and duration are in Interface. Duration accepts 0–1500 ms and defaults to 300 ms. Off and Reduce Motion keep the direct rendering path.
