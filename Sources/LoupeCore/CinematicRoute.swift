@@ -1,12 +1,12 @@
 import Foundation
 
 public enum CinematicStyle: String, CaseIterable, Sendable {
-    case subtle, cinematic, explore
+    case subtle, cinematic, explore, director
 
     var limit: Int {
         switch self {
         case .subtle: 2
-        case .cinematic: 3
+        case .cinematic, .director: 3
         case .explore: 4
         }
     }
@@ -23,6 +23,9 @@ package struct CinematicPlan: Sendable {
     var opensWithGroup: Bool
     var primary: ViewTransform?
     var ambiguous: Bool
+    var attention: CameraAttention?
+    var alternatives: [ViewTransform] = []
+    var skipRepeats = true
 
     package init(views: [ViewTransform], opensWithGroup: Bool = false,
                  primary: ViewTransform? = nil, ambiguous: Bool = false) {
@@ -33,7 +36,7 @@ package struct CinematicPlan: Sendable {
     }
 
     package func stops(from start: ViewTransform, style: CinematicStyle, ending: CinematicEnding,
-                       maximumStops: Int) -> [ViewTransform] {
+                       maximumStops: Int, variation: Int = 0) -> [ViewTransform] {
         guard let first = views.first, maximumStops > 0 else { return [] }
         let final: ViewTransform
         switch ending {
@@ -86,7 +89,22 @@ package struct CinematicPlan: Sendable {
             visit(opening, used: 0, travel: 0, reward: 0)
         }
         if !Self.same(best.last ?? start, final) { best.append(final) }
-        return best
+        if style == .director, let attention, !best.isEmpty,
+           start.viewSize.width > 0, start.viewSize.height > 0 {
+            var candidates = [start] + best
+            for candidate in views.prefix(4) + alternatives.prefix(2) {
+                if !candidates.contains(where: { Self.distance($0, candidate) < 0.08 }) {
+                    candidates.append(candidate)
+                }
+            }
+            let group = opensWithGroup && !Self.same(start, first)
+                ? candidates.firstIndex(where: { Self.same($0, first) }) : nil
+            var director = CinemaDirector(attention: attention, views: candidates)
+            return director.choose(original: Array(1...best.count), limit: limit,
+                                   automatic: ending == .automatic, group: group == best.count && ending != .automatic ? nil : group,
+                                   variation: variation, skipRepeats: skipRepeats)
+        }
+        return attention?.refine(start: start, stops: best, keepOpening: !opening.isEmpty) ?? best
     }
 
     private static func same(_ a: ViewTransform, _ b: ViewTransform) -> Bool {
@@ -115,7 +133,7 @@ package struct CinematicMove {
         let pace: Double
         switch style {
         case .subtle: pace = 1.35
-        case .cinematic: pace = 1.15
+        case .cinematic, .director: pace = 1.15
         case .explore: pace = 1.25
         }
         let factor = (0.65 + min(0.7, distance)) * pace * (final ? 1.15 : 1)
@@ -142,7 +160,7 @@ package struct CinematicMove {
 
 extension Config {
     package static let profileCameraKeys: Set<String> = [
-        "smart-zoom", "cinematic-motion", "cinematic-style", "cinematic-ending", "cinematic-close-ups",
+        "smart-zoom", "cinematic-motion", "cinematic-style", "cinematic-ending", "cinematic-close-ups", "cinematic-attention",
         "cinematic-move-duration", "cinematic-pause-duration", "cinematic-max-zoom", "cinematic-intensity"
     ]
 

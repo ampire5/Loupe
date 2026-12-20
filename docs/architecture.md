@@ -26,6 +26,10 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
   active session. `MissionTabSessions` owns the selected logical tab and inactive tab snapshots for each window.
 - `ViewerWindowController` owns the AppKit view hierarchy, source adapters, panel presentation and one
   `ViewerSession`. `ViewerView` handles input/visual motion; `RenderLoop` owns the render thread.
+  Both display clocks check the owning run loop before touching renderer state. A deferred
+  callback from the main transaction during a Space switch leaves the pending frame for that owner.
+  Check the gate with `--cinematic-bench --clock-owner` and fullscreen hide/return during motion
+  with `--cinematic-bench --space-loss --use-renderer-receipt` and two photos in a debug build.
   `ActiveViewerContent` owns the mounted PDF reader or photo comparison and their visibility,
   replacement and teardown. The window mounts the view, coordinates focus and retains the underlying
   browser and viewer. Hiding suspends work without replacing the view. Overview suppresses PDF search
@@ -199,6 +203,11 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
    protected regions → `SubjectComposition.resolve` → feasible pan before minimum outzoom. `BrowseFraming` owns
    cross-photo centre memory; current-photo constraints always win. The profile editor owns only its draft;
    `DetectorProfileFiles` serializes profile writes, and tab/folder options use the existing config layering.
+   With selected protection and positive `adaptive-context`, `SmartComposition` separates
+   required subjects from additional mapped detections. `SubjectComposition.resolve` compares the protected
+   group and a wider framing using the actual viewport. The worst lost fraction per additional category
+   determines how much scale the wider view can give up. Other protected head classes remain required.
+   See `AdaptiveFramingTests`.
 7. Zoom menu crop shortcuts (⌥1/⌥2, plus Shift to save and advance) route only to the key viewer; repeats and
    attached sheets and text input are rejected. `MainMenu` admits only these Option-digit commands alongside
    the existing Command/Control shortcuts. The viewer shows intent/file confirmation after successful persistence.
@@ -711,6 +720,10 @@ respectively. `CinematicController` owns the schedule and uses `CinematicMove` f
 and a bounded pull-back on long pans. Slideshows cap the route at two moves. Static framing applies the
 chosen endpoint. See [Cinematic SmartZoom](cinematic-smart-zoom.md) and `CinematicRouteTests`.
 
+With adaptive context enabled, Auto establishes the composition before considering close-ups.
+Multiple instances of a single leading kind can open as a group and end together. Individual stops
+use ordinary selected protections so a wide establishing shot does not suppress detail.
+
 `ViewerView` gives the camera temporary ownership of the visible transform, keeps the tab's framing
 memory separate and relinquishes ownership before processing a manual gesture. Hidden and superseded
 visits cancel their route. The camera settles on a static view when motion is disabled by accessibility.
@@ -725,6 +738,23 @@ Vision uses `Settings.editConfigFile` for global defaults. Framing and Tools are
 The controller publishes route start and end to the sidebar and skips per-frame group evaluation.
 `ZoomRules(config:editingProfile:)` keeps the editable profile accessible while its detector is unavailable.
 The viewer uses the ordinary initializer and continues to fall back to Vision.
+A named profile can carry a bounded detector-specific reference table in `director-style`.
+`DirectorStyle` scores nearby Auto crops inside the ordinary protection solver. The
+`scene-context` flag changes reference weights using the current category counts.
+Pan-only and explicit steady centers bypass this step. The private reference table stays
+in the detector profile and is retained in learned profile snapshots.
+`cinematic-attention` enables `CameraAttention` on the existing plan. It checks
+per-subject visibility and detail, including partial crops during interpolated moves,
+before reordering or dropping stops. The chosen ending and required group opening stay fixed.
+In Director mode, `CinematicPath` also proposes up to two wider protected variants.
+`CinemaDirector` ranks ordered paths of at most three stops using a frozen linear
+model. Only Automatic can switch endpoints. The viewer's `CinematicController`
+counts actual play starts per URL for the latest 64 photos and cycles through up to
+five near-scoring distinct routes. It retains no pixels and does not persist history.
+The expandable comparison in `SmartZoomPanel` computes weighted reference summaries
+and Auto crop estimates using a copy of the tab's browse state and available boxes.
+It cancels outstanding work on collapse, replacement or hide.
+See `CinemaDirectorTests`, `DirectorStyleTests` and the [SmartZoom panel measurements](bench/director-framing.md).
 The Interface settings control movement independently of the photo-transition style. View › Preview
 Cinematic Motion runs one route for the current photo. See `CinematicPathTests` and `--cinematic-bench`.
 

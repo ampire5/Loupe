@@ -13,6 +13,9 @@ public struct SubjectComposition: Equatable, Sendable {
     public var support: CGRect? = nil
     public var circles: [Region] = []
     public var protectedRegions: [Region] = []
+    var directorScene: DirectorScene?
+    var adaptiveContext = 0.0
+    var contextRegions: [Region] = []
 
     /// The desired center projected onto the range preserving every selected box where it fits.
     /// An oversized axis keeps the weighted center; photo bounds always take precedence.
@@ -108,18 +111,34 @@ extension SubjectFraming {
         var result = SubjectComposition(frame: valid, desiredCenter: CGPoint(x: sx / total, y: sy / total),
                                         maxZoom: options.maxZoom.isFinite ? min(max(options.maxZoom, 0.25), 4) : 1,
                                         panOverflow: options.panOverflow, objects: objects)
+        result.directorScene = options.directorStyle?.prepare(boxes, framing: framing, adapt: options.sceneContext)
         result.support = validRect(union)
         result.circles = circles
-        let protectedKinds = options.protectionScope == .selected ? Array(byKind.keys) : Array(Set(SubjectKind.vision + boxes.detections.map(\.kind))).sorted { $0.rawValue < $1.rawValue }
-        for protectedKind in protectedKinds {
-            guard let cut = options.cropLimit(for: protectedKind, framing: context) else { continue }
-            let padding = options.protectionPadding(for: protectedKind, framing: context)
-            let protectedBoxes = options.protectionScope == .selected
-                ? (byKind[protectedKind] ?? []).map(\.rect) : boxes.boxes(protectedKind, framing: context)
-            for raw in protectedBoxes.compactMap(validRect) {
-                guard let padded = validRect(raw.insetBy(dx: -raw.width * padding, dy: -raw.height * padding)) else { continue }
-                let required = padded.insetBy(dx: padded.width * cut, dy: padded.height * cut)
-                result.protectedRegions.append(.init(kind: protectedKind, rect: required))
+        let selectedOnly = options.protectionScope == .selected
+        let adaptive = selectedOnly && options.adaptiveContext > 0
+        if adaptive { result.adaptiveContext = options.adaptiveContext }
+        func protect(_ raw: CGRect, kind: SubjectKind, optional: Bool) {
+            guard let cut = options.cropLimit(for: kind, framing: context),
+                  let rect = validRect(raw) else { return }
+            let pad = options.protectionPadding(for: kind, framing: context)
+            guard let padded = validRect(rect.insetBy(dx: -rect.width * pad, dy: -rect.height * pad)) else { return }
+            let region = SubjectComposition.Region(kind: kind,
+                rect: padded.insetBy(dx: padded.width * cut, dy: padded.height * cut))
+            if optional { result.contextRegions.append(region) }
+            else { result.protectedRegions.append(region) }
+        }
+        if selectedOnly {
+            for region in selected { protect(region.rect, kind: region.kind, optional: false) }
+            if adaptive {
+                for d in boxes.detections where d.score >= context.score && byKind[d.kind] == nil {
+                    protect(d.rect, kind: d.kind, optional: !context.heads.contains(d.kind))
+                }
+            }
+        } else {
+            let kinds = Set(SubjectKind.vision + boxes.detections.map(\.kind))
+            for kind in kinds.sorted(by: { $0.rawValue < $1.rawValue }) {
+                guard options.cropLimit(for: kind, framing: context) != nil else { continue }
+                for rect in boxes.boxes(kind, framing: context) { protect(rect, kind: kind, optional: false) }
             }
         }
         return result

@@ -7,6 +7,7 @@ import QuartzCore
     struct Configuration: Equatable {
         var enabled = false
         var closeUps = false
+        var attention = false
         var panOnly = false
         var preview = false
         var afterBurst = false
@@ -85,6 +86,9 @@ import QuartzCore
     var onDetectionTimeout: ((Visit) -> Void)?
     var onResolved: ((Visit, Outcome) -> Void)?
     var fit: ViewTransform? { route?.fit }
+    // Per viewer, retain no images. Repeated previews and revisits share a turn.
+    private var recentDirectors: [(url: URL, turn: Int)] = []
+    private var directorSequence = 0
     var visit: Visit? { route?.visit }
     var needsAppearance: Bool { route.map { $0.request == nil && $0.firstPresentation == nil } ?? false }
     var isMoving: Bool { route?.leg != nil }
@@ -124,8 +128,9 @@ import QuartzCore
             return
         } else {
             let config = current.configuration
+            let turn = recentDirectors.first { $0.url == visit.url }?.turn ?? directorSequence
             var stops = plan.stops(from: current.fit, style: config.style, ending: config.ending,
-                                        maximumStops: config.maximumStops)
+                                        maximumStops: config.maximumStops, variation: config.movementMS > 0 ? turn : 0)
             // A deliberate replay at the endpoint can reveal context before returning.
             if stops.isEmpty, config.preview, !config.panOnly, config.movementMS > 0,
                !plan.views.isEmpty, current.fit.scale > current.fit.fitScale * 1.15 {
@@ -242,6 +247,14 @@ import QuartzCore
         }
         wait?.cancel()
         wait = nil
+        if current.configuration.style == .director {
+            let url = current.visit.url
+            let turn = recentDirectors.first { $0.url == url }?.turn ?? directorSequence
+            recentDirectors.removeAll { $0.url == url }
+            recentDirectors.insert((url, turn &+ 1), at: 0)
+            if recentDirectors.count > 64 { recentDirectors.removeLast() }
+            directorSequence &+= 1
+        }
         startLeg(from: current.fit, to: first, final: targets.count == 1, config: current.configuration)
     }
 

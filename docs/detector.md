@@ -133,6 +133,24 @@ while circle support, per-class protection, photo bounds and scale limits constr
 in; `pan-overflow=fit` reduces scale when necessary to fit the group, while `keep` preserves scale and keeps an object
 visible if the weighted centre lands in empty space.
 
+### Adaptive framing
+
+Set `protection-scope = selected` and `adaptive-context = 25%` in a named profile to opt in.
+Keep higher priority combinations ahead of their subsets. For example, put `cat+ball` before
+`cat` if the pair should win whenever both detections are present.
+
+Auto first frames the selected group. Use `max-crop` to specify which additional detector categories
+are eligible for protection. A zero cut protects the whole box. Configured heads with protection enabled
+remain required. For each other eligible category, Loupe measures how much of its most clipped protected
+region is missing. It tries a second framing that includes all these regions. At 25%, one completely
+missing category can justify keeping 75% of the original scale, two can justify keeping 56.25%.
+A partial cut counts proportionally in log scale. If a pan is enough, no zoom is sacrificed.
+
+The default is zero. The option accepts 0–100% and leaves Pan and all-object protection unchanged.
+Cinema uses the adaptive view to establish the scene, then allows separate views of the subjects.
+
+### Configuration compatibility
+
 Legacy `reach` and `min-frame` are accepted for configuration compatibility but do not reject complete groups or
 control the new composition. Changing a profile does not need inference again; changing a model or class mapping does.
 

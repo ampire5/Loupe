@@ -786,8 +786,29 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         DebugLog.log("resume")
     }
 
+    // During a Space switch Core Animation can dispatch a deferred update from
+    // the main transaction flush while the render thread is encoding a frame.
+    // Reject it before even reading the clocks. The owning link will sample the
+    // pending generation on its next tick without retaining a stale drawable.
+    private var acceptsDisplayTick: Bool {
+        state.withLock { !$0.stopped && $0.runLoop === CFRunLoopGetCurrent() }
+    }
+
+    #if DEBUG
+    /// Exercise the same entry gate from both threads without needing a visible drawable.
+    func probeDisplayClockOwner(_ done: @escaping @Sendable (Bool) -> Void) -> Bool {
+        guard let loop = state.withLockUnchecked({ $0.runLoop }) else { return false }
+        let rejectsMain = !acceptsDisplayTick
+        CFRunLoopPerformBlock(loop, CFRunLoopMode.defaultMode.rawValue) { @Sendable [self] in
+            done(rejectsMain && acceptsDisplayTick)
+        }
+        CFRunLoopWakeUp(loop)
+        return true
+    }
+    #endif
+
     @objc func tickReturn(_ clock: CADisplayLink) {
-        guard returnClock === clock else { return }
+        guard acceptsDisplayTick, returnClock === clock else { return }
         let snapshot = state.withLock { $0 }
         guard !snapshot.stopped, let opening = snapshot.opening, opening.reverse62 != nil,
               snapshot.generation != drawnGeneration || drawnPhotoTransitionRunning else { return }
@@ -798,8 +819,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
     }
 
     func metalDisplayLink(_ link: CAMetalDisplayLink, needsUpdate update: CAMetalDisplayLink.Update) {
-        guard returnClock == nil, link === self.link else { return }
-        guard !state.withLock({ $0.stopped }) else { return }   // the stop block is queued behind this callback
+        guard acceptsDisplayTick, returnClock == nil, link === self.link else { return }
         // Late latch: wait (on this dedicated thread) until half a period away from the input phase, but
         // never closer than `latchMargin` to the deadline. The log line carries the callback's own time.
         let callbackTime = CACurrentMediaTime()

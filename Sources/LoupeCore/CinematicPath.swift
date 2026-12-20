@@ -26,7 +26,7 @@ package enum CinematicPath {
     package static func plan(from start: ViewTransform, boxes: SubjectBoxes, chain: [SubjectKind],
                                 options: CompositionOptions, size: Double,
                                 maximumFitScale: Double, intensity: Double, mode: SmartZoomMode = .frame,
-                                closeUps: Bool = false, framing: DetectorFraming = SubjectFraming.detector) -> CinematicPlan {
+                                closeUps: Bool = false, attention: Bool = false, director: Bool = false, framing: DetectorFraming = SubjectFraming.detector) -> CinematicPlan {
         guard mode != .off, intensity > 0, maximumFitScale > 0, !boxes.isEmpty else { return .init(views: []) }
         // The live transform starts playback. Always derive the destination from a
         // stable reference so replaying a partial-strength move cannot compound it.
@@ -34,32 +34,42 @@ package enum CinematicPath {
         fit.center = CGPoint(x: 0.5, y: 0.5)
         let emphasize = closeUps && mode == .frame
         var plan = CinematicPlan(views: [])
+        plan.skipRepeats = attention
+        if attention || director { plan.attention = CameraAttention(boxes: boxes, framing: framing, chain: chain) }
         var favorite: SubjectKind?
         var visitedRegions: [CGRect] = []
         var detailRegions: [CGRect] = []
         let cameraLimit = max(fit.scale, fit.fitScale * maximumFitScale)
+        let adaptive = options.adaptiveContext > 0 && options.protectionScope == .selected && mode == .frame
+        // Context belongs to the establishing shot. Carrying it into a close-up can
+        // force every individual stop back out to the same group framing.
+        var detailOptions = options
+        detailOptions.adaptiveContext = 0
         var details: ArraySlice<SubjectKind> = []
         var remaining = chain[...]
         while !details.isEmpty || !remaining.isEmpty {
             let isDetail = !details.isEmpty
             let kind = isDetail ? details.removeFirst() : remaining.removeFirst()
             let compositions: [SubjectComposition]
-            if kind.isCombination {
-                compositions = SubjectFraming.composition(boxes, kind: kind, options: options,
+            let opening = adaptive && plan.views.isEmpty
+            let shotOptions = adaptive && !opening ? detailOptions : options
+            if kind.isCombination || opening {
+                compositions = SubjectFraming.composition(boxes, kind: kind, options: shotOptions,
                                                           imageSize: fit.imageSize, framing: framing).map { [$0] } ?? []
             } else {
                 let rects = boxes.boxes(kind, framing: framing).compactMap(SubjectFraming.validRect)
                     .sorted { $0.midX == $1.midX ? $0.midY < $1.midY : $0.midX < $1.midX }
                 compositions = rects.compactMap { rect in
                     SubjectFraming.composition(boxes, selected: [.init(kind: kind, rect: rect)], expandHeads: true,
-                                               options: options, imageSize: fit.imageSize, framing: framing)
+                                               options: shotOptions, imageSize: fit.imageSize, framing: framing)
                 }
             }
             for var composition in compositions {
                 let visited = isDetail ? detailRegions : visitedRegions
                 if composition.objects.contains(where: { rect in visited.contains { $0.intersects(rect) } }) { continue }
                 composition.maxZoom = min(composition.maxZoom, cameraLimit)
-                let detail = emphasize && !kind.isCombination
+                let multiple = opening && !kind.isCombination && composition.objects.count > 1
+                let detail = emphasize && !kind.isCombination && !multiple
                 let framingSize = detail ? 1 : size
                 // Keep the profile's protected area in frame even at partial strength.
                 if mode == .frame { composition.panOverflow = .fit }
@@ -83,7 +93,11 @@ package enum CinematicPath {
                     guard target.scale >= overview.scale * 1.15 else { continue }
                 }
                 guard (changed || plan.views.isEmpty), !plan.views.contains(target) else { continue }
-                if plan.views.isEmpty && kind.isCombination {
+                if multiple {
+                    plan.opensWithGroup = true
+                    plan.ambiguous = true
+                    details = [kind]
+                } else if plan.views.isEmpty && kind.isCombination {
                     // Only visit members the profile also allows as standalone subjects.
                     // Stable sorting preserves chain order for equal weights.
                     plan.opensWithGroup = true
@@ -108,6 +122,14 @@ package enum CinematicPath {
                     }
                 }
                 // Keep an already framed overview as a possible endpoint.
+                if director, mode == .frame, plan.alternatives.count < 2, target.scale > fit.scale * 1.15 {
+                    // A second crop of this group, still subject to the same protection
+                    // and camera limits, can bridge the overview and the closest shot.
+                    let scale = max(fit.scale, target.scale * 0.82)
+                    let wider = composition.resolve(fit.withMode(.actual(scale)), autoZoom: false,
+                        size: framingSize, preferredCenter: target.center).transform
+                    if CinematicPlan.distance(wider, fit) >= 0.10 { plan.alternatives.append(wider) }
+                }
                 plan.views.append(changed ? target : fit)
                 if plan.views.count == 4 { return plan }
                 if isDetail { detailRegions.append(contentsOf: composition.objects) }

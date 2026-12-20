@@ -1201,6 +1201,7 @@ import Foundation
 
 /// One valid and one invalid sample value per key (nil: the key has no invalid value).
 private let keySamples: [String: (valid: String, invalid: String?)] = [
+    "cinematic-attention": ("yes", "maybe"),
     "cinematic-close-ups": ("yes", "maybe"),
     "cinematic-style": ("explore", "fast"), "cinematic-ending": ("subject", "last"),
     "cinematic-motion": ("yes", "maybe"), "cinematic-move-duration": ("0", "6001"),

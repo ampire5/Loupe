@@ -67,6 +67,7 @@ public struct FramingProfile: Equatable, Sendable, Codable {
     }
     public var values: [String: String] {
         var v = composition.values
+        v["director-style"] = composition.directorData
         v["size"] = "\(size * 100)%"; v["chain"] = chain.map(\.rawValue).joined(separator: ",")
         return v
     }
@@ -92,7 +93,10 @@ public struct FramingProfile: Equatable, Sendable, Codable {
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: Keys.self)
         try c.encode(name, forKey: .name); try c.encode(chain, forKey: .chain)
-        try c.encode(size, forKey: .size); try c.encode(composition.values, forKey: .composition)
+        try c.encode(size, forKey: .size)
+        var settings = composition.values
+        settings["director-style"] = composition.directorData
+        try c.encode(settings, forKey: .composition)
     }
 }
 

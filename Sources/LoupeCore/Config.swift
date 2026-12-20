@@ -362,6 +362,7 @@ public struct Config: Equatable, Sendable {
     public static let photoTransitionDurationRange = 0...1500
 
     public var cinematicMotion = Bundle.main.object(forInfoDictionaryKey: "LoupeZoomLab") as? Bool == true
+    public var cinematicAttention = false
     public var cinematicCloseUps = false
     public var cinematicStyle = CinematicStyle.cinematic
     public var cinematicEnding = CinematicEnding.automatic
@@ -756,7 +757,7 @@ public struct Config: Equatable, Sendable {
                               "photo-transition-debounce", "photo-transition-resume",
                               "photo-flow-analysis", "photo-flow-warp", "photo-flow-smoothing", "photo-flow-raw-smoothing",
                               "photo-flow-adaptive", "photo-flow-subpixel", "photo-flow-occlusion",
-                              "cinematic-motion", "cinematic-style", "cinematic-ending", "cinematic-close-ups", "cinematic-move-duration", "cinematic-pause-duration",
+                              "cinematic-motion", "cinematic-style", "cinematic-ending", "cinematic-close-ups", "cinematic-attention", "cinematic-move-duration", "cinematic-pause-duration",
                               "cinematic-max-zoom", "cinematic-intensity", "photo-slideshow-dwell",
                               "spread", "spread-shift", "spread-direction", "spread-landscape", "spread-wide-ratio",
                               "thumb-wheel-zoom", "thumb-zoom-speed", "thumb-zoom-stops", "thumb-zoom-invert",
@@ -889,6 +890,7 @@ public struct Config: Equatable, Sendable {
         case "photo-flow-subpixel": return photoOpticalFlow.subpixel ? "yes" : "no"
         case "photo-flow-occlusion": return photoOpticalFlow.occlusion ? "yes" : "no"
         case "cinematic-motion": return cinematicMotion ? "yes" : "no"
+        case "cinematic-attention": return cinematicAttention ? "yes" : "no"
         case "cinematic-close-ups": return cinematicCloseUps ? "yes" : "no"
         case "cinematic-style": return cinematicStyle.rawValue
         case "cinematic-ending": return cinematicEnding.rawValue
@@ -1199,6 +1201,9 @@ public struct Config: Equatable, Sendable {
         case "cinematic-motion":
             guard let enabled = Self.bool(value) else { return .badValue }
             cinematicMotion = enabled
+        case "cinematic-attention":
+            guard let enabled = Self.bool(value) else { return .badValue }
+            cinematicAttention = enabled
         case "cinematic-close-ups":
             guard let enabled = Self.bool(value) else { return .badValue }
             cinematicCloseUps = enabled

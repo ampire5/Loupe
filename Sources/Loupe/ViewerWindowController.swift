@@ -4510,7 +4510,7 @@ import UniformTypeIdentifiers
     }
 
     private static func cinematicConfiguration(_ config: Config) -> CinematicController.Configuration {
-        .init(enabled: config.cinematicMotion, closeUps: config.cinematicCloseUps, style: config.cinematicStyle, ending: config.cinematicEnding,
+        .init(enabled: config.cinematicMotion, closeUps: config.cinematicCloseUps, attention: config.cinematicAttention, style: config.cinematicStyle, ending: config.cinematicEnding,
             movementMS: config.cinematicMoveMilliseconds, pauseMS: config.cinematicPauseMilliseconds,
             maximumFitScale: config.cinematicMaxZoom, intensity: config.cinematicIntensity)
     }
@@ -6105,6 +6105,11 @@ import UniformTypeIdentifiers
 
     func makeSmartZoomPanel() -> SmartZoomPanel {
         let panel = SmartZoomPanel()
+        panel.directorInput = { [weak self] in
+            guard let self else { return nil }
+            return DirectorComparison(config: effectiveConfig, boxes: session.entry.flatMap { session.subjectBoxes($0.url) },
+                                      view: session.transform, browse: session.browse)
+        }
         panel.source = { [weak self] in
             guard let self else { return .init(mode: .off, profile: "Vision", profiles: [], groups: [], selected: nil,
                 kinds: [], options: .init(), size: 0.6, note: "No photo", showsBoxes: false) }
@@ -6143,7 +6148,8 @@ import UniformTypeIdentifiers
                 camera: viewerView.cinematicConfiguration, canPreview: canPreviewCinematicMotion,
                 playing: viewerView.isCinematicRouteInProgress, followed: session.browse.followed, modelUnavailable: unavailable,
                 cameraEdited: rules.detector.map { cameraDrafts[$0.name] != nil } ?? false,
-                savingProfile: smartZoomSaveInFlight)
+                savingProfile: smartZoomSaveInFlight,
+                directorProfiles: Set(effectiveConfig.detectorSetup.modes.filter { $0.composition.hasDirectorStyle }.map(\.name)))
         }
         panel.editCamera = { [weak self] key, value in
             guard let self else { return }
@@ -6168,6 +6174,12 @@ import UniformTypeIdentifiers
         panel.chooseWorkflow = { [weak self] in self?.selectZoomWorkflow($0) }
         panel.chooseMode = { [weak self] in self?.setSmartZoomMode($0) }
         panel.chooseProfile = { [weak self] in self?.setDetector($0 == "Vision" ? nil : $0) }
+        panel.chooseDirector = { [weak self] name in
+            guard let self else { return }
+            let playing = session.smartZoom.mode != .off && effectiveConfig.cinematicMotion
+            setDetector(name)
+            if playing { selectZoomWorkflow(.cinema) }
+        }
         panel.chooseGroup = { [weak self] kind in
             guard let self else { return }; session.browse.followed = kind
             if session.smartZoom.mode == .off { setSmartZoomMode(preferredSmartMode) }
