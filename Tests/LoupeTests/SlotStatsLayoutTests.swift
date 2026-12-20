@@ -7,6 +7,74 @@ import LoupeRender
 
 @Suite(.serialized) @MainActor struct SlotStatsLayoutTests {
     @Test(arguments: [1, 2])
+    func folderProgressStaysInsideTheBarAndOnlyFlashesOnNavigation(rows: Int) throws {
+        _ = NSApplication.shared
+        var config = Config()
+        config.statsBarRows = rows
+        let bar = StatsBar(frame: NSRect(x: 0, y: 0, width: 320, height: StatsBar.height(rows: rows)))
+        bar.apply(config)
+        let track = bar.positionTrack
+        var status = ImageStatus()
+        status.count = 3
+        status.progress = 1.0 / 3
+        bar.update(status)
+        let fade = try #require(track.animation(forKey: "positionFade") as? CAKeyframeAnimation)
+        #expect(fade.duration == 1 && track.opacity == 0)
+        #expect(bar.bounds.contains(track.frame))
+        #expect(track.frame.minX == 12 && track.frame.maxY == bar.bounds.maxY - 1)
+        #expect(abs(bar.positionFill.frame.width - track.frame.width / 3) <= 0.5)
+        #expect(bar.hitTest(CGPoint(x: track.frame.midX, y: track.frame.midY)) == nil)
+        track.removeAllAnimations()
+        status.decodeMilliseconds = 37
+        status.facts = [.init(.zoom, "150 %")]
+        bar.update(status)
+        #expect(track.animation(forKey: "positionFade") == nil)
+        status.progress = 2.0 / 3
+        bar.update(status)
+        #expect(track.animation(forKey: "positionFade") != nil)
+        #expect(abs(bar.positionFill.frame.width - 2 * track.frame.width / 3) <= 0.5)
+        status.progress = 1
+        bar.update(status)
+        #expect(bar.positionFill.frame == track.bounds)
+        config.statsProgress = false
+        bar.apply(config)
+        #expect(track.animation(forKey: "positionFade") == nil)
+        status.count = 1
+        bar.update(status)
+        config.statsProgress = true
+        bar.apply(config)
+        #expect(track.animation(forKey: "positionFade") == nil)
+    }
+
+    @Test(arguments: [1, 2])
+    func compactStatsKeepPositionFilenameAndZoom(rows: Int) throws {
+        _ = NSApplication.shared
+        var config = Config()
+        config.statsBarRows = rows
+        config.statsIcons = true
+        let bar = StatsBar(frame: NSRect(x: 0, y: 0, width: 320, height: StatsBar.height(rows: rows)))
+        bar.apply(config)
+        var status = ImageStatus()
+        status.title = "Portrait_001.jpg"
+        status.folder = URL(fileURLWithPath: "/Demo/Studio session")
+        status.facts = [.init(.position, "1 / 141"), .init(.zoom, "Manual · 275 %", tone: .adjusted)]
+        status.compactZoom = "275 %"
+        bar.update(status)
+        for width: CGFloat in [320, 1280, 320] {
+            bar.setFrameSize(.init(width: width, height: bar.frame.height))
+            bar.layoutSubtreeIfNeeded()
+            let labels = bar.subviews.flatMap { [$0] + $0.subviews }.compactMap { $0 as? NSTextField }
+                .filter { !$0.isHiddenOrHasHiddenAncestor }
+            let filename = try #require(labels.first { $0.stringValue == status.title })
+            #expect(filename.frame.width >= filename.attributedStringValue.size().width)
+            for value in ["1 / 141", "275 %"] {
+                let label = try #require(labels.first { $0.stringValue.contains(value) })
+                #expect(label.frame.width >= label.attributedStringValue.size().width)
+            }
+        }
+    }
+
+    @Test(arguments: [1, 2])
     func statsKeepTheFilenameFolderNoticeAndZoomAtNarrowWidths(rows: Int) throws {
         _ = NSApplication.shared
         var config = Config()

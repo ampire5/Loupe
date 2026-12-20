@@ -200,8 +200,18 @@ import LoupeCore
         NSSize(width: naturalWidth, height: ceil(ProCameraStyle.font(style.options.size).boundingRectForFont.height))
     }
 
+    /// A single essential fact can fit even when its worst-case sample cannot.
+    var minimumWidth: CGFloat {
+        guard let first = priority.first(where: kinds.contains) else { return 0 }
+        return valueWidths[first] ?? 0
+    }
+
     /// Let the owner give any width between whole slots back to adjacent content.
-    func fittingWidth(in limit: CGFloat) -> CGFloat { width(for: fittingKinds(in: limit)) }
+    func fittingWidth(in limit: CGFloat) -> CGFloat {
+        let kept = fittingKinds(in: limit)
+        let reserved = width(for: kept)
+        return kept.count == 1 && reserved > limit ? minimumWidth : reserved
+    }
 
     private func fittingKinds(in limit: CGFloat) -> [ImageStatus.Kind] {
         var kept: [ImageStatus.Kind] = []
@@ -210,6 +220,8 @@ import LoupeCore
             guard width(for: candidate) <= limit + 0.5 else { break }
             kept = candidate
         }
+        if kept.isEmpty, minimumWidth > 0, minimumWidth <= limit,
+           let first = priority.first(where: kinds.contains) { return [first] }
         return kept
     }
 
@@ -220,7 +232,7 @@ import LoupeCore
         var anyShown = false
         for slot in slots {
             let visible = kept.contains(slot.kind)
-            let slotWidth = width(of: slot.kind)
+            let slotWidth = min(bounds.width, width(of: slot.kind))
             let present = visible && shown[slot.kind] != nil
             slot.label.isHidden = !present
             slot.hairline.isHidden = !(present && anyShown && style.hairlines)

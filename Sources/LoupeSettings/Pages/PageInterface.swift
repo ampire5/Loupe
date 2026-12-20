@@ -16,12 +16,10 @@ extension SettingsPanel {
                         + "everything in one row, the file's name and the folder's in the middle, between the facts and "
                         + "the date. Default One."),
             .toggle("stats-progress", "Folder progress", symbol: "rectangle.lefthalf.filled",
-                    description: "The strip is lightened from the left up to the photo's place in the folder "
-                        + "(N/M). Default on.",
+                    description: "Briefly show a progress bar above the photo counter when you change photos. Default on.",
                     nested: [
                         .number("stats-progress-opacity", "Brightness", step: 0.01,
-                                description: "How much lighter the passed part is: white over the strip at this "
-                                    + "opacity. 0.02–0.6, default 0.15."),
+                                description: "Brightness of the folder progress bar. 0.02–0.6, default 0.15."),
                     ]),
             .toggle("stats-modified", "Modification date", symbol: "calendar",
                     description: "Show when the file was last modified. Default on."),

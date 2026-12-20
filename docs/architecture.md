@@ -381,6 +381,11 @@ For an archive member, this directory sits beside the archive, and the key inclu
 The AVIF stores upright pixels and records the source orientation in EXIF; the viewer restores the stored axes
 for its alternate pyramid. The viewer prefers a valid saved alternate when opening a photo. Show Original is a
 per-photo presentation override and preserves the viewing geometry.
+
+`StatsBar` uses the counted folder position from `ViewerSession.imageStatus` to fill a short track above
+the photo counter. Navigation replaces a single Core Animation hold and fade. Zoom and EXIF updates
+leave it alone. See `SlotStatsLayoutTests`.
+
 The status bar pairs upscale state with zoom and reports the displayed result's oriented dimensions beside the
 source dimensions. The worker measures processing through texture creation. The timing follows the in-memory
 result and is absent for a copy decoded from disk.

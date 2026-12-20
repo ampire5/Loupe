@@ -571,7 +571,9 @@ import Testing
         preview.compactZoom = "275 %"
         preview.facts = preview.facts.map { $0.kind == .zoom ? .init(.zoom, $0.value, tone: .adjusted) : $0 }
         preview.decodeMilliseconds = 84
-        preview.progress = 0.42
+        preview.index = 58
+        preview.progress = 59.0 / 141
+        preview.facts = preview.facts.map { $0.kind == .position ? .init(.position, "59 / 141") : $0 }
         controller.updateStatus(preview)
         let backdrop = NSView()
         backdrop.wantsLayer = true
@@ -587,6 +589,9 @@ import Testing
         statsConfig.statsModified = false
         stats.apply(statsConfig)
         stats.update(preview)
+        // Bitmap caching reads model values. Freeze the visible phase of the one-shot animation.
+        stats.positionTrack.removeAnimation(forKey: "positionFade")
+        stats.positionTrack.opacity = 1
 
         let snapshots = ProcessInfo.processInfo.environment["LOUPE_STATUS_SNAPSHOT_DIR"].map { URL(fileURLWithPath: $0) }
             ?? FileManager.default.temporaryDirectory
