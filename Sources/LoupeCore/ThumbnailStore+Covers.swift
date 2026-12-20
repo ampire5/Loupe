@@ -99,7 +99,7 @@ extension ThumbnailStore {
         var counts: [URL: Int] = [:]
         for folder in folders {
             // `resolve` may block on a slow share: never on the actor.
-            guard let location = await Self.offActor({ locate(folder.appendingPathComponent("_")) }),
+            guard let location = await Self.offActor({ locate(folder.appendingPathComponent("_", isDirectory: false)) }),
                   let count = perform("counts", { try $0.fileCount(in: location) }) ?? nil else { continue }
             counts[folder] = count
         }
@@ -111,14 +111,14 @@ extension ThumbnailStore {
     /// queue in front of what the user clicked.
     public func folderSamples(_ folder: URL, limit: Int) async -> [URL] {
         let locate = self.locate
-        guard let location = await Self.offActor({ locate(folder.appendingPathComponent("_")) }),
+        guard let location = await Self.offActor({ locate(folder.appendingPathComponent("_", isDirectory: false)) }),
               let names = perform("samples", { try $0.namesWithThumbnails(in: location, limit: limit) }) else { return [] }
-        return names.map { folder.appendingPathComponent($0) }
+        return names.map { folder.appendingPathComponent($0, isDirectory: false) }
     }
 
     package func chapterSummary(_ folder: URL) async -> FolderSummary? {
         let locate = self.locate
-        guard let location = await Self.offActor({ locate(folder.appendingPathComponent("_")) }),
+        guard let location = await Self.offActor({ locate(folder.appendingPathComponent("_", isDirectory: false)) }),
               !Task.isCancelled else { return nil }
         return storedSummary(at: location)
     }
@@ -295,7 +295,7 @@ extension ThumbnailStore {
         let outcome = await Self.onThread(coverThreads, lane: CoverLane(network: network, resolving: true),
                                           timeout: network ? coverNetworkTimeout : coverLocalTimeout) {
             (_: @Sendable (ThumbnailLocation?) -> Bool) -> ThumbnailLocation? in
-            locate(folder.appendingPathComponent("_"))
+            locate(folder.appendingPathComponent("_", isDirectory: false))
         }
         switch outcome {
         case .value(let location?, _): return .place(.located(location))
@@ -973,10 +973,11 @@ extension ThumbnailStore {
             var remaining = picked.prefix(count)
             while let name = remaining.popFirst() {
                 guard await idleViewer() else { return nil }
-                let url = folder.appendingPathComponent(name)
+                // The listing already knows these are files. An inferred directory hint can stat a share on the store actor.
+                let url = folder.appendingPathComponent(name, isDirectory: false)
                 if canOverlap, let next = remaining.popFirst() {
                     async let first = coverCell(url, at: location?.sibling(name), maxPixel: maxPixel)
-                    async let second = coverCell(folder.appendingPathComponent(next), at: location?.sibling(next),
+                    async let second = coverCell(folder.appendingPathComponent(next, isDirectory: false), at: location?.sibling(next),
                                                  maxPixel: maxPixel)
                     let pair = await [first, second]
                     images.append(contentsOf: pair.compactMap { $0 })
@@ -1036,7 +1037,7 @@ extension ThumbnailStore {
             if let sub { images += sub.images.prefix(1) } else { notNow = true }
         }
         if notNow, images.count < count { return nil }
-        let keys = subfolders.map { Self.memoKey(folder.appendingPathComponent($0), nil) }
+        let keys = subfolders.map { Self.memoKey(folder.appendingPathComponent($0, isDirectory: true), nil) }
         if complete, keys.allSatisfy(emptyCovers.contains) {
             let key = Self.memoKey(folder, modified)
             emptyCovers.insert(key)
@@ -1180,7 +1181,7 @@ extension ThumbnailStore {
         var images: [CGImage] = []
         for name in names {
             guard !Task.isCancelled else { return nil }
-            let url = folder.appendingPathComponent(name)
+            let url = folder.appendingPathComponent(name, isDirectory: false)
             if ids[url] != nil || made[url] != nil, let cell = await stripCell(url, side: maxPixel) {
                 images.append(cell)
             } else if let stored = await storedCell(at: location.sibling(name), maxPixel: maxPixel) {

@@ -891,7 +891,9 @@ The source prepares streamed indexes, file positions and stamps off main before
 publishing. Provisional catalog listings also prepare their indexes and never
 supply verified stamps. The two most recent complete snapshots retain their indexes.
 `FolderBrowserSource` submits the viewport to the bounded thumbnail store and cover
-queue. `ThumbnailStore.encodedCell` checks revision before returning stored JPEG.
+queue. With `thumbs-ahead=folder`, the same requests also prepare the remaining photos
+and covers of the visible folders' subfolders for the catalog. `visible` and `off`
+limit generation to the requested files. `ThumbnailStore.encodedCell` checks revision before returning stored JPEG.
 Native covers reuse decoded mosaics. `BrowserImageStore` encodes image-only fallbacks
 on a serial utility task and drops obsolete slots. Parked windows share one extra
 image window's slot and byte limits. The preceding parked browser trims its images

@@ -1247,7 +1247,7 @@ extension Notification.Name {
         let ids = Array(pending.prefix(visiblePending)) + inView + pending.dropFirst(visiblePending)
             + asked.filter { !lastInView.contains($0) }
         let visible = visiblePending + inView.count
-        let makesSubfoldersAhead = onPilotJPEG == nil && !favorites && shownDated
+        let makesSubfoldersAhead = !favorites && shownDated
             && Settings.shared.config.thumbsAhead == .folder
         let aheadList = makesSubfoldersAhead ? aheadIDs(in: shownLocation) : []
         aheadSent = Set(aheadList)
@@ -1874,8 +1874,8 @@ extension Notification.Name {
                                        visible: shownIndices,
                                        inViewCount: files.prefix(while: inView.contains).lazy.filter { index[$0] != nil }.count,
                                        isKey: sourceTarget?.window?.isKeyWindow ?? false, isHome: true,
-                                       // The pilot and `thumbs-ahead = visible | off` generate only requested files.
-                                       visibleOnly: onPilotJPEG != nil || Settings.shared.config.thumbsAhead != .folder)
+                                       // `thumbs-ahead = visible | off` generate only requested files.
+                                       visibleOnly: Settings.shared.config.thumbsAhead != .folder)
         let stamps = self.stamps, thumbnails = self.thumbnails, window = thumbnailWindow
         let owner = listingOwner
         Task { @MainActor [weak self] in
