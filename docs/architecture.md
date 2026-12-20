@@ -630,7 +630,10 @@ independently. Their `FileViewVisit` survives a temporary cover so a later valid
 the same visit. WindowRegistry supplies window visibility. Hidden content, uncommitted scrub
 previews and Web Images do not advance history.
 
-File View and coverage use the same chunked utility reads. A partial read can supply known dates
+File View and coverage use the same chunked utility reads. The grid merges
+history and live changes by original listing URL. Only the update path resolves
+an incoming history key to a listing entry, avoiding per-card path normalization
+when the viewport changes. A partial read can supply known dates
 for Last Viewed while leaving coverage unknown. Ordered coverage uses positions in the specific
 list, independent of the last open position. Path moves update persisted and cached history, and
 late callbacks keep the newer date. See `ViewingCoverageTests` and `--file-view-history-bench`.
@@ -1361,9 +1364,29 @@ and page again after preparation, then accepts the texture map on presentation.
 The header metadata menu persists Always and Hidden as the existing Boolean and Hover as a string.
 New profiles use Hover. GridMetadataMode notifies mounted pages. Automatic Square names follow the
 pointer and selection in Hover mode. Facts follow only the pointer. Explicit label placement remains
-independent. GridHover animates the crop of the resident texture on the existing finite display link.
-Scroll, navigation, pause and focus loss discard hover. Reduce Motion retains contextual text.
+independent. GridHover publishes a crop target with its start time. GridMetal samples the crop
+and selection cue on the Metal presentation clock using the immutable prepared
+card. Intermediate frames reuse the cells and textures. Scroll, navigation,
+pause and focus loss discard hover. Reduce Motion retains contextual text.
 See GridCaptionTests and [scroll and hover measurements](bench/2026-12-20-native-grid.md).
+
+Timed native grid reveals use a GridScrollMotion owned by Native55. The grid
+prepares the viewport and one viewport of travel, including placeholder geometry
+outside the bounded image-demand window. RenderLoop translates the prepared
+quads at the drawable's presentation timestamp. Incomplete coverage limits
+travel until another prepared interval arrives. GridScrollDelivery retains one
+replaceable main-actor receipt and synchronizes the clip view and projected hit
+map to actual presentations. Preparation resumes when half of the extra
+viewport is traversed and follows resident image updates. Manual scroll and
+input, a layout or listing change, hiding and teardown retire the flight. The
+last presented offset is the starting point for new input. With no pending
+motion or preparation, both display links idle. Arrow navigation enables the
+finite reveal when moving a selected card into view. Reduce Motion keeps
+immediate reveals. Sideways folder transitions also sample their translation,
+fade and decoration phase on the render clock using the same prepared quads.
+The variable per-card layout, carousel and chapter projections retain their
+existing host-driven geometry path. The GPU and CPU reference projection tests
+live under HomeScreenKit's GridMetalTests.
 
 General → Home exposes `tab-captions` and `zen-mode`. Zen temporarily suppresses grid text,
 tab strip and overview captions, and recent cover labels. Tab and grid preferences stay intact.

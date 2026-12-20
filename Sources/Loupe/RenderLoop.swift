@@ -1,4 +1,5 @@
 import CoreGraphics
+import GridMetal
 import Foundation
 import LoupeCore
 import LoupeRender
@@ -45,6 +46,82 @@ struct GridFrame61: Sendable {
     let viewport:CGRect
     let presented:@MainActor @Sendable (Double)->Void
     let gpu:@MainActor @Sendable (Double)->Void
+    var translation: CGPoint = .zero
+    var scroll: GridScrollFrame?
+    var slide: GridSlideFrame?
+    var contentOpacity: Float = 1
+    var decorations: Bool = true
+}
+
+struct GridSlideFrame: Sendable {
+    let motion: GridSlideMotion
+    let presented: @MainActor @Sendable (Double, GridSlideMotion.Sample) -> Void
+}
+
+struct GridScrollFrame: Sendable {
+    let delivery: GridScrollDelivery
+    var motion: GridScrollMotion { delivery.motion }
+    let baseTop: CGFloat
+    let coverage: ClosedRange<CGFloat>
+    let presented: @MainActor @Sendable (Double, GridScrollMotion.Sample) -> Void
+    let bench: (@Sendable (Double, Double, Double) -> Void)?
+}
+
+/// Each flight has one replaceable main-actor receipt, even when the main
+/// queue is blocked while several Metal drawables continue to present.
+final class GridScrollDelivery: Sendable {
+    private struct Receipt: Sendable {
+        let time: Double
+        let sample: GridScrollMotion.Sample
+        let action: @MainActor @Sendable (Double, GridScrollMotion.Sample) -> Void
+    }
+    private struct Mailbox {
+        var pending: Receipt?
+        var time = 0.0
+        var queued = false
+        var cancelled = false
+    }
+    let motion: GridScrollMotion
+    private let mailbox = OSAllocatedUnfairLock(initialState: Mailbox())
+
+    init(_ motion: GridScrollMotion) { self.motion = motion }
+
+    func record(_ sample: GridScrollMotion.Sample, at time: Double,
+                action: @escaping @MainActor @Sendable (Double, GridScrollMotion.Sample) -> Void) {
+        let schedule = mailbox.withLock { box in
+            guard !box.cancelled, time > box.time else { return false }
+            motion.record(sample, at: time)
+            box.time = time
+            box.pending = Receipt(time: time, sample: sample, action: action)
+            guard !box.queued else { return false }
+            box.queued = true
+            return true
+        }
+        if schedule { DispatchQueue.main.async { self.deliver() } }
+    }
+
+    @MainActor private func deliver() {
+        let receipt = mailbox.withLock { box in
+            let value = box.pending
+            box.pending = nil
+            box.queued = false
+            return value
+        }
+        if let receipt { receipt.action(receipt.time, receipt.sample) }
+    }
+
+    @MainActor func cancel() -> CGFloat {
+        let (receipt, top) = mailbox.withLock { box in
+            box.cancelled = true
+            let value = box.pending
+            box.pending = nil
+            return (value, motion.cancel())
+        }
+        // Input immediately consumes the last actual hit map, including a
+        // pending receipt whose normal main-queue block has not executed yet.
+        if let receipt { receipt.action(receipt.time, receipt.sample) }
+        return top
+    }
 }
 
 final class Opening58: Sendable {
@@ -827,7 +904,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         let (wanted, early) = state.withLock { s -> (TimeInterval, Snapshot) in
             // Autonomous geometry is sampled at the drawable's presentation time.
             // Waiting for a main-thread input phase can only spend render budget.
-            (s.viewerMotion == nil ? s.inputPhase.latchDelay(callbackAt: callbackTime, period: period) : 0, s)
+            (s.viewerMotion == nil && s.grid61?.scroll == nil && s.grid61?.slide == nil ? s.inputPhase.latchDelay(callbackAt: callbackTime, period: period) : 0, s)
         }
         let latch = min(wanted, target - Self.latchMargin - callbackTime)
         let latching = latch >= Self.minLatch
@@ -848,7 +925,10 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
             let retryCapture = !s.browser62 && s.grid61 == nil && s.transitionStyle != .instant && !s.held
                 && photoTransitions?.requestCaptureRetry(generation: s.generation) == true
             let action = idlePolicy.frame(changed: s.generation != drawnGeneration || drawnColorRunning
-                || drawnPhotoTransitionRunning || drawnMotionRunning
+                || drawnPhotoTransitionRunning || drawnMotionRunning || drawnGridMotionRunning
+                || s.grid61.map { $0.prepared.animationEndTime > presentationTime ||
+                    $0.slide.map { !$0.motion.sample(at: presentationTime).finished } == true ||
+                    $0.scroll.map { $0.motion.wantsFrame(in: $0.coverage) } == true } == true
                 || s.viewerMotion.map { !$0.isFinished(at: presentationTime) } == true
                 || retry || retryCapture, at: target)
             if action == .pause { s.paused = true }
@@ -866,6 +946,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
                 drawnColorRunning=false
                 drawnPhotoTransitionRunning=false
                 drawnMotionRunning=false
+                drawnGridMotionRunning=false
                 break
             }
             let drawable = update.drawable
@@ -874,13 +955,17 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
             if let grid=snapshot.grid61 {
                 let key=(serial:snapshot.gridSerial64,attempt:snapshot.gridRetries61,
                          width:drawable.texture.width,height:drawable.texture.height)
-                if let previousGrid64, previousGrid64==key {
+                let moving = grid.prepared.animationEndTime > presentationTime ||
+                    grid.slide.map { !$0.motion.sample(at: presentationTime).finished } == true ||
+                    grid.scroll.map { $0.motion.wantsFrame(in: $0.coverage) } == true
+                if let previousGrid64, previousGrid64==key, !moving, !drawnGridMotionRunning {
                     drawnGeneration=snapshot.generation
                     break
                 }
-                drawGrid61(grid,drawable,snapshot.generation,key)
+                drawGrid61(grid,drawable,snapshot.generation,key,time:presentationTime, moving:moving)
                 break
             }
+            drawnGridMotionRunning=false
             let choice = LatchedFrame.choose(
                 drawable: CGSize(width: drawable.texture.width, height: drawable.texture.height),
                 latched: snapshot.transform.viewSize,
@@ -922,18 +1007,34 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
     // Changes to the retained viewer do not invalidate identical grid pixels.
     // A new viewport, destination size or explicit retry must still be drawn.
     private var previousGrid64:(serial:UInt64,attempt:Int,width:Int,height:Int)?
+    private var drawnGridMotionRunning = false
     private static let gridSpace61=CGColorSpace(name:CGColorSpace.sRGB)!
     private func drawGrid61(_ grid:GridFrame61,_ drawable:CAMetalDrawable,_ generation:Int,
-                            _ key:(serial:UInt64,attempt:Int,width:Int,height:Int)) {
+                            _ key:(serial:UInt64,attempt:Int,width:Int,height:Int), time: Double, moving: Bool) {
         guard retagIfNeeded(for:Self.gridSpace61) else {return}
         drawnColorRunning=false
         drawnPhotoTransitionRunning=false
         drawnMotionRunning=false
         photoTransitions=nil
         drawnGeneration=generation
+        drawnGridMotionRunning=moving
+        var sample: GridScrollMotion.Sample?
+        var translation = grid.translation
+        let slideSample = grid.slide?.motion.sample(at: time)
+        let opacity = slideSample?.opacity ?? grid.contentOpacity
+        let decorations = slideSample?.decorations ?? grid.decorations
+        if let slideSample { translation.x += slideSample.offset.x }
+        if let scroll = grid.scroll {
+            guard let current = scroll.motion.sample(at: time, in: scroll.coverage) else {
+                drawnGridMotionRunning=false
+                return
+            }
+            sample = current
+            translation.y += scroll.baseTop - current.top
+        }
         guard let buffer=context.queue.makeCommandBuffer(),
               grid.prepared.encode(into:buffer,target:drawable.texture,viewport:grid.viewport,
-                                   fade:grid.focus?.2 ?? 0, lifted:grid.focus?.0.texture) else {return}
+                                   fade:grid.focus?.2 ?? 0, lifted:grid.focus?.0.texture, offset:translation, time:time, contentOpacity:opacity, decorations:decorations) else {return}
         if let (card, rect, _) = grid.focus {
             guard card.encode(rect, crop:rect.intersection(grid.viewport), target:drawable.texture,
                               commands:buffer, preserve:true) else { return }
@@ -942,10 +1043,18 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         buffer.label="Visible grid"
         context.frames.track(buffer)
         let report=grid.presented, gpu=grid.gpu
+        let scroll = grid.scroll, scrollSample = sample, slide = grid.slide
         drawable.addPresentedHandler { [weak self] d in
             let t=d.presentedTime
             if t>0 {
-                DispatchQueue.main.async {report(t)}
+                if let scroll, let scrollSample {
+                    scroll.delivery.record(scrollSample, at: t, action: scroll.presented)
+                    scroll.bench?(time, t, scrollSample.top)
+                } else if let slide, let slideSample {
+                    DispatchQueue.main.async { slide.presented(t, slideSample) }
+                } else {
+                    DispatchQueue.main.async {report(t)}
+                }
             } else {
                 // On resume the first three submitted drawables can be discarded
                 // (surface61/test1 and unified60/live/netSky). Only retry the latest.
@@ -1059,7 +1168,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
             var composed=false
             if mix62,let grid=opening.background62 {
                 composed=grid.prepared.encode(into:commands,target:target,viewport:grid.viewport,
-                    fade:fade*fade*(3-2*fade),lifted:p==0 ? nil:opening.tile.texture, background: snapshot.background)
+                    fade:fade*fade*(3-2*fade),lifted:p==0 ? nil:opening.tile.texture, background: snapshot.background, offset: grid.translation, time: clock, contentOpacity:grid.contentOpacity, decorations:grid.decorations)
             }
             flight?.mark("target",seq,clock,Int(p*10000))
             let current=snapshot.photoOwner==opening.owner && snapshot.pages.second==nil && snapshot.pages.first.image != nil

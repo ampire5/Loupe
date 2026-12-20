@@ -3,6 +3,7 @@ import LoupeCore
 import MetalKit
 import LoupeRender
 import HomeScreenModel
+import GridMetal
 import os
 
 // A window owns one active folder viewport and the transition into its tiled Viewer.
@@ -50,6 +51,7 @@ private final class Canvas55: NSView {
     private var downX: CGFloat?
     private var dragged = false
     override func mouseDown(with e: NSEvent) {
+        grid?.cancelScrollMotion()
         window?.makeFirstResponder(self)
         if grid?.overview == true || grid?.previewingChapter == true {
             downX = e.locationInWindow.x
@@ -86,6 +88,7 @@ private final class Canvas55: NSView {
         else if grid?.overview == true { grid?.clickOverview(at: e.locationInWindow) }
     }
     override func rightMouseDown(with e: NSEvent) {
+        grid?.cancelScrollMotion()
         grid?.interruptReturn()
         if grid?.canOverview == true {
             window?.makeFirstResponder(self)
@@ -276,7 +279,14 @@ private final class Canvas55: NSView {
         visibleObserver61=NotificationCenter.default.addObserver(
             forName:NSWindow.didChangeOcclusionStateNotification,object:window,queue:.main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.invalidateFrame() }
+            MainActor.assumeIsolated {
+                if self?.window?.occlusionState.contains(.visible) == false {
+                    self?.cancelScrollMotion()
+                    self?.clearHover()
+                    self?.selectionCue = nil
+                    self?.stop()
+                } else { self?.invalidateFrame() }
+            }
         }
     }
     private func detach61() {
@@ -328,6 +338,11 @@ private final class Canvas55: NSView {
     }
     private func project(_ cells:inout [Cell55],_ ids:inout [(Int,String,CGRect)]) {
         guard var plan=motion else {return}
+        if case .sideways = plan.route {
+            if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ||
+                (plan.start == nil && CACurrentMediaTime()-plan.since > 0.55) { motion = nil }
+            return
+        }
         if plan.start==nil {
             if CACurrentMediaTime()-plan.since>0.55 {motion=nil;return}
             plan.start=CACurrentMediaTime()
@@ -427,9 +442,9 @@ private final class Canvas55: NSView {
         guard active, index >= first, index < total else { return }
         // A photo return owns its destination. A previous folder or layout
         // animation must not move the target after it has been positioned.
-        if motion != nil || path != nil { revision &+= 1 }
+        cancelScrollMotion()
+        if motion != nil { revision &+= 1 }
         motion = nil
-        path = nil
         let box = rect(index)
         if box.minY < topOffset || box.maxY > topOffset + bounds.height {
             scroll(box.midY - bounds.height / 2)
@@ -455,7 +470,13 @@ private final class Canvas55: NSView {
     private(set) var frames = 0, ready = 0, memory = 0, skipped = 0
     private var gpuMS = 0.0, peakLag = 0.0, missing = 0, expected = 0, drawn = 0
     private let receipts = OSAllocatedUnfairLock(initialState: [Double]())
-    private var path: (start:Double, from:Double, to:Double, duration:Double)?
+    private var path: GridScrollMotion?
+    private var pathDelivery: GridScrollDelivery?
+    private var pathBase: CGFloat?
+    private var lastAcceptedScene: UUID?
+    private var applyingMotionScroll = false
+    var motionBenchReceipt: (@Sendable (Double, Double, Double) -> Void)?
+    var autonomousScrollForBench: Bool { path != nil }
     var topOffset: Double { scroller.contentView.bounds.minY }
     private(set) var confirmedVisibleFolderCovers = (visible: 0, ready: 0)
     var hoveredCardForBench: String? { hover.id }
@@ -521,6 +542,7 @@ private final class Canvas55: NSView {
     }
     private var holdDeadline: CFTimeInterval?
     func pause(_ release: Bool) {
+        cancelScrollMotion()
         hover = GridHover()
         selectionCue = nil
         doc.clearPress()
@@ -536,7 +558,6 @@ private final class Canvas55: NSView {
         motion=nil;recent=[]
         paused = true
         revision &+= 1
-        path = nil
         stop()
         if release {
             if Self.captionPark63 === self { Self.captionPark63 = nil }
@@ -568,6 +589,7 @@ private final class Canvas55: NSView {
     func configure(_ input: FolderGridPresentation, _ parent: NSView) -> Bool {
         guard let page, input.bounds.width > 1, input.bounds.height > 1 else { return false }
         if active && input == presentation && superview === parent { return true }
+        cancelScrollMotion()
         if gen != input.generation || bounds.size != input.bounds.size {
             chapter.reset()
             doc.clearPress()
@@ -656,7 +678,7 @@ private final class Canvas55: NSView {
         heading.stringValue = page.heading55 ?? ((total-folders==1 ? "Photo  " : "Photos  ")+String(total-folders))
         heading.isHidden = total <= folders || !groups.isEmpty
         previousSection=nil
-        revision &+= 1;lastWindow=[];path=nil
+        revision &+= 1;lastWindow=[]
         scroll(y)
         motionTop=topOffset
         paused=false
@@ -691,17 +713,67 @@ private final class Canvas55: NSView {
         return result
     }
     private func scroll(_ y:Double) {
+        if !applyingMotionScroll { cancelScrollMotion() }
         scroller.contentView.scroll(to:NSPoint(x:0,y:max(0,min(extent-bounds.height,y))))
         scroller.reflectScrolledClipView(scroller.contentView)
     }
-    func seek(_ fraction:Double, seconds:Double=0) {
-        let dest=max(0,extent-bounds.height)*fraction
-        if seconds>0 { path=(CACurrentMediaTime(),topOffset,dest,seconds) }
-        else { path=nil;scroll(dest) }
+    private func syncScrollMotion(_ top: CGFloat) {
+        applyingMotionScroll = true
+        scroll(top)
+        applyingMotionScroll = false
+    }
+
+    func cancelScrollMotion() {
+        guard let flight = path else { return }
+        let offset = pathDelivery?.cancel() ?? flight.cancel()
+        pathDelivery = nil
+        path = nil
+        pathBase = nil
+        // A previous flight can finish an in-progress atlas upload, but cannot
+        // install geometry after a new input has taken ownership.
+        revision &+= 1
+        syncScrollMotion(offset)
+        if let first = shown.min(by: { $0.0 < $1.0 }) {
+            page?.anchor55(first.0, offset, rect(first.0).minY-offset)
+        }
         invalidateFrame()
     }
+
+    private func startScrollMotion(to target: CGFloat, duration: Double) {
+        cancelScrollMotion()
+        let destination = max(0, min(extent - bounds.height, target))
+        guard duration > 0, duration.isFinite, destination.isFinite,
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+              abs(destination - topOffset) > 0.5 else {
+            scroll(destination)
+            invalidateFrame()
+            return
+        }
+        if motion != nil { motion = nil; revision &+= 1 }
+        cancelChapter()
+        hover = GridHover()
+        selectionCue = nil
+        let flight = GridScrollMotion(from: topOffset, to: destination, duration: duration)
+        path = flight
+        pathDelivery = GridScrollDelivery(flight)
+        pathBase = nil
+        revision &+= 1
+        invalidateFrame()
+    }
+
+    func seek(_ fraction:Double, seconds:Double=0) {
+        guard fraction.isFinite else { return }
+        startScrollMotion(to: max(0, extent-bounds.height)*fraction, duration: seconds)
+    }
     @objc private func changed() {
-        guard active else { return }
+        guard active, !applyingMotionScroll else { return }
+        // AppKit has already applied this input (e.g. scrollbar drag). Preserve
+        // its requested position while invalidating the autonomous flight.
+        let requested = topOffset
+        if path != nil {
+            cancelScrollMotion()
+            syncScrollMotion(requested)
+        }
         hover = GridHover()
         selectionCue = nil
         scrollEndedAfter = CACurrentMediaTime() + 0.12
@@ -736,10 +808,8 @@ private final class Canvas55: NSView {
             stop()
             return
         }
-        if let p=path {
-            let t=min(1,(CACurrentMediaTime()-p.start)/p.duration)
-            scroll(p.from+(p.to-p.from)*t)
-            if t>=1 {path=nil}
+        if let path, let base = pathBase, abs(path.current.top - base) >= bounds.height / 2 {
+            dirty = true
         }
         if let tween = settlingDepth {
             let t = min(1, (CACurrentMediaTime() - tween.start) / 0.16)
@@ -754,7 +824,20 @@ private final class Canvas55: NSView {
         if working { skipped+=1; return }
         if !dirty { if path==nil {stop()};return }
         dirty=false
-        let y=topOffset, h=bounds.height, size=bounds.size
+        let flight=path, delivery=pathDelivery
+        // NSClipView can round its offset to a backing pixel. Use the precise
+        // presented top as the geometry anchor, so new coverage always includes
+        // the old motion sample even for slow, subpixel travel.
+        let y=Double(flight?.latest?.sample.top ?? CGFloat(topOffset)), h=bounds.height, size=bounds.size
+        let direction = flight.map { $0.to >= $0.from } ?? (y >= shownTop)
+        // A full additional viewport in the direction of travel contains every
+        // card, including placeholders outside the media-demand limit. The
+        // renderer never samples an offset beyond this interval.
+        let lower = flight == nil || direction ? y : max(0, y-h)
+        let upper = flight == nil || !direction ? y : max(y, min(extent-h, y+h))
+        let viewCoverage = CGRect(x: 0, y: lower-y, width: size.width, height: upper-lower+h)
+        let motionCoverage = CGFloat(lower)...CGFloat(upper)
+        if flight != nil { pathBase = y }
         // BrowserImageDemand accepts up to 512 IDs. Native mosaics do not
         // consume the 240 encoded photo slots, including on wide displays.
         let visibleIndices = indices(y,y+h)
@@ -762,7 +845,7 @@ private final class Canvas55: NSView {
         let limit = min(512, 240 + folderSlots)
         let now = Array(visibleIndices.prefix(limit))
         let prior=Set(now)
-        let ahead=y>=shownTop ? indices(y+h,y+h*2) : indices(y-h,y).reversed().map{$0}
+        let ahead=direction ? indices(y+h,y+h*2) : indices(y-h,y).reversed().map{$0}
         let warm=Array(ahead.filter{!prior.contains($0)}.prefix(limit-now.count))
         let soon=Set(warm)
         let extra=warm+indices(y-h,y+h*2).filter{!prior.contains($0) && !soon.contains($0)}
@@ -778,24 +861,21 @@ private final class Canvas55: NSView {
         if elapsed >= 0.12 || motion != nil || path != nil || chapter.active || overviewDepth > 0 {
             selectionCue = nil
         }
-        if selectionCue != nil { dirty = true }
         let hoverID = hover.id
         let hoverOnly = presentation?.hoverMetadata == true
         let automatic = presentation?.preferences.captionPlacement == .auto
-        let hoverValue = hover.value(at: CACurrentMediaTime())
-        if hoverValue.animating { dirty = true }
-        var cells=(now+warm).compactMap { i -> Cell55? in
+        let renderIndices = flight == nil ? now+warm : now + indices(lower, upper+h).filter { !prior.contains($0) }
+        var cells=renderIndices.compactMap { i -> Cell55? in
             let box=rect(i).offsetBy(dx:0,dy:-y)
-            let pointed = hoverID != nil && page.id55(i) == hoverID
+            let pointed = hoverID != nil && page.id55(i, allowUndemanded: flight != nil) == hoverID
             let contextual = hoverOnly && pointed
-            guard var cell = page.cell55(i,box,showName:captions,meta:metadata || contextual,cover:i<folders || square,overlayName:photoOverlay) else { return nil }
+            guard var cell = page.cell55(i,box,showName:captions,meta:metadata || contextual,cover:i<folders || square,overlayName:photoOverlay, allowUndemanded: flight != nil) else { return nil }
             cell.photoStyle = !cell.folder
             if cell.selected, let cue = selectionCue, page.id55(i) == cue.id {
-                cell.selectionPulse = Float(1 - elapsed / 0.12)
+                cell.selectionMotionStart = cue.start
             }
             if pointed && !cell.folder {
-                cell.cropAnchor = hoverValue.position
-                cell.hoverAmount = hoverValue.amount
+                cell.hoverMotion = hover.animation
             }
             if hoverOnly && automatic && square && !cell.folder && !pointed && !cell.selected {
                 cell.title = ""
@@ -814,11 +894,12 @@ private final class Canvas55: NSView {
             }
             return cell
         }
-        var ids=now.compactMap { i in page.id55(i).map { (i,$0,rect(i).offsetBy(dx:0,dy:-y)) } }
+        let hitIndices = flight == nil ? now : renderIndices
+        var ids=hitIndices.compactMap { i in page.id55(i, allowUndemanded: flight != nil).map { (i,$0,rect(i).offsetBy(dx:0,dy:-y)) } }
         if let motion,motion.start==nil, CACurrentMediaTime()-motion.since<0.08,
            cells.prefix(ids.count).allSatisfy({!$0.hasImage}) {dirty=true;return}
         project(&cells,&ids)
-        for group in groups where group.y >= y && group.y - 32 < y + h {
+        for group in groups where group.y >= lower && group.y - 32 < upper + h {
             cells.append(Cell55(key: "date-\(group.start)", jpeg: nil, rect: .zero,
                 caption: CGRect(x: pad, y: group.y - y - 26, width: max(1, size.width - 2 * pad), height: 20),
                 title: group.title, selected: false, folder: false, cover: false, overlay: true))
@@ -841,11 +922,16 @@ private final class Canvas55: NSView {
                                 scale:window.backingScaleFactor, cells:cells, hits:ids)
         working=true
         Task { @MainActor [weak self,atlas] in
-            let result=await atlas.prepare(size:scene.size,scale:scene.scale,cells:scene.cells,text:true)
+            let result=await atlas.prepare(size:scene.size,scale:scene.scale,cells:scene.cells,text:true, coverage: viewCoverage)
             guard let self else {return}
             self.working=false
             guard self.accepts(scene),let grid=result, let owner=page.labOwner,
                   owner.isShowingHome,let window=self.window,owner.viewerView.window === window else {return}
+            guard self.path === flight else { return }
+            if let flight, !motionCoverage.contains(flight.current.top) {
+                self.invalidateFrame()
+                return
+            }
             if owner.zoomTransit.returning61 {owner.zoomTransit.waitingGrid61=self;return}
             if let deadline = self.holdDeadline, self.motion == nil, grid.readyCount == 0,
                CACurrentMediaTime() < deadline { return }
@@ -867,24 +953,87 @@ private final class Canvas55: NSView {
             self.viewer61=viewer
             let ticket=scene.revision
             let hits=scene.hits, offset=scene.top
-            let frame = GridFrame61(owner:self.owner61,prepared:grid,viewport:viewport,
-                presented:{ [weak self] time in
-                    guard let self, self.active, self.revision==ticket,
-                          time>self.lastPresentation61 else {return}
-                    self.lastPresentation61=time
-                    self.confirmed62=GridFrame61(owner:self.owner61,prepared:grid,viewport:viewport,
-                        presented:{_ in},gpu:{_ in})
-                    self.atlas.accept(grid)
-                    if self.folders > 0 {
-                        let covers = scene.cells.filter { $0.folder && !$0.overlay && $0.rect.intersects(self.bounds) }
-                        self.confirmedVisibleFolderCovers = (covers.count, covers.filter { grid.borrow($0.key) != nil }.count)
+            var slide: GridSlideMotion?
+            if var plan = self.motion, case .sideways(let direction) = plan.route,
+               !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                if plan.start == nil {
+                    plan.start = CACurrentMediaTime()
+                    self.played += 1
+                    self.motion = plan
+                }
+                if let start = plan.start {
+                    slide = GridSlideMotion(start: start, width: scene.size.width, direction: direction)
+                }
+            }
+            let slideMotion = slide
+            let sceneID = UUID()
+            let confirm: @MainActor @Sendable (Double, CGFloat, GridSlideMotion.Sample?, Bool) -> Void = { [weak self] time, top, slideSample, finished in
+                guard let self, self.active, self.revision==ticket,
+                      self.path === flight, time>self.lastPresentation61,
+                      self.window?.occlusionState.contains(.visible) == true else {return}
+                let firstForScene = self.lastAcceptedScene != sceneID
+                self.lastAcceptedScene = sceneID
+                self.lastPresentation61=time
+                self.receipts.withLock { if $0.count>=600 {$0.removeFirst(300)};$0.append(time) }
+                if flight == nil && slideSample == nil && !firstForScene { return }
+                let offsetY = offset - top
+                let offsetX = slideSample?.offset.x ?? 0
+                self.confirmed62=GridFrame61(owner:self.owner61,prepared:grid,viewport:viewport,
+                    presented:{_ in},gpu:{_ in}, translation: CGPoint(x: offsetX, y: offsetY),
+                    contentOpacity: slideSample?.opacity ?? 1, decorations: slideSample?.decorations ?? true)
+                if firstForScene { self.atlas.accept(grid) }
+                if self.folders > 0 && (firstForScene || finished) {
+                    let covers = scene.cells.filter { $0.folder && !$0.overlay && $0.rect.offsetBy(dx:offsetX,dy:offsetY).intersects(self.bounds) }
+                    self.confirmedVisibleFolderCovers = (covers.count, covers.filter { grid.borrow($0.key) != nil }.count)
+                }
+                self.shown = flight == nil && slideSample == nil ? hits : hits.compactMap { item in
+                    let rect = item.2.offsetBy(dx: offsetX, dy: offsetY)
+                    let row = item.0 < self.folders ? self.dirs.row : self.photos.row
+                    return rect.minY + row >= 0 && rect.minY < scene.size.height ? (item.0,item.1,rect) : nil
+                }
+                self.shownTop=top
+                if flight != nil || slideSample != nil {
+                    self.recent = scene.cells.lazy.filter {
+                        !$0.overlay && $0.rect.offsetBy(dx: offsetX, dy: offsetY).intersects(self.bounds)
+                    }.prefix(3).map {
+                        var card = $0
+                        card.rect = card.rect.offsetBy(dx: offsetX, dy: offsetY)
+                        return card
                     }
-                    self.shown=hits
-                    self.shownTop=offset
-                    self.receipts.withLock { if $0.count>=600 {$0.removeFirst(300)};$0.append(time) }
+                }
+                if flight != nil {
+                    self.syncScrollMotion(top)
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    self.heading.frame.origin.y = self.top+self.photoY-top-24
+                    CATransaction.commit()
+                    if finished {
+                        self.path = nil
+                        self.pathDelivery = nil
+                        self.pathBase = nil
+                        self.invalidateFrame()
+                    }
+                }
+                if slideSample?.finished == true, self.motion?.start == slideMotion?.start {
+                    self.motion = nil
+                    self.invalidateFrame()
+                }
+                if firstForScene || finished {
                     self.expose61()
                     self.page?.nativeFramePresented()
-                },gpu:{ [weak self] ms in self?.gpuMS += ms })
+                }
+            }
+            var frame = GridFrame61(owner:self.owner61,prepared:grid,viewport:viewport,
+                presented:{ time in confirm(time, offset, nil, false) },gpu:{ [weak self] ms in self?.gpuMS += ms })
+            if let delivery {
+                frame.scroll = GridScrollFrame(delivery: delivery, baseTop: offset, coverage: motionCoverage,
+                    presented: { time, sample in confirm(time, sample.top, nil, sample.finished) },
+                    bench: self.motionBenchReceipt)
+            }
+            if let slideMotion {
+                frame.slide = GridSlideFrame(motion: slideMotion,
+                    presented: { time, sample in confirm(time, offset, sample, sample.finished) })
+            }
             if owner.zoomTransit.acceptDestination(frame, scene: scene, native: self, view: viewer) { return }
             viewer.grid61(frame)
             self.record61(scene,grid,page)
@@ -895,7 +1044,7 @@ private final class Canvas55: NSView {
             let loaded=grid.readyCount,cost=grid.retainedBytes
             CATransaction.begin();CATransaction.setDisableActions(true)
             heading.alphaValue = max(0, 1 - chapter.progress - carousel.visibleDepth(overviewDepth))
-            heading.frame=CGRect(x:pad,y:top+photoY-y-24+chapter.shift,width:bounds.width-pad,height:19)
+            heading.frame=CGRect(x:pad,y:top+photoY-(path == nil ? y : topOffset)-24+chapter.shift,width:bounds.width-pad,height:19)
             let atPhotos=y>0 && (y>=top+photoY-34 || y+h>=extent-1)
             if previousSection != atPhotos || !statusPending {
                 previousSection=atPhotos
@@ -940,6 +1089,7 @@ private final class Canvas55: NSView {
     }
 
     func navigate(_ direction: NavigationPinch.Direction, at windowPoint: CGPoint) {
+        cancelScrollMotion()
         if direction != .inward && reopen() { return }
         interruptReturn()
         guard active, let page, gen == page.generation, motion == nil else { return }
@@ -956,12 +1106,13 @@ private final class Canvas55: NSView {
     func activate(_ n:Int, double:Bool, flags:NSEvent.ModifierFlags = [], menu:Bool=false, middle:Bool=false) {
         guard active, gen==page?.generation,shown.indices.contains(n) else {return}
         let (i,key,r)=shown[n]
-        guard page?.id55(i)==key else {return}
+        guard page?.currentCard(i,key) == true else {return}
         if !double && !menu && !middle && page?.primary55 != i { cueSelection(key) }
-        page?.pick55(i,r,cover:square,double:double,flags:flags,menu:menu,middle:middle)
+        page?.pick55(i,r,cover:square,double:double,flags:flags,menu:menu,middle:middle, expectedID:key)
     }
     private var lastPressedCard: String?
     func pick(_ point:CGPoint,_ event:NSEvent) {
+        cancelScrollMotion()
         clearHover()
         if page?.labOwner?.zoomTransit.hasReturn == true, event.type == .leftMouseDown,
            event.modifierFlags.intersection([.control, .command, .shift, .option]).isEmpty {
@@ -971,7 +1122,7 @@ private final class Canvas55: NSView {
         }
         interruptReturn()
         if chapter.active { cancelChapter(); return }
-        let p=CGPoint(x:point.x,y:point.y-topOffset)
+        let p=convert(event.locationInWindow, from: nil)
         if let n=shown.firstIndex(where:{ item in
             let layout=item.0<folders ? dirs:photos
             var hit=item.2
@@ -988,6 +1139,7 @@ private final class Canvas55: NSView {
         if (e.keyCode == 36 || e.keyCode == 76), !e.isARepeat,
            e.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty, reopen() { return true }
         if (123...126).contains(e.keyCode) {
+            cancelScrollMotion()
             clearHover()
             interruptReturn()
         }
@@ -1008,7 +1160,16 @@ private final class Canvas55: NSView {
         }
         let i=page.primary55 ?? visible.first ?? 0
         if e.modifierFlags.contains(.command) && e.keyCode==126 {page.up55();return true}
-        if e.keyCode==36 || e.keyCode==76 || (e.keyCode==125 && e.modifierFlags.contains(.command)),let n=shown.firstIndex(where:{$0.0==i}){activate(n,double:true);return true}
+        if e.keyCode==36 || e.keyCode==76 || (e.keyCode==125 && e.modifierFlags.contains(.command)) {
+            let wasMoving = path != nil
+            cancelScrollMotion()
+            if let n=shown.firstIndex(where:{$0.0==i}) {activate(n,double:true);return true}
+            if wasMoving, let id=page.id55(i, allowUndemanded: true) {
+                page.pick55(i, rect(i).offsetBy(dx:0,dy:-topOffset), cover:square, double:true,
+                            flags:[], menu:false, middle:false, expectedID:id)
+                return true
+            }
+        }
         if page.nativeShortcut(e) { return true }
         let direction: FolderGridLayout.Direction
         switch e.keyCode {
@@ -1021,7 +1182,10 @@ private final class Canvas55: NSView {
         if i >= first, i < total, let j = keyboardLayout?.destination(from: i, moving: direction,
             midpoint: rect(i).midX, available: { page.isAvailable($0) }) {
             let b=rect(j)
-            if b.minY<topOffset || b.maxY>topOffset+bounds.height {scroll(b.minY)}
+            if b.minY<topOffset || b.maxY>topOffset+bounds.height {
+                let destination = b.minY < topOffset ? b.minY : b.maxY - bounds.height
+                startScrollMotion(to: destination, duration: 0.16)
+            }
             if let id = page.id55(j) { cueSelection(id) }
             page.select55(j, extending: e.modifierFlags.contains(.shift)); invalidateFrame()
         }

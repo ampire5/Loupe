@@ -4,6 +4,15 @@ import Testing
 @testable import Loupe
 
 @MainActor struct BrowserTabSourceTargetTests {
+    @Test func viewportHistoryUsesListingKeysAndKeepsNewerDates() {
+        let photos = (0...4).map { URL(fileURLWithPath: "/fixture/./photo-\($0).jpg", isDirectory: false) }
+        let old = Date(timeIntervalSince1970: 30), recent = old.addingTimeInterval(1)
+        let result = FolderBrowserSource.listedDates(Array(photos.prefix(4)),
+            stored: [photos[0]: old, photos[1]: recent, photos[4]: old],
+            changes: [photos[0]: recent, photos[1]: old, photos[2]: recent])
+        #expect(result == [photos[0]: recent, photos[1]: recent, photos[2]: recent])
+    }
+
     @Test func projectsSourceUpdatesAndLimitsImagesToTheActiveViewport() throws {
         let photo = BrowserEntry(url: URL(fileURLWithPath: "/Media/a.jpg"), name: "a.jpg", kind: .file)
         let other = BrowserEntry(url: URL(fileURLWithPath: "/Media/b.jpg"), name: "b.jpg", kind: .file)

@@ -1035,7 +1035,9 @@ extension NativeFolderPresentation {
     var heading55: String? { lastURL == nil ? labOwner?.directFolder?.locationTitle : nil }
     var first55: Int {collection.visibleStart}
     var primary55: Int? {collection.selection.primaryID.flatMap(collection.index(of:))}
-    func id55(_ i:Int)->String? {ids[i]}
+    func id55(_ i:Int, allowUndemanded: Bool = false)->String? {
+        ids[i] ?? (allowUndemanded && collection.entries.indices.contains(i) ? collection.entries[i].id : nil)
+    }
     static func photoBadges(_ facts: FileFacts?, format: String, inline: Bool) -> [String] {
         var badges = FileFactsText.badges(facts, format: format).map { $0.text }
         if inline, let w = facts?.width, let h = facts?.height, w > 0, h > 0 {
@@ -1043,11 +1045,11 @@ extension NativeFolderPresentation {
         }
         return badges
     }
-    func cell55(_ i:Int,_ box:CGRect,showName:Bool,meta:Bool,cover:Bool,overlayName:Bool = false)->Cell55? {
-        guard let id=ids[i],collection.index(of:id)==i else {return nil}
+    func cell55(_ i:Int,_ box:CGRect,showName:Bool,meta:Bool,cover:Bool,overlayName:Bool = false, allowUndemanded: Bool = false)->Cell55? {
+        guard let id=id55(i, allowUndemanded: allowUndemanded),collection.index(of:id)==i else {return nil}
         guard let entry=tab.cards.entry(id,in:collection) else {return nil}
         let marks=tab.cards.marks(id,in:collection)
-        let resident=images.residentJPEG(at:i)
+        let resident=ids[i] == id ? images.residentJPEG(at:i) : nil
         let mosaic = nativeCovers[id]
         let textureKey=mosaic?.key ?? resident.map { "jpeg-\($0.revision)" } ?? id
         let collectionCard = lastURL == nil
@@ -1085,7 +1087,7 @@ extension NativeFolderPresentation {
     func up55() { home?.performFolderCommand(.up) }
     func anchor55(_ i:Int,_ top:Double,_ delta:Double) {
         // Dense grids can anchor on a mosaic outside the compressed photo slots.
-        guard tab.phase == .visible, let id = ids[i], collection.index(of: id) == i,
+        guard tab.phase == .visible, let id = id55(i, allowUndemanded: true), collection.index(of: id) == i,
               top.isFinite, delta.isFinite else { return }
         tab.rememberViewport(BrowserAnchor(id: id, offset: delta, index: i), offset: top)
     }
@@ -1155,9 +1157,9 @@ extension NativeFolderPresentation {
         home.performFolderCommand(.card(BrowserCardCommand(multiple:home.allowsMultipleSelection,middle:false,command:false,shift:extending,double:false),collection.entries[i].id))
     }
 
-    func pick55(_ i:Int,_ frame:CGRect,cover:Bool,double:Bool,flags:NSEvent.ModifierFlags,menu:Bool,middle:Bool) {
+    func pick55(_ i:Int,_ frame:CGRect,cover:Bool,double:Bool,flags:NSEvent.ModifierFlags,menu:Bool,middle:Bool, expectedID: String? = nil) {
         guard let grid = native55, let home, running, !resetQueued, lastGrid == collection.location,
-              i >= first55, let id = ids[i], collection.index(of:id) == i else { return }
+              i >= first55, let id = expectedID ?? ids[i], collection.index(of:id) == i else { return }
         if menu {
             home.folderMenu(id: id)?.popUp(positioning: nil, at: NSPoint(x: frame.midX, y: frame.midY), in: grid)
             return

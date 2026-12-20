@@ -24,6 +24,7 @@ import HomeScreenModel
     }
 
     override func scrollWheel(with event: NSEvent) {
+        grid?.cancelScrollMotion()
         guard let grid, NeighborOverview.enabled else { super.scrollWheel(with: event); return }
         if !event.momentumPhase.isEmpty {
             if !coast && !captured { super.scrollWheel(with: event) }

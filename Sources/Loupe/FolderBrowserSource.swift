@@ -1617,9 +1617,9 @@ extension Notification.Name {
         for (url, date) in dates where url.isFileURL {
             let url = url.quicklyStandardized
             guard let entry = shown[url.path], entry.isFile,
-                  historyChanges[url].map({ $0 < date }) ?? true,
+                  historyChanges[entry.url].map({ $0 < date }) ?? true,
                   markHistory.result?.dates[entry.url].map({ $0 < date }) ?? true else { continue }
-            historyChanges[url] = date
+            historyChanges[entry.url] = date
             changed.append(entry.url)
         }
         if !changed.isEmpty {
@@ -1628,22 +1628,25 @@ extension Notification.Name {
         }
     }
 
+    // FileViewHistory returns dates keyed by the exact URLs it was given.
+    // Keep live changes under those same listing URLs. Standardization may
+    // probe the filesystem and does not belong in the viewport loop.
+    nonisolated static func listedDates(_ urls: [URL], stored: [URL: Date], changes: [URL: Date]) -> [URL: Date] {
+        var dates: [URL: Date] = [:]
+        for url in urls {
+            let date = stored[url], changed = changes[url]
+            if let date, let changed { dates[url] = max(date, changed) }
+            else if let value = date ?? changed { dates[url] = value }
+        }
+        return dates
+    }
+
     private func showHistory(for urls: [URL]) {
-        // With no history there is nothing to publish. Avoid normalizing every
-        // visible URL here, since Foundation may probe disk for /private paths.
         guard !historyChanges.isEmpty || markHistory.result?.dates.isEmpty == false,
               !isPaused, historyWindowVisible, historyEpoch == fileViewHistory.currentEpoch,
               let path = gate.path, case .folder(let folder) = sourceTarget?.location,
               folder.quicklyStandardized.path == path else { return }
-        let history = markHistory.result?.dates
-        var dates: [URL: Date] = [:]
-        for url in urls {
-            let normalized = url.quicklyStandardized
-            let stored = history?[url] ?? history?[normalized]
-            let changed = historyChanges[normalized]
-            if let stored, let changed { dates[url] = max(stored, changed) }
-            else { dates[url] = stored ?? changed }
-        }
+        let dates = Self.listedDates(urls, stored: markHistory.result?.dates ?? [:], changes: historyChanges)
         if !dates.isEmpty { sourceTarget?.setLastViewed(dates) }
     }
 
@@ -1737,8 +1740,9 @@ extension Notification.Name {
                     var current: [URL: Date] = [:]
                     for url in photos {
                         try Task.checkCancellation()
-                        let date = markOrder.sourceURLs[url].flatMap { dates[$0] }
-                        let changed = changes[url]
+                        let listed = markOrder.sourceURLs[url] ?? url
+                        let date = dates[listed]
+                        let changed = changes[listed]
                         if let date, let changed { current[url] = max(date, changed) }
                         else { current[url] = date ?? changed }
                     }

@@ -59,3 +59,45 @@ arrow-key routing move. The tab resize probe recorded zero scroll jumps
 over 384 actions. Main-thread CPU p95 was 0.179 ms and maximum 9.336 ms.
 Cycle time including yield reached 234.78 ms with p95 7.33 ms. Mount p95
 was 0.744 ms.
+
+## History lookup during scrolling
+
+An earlier 1 ms sample of the square scroll fixture showed
+`Native55.tick → demand55 → showHistory → quicklyStandardized` reaching
+file existence checks. Skipping empty history still left the same loop
+when dates existed. FileViewHistory returns dates keyed by original
+listing URLs. Live view updates now use the matching entry URL too, so
+the viewport can merge both maps directly. Source validation still
+checks the active folder once per request.
+
+Apple M4 Max, macOS 27.3, Swift 6 optimized standalone replay. Time 300
+iterations of the old loop and `FolderBrowserSource.listedDates` using
+CLOCK_THREAD_CPUTIME_ID. Use 96 synthetic file URLs with explicit file
+hints, persisted dates for the first 48 and newer dates for the last 60.
+The old loop gets normalized change keys, the new loop gets listing
+keys. Assert identical output before timing.
+
+| Path prefix | Old median / p95 CPU ms | New median / p95 CPU ms |
+| --- | ---: | ---: |
+| /private/tmp | 0.347 / 0.455 | 0.030 / 0.033 |
+| /Media | 0.067 / 0.070 | 0.036 / 0.037 |
+
+This isolates date lookup. It does not measure end-to-end latency or
+explain the first sweep's 50 ms presentation gap.
+
+## Motion checks
+
+Run the debug lab bundle on an active display with Reduce Motion off and
+`--native-folder-bench --grid-scroll-probe --grid-motion-stall`.
+After the regular sweeps, the probe inserts a 45 ms main-thread stall in
+each direction and requires a new moving sample both sampled and presented
+inside that interval. It checks monotonic travel, final clip alignment,
+idle presentation and interruption by an immediate jump. Use
+`--grid-hover-probe` with a key window for mouse input.
+
+HomeScreenKit's GridTranslationTests also renders into an offscreen Metal
+target at 2×. A 64 pt translation of a prepared three-row scene in either
+direction must match a fresh layout within one channel level. A textured
+card sampled at two times must change crop and settle on the static crop.
+These checks work without a visible window and cannot establish display
+cadence.

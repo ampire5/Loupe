@@ -4,6 +4,7 @@ import LoupeRender
 import HomeScreenKit
 import HomeScreenModel
 import ImageIO
+import os
 
 /// An opt-in check on an active display. Never touch the user's library.
 @MainActor enum NativeFolderWindowBench {
@@ -495,6 +496,53 @@ import ImageIO
                       "atlas bytes", grid.memory)
             }
             try await wait("idle") { grid.report["link"] as? Bool == false }
+            #if DEBUG
+            if CommandLine.arguments.contains("--grid-motion-stall") {
+                // Count new motion samples, not delayed callbacks for pre-stall drawables.
+                typealias Receipt = (sampled: Double, presented: Double, top: Double)
+                let records = OSAllocatedUnfairLock(initialState: [Receipt]())
+                grid.motionBenchReceipt = { sample, shown, top in
+                    records.withLock { if $0.count < 512 { $0.append((sample, shown, top)) } }
+                }
+                defer { grid.motionBenchReceipt = nil }
+                for destination in [1.0, 0] {
+                    records.withLock { $0.removeAll(keepingCapacity: true) }
+                    grid.seek(destination, seconds: 1)
+                    try await wait("motion started") { records.withLock { $0.count >= 3 } }
+                    try await Task.sleep(for: .milliseconds(120))
+                    let start = CACurrentMediaTime()
+                    usleep(45_000)
+                    let end = CACurrentMediaTime()
+                    try await wait("motion settled") {
+                        !grid.autonomousScrollForBench && grid.report["link"] as? Bool == false
+                    }
+                    try await Task.sleep(for: .milliseconds(100))
+                    let frames = records.withLock { $0.sorted { $0.presented < $1.presented } }
+                    let terminal = try require(frames.last)
+                    try check(abs(terminal.top - grid.topOffset) <= 1, "Final clip and motion sample differ")
+                    let prior = try require(frames.last { $0.presented <= start })
+                    let direction = destination == 1 ? 1.0 : -1.0
+                    let moving = frames.filter {
+                        $0.sampled > start && $0.sampled < end && $0.presented > start &&
+                        $0.presented < end && ($0.top - prior.top) * direction > 0
+                    }
+                    try check(!moving.isEmpty, "No new grid position presented during main-thread stall")
+                    try check(zip(frames, frames.dropFirst()).allSatisfy { ($1.top - $0.top) * direction >= -0.5 },
+                              "Grid reversed during autonomous scroll")
+                    let count = records.withLock { $0.count }
+                    try await Task.sleep(for: .milliseconds(100))
+                    try check(records.withLock { $0.count } == count, "Grid kept presenting at rest")
+                    print("Grid motion PASS", destination, "during stall", moving.count, "frames", frames.count)
+                }
+                grid.seek(1, seconds: 1)
+                try await wait("scroll before interruption") { grid.topOffset > 1 }
+                grid.seek(0)
+                try await wait("immediate jump settled") { grid.report["link"] as? Bool == false }
+                try await Task.sleep(for: .milliseconds(100))
+                try check(!grid.autonomousScrollForBench && grid.topOffset == 0,
+                          "Late motion sample undid the immediate jump")
+            }
+            #endif
             if CommandLine.arguments.contains("--grid-hover-probe") {
                 let id = try require(page.id55(0))
                 let box = try require(grid.selectedRect(id))
