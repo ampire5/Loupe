@@ -17,6 +17,8 @@ public struct CompositionOptions: Equatable, Sendable {
     public var protectionMargin = 0.0
     public var protectionMargins: [SubjectKind: Double] = [:]
     public var protectionScope = ProtectionScope.all
+    /// Zoom share worth giving up to keep one more whole category in Auto.
+    public var adaptiveContext = 0.0
     public var steadyFraming = true
     public init() {}
 
@@ -35,6 +37,9 @@ public struct CompositionOptions: Equatable, Sendable {
             guard let v = Self.map(value, range: 0...0.5) else { return false }; protectionMargins = v
         case "protection-scope":
             guard let v = ProtectionScope(rawValue: value.lowercased()) else { return false }; protectionScope = v
+        case "adaptive-context":
+            guard let v = Self.share(value, in: 0...1) else { return false }
+            adaptiveContext = v
         case "steady-framing":
             guard ["yes", "no"].contains(value.lowercased()) else { return false }; steadyFraming = value.lowercased() == "yes"
         case "pan-overflow":
@@ -64,16 +69,19 @@ public struct CompositionOptions: Equatable, Sendable {
         return true
     }
     public var values: [String: String] {
-        ["circle-radius": "\(circleRadius * 100)%", "circle-radii": Self.text(circleRadii),
+        var result = ["circle-radius": "\(circleRadius * 100)%", "circle-radii": Self.text(circleRadii),
          "max-crop": Self.text(maxCrop, allowsOff: true), "protection-margin": "\(protectionMargin * 100)%",
          "protection-margins": Self.text(protectionMargins), "protection-scope": protectionScope.rawValue,
          "steady-framing": steadyFraming ? "yes" : "no",
          "pan-overflow": panOverflow.rawValue, "max-zoom": "\(maxZoom * 100)%", "margin": "\(margin * 100)%", "weight-normalization": normalization.rawValue,
          "weights": weights.sorted { $0.key.rawValue < $1.key.rawValue }.map { "\($0.key.rawValue):\($0.value)" }.joined(separator: ",")]
+        if adaptiveContext > 0 { result["adaptive-context"] = "\(adaptiveContext * 100)%" }
+        return result
     }
 
     public var isValid: Bool {
-        circleRadius.isFinite && (0.25...2).contains(circleRadius)
+        adaptiveContext.isFinite && (0...1).contains(adaptiveContext)
+            && circleRadius.isFinite && (0.25...2).contains(circleRadius)
             && circleRadii.values.allSatisfy { $0.isFinite && (0.25...2).contains($0) }
             && maxCrop.values.allSatisfy { $0.isFinite && ((0...0.49).contains($0) || $0 == 1) }
             && protectionMargin.isFinite && (0...0.5).contains(protectionMargin)

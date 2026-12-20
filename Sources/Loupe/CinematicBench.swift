@@ -40,6 +40,21 @@ import QuartzCore
                 try await exerciseShowClock()
                 print("slideshow clock bench passed")
             default:
+                if arguments.contains("--clock-owner") {
+                    let layer = CAMetalLayer()
+                    layer.device = MetalContext.shared.device
+                    layer.pixelFormat = .bgra8Unorm_srgb
+                    let renderer = RenderLoop(layer: layer)
+                    defer { renderer.stop() }
+                    let result = OSAllocatedUnfairLock<Bool?>(initialState: nil)
+                    try await wait("render thread did not start") {
+                        renderer.probeDisplayClockOwner { ok in result.withLock { $0 = ok } }
+                    }
+                    try await wait("render thread did not answer") { result.withLock { $0 != nil } }
+                    try require(result.withLock { $0 == true }, "wrong display clock owner")
+                    print("display clock accepted the render thread and rejected the main thread")
+                    break
+                }
                 try require(files.count == 2, "pass two still photos")
                 try await exercise(files, useRendererReceipt: arguments.contains("--use-renderer-receipt"))
                 print("cinematic bench passed")
@@ -603,6 +618,37 @@ import QuartzCore
         session.openSource(files, current: files[0])
         try await wait("initial photo did not load") { session.cinematicVisit?.url == files[0] }
 
+        if CommandLine.arguments.contains("--space-loss") {
+            window.level = .normal
+            window.collectionBehavior.remove(.canJoinAllSpaces)
+            window.collectionBehavior.insert(.fullScreenPrimary)
+            window.toggleFullScreen(nil)
+            try await Task.sleep(for: .seconds(1.3))
+            try require(window.styleMask.contains(.fullScreen), "full screen unavailable")
+            view.cinematicConfiguration = .init(enabled: true, movementMS: 2000, pauseMS: 100, maximumFitScale: 2, intensity: 1)
+            for n in 0..<3 {
+                view.photoTransitionConfiguration = .init(style: n == 0 ? .instant : .opticalFlowSmooth, durationMS: 400)
+                view.cancelPhotoTransition()
+                session.transform = session.transform.withMode(.fit)
+                try await Task.sleep(for: .milliseconds(160))
+                let start = session.transform
+                try require(view.previewCinematicRoute(), "no preview")
+                try await wait("motion") { session.transform != start && view.isCinematicRouteInProgress }
+                try await Task.sleep(for: .milliseconds(150))
+                try require(view.isCinematicRouteInProgress, "camera stopped before hide")
+                NSApp.hide(nil)
+                try await Task.sleep(for: .milliseconds(1100))
+                try require(!window.occlusionState.contains(.visible), "viewer was never hidden")
+                try require(!view.isCinematicRouteInProgress && view.isCinematicDisplayDriverIdle, "motion continued")
+                NSApp.unhide(nil)
+                app.activate(ignoringOtherApps: true)
+                try await wait("return") { window.isKeyWindow && window.occlusionState.contains(.visible) }
+                try await Task.sleep(for: .milliseconds(650))
+            }
+            window.toggleFullScreen(nil)
+            try await Task.sleep(for: .seconds(1))
+            return
+        }
         if CommandLine.arguments.contains("--cached-input") {
             view.photoTransitionConfiguration = .init(style: .opticalFlowSmooth, durationMS: 600)
             view.cinematicConfiguration = .init(enabled: true, movementMS: 300, pauseMS: 0,

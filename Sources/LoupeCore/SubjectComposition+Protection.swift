@@ -22,6 +22,28 @@ extension SubjectComposition {
     /// its nearest point changes pan first. Scale decreases only when either intersection cannot exist at all.
     public func resolve(_ t: ViewTransform, autoZoom: Bool, size: Double,
                         preferredCenter: CGPoint? = nil) -> Resolution {
+        let primary = resolvedView(t, autoZoom: autoZoom, size: size, preferredCenter: preferredCenter)
+        guard autoZoom, adaptiveContext > 0, !contextRegions.isEmpty,
+              t.imageSize.width > 0, t.imageSize.height > 0, primary.transform.scale > 0 else { return primary }
+        // Multiple boxes of one class get one vote. Tiny clipped slivers should not
+        // cost a whole zoom step, but a second, distant group can justify a wide view.
+        var missing: [SubjectKind: Double] = [:]
+        for region in contextRegions {
+            let projected = FramingEvaluation.project(region.rect, in: primary.transform)
+            let fraction = 1 - FramingEvaluation.visibility(projected)
+            if fraction > 1e-9 { missing[region.kind] = max(missing[region.kind] ?? 0, fraction) }
+        }
+        guard !missing.isEmpty else { return primary }
+        var wide = self
+        wide.protectedRegions += contextRegions
+        let overview = wide.resolvedView(t, autoZoom: true, size: size, preferredCenter: preferredCenter)
+        let weight = missing.values.sorted().reduce(0, +)
+        let minimumScale = primary.transform.scale * pow(max(0, 1 - adaptiveContext), weight)
+        return overview.transform.scale >= minimumScale ? overview : primary
+    }
+
+    private func resolvedView(_ t: ViewTransform, autoZoom: Bool, size: Double,
+                              preferredCenter: CGPoint?) -> Resolution {
         let inputs = [t.imageSize.width, t.imageSize.height, t.viewSize.width, t.viewSize.height,
                       frame.width, frame.height, frame.minX, frame.minY, desiredCenter.x, desiredCenter.y, size]
         guard inputs.allSatisfy(\.isFinite), inputs.prefix(6).allSatisfy({ $0 > 0 }) else {
