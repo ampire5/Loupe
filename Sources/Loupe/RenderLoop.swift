@@ -54,7 +54,7 @@ struct GridFrame61: Sendable {
 }
 
 struct GridSlideFrame: Sendable {
-    let motion: GridSlideMotion
+    let delivery: GridSlideDelivery
     let presented: @MainActor @Sendable (Double, GridSlideMotion.Sample) -> Void
 }
 
@@ -121,6 +121,72 @@ final class GridScrollDelivery: Sendable {
         // pending receipt whose normal main-queue block has not executed yet.
         if let receipt { receipt.action(receipt.time, receipt.sample) }
         return top
+    }
+}
+
+/// Sibling arrivals share a finite slide across successive atlas snapshots.
+/// Retiring it freezes the last presented style and drains the actual hit map
+/// before input is dispatched. Only one main-actor delivery can be pending.
+final class GridSlideDelivery: Sendable {
+    private struct Receipt: Sendable {
+        let time: Double
+        let sample: GridSlideMotion.Sample
+        let action: @MainActor @Sendable (Double, GridSlideMotion.Sample) -> Void
+    }
+    private struct Mailbox {
+        var pending: Receipt?
+        var latest: GridSlideMotion.Sample?
+        var time = 0.0
+        var queued = false
+        var cancelled = false
+    }
+    let motion: GridSlideMotion
+    private let mailbox = OSAllocatedUnfairLock(initialState: Mailbox())
+
+    init(_ motion: GridSlideMotion) { self.motion = motion }
+
+    func wantsFrame(at time: Double) -> Bool {
+        mailbox.withLock { !$0.cancelled && !motion.sample(at: time).finished }
+    }
+
+    func sample(at time: Double) -> GridSlideMotion.Sample {
+        mailbox.withLock {
+            $0.cancelled ? ($0.latest ?? motion.sample(at: motion.start)) : motion.sample(at: time)
+        }
+    }
+
+    func record(_ sample: GridSlideMotion.Sample, at time: Double,
+                action: @escaping @MainActor @Sendable (Double, GridSlideMotion.Sample) -> Void) {
+        let schedule = mailbox.withLock { box in
+            guard !box.cancelled, time > box.time else { return false }
+            box.time = time
+            box.latest = sample
+            box.pending = Receipt(time: time, sample: sample, action: action)
+            guard !box.queued else { return false }
+            box.queued = true
+            return true
+        }
+        if schedule { DispatchQueue.main.async { self.deliver() } }
+    }
+
+    @MainActor private func deliver() {
+        let receipt = mailbox.withLock { box in
+            let value = box.pending
+            box.pending = nil
+            box.queued = false
+            return value
+        }
+        if let receipt { receipt.action(receipt.time, receipt.sample) }
+    }
+
+    @MainActor func cancel() {
+        let receipt = mailbox.withLock { box in
+            box.cancelled = true
+            let value = box.pending
+            box.pending = nil
+            return value
+        }
+        if let receipt { receipt.action(receipt.time, receipt.sample) }
     }
 }
 
@@ -927,7 +993,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
             let action = idlePolicy.frame(changed: s.generation != drawnGeneration || drawnColorRunning
                 || drawnPhotoTransitionRunning || drawnMotionRunning || drawnGridMotionRunning
                 || s.grid61.map { $0.prepared.animationEndTime > presentationTime ||
-                    $0.slide.map { !$0.motion.sample(at: presentationTime).finished } == true ||
+                    $0.slide.map { $0.delivery.wantsFrame(at: presentationTime) } == true ||
                     $0.scroll.map { $0.motion.wantsFrame(in: $0.coverage) } == true } == true
                 || s.viewerMotion.map { !$0.isFinished(at: presentationTime) } == true
                 || retry || retryCapture, at: target)
@@ -956,7 +1022,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
                 let key=(serial:snapshot.gridSerial64,attempt:snapshot.gridRetries61,
                          width:drawable.texture.width,height:drawable.texture.height)
                 let moving = grid.prepared.animationEndTime > presentationTime ||
-                    grid.slide.map { !$0.motion.sample(at: presentationTime).finished } == true ||
+                    grid.slide.map { $0.delivery.wantsFrame(at: presentationTime) } == true ||
                     grid.scroll.map { $0.motion.wantsFrame(in: $0.coverage) } == true
                 if let previousGrid64, previousGrid64==key, !moving, !drawnGridMotionRunning {
                     drawnGeneration=snapshot.generation
@@ -1020,7 +1086,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         drawnGridMotionRunning=moving
         var sample: GridScrollMotion.Sample?
         var translation = grid.translation
-        let slideSample = grid.slide?.motion.sample(at: time)
+        let slideSample = grid.slide?.delivery.sample(at: time)
         let opacity = slideSample?.opacity ?? grid.contentOpacity
         let decorations = slideSample?.decorations ?? grid.decorations
         if let slideSample { translation.x += slideSample.offset.x }
@@ -1051,7 +1117,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
                     scroll.delivery.record(scrollSample, at: t, action: scroll.presented)
                     scroll.bench?(time, t, scrollSample.top)
                 } else if let slide, let slideSample {
-                    DispatchQueue.main.async { slide.presented(t, slideSample) }
+                    slide.delivery.record(slideSample, at: t, action: slide.presented)
                 } else {
                     DispatchQueue.main.async {report(t)}
                 }

@@ -1389,6 +1389,9 @@ motion or preparation, both display links idle. Arrow navigation enables the
 finite reveal when moving a selected card into view. Reduce Motion keeps
 immediate reveals. Sideways folder transitions also sample their translation,
 fade and decoration phase on the render clock using the same prepared quads.
+GridSlideDelivery keeps only the latest pending presentation for the active
+transition. Before hit testing, manual input consumes that presentation
+and retires the transition so later callbacks cannot replace its hit map.
 The variable per-card layout, carousel and chapter projections retain their
 existing host-driven geometry path. The GPU and CPU reference projection tests
 live under HomeScreenKit's GridMetalTests.

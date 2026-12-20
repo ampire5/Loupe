@@ -51,7 +51,7 @@ private final class Canvas55: NSView {
     private var downX: CGFloat?
     private var dragged = false
     override func mouseDown(with e: NSEvent) {
-        grid?.cancelScrollMotion()
+        grid?.cancelAutonomousGridMotion()
         window?.makeFirstResponder(self)
         if grid?.overview == true || grid?.previewingChapter == true {
             downX = e.locationInWindow.x
@@ -88,7 +88,7 @@ private final class Canvas55: NSView {
         else if grid?.overview == true { grid?.clickOverview(at: e.locationInWindow) }
     }
     override func rightMouseDown(with e: NSEvent) {
-        grid?.cancelScrollMotion()
+        grid?.cancelAutonomousGridMotion()
         grid?.interruptReturn()
         if grid?.canOverview == true {
             window?.makeFirstResponder(self)
@@ -281,7 +281,7 @@ private final class Canvas55: NSView {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 if self?.window?.occlusionState.contains(.visible) == false {
-                    self?.cancelScrollMotion()
+                    self?.cancelAutonomousGridMotion()
                     self?.clearHover()
                     self?.selectionCue = nil
                     self?.stop()
@@ -339,8 +339,12 @@ private final class Canvas55: NSView {
     private func project(_ cells:inout [Cell55],_ ids:inout [(Int,String,CGRect)]) {
         guard var plan=motion else {return}
         if case .sideways = plan.route {
-            if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ||
-                (plan.start == nil && CACurrentMediaTime()-plan.since > 0.55) { motion = nil }
+            if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                cancelAutonomousGridMotion()
+                motion = nil
+            } else if plan.start == nil && CACurrentMediaTime()-plan.since > 0.55 {
+                motion = nil
+            }
             return
         }
         if plan.start==nil {
@@ -442,7 +446,7 @@ private final class Canvas55: NSView {
         guard active, index >= first, index < total else { return }
         // A photo return owns its destination. A previous folder or layout
         // animation must not move the target after it has been positioned.
-        cancelScrollMotion()
+        cancelAutonomousGridMotion()
         if motion != nil { revision &+= 1 }
         motion = nil
         let box = rect(index)
@@ -472,6 +476,7 @@ private final class Canvas55: NSView {
     private let receipts = OSAllocatedUnfairLock(initialState: [Double]())
     private var path: GridScrollMotion?
     private var pathDelivery: GridScrollDelivery?
+    private var slideDelivery: GridSlideDelivery?
     private var pathBase: CGFloat?
     private var lastAcceptedScene: UUID?
     private var applyingMotionScroll = false
@@ -542,7 +547,7 @@ private final class Canvas55: NSView {
     }
     private var holdDeadline: CFTimeInterval?
     func pause(_ release: Bool) {
-        cancelScrollMotion()
+        cancelAutonomousGridMotion()
         hover = GridHover()
         selectionCue = nil
         doc.clearPress()
@@ -589,7 +594,7 @@ private final class Canvas55: NSView {
     func configure(_ input: FolderGridPresentation, _ parent: NSView) -> Bool {
         guard let page, input.bounds.width > 1, input.bounds.height > 1 else { return false }
         if active && input == presentation && superview === parent { return true }
-        cancelScrollMotion()
+        cancelAutonomousGridMotion()
         if gen != input.generation || bounds.size != input.bounds.size {
             chapter.reset()
             doc.clearPress()
@@ -713,7 +718,7 @@ private final class Canvas55: NSView {
         return result
     }
     private func scroll(_ y:Double) {
-        if !applyingMotionScroll { cancelScrollMotion() }
+        if !applyingMotionScroll { cancelAutonomousGridMotion() }
         scroller.contentView.scroll(to:NSPoint(x:0,y:max(0,min(extent-bounds.height,y))))
         scroller.reflectScrolledClipView(scroller.contentView)
     }
@@ -723,7 +728,14 @@ private final class Canvas55: NSView {
         applyingMotionScroll = false
     }
 
-    func cancelScrollMotion() {
+    func cancelAutonomousGridMotion() {
+        if let slide = slideDelivery {
+            slide.cancel()
+            slideDelivery = nil
+            if motion?.start == slide.motion.start { motion = nil }
+            revision &+= 1
+            invalidateFrame()
+        }
         guard let flight = path else { return }
         let offset = pathDelivery?.cancel() ?? flight.cancel()
         pathDelivery = nil
@@ -740,7 +752,7 @@ private final class Canvas55: NSView {
     }
 
     private func startScrollMotion(to target: CGFloat, duration: Double) {
-        cancelScrollMotion()
+        cancelAutonomousGridMotion()
         let destination = max(0, min(extent - bounds.height, target))
         guard duration > 0, duration.isFinite, destination.isFinite,
               !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
@@ -770,8 +782,8 @@ private final class Canvas55: NSView {
         // AppKit has already applied this input (e.g. scrollbar drag). Preserve
         // its requested position while invalidating the autonomous flight.
         let requested = topOffset
-        if path != nil {
-            cancelScrollMotion()
+        if path != nil || slideDelivery != nil {
+            cancelAutonomousGridMotion()
             syncScrollMotion(requested)
         }
         hover = GridHover()
@@ -953,23 +965,30 @@ private final class Canvas55: NSView {
             self.viewer61=viewer
             let ticket=scene.revision
             let hits=scene.hits, offset=scene.top
-            var slide: GridSlideMotion?
-            if var plan = self.motion, case .sideways(let direction) = plan.route,
-               !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                if plan.start == nil {
+            var slide: GridSlideDelivery?
+            if var plan = self.motion, case .sideways(let direction) = plan.route {
+                if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                    self.slideDelivery?.cancel()
+                    self.slideDelivery = nil
+                    self.motion = nil
+                } else if plan.start == nil {
                     plan.start = CACurrentMediaTime()
                     self.played += 1
                     self.motion = plan
                 }
-                if let start = plan.start {
-                    slide = GridSlideMotion(start: start, width: scene.size.width, direction: direction)
+                if self.motion != nil, let start = plan.start {
+                    if self.slideDelivery?.motion.start != start {
+                        self.slideDelivery = GridSlideDelivery(
+                            GridSlideMotion(start: start, width: scene.size.width, direction: direction))
+                    }
+                    slide = self.slideDelivery
                 }
             }
-            let slideMotion = slide
+            let slideOwner = slide
             let sceneID = UUID()
             let confirm: @MainActor @Sendable (Double, CGFloat, GridSlideMotion.Sample?, Bool) -> Void = { [weak self] time, top, slideSample, finished in
                 guard let self, self.active, self.revision==ticket,
-                      self.path === flight, time>self.lastPresentation61,
+                      self.path === flight, self.slideDelivery === slideOwner, time>self.lastPresentation61,
                       self.window?.occlusionState.contains(.visible) == true else {return}
                 let firstForScene = self.lastAcceptedScene != sceneID
                 self.lastAcceptedScene = sceneID
@@ -1014,7 +1033,8 @@ private final class Canvas55: NSView {
                         self.invalidateFrame()
                     }
                 }
-                if slideSample?.finished == true, self.motion?.start == slideMotion?.start {
+                if slideSample?.finished == true, self.slideDelivery === slideOwner {
+                    self.slideDelivery = nil
                     self.motion = nil
                     self.invalidateFrame()
                 }
@@ -1030,8 +1050,8 @@ private final class Canvas55: NSView {
                     presented: { time, sample in confirm(time, sample.top, nil, sample.finished) },
                     bench: self.motionBenchReceipt)
             }
-            if let slideMotion {
-                frame.slide = GridSlideFrame(motion: slideMotion,
+            if let slideOwner {
+                frame.slide = GridSlideFrame(delivery: slideOwner,
                     presented: { time, sample in confirm(time, offset, sample, sample.finished) })
             }
             if owner.zoomTransit.acceptDestination(frame, scene: scene, native: self, view: viewer) { return }
@@ -1089,7 +1109,7 @@ private final class Canvas55: NSView {
     }
 
     func navigate(_ direction: NavigationPinch.Direction, at windowPoint: CGPoint) {
-        cancelScrollMotion()
+        cancelAutonomousGridMotion()
         if direction != .inward && reopen() { return }
         interruptReturn()
         guard active, let page, gen == page.generation, motion == nil else { return }
@@ -1112,7 +1132,7 @@ private final class Canvas55: NSView {
     }
     private var lastPressedCard: String?
     func pick(_ point:CGPoint,_ event:NSEvent) {
-        cancelScrollMotion()
+        cancelAutonomousGridMotion()
         clearHover()
         if page?.labOwner?.zoomTransit.hasReturn == true, event.type == .leftMouseDown,
            event.modifierFlags.intersection([.control, .command, .shift, .option]).isEmpty {
@@ -1139,7 +1159,7 @@ private final class Canvas55: NSView {
         if (e.keyCode == 36 || e.keyCode == 76), !e.isARepeat,
            e.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty, reopen() { return true }
         if (123...126).contains(e.keyCode) {
-            cancelScrollMotion()
+            cancelAutonomousGridMotion()
             clearHover()
             interruptReturn()
         }
@@ -1162,7 +1182,7 @@ private final class Canvas55: NSView {
         if e.modifierFlags.contains(.command) && e.keyCode==126 {page.up55();return true}
         if e.keyCode==36 || e.keyCode==76 || (e.keyCode==125 && e.modifierFlags.contains(.command)) {
             let wasMoving = path != nil
-            cancelScrollMotion()
+            cancelAutonomousGridMotion()
             if let n=shown.firstIndex(where:{$0.0==i}) {activate(n,double:true);return true}
             if wasMoving, let id=page.id55(i, allowUndemanded: true) {
                 page.pick55(i, rect(i).offsetBy(dx:0,dy:-topOffset), cover:square, double:true,
