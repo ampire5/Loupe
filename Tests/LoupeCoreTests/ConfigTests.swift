@@ -1226,6 +1226,7 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
     "spread": ("yes", "maybe"), "spread-shift": ("yes", "maybe"), "spread-direction": ("rtl", "up"), "spread-landscape": ("pair", "both"),
     "spread-wide-ratio": ("1.25", "2.1"),
     "pan-indicators": ("always", "sometimes"), "pan-indicators-hide": ("800", "5001"), "pan-indicators-on-switch": ("yes", "maybe"),
+    "photo-transition-debounce": ("80", "-1"), "photo-transition-resume": ("320", "1501"),
     "photo-transition": ("slide", "zoom"), "photo-transition-duration": ("120", "1501"),
     "photo-flow-analysis": ("960", "1000"), "photo-flow-warp": ("75", "201"),
     "photo-flow-smoothing": ("150", "-1"), "photo-flow-raw-smoothing": ("60", "201"),
@@ -1314,7 +1315,7 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
                                         "spread-wide-ratio"])
     #expect(Config.detectorFolderKeys == ["detector", "detector-mode"])
     #expect(Config.folderKeys == Config.scalingFolderKeys + Config.colorFolderKeys + Config.zoomFolderKeys + Config.spreadFolderKeys
-            + Config.detectorFolderKeys)
+            + Config.detectorFolderKeys + Config.transitionFolderKeys)
     // The custom detector's keys are a tab's and a folder's only: detector.conf, not loupe.conf, holds the rest.
     #expect(Config.folderKeys.filter { !Config.detectorFolderKeys.contains($0) }.allSatisfy(Config.keys.contains))
 }
@@ -1447,6 +1448,17 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
     #expect(Config.parse("pan-indicators-on-switch=yes\npan-indicators-on-switch=no").0.panIndicatorsOnSwitch == false)
     let (bad, warnings) = Config.parse("pan-indicators-on-switch=maybe")
     #expect(bad == Config() && warnings.count == 1)
+}
+
+@Test func transitionDefaultsIncludeOnlyEffectTimingAndFlow() {
+    let values = ["photo-transition": "off", "photo-transition-debounce": "75", "photo-transition-resume": "260",
+                  "photo-transition-duration": "550", "photo-flow-warp": "40", "photo-flow-analysis": "960",
+                  "photo-flow-smoothing": "75", "photo-flow-raw-smoothing": "50", "photo-flow-adaptive": "no",
+                  "photo-flow-subpixel": "no", "photo-flow-occlusion": "no"]
+    #expect(Set(Config.transitionFolderKeys) == Set(values.keys))
+    let (effective, rejected) = Config().applying(values)
+    #expect(rejected.isEmpty)
+    for (key, value) in values { #expect(effective.text(forKey: key) == value) }
 }
 
 @Test func photoTransitionSettingsRoundTripWithIndependentDuration() {

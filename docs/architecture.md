@@ -607,7 +607,18 @@ the selected destination, pinned order, and available viewer state.
 
 `ViewerView` classifies keyboard, mouse and trackpad steps using one cadence.
 Only a successful file change commits the timing sample. The first step plays immediately.
-Intervals below 160 ms suppress motion until a gap of 240 ms, without queuing input.
+By default, intervals below 160 ms suppress motion until a gap of 240 ms.
+Interface → Photo Transitions sets Debounce and Resume after in milliseconds.
+Zero debounce disables rapid-step suppression for transitions. The resume threshold
+is at least the debounce interval. Input is never queued. The camera keeps its
+own 160/240 ms thresholds. Held keys, scrubbing and Reduce Motion still bypass effects.
+With a photo open, the transition and optical flow editors use folder settings.
+Y toggles the effect and restores the last enabled style. Shift-Y saves all
+\`Config.transitionFolderKeys\` as global defaults through the viewer's standard
+save path, including Off. Folder effect memory and the global last enabled style
+allow re-enabling without losing the choice. Test both states with
+\`--photo-transition-bench --configured-step --transition-defaults\`, using disposable
+\`LOUPE_CONFIG_DIR\` and \`LOUPE_GRAIN_PREFERENCES_SUITE\` values and Cinematic Motion off.
 For repeated deliberate steps, the effect uses at most 60% of the last interval
 so the next photo has time to present a still frame. A pause restores the configured
 duration. Verify with `--photo-transition-bench --configured-step --cadence-check`.
@@ -618,14 +629,25 @@ Test first visits with `--photo-transition-bench --cold-pair` and two matching i
 retires the prior effect immediately. Renderer handoff occurs once with the replaced photo and the new
 snapshot. `RenderLoop` uses one bounded GPU copy of an earlier positively presented photo in compatible
 output geometry and color. A static generation keeps its capture during presentation retries.
+The last forward grid-opening frame can supply that capture once the live photo
+fills its final geometry. Thumbnail, mixed grid and reverse frames never qualify.
+Check the first arrow and subsequent paused steps with Zoom Lab's
+`--native-folder-bench --navigation-window --grid-transition-probe` on an active display.
 An identical redraw can confirm visibility if the original blit succeeded but its drawable
 was skipped. Receipts never cross a generation, owner, or output change.
 If a replacement arrives before the outgoing presentation callback, the render thread can
 defer up to two display ticks without blocking. The single BGRA8 surface is capped at 81 MiB
 for a 6144 × 3456 backing store. Use `--photo-transition-bench --configured-step` with
 an isolated configuration and Cinematic Motion off for manual steps. Add `--wheel-step`
-for a discrete notch. Dissolve accepts a matching unnamed profile when the
-uploaded image already uses the sRGB transfer curve. The layer composites the next photo in linear light for Dissolve, or moves
+for a discrete notch or \`--paused-step\` to wait one second after the outgoing capture.
+For matching ICC table curves, \`PhotoTransfer\` reuses the uploaded inverse table
+and adds a 256-entry forward table. Optical Flow analyzes profile-decoded samples.
+All blends use UNORM views and the profile's transfer tables for linear mixing.
+Table-curve Dissolve uses a second bounded surface like Morph. Hardware sRGB
+Dissolve keeps its single-surface path. On retag the layer still defers one frame.
+Only an equivalent RGB matrix profile with matching primaries, curves and white
+and black points can retain the previous capture across the tag change.
+The layer composites the next photo in linear light for Dissolve, or moves
 both photo frames for Short Slide. The current photo can register a presentation once its pixels appear.
 Morph, Dreamy and CrossWarp use the MIT-licensed MTTransitions fragments in
 `LoupeRender/PhotoPort.swift` (see `third_party/MTTransitions`). Selected pipelines compile
@@ -1207,6 +1229,20 @@ same texture into an immutable buffer, preserving painter order.
 
 ZoomTransit retains the browser card ID separately from the normalized playlist URL.
 Return validates that exact card, generation, display scale and window geometry.
+After a photo step, NativeFolderPresentation resolves the current BrowserTab identity
+and Native55 keeps a fully visible card in place or centers the destination row.
+ZoomTransit can consume that viewport's prepared frame before normal submission.
+A single pending return waits at most 180 ms for its texture. A missing texture
+falls back to normal grid presentation. Reduce Motion still reveals the target.
+Only a confirmed return frame installs the new hit map. Scroll, leaving the listing,
+hiding the window or replacing the logical tab cancels outstanding work.
+
+GridFlight interpolates from the last presented progress. Return, an outward
+pinch or a double-click during the reverse flight can resume the retained viewer
+without reopening its file. A manual zoom or pan changes the live transform and
+finishes the remaining grid fade within the minimum reversal interval. The render
+thread rejects older progress receipts and the main actor rejects stale completions.
+See GridFlightTests and [continuous navigation measurements](bench/2026-12-20-continuous-navigation.md).
 Opening58 maps one source rectangle and crop to the current ViewTransform.
 RenderLoop composites a resident viewer image under the fading thumbnail
 using the same geometry, converting to the grid color space during overlap.

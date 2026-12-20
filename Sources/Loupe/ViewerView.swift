@@ -27,13 +27,18 @@ import UniformTypeIdentifiers
         if showing && NeighborOverview.enabled { neighbors.cancel() }
         renderLoop.browser62(showing)
     }
-    func finishReturn62(_ frame: GridFrame61) { renderLoop.finishReturn62(frame) }
+    func finishReturn62(_ frame: GridFrame61) {
+        gridOpening = nil
+        renderLoop.finishReturn62(frame)
+    }
     func grid61(_ frame:GridFrame61) {renderLoop.grid61(frame)}
     func removeGrid61(_ owner:UUID) {renderLoop.removeGrid61(owner)}
     private static let baselineReturn = CommandLine.arguments.contains("--native-folder-bench") &&
         ProcessInfo.processInfo.environment["LOUPE_RETURN_BASELINE"] == "1"
 
+    private weak var gridOpening: Opening58?
     func openScene(_ opening: Opening58?) {
+        gridOpening = opening
         let clock = opening?.reverse62 != nil && !Self.baselineReturn
             ? displayLink(target: renderLoop!, selector: #selector(RenderLoop.tickReturn(_:))) : nil
         renderLoop.openScene(opening, clock: clock)
@@ -682,6 +687,7 @@ import UniformTypeIdentifiers
     }
 
     private func panPhoto(by delta: CGVector, input: SubjectPanController.Input, at time: TimeInterval, elastic: Bool) {
+        gridOpening?.manualInput()
         validateSubjectPanOwner()
         let before = session.transform
         guard subjectPanEnabled, let movement = subjectPan.move(input, delta: delta, transform: before, at: time) else {
@@ -979,9 +985,10 @@ import UniformTypeIdentifiers
         // this proposal, so a dropped event or a folder edge cannot extend a burst.
         var cadence = photoTransitionCadence
         let time = timestamp > 0 ? timestamp : ProcessInfo.processInfo.systemUptime
-        let rapid = source != .slideshow && cadence.record(at: time)
-        // A burst skips transitions, but the last still should get its camera once browsing stops.
-        let arrival: ViewerSession.CameraArrival = rapid || repeated ? .afterBurst : .immediate
+        let rapid = source != .slideshow && cadence.record(at: time, debounceMS: config.debounceMS, resumeMS: config.resumeMS)
+        let cameraRapid = source != .slideshow && cadence.cameraRapid
+        // Camera arrival keeps its own burst thresholds even with transition debounce disabled.
+        let arrival: ViewerSession.CameraArrival = cameraRapid || repeated ? .afterBurst : .immediate
         var motion = PhotoStepMotion(cadence: cadence, cinematic: wantsCamera ? arrival : nil)
         let allowed = wantsTransition && PhotoTransitionPolicy.allows(durationMS: config.durationMS, repeated: repeated,
             scrubbing: session.isScrubbing,
@@ -1485,7 +1492,10 @@ import UniformTypeIdentifiers
             if let previous, previous.last == session.transform, previous.stops.stretch != 1 { springBackZoom() }
             return
         }
-        if !ended || event.magnification != 0 { session.cancelPhotoTransition() }
+        if !ended || event.magnification != 0 {
+            gridOpening?.manualInput()
+            session.cancelPhotoTransition()
+        }
         session.noteManualZoom()
         invalidateSmartZoomRequest()
         stopInertia()
@@ -2058,6 +2068,7 @@ import UniformTypeIdentifiers
     }
 
     func animateZoom(to target: ViewTransform) {
+        gridOpening?.manualInput()
         cancelCinematicRoute()
         cancelSubjectPan()
         let now = CACurrentMediaTime()
@@ -2392,6 +2403,7 @@ import UniformTypeIdentifiers
             guard rmbAxis.axis == .vertical, abs(delta.y) >= RMBZoom.clickSlopPoints else { return }
             MouseButtons.shared.claimRightDrag()
             rmbDragging = true
+            gridOpening?.manualInput()
             invalidateSmartZoomRequest()
             session.subjectZoom = false
         }
@@ -2813,7 +2825,8 @@ import UniformTypeIdentifiers
         case .toggleSubjects: onToggleSubjects?()
         case .cycleFilter, .saveFilters, .toggleAntiring, .saveAntiring: return onScalingKey?(action) ?? false
         case .toggleAutoColor, .saveAutoColor, .toggleVibrance, .saveVibrance: return onColourKey?(action) ?? false
-        case .toggleGrain, .saveGrain, .toggleDeband, .saveDeband: return onEffectKey?(action) ?? false
+        case .toggleGrain, .saveGrain, .toggleDeband, .saveDeband, .togglePhotoTransition, .savePhotoTransition:
+            return onEffectKey?(action) ?? false
         case .toggleKeepZoom, .saveKeepZoom, .toggleZoomCarry, .saveZoomCarry, .rememberZoom, .cycleZoomStops, .saveZoomStops:
             return onZoomKey?(action) ?? false
         case .cyclePanIndicators, .savePanIndicators: return onPanIndicatorKey?(action) ?? false
@@ -2901,6 +2914,7 @@ import UniformTypeIdentifiers
 
     /// Like a zoom key, it goes on from the target of a running zoom animation.
     private func panByKey(dx: Double, dy: Double) {
+        gridOpening?.manualInput()
         invalidateSmartZoomRequest()
         stopInertiaAtZoomTarget()
         session.noteManualPan()

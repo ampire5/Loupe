@@ -24,8 +24,9 @@ extension Notification.Name {
 /// with `config-warnings`, into every window (`ConfigWarningsOverlay`).
 @MainActor final class Settings: NSObject, NSMenuItemValidation, NSMenuDelegate {
     static let shared = Settings()
-    /// Native key checks use an isolated suite for the remembered grain choice.
-    static let grainPreferences: UserDefaults = {
+    static let transitionMemory = "photoTransition.lastEnabledMode"
+    /// Native key checks use an isolated suite for remembered effects.
+    static let effectPreferences: UserDefaults = {
         if let suite = ProcessInfo.processInfo.environment["LOUPE_GRAIN_PREFERENCES_SUITE"],
            let preferences = UserDefaults(suiteName: suite) { return preferences }
         return .standard
@@ -267,10 +268,7 @@ extension Notification.Name {
         config = liveFileConfig()
         inputMap = snapshot.inputMap
         inputText = snapshot.inputText
-        GrainToggle.remember(config.grain, preferences: Self.grainPreferences)
-        if config.deband != .off, Self.grainPreferences.string(forKey: "deband.lastEnabledMode") != config.deband.rawValue {
-            Self.grainPreferences.set(config.deband.rawValue, forKey: "deband.lastEnabledMode")
-        }
+        rememberEffects()
         stateUpdate.finish("config-state")
         applyFileConfig(from: previous, pushToStrips: pushToStrips, applyingIcon: applyingIcon,
                         preparedIcon: preparedIcon)
@@ -396,11 +394,18 @@ extension Notification.Name {
         }
     }
 
-    private func pushToAllStrips() {
-        GrainToggle.remember(config.grain, preferences: Self.grainPreferences)
-        if config.deband != .off, Self.grainPreferences.string(forKey: "deband.lastEnabledMode") != config.deband.rawValue {
-            Self.grainPreferences.set(config.deband.rawValue, forKey: "deband.lastEnabledMode")
+    private func rememberEffects() {
+        if config.photoTransition != .off, Self.effectPreferences.string(forKey: Self.transitionMemory) != config.photoTransition.rawValue {
+            Self.effectPreferences.set(config.photoTransition.rawValue, forKey: Self.transitionMemory)
         }
+        GrainToggle.remember(config.grain, preferences: Self.effectPreferences)
+        if config.deband != .off, Self.effectPreferences.string(forKey: "deband.lastEnabledMode") != config.deband.rawValue {
+            Self.effectPreferences.set(config.deband.rawValue, forKey: "deband.lastEnabledMode")
+        }
+    }
+
+    private func pushToAllStrips() {
+        rememberEffects()
         for strip in strips.allObjects { strip.apply(config) }
         NotificationCenter.default.post(name: .settingsChanged, object: nil)
     }

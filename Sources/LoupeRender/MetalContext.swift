@@ -502,6 +502,7 @@ final class CurveTables: @unchecked Sendable {
     /// 2.65 ms instead of 2.18 (docs/bench/2026-10-15-m3b-render.md). Nil for `.srgb`, whose frames the `_srgb` drawable
     /// encodes.
     let inverse: MTLTexture?
+    let photoTransfer: PhotoTransfer?
     private let device: MTLDevice
     private let lock = NSLock()
     private var uploadTable: MTLBuffer?
@@ -510,7 +511,8 @@ final class CurveTables: @unchecked Sendable {
     init?(curve: ColorCurve, device: MTLDevice) {
         self.curve = curve
         self.device = device
-        guard case .table(_, let table) = curve else {
+        guard case .table(let forward, let table) = curve else {
+            photoTransfer = nil
             inverse = nil
             return
         }
@@ -526,6 +528,13 @@ final class CurveTables: @unchecked Sendable {
                         bytesPerRow: levels.count * MemoryLayout<UInt16>.stride)
         texture.label = "inverse curve"
         inverse = texture
+        d.width = forward.count
+        d.pixelFormat = .r32Float
+        photoTransfer = device.makeTexture(descriptor: d).map { decode in
+            decode.replace(region: MTLRegionMake1D(0, forward.count), mipmapLevel: 0, withBytes: forward,
+                           bytesPerRow: forward.count * MemoryLayout<Float>.stride)
+            return PhotoTransfer(forward: decode, inverse: texture)
+        }
     }
 
     /// `MetalContext.premultipliedLinearTable(decode:)` with this curve's decode, as a 64 KiB shared buffer: made by the
