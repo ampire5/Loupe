@@ -4,7 +4,7 @@ import LoupeCore
 if CommandLine.arguments.contains("--native-folder-bench"),
    Bundle.main.object(forInfoDictionaryKey: "LoupeZoomLab") as? Bool == true {
     MainActor.assumeIsolated {
-        NSApplication.shared.setActivationPolicy(.regular)
+        NSApplication.shared.setActivationPolicy(CommandLine.arguments.contains("--navigation-probe") ? .accessory : .regular)
         Task { @MainActor in
             do { try await NativeFolderWindowBench.run(); exit(0) }
             catch { print("Native grid failure", error); exit(1) }
@@ -41,12 +41,12 @@ if let i = CommandLine.arguments.firstIndex(of: "--passive-bench"), CommandLine.
         NSApplication.shared.run()
     }
 }
-if CommandLine.arguments.contains("--collection-compare") {
+if CommandLine.arguments.contains("--collection-web-bench") {
     MainActor.assumeIsolated {
         NSApplication.shared.setActivationPolicy(.regular)
         Task { @MainActor in
-            do { try await CollectionComparison.run(); exit(0) }
-            catch { print("compare failed", error); exit(1) }
+            do { try await CollectionWebBench.run(); exit(0) }
+            catch { print("Collections web bench failed", error); exit(1) }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 55) { exit(2) }
         NSApplication.shared.run()

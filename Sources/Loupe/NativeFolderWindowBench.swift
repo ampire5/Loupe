@@ -7,6 +7,12 @@ import ImageIO
 
 /// An opt-in check on an active display. Never touch the user's library.
 @MainActor enum NativeFolderWindowBench {
+    // A benchmark can coexist with another full-screen app without taking
+    // keyboard focus. Ordinary focus-sensitive window checks keep their policy.
+    static var auxiliaryWindow: Bool {
+        CommandLine.arguments.contains("--navigation-probe") || CommandLine.arguments.contains("--navigation-window")
+    }
+
     private final class TestCollection: HomeScreenModel.BrowserListingSource {
         func folders(in folder: URL) async throws -> [BrowserEntry] { [] }
         func list(_ location: BrowserLocation) -> AsyncThrowingStream<BrowserListing, Error> {
@@ -347,7 +353,21 @@ import ImageIO
                     }
                 }
             } else {
-                for index in 0..<260 { try (data as Data).write(to: folder.appendingPathComponent("photo\(index).jpg")) }
+                var alternate = data
+                if CommandLine.arguments.contains("--grid-transition-probe") {
+                    alternate = NSMutableData()
+                    context.setFillColor(red: 0.1, green: 0.8, blue: 0.5, alpha: 1)
+                    context.fillEllipse(in: CGRect(x: 200, y: 100, width: 960, height: 860))
+                    guard let image = context.makeImage(),
+                          let output = CGImageDestinationCreateWithData(alternate, "public.jpeg" as CFString, 1, nil)
+                    else { throw Failure.check(#line, "Alternate JPEG") }
+                    CGImageDestinationAddImage(output, image, nil)
+                    guard CGImageDestinationFinalize(output) else { throw Failure.check(#line, "Alternate JPEG") }
+                }
+                for index in 0..<260 {
+                    let photo = index.isMultiple(of: 2) ? data : alternate
+                    try (photo as Data).write(to: folder.appendingPathComponent("photo\(index).jpg"))
+                }
             }
             if chapterBench, let archiveFixture {
                 try FileManager.default.copyItem(at: URL(fileURLWithPath: archiveFixture), to: sibling)
@@ -380,6 +400,10 @@ import ImageIO
             Task { @MainActor in NotificationCenter.default.post(name: .thumbnailChanged, object: url) }
         }
         let cacheReader: any FileReading = coldBench ? ColdOpeningReader(base: reader) : reader
+        if CommandLine.arguments.contains("--grid-transition-probe") {
+            Settings.shared.reloadInBackground()
+            await Settings.shared.waitForFileWork()
+        }
         let viewer = ViewerWindowController(cache: ImageCache(loader: MetalPyramidLoader(), reader: cacheReader),
             thumbnails: thumbnails, thumbnailsReady: nil, positions: FolderPositions(database: nil),
             folderSettings: FolderSettings(database: nil), recent: nil)
@@ -391,12 +415,20 @@ import ImageIO
         viewer.missionSessions = MissionTabSessions(folder: folder)
 
         viewer.useDirectFolders = true
-        window.setContentSize(NSSize(width: 1040, height: 720))
+        if CommandLine.arguments.contains("--six-k") {
+            let scale = window.backingScaleFactor
+            window.setContentSize(NSSize(width: 6144 / scale, height: 3456 / scale))
+        } else {
+            window.setContentSize(NSSize(width: 1040, height: 720))
+        }
         window.center()
+        if auxiliaryWindow {
+            window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .canJoinAllApplications]
+        }
         window.level = .floating
         window.makeKeyAndOrderFront(nil)
         window.orderFrontRegardless()
-        NSApp.activate()
+        if !CommandLine.arguments.contains("--navigation-probe") { NSApp.activate() }
         viewer.startBrowsing(folder)
         viewer.browserVisibilityChanged(true)
         let host = try require(viewer.directFolder)
@@ -468,6 +500,10 @@ import ImageIO
         }
         try await wait("Metal") { page.native55?.confirmed62 != nil && (page.native55?.ready ?? 0) > 0 }
         let grid = try require(page.native55)
+        if CommandLine.arguments.contains("--navigation-probe") {
+            try await navigationProbe(viewer, grid: grid, host: host)
+            return
+        }
         if CommandLine.arguments.contains("--tab-resize-probe") {
             try await checkTabResize(window: window, viewer: viewer, folder: folder)
             return
@@ -536,6 +572,10 @@ import ImageIO
         try await wait("key window") { window.isKeyWindow }
         grid.focus()
         try check(page.hasGridFocus)
+        if CommandLine.arguments.contains("--grid-transition-probe") {
+            try await checkGridTransitions(viewer, grid: grid)
+            return
+        }
         let panel = try require(host.gridMount.panel)
         if CommandLine.arguments.contains("--native-document-lifetime") {
             let sessions = try require(viewer.missionSessions)

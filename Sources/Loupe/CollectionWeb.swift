@@ -3,6 +3,20 @@ import WebKit
 import ImageIO
 import LoupeCore
 
+private extension LibrarySet {
+    /// Hide redundant date and source identifiers in display titles only.
+    var displayName: String {
+        var text = title[...]
+        if month > 0 { text = text.dropFirst(10).drop(while: { $0.isWhitespace }) }
+        if text.first == "[", let end = text.firstIndex(of: "]"),
+           text[text.startIndex...end].dropFirst().dropLast().allSatisfy(\.isNumber) {
+            text = text[text.index(after: end)...].drop(while: { $0.isWhitespace })
+        }
+        if text.hasSuffix("_photos") { text = text.dropLast(7) }
+        return text.isEmpty ? title : String(text)
+    }
+}
+
 /// Only bundled code and catalog-scoped, opaque image requests cross this boundary.
 struct CollectionWeb: NSViewRepresentable {
     let page: CategoryPageState
@@ -111,12 +125,13 @@ struct CollectionWeb: NSViewRepresentable {
                     let html = try await CollectionWeb.html()
                     try Task.checkCancellation()
                     self?.view?.loadHTMLString(html, baseURL: nil)
-                } catch { if !Task.isCancelled { self?.fallback() } }
+                } catch { if !Task.isCancelled { self?.reportFailure() } }
             }
         }
-        private func fallback() {
-            parent?.page.webEnabled = false
-            parent?.page.openError = "Web view unavailable · SwiftUI"
+        private func reportFailure() {
+            ready = false
+            guard let page = parent?.page else { return }
+            page.openError = page.russian ? "Коллекции недоступны. Обновите каталог." : "Collections unavailable. Refresh the catalog."
         }
         func stop() {
             ready = false
@@ -127,7 +142,7 @@ struct CollectionWeb: NSViewRepresentable {
             parent = nil
         }
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-            guard !restarted else { fallback(); return }
+            guard !restarted else { reportFailure(); return }
             restarted = true; ready = false; needsData = true
             start(webView)
         }
@@ -138,6 +153,12 @@ struct CollectionWeb: NSViewRepresentable {
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             ready = true
             refresh()
+        }
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            if (error as? URLError)?.code != .cancelled { reportFailure() }
+        }
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            if (error as? URLError)?.code != .cancelled { reportFailure() }
         }
         func update(_ value: CollectionWeb) {
             let old = parent
@@ -173,7 +194,7 @@ struct CollectionWeb: NSViewRepresentable {
                         try Task.checkCancellation()
                         needsData = false
                         refresh()
-                    } catch { if !Task.isCancelled { self?.fallback() } }
+                    } catch { if !Task.isCancelled { self?.reportFailure() } }
                 }
                 return
             }

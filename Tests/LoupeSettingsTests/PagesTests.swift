@@ -23,7 +23,7 @@ struct PagesTests {
         #expect(pages.map(\.id) == ["general", "file-associations", "zoom-pan", "quality", "colour", "strip", "interface", "mouse",
                                     "key-bindings", "performance", "stash", "web-images", "advanced"])
         let keys = pages.flatMap(\.keys)
-        #expect(Config.keys.count == 199)
+        #expect(Config.keys.count == 201)
         #expect(words("category-language") == ["en", "ru"])
         #expect(Set(keys).count == keys.count, "a key is listed twice: \(keys.filter { k in keys.filter { $0 == k }.count > 1 })")
         #expect(Set(keys) == Set(Config.keys).union(ConfigSettingsStore.thumbnailKeys), "missing \(Set(Config.keys).subtracting(keys)), extra \(Set(keys).subtracting(Config.keys))")
@@ -35,8 +35,8 @@ struct PagesTests {
     }
 
     @Test func photoTransitionEffectsFollowConfiguredOrder() {
-        #expect(words("photo-transition") == ["optical-flow-raw", "optical-flow-smooth", "dissolve", "cross-warp",
-                                               "dreamy", "morph", "off", "slide"])
+        #expect(words("photo-transition") == ["off", "optical-flow-raw", "optical-flow-smooth", "dissolve", "cross-warp",
+                                               "dreamy", "morph", "slide"])
     }
 
     @Test func zoomOpensWithNavigationAndBreakawayDependsOnAdaptiveMode() throws {

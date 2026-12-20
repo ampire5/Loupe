@@ -89,6 +89,7 @@ public final class TiledImage: @unchecked Sendable {
     /// The transfer curve of `colorSpace` (M3b spec §4) that the levels' linear light and the frames' output
     /// follow, once the first upload resolved it (off the cache actor: the first non-sRGB curve of a process costs
     /// ~2 ms); nil before.
+    package var photoTransfer: PhotoTransfer? { state.withLockUnchecked { $0.curve?.photoTransfer } }
     package var curve: ColorCurve? { state.withLockUnchecked { $0.curve?.curve } }
 
     /// `residentViews()`, `hasAlpha` and the curve's tables read together under the lock, so a frame never pairs levels

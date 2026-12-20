@@ -15,6 +15,8 @@ struct PhotoTransitionIntent: Equatable, Sendable {
         var style: Style = .instant
         var durationMS = 0
         var flow = PhotoOpticalFlowOptions()
+        var debounceMS = 160
+        var resumeMS = 240
 
         static let initial: Self = {
             #if DEBUG

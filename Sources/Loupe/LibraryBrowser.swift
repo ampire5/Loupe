@@ -3,12 +3,14 @@ import LoupeCore
 
 import HomeScreenKit
 
+enum CollectionRoute: Hashable {
+    case home, years, studios, sets, search, year(Int), studio(String), set(LibrarySet)
+}
+
 @MainActor @Observable final class CategoryPageState {
-    @ObservationIgnored var scrollTargets: [CollectionRoute: Int64] = [:]
     var route: CollectionRoute = .home
     var history: [CollectionRoute] = []
     var future: [CollectionRoute] = []
-    var webEnabled = !UserDefaults.standard.bool(forKey: "CollectionUseNative")
     var openFrame: (([URL], URL) -> Void)?
     func viewFrame(_ map: LibraryMap, index: Int) {
         guard active, let folder = map.folder, map.names.indices.contains(index) else { return }
@@ -22,7 +24,6 @@ import HomeScreenKit
         route = next
         return true
     }
-    var featureID: Int64?
     var openError = ""
     func open(_ item: LibrarySet, using store: ThumbnailStore) {
         search?.cancel()
@@ -237,6 +238,7 @@ struct LibraryBrowser: View {
     @State private var homeRevision = -1
     @State private var facets: [LibraryFacet] = []
     @State private var revision = 0
+    @State private var webReload = 0
     @State private var seenRevision: Int?
     @State private var section = 0
     @State private var mode = 0
@@ -542,20 +544,13 @@ struct LibraryBrowser: View {
                 Button { page.push(.set(set)) } label: { Image(systemName: "timeline.selection") }
                     .help(tr("Map of the current set", "Карта текущего сета"))
             }
-            Menu {
-                Button(page.webEnabled ? "✓ Svelte" : "Svelte") {
-                    page.webEnabled = true
-                    UserDefaults.standard.set(false, forKey: "CollectionUseNative")
-                }
-                Button(page.webEnabled ? "SwiftUI" : "✓ SwiftUI") {
-                    page.webEnabled = false
-                    UserDefaults.standard.set(true, forKey: "CollectionUseNative")
-                }
-            } label: { Image(systemName: "rectangle.2.swap") }
-                .fixedSize().help(tr("Catalog renderer", "Движок каталога"))
             Slider(value: $tileSize, in: 128...300) { Text(tr("Tile size", "Размер плиток")) }
                 .labelsHidden().frame(width: 100)
-            Button { revision += 1 } label: { Image(systemName: "arrow.clockwise") }
+            Button {
+                page.openError = ""
+                webReload += 1
+                revision += 1
+            } label: { Image(systemName: "arrow.clockwise") }
                 .help(tr("Refresh index", "Обновить каталог"))
         }
     }
@@ -576,33 +571,21 @@ struct LibraryBrowser: View {
             Divider()
             if page.route == .search {
                 searchBody
-            } else if page.webEnabled, !sets.isEmpty {
+            } else if !sets.isEmpty {
                 CollectionWeb(page: page, store: store, sets: sets, facets: homeFacets, terms: terms,
                               route: page.route, active: page.active, size: tileSize, russian: russian,
                               modified: $byModification, favorites: favorites, show: show,
                               select: { key, combine in
                     if combine { choose(key); openSearch(0) }
                     else { quick(key) }
-                })
-            } else if case .set(let item) = page.route {
-                CollectionDetail(page: page, store: store, item: item, favorites: favorites, byModification: $byModification,
-                                 title: title, show: show, choose: { key in
-                    page.scope = 0; quick(key)
-                }).id(item.id)
-            } else if sets.isEmpty {
+                }).id(webReload)
+            } else {
                 Spacer()
                 if !error.isEmpty { Text(error).foregroundStyle(.orange) }
                 else if loadedRevision != revision { ProgressView() }
                 else { Text(tr("No indexed sets yet. Import labels from the File menu.",
                                "Нет размеченных сетов. Импортируйте разметку через меню File.")) }
                 Spacer()
-            } else {
-                CollectionShelf(page: page, store: store, sets: sets, size: tileSize,
-                                byModification: $byModification, favoriteIDs: favorites,
-                                facets: homeFacets, label: title, search: openSearch, select: { key, combine in
-                        if combine { choose(key); openSearch(0) }
-                        else { quick(key) }
-                    })
             }
         }
         .padding(.horizontal, 20).padding(.top, 12).padding(.bottom, 10)

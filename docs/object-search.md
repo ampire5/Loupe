@@ -79,8 +79,8 @@ with unknown month. Other sets are undated. Modified uses the latest catalogued 
 which can be the archive modification time for every member. Switching date source leaves the
 original metadata untouched.
 
-The catalog fills the current tab. The renderer menu next to the size slider switches between
-Svelte and SwiftUI. Back from results returns to the same browser. Move horizontally
+The catalog fills the current tab. Back from results returns to the same browser. In the
+People & Categories search editor, move horizontally
 over a tile with a segmented strip to preview up to seven cached examples. Each segment corresponds
 to a thumbnail. The main cover can also come from a mounted volume. Type part of a
 name, category or alias. Click a tile to open its results. Use + or Shift-click to toggle a

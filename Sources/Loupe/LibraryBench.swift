@@ -89,7 +89,6 @@ import HomeScreenModel
             page.cacheDisplay(in: page.bounds, to: rep)
             try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out).appendingPathComponent(name + ".png"))
         }
-        host.source.categories?.state.webEnabled = false
         var retained: LibraryPage?
         for _ in 0..<3 {
             viewer.browserVisibilityChanged(true)
@@ -200,7 +199,6 @@ import HomeScreenModel
         viewer.showHome(tab: .folders)
         try await waitFor("return to map") { host.location == LibraryPage.location && page.state.route == .set(item) }
         print(historyOnly ? "History and direct frame passed (mouse skipped)" : "Side buttons and direct frame passed")
-        page.state.webEnabled = true
         page.state.push(.home)
         func webView(_ root: NSView) -> WKWebView? {
             if let web = root as? WKWebView { return web }

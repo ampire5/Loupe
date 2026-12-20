@@ -217,6 +217,12 @@ import HomeScreenModel
             native55?.reveal(index, offset: anchor.offset)
         }
         nativeAnchor = nil
+        if let id = returnCardID {
+            returnCardID = nil
+            if let index = collection.index(of: id), currentCard(index, id) {
+                native55?.revealReturn(index)
+            }
+        }
         return true
     }
 
@@ -251,6 +257,7 @@ import HomeScreenModel
     private(set) var phases: [String] = []
     private var active = false
     private var resetQueued = false
+    var returnCardID: String?
     private var restore: BrowserAnchor?
     #if DEBUG
     func restoreLabAnchor(_ anchor: BrowserAnchor) {
@@ -500,6 +507,8 @@ import HomeScreenModel
     }
 
     private func cancelZoomWork() {
+        if labOwner?.directFolder?.page === self { labOwner?.zoomTransit.cancelReturn() }
+        returnCardID = nil
         neighborTask?.cancel(); neighborTask=nil; pending56=nil
     }
     func stop() {

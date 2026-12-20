@@ -87,7 +87,13 @@ final class PhotoTransitionRenderer {
         let epoch: UInt64
         let width: Int
         let height: Int
-        let space: CGColorSpace
+        var space: CGColorSpace
+        var transfer: PhotoTransfer?
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.epoch == rhs.epoch && lhs.width == rhs.width && lhs.height == rhs.height
+                && lhs.space == rhs.space && (lhs.transfer == nil) == (rhs.transfer == nil)
+        }
     }
 
     final class FlowState {
@@ -106,6 +112,7 @@ final class PhotoTransitionRenderer {
     struct Frame {
         let style: PhotoTransitionIntent.Style
         let outgoing: MTLTexture
+        let transfer: PhotoTransfer?
         let fraction: Double
         let shift: Int
         let incoming: MTLTexture?
@@ -134,23 +141,23 @@ final class PhotoTransitionRenderer {
         func encode(target: MTLTexture, commands: MTLCommandBuffer) -> Bool {
             switch style {
             case .instant: return false
-            case .morph, .dreamy, .crossWarp:
+            case .dissolve where transfer == nil:
+                guard let pipeline = program else { return false }
+                return PhotoTransitionComposite.encodeDissolve(outgoing: outgoing, target: target,
+                    fraction: Float(fraction), pipeline: pipeline, commands: commands)
+            case .morph, .dreamy, .crossWarp, .dissolve:
                 guard let incoming, let program else { return false }
                 return PhotoPort.encode(outgoing: outgoing, incoming: incoming, target: target,
-                    fraction: Float(fraction), pipeline: program, commands: commands)
+                    fraction: Float(fraction), transfer: transfer, pipeline: program, commands: commands)
             case .opticalFlowSmooth, .opticalFlowRaw:
                 guard let incoming, let flow else { return false }
                 if flow.result == nil {
                     flow.result = flow.program.analyze(outgoing: outgoing, incoming: incoming,
-                                                       options: flow.options, commands: commands)
+                                                       options: flow.options, transfer: transfer, commands: commands)
                 }
                 guard let result = flow.result else { return false }
                 return flow.program.encode(result, target: target, fraction: Float(fraction),
                                            raw: style == .opticalFlowRaw, commands: commands)
-            case .dissolve:
-                guard let pipeline = program else { return false }
-                return PhotoTransitionComposite.encodeDissolve(outgoing: outgoing, target: target,
-                    fraction: Float(fraction), pipeline: pipeline, commands: commands)
             case .slide:
                 return PhotoTransitionComposite.encodeSlide(outgoing: outgoing, target: target,
                     shift: shift, commands: commands)
@@ -160,7 +167,7 @@ final class PhotoTransitionRenderer {
 
     private struct Capture {
         let owner: URL
-        let output: Output
+        var output: Output
         let presentation: PhotoTransitionCaptureProof
         let stable: Bool
     }
@@ -207,6 +214,14 @@ final class PhotoTransitionRenderer {
 
     func interrupt() { end() }
 
+    /// The layer still retags and defers. Keep the confirmed source only when
+    /// the replacement uses the exact same RGB matrix and transfer curves.
+    func retag(for intent: PhotoTransitionIntent?, space: CGColorSpace) {
+        guard let intent, active == nil, let source = capture, source.owner == intent.from,
+              ICCDescription.sameMatrix(source.output.space, space) else { discard(); return }
+        capture?.output.space = space
+    }
+
     func discard() {
         end()
         surface = nil
@@ -226,7 +241,9 @@ final class PhotoTransitionRenderer {
             attempted = intent.generation
             guard let capture, capture.owner == intent.from, capture.output == output,
                   case .presented = capture.presentation.outcome else { return nil }
-            let (program, flowProgram) = Self.pipeline.withLockUnchecked { ($0.states[intent.style], $0.flow) }
+            let (program, flowProgram) = Self.pipeline.withLockUnchecked {
+                (output.transfer == nil ? $0.states[intent.style] : $0.tableStates[intent.style], $0.flow)
+            }
             let flow: FlowState?
             if intent.style.opticalFlow {
                 guard let flowProgram else { return nil }
@@ -236,7 +253,7 @@ final class PhotoTransitionRenderer {
                 flow = nil
             }
             var incoming: MTLTexture?
-            if intent.style.samplesBoth {
+            if intent.style.samplesBoth || (intent.style == .dissolve && output.transfer != nil) {
                 // Draw the new page directly here. No extra full-screen copy per tick.
                 let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm_srgb,
                     width: output.width, height: output.height, mipmapped: false)
@@ -254,7 +271,7 @@ final class PhotoTransitionRenderer {
         let travel = fraction * fraction * (3 - 2 * fraction)
         let shift = intent.style == .slide
             ? PhotoBlend.slideShift(width: output.width, fraction: travel, direction: intent.direction) : 0
-        return Frame(style: intent.style, outgoing: outgoing, fraction: fraction, shift: shift,
+        return Frame(style: intent.style, outgoing: outgoing, transfer: output.transfer, fraction: fraction, shift: shift,
                      incoming: active.incoming, program: active.program, flow: active.flow)
     }
 
@@ -275,7 +292,7 @@ final class PhotoTransitionRenderer {
         return true
     }
 
-    /// Called only on an ordinary draw with resident, visible photo pixels. A failed or unpresented write can
+    /// Requires visible, resident photo pixels, including a completed grid opening. A failed or unpresented write can
     /// never lend its texture to a later effect.
     func record(owner: URL, output: Output, generation: Int, stable: Bool, target: MTLTexture,
                 commands: MTLCommandBuffer, drawable: CAMetalDrawable) -> Bool {
@@ -307,7 +324,7 @@ final class PhotoTransitionRenderer {
             let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: target.pixelFormat,
                 width: output.width, height: output.height, mipmapped: false)
             descriptor.storageMode = .private
-            descriptor.usage = .shaderRead
+            descriptor.usage = [.shaderRead, .pixelFormatView]
             surface = device.makeTexture(descriptor: descriptor)
             unavailableOutput = surface == nil ? output : nil
             surface?.label = "Photo transition previous output"
@@ -329,6 +346,7 @@ final class PhotoTransitionRenderer {
     private struct PreparedPipeline {
         var requested: Set<PhotoTransitionIntent.Style> = []
         var states: [PhotoTransitionIntent.Style: MTLRenderPipelineState] = [:]
+        var tableStates: [PhotoTransitionIntent.Style: MTLRenderPipelineState] = [:]
         var flow: PhotoOpticalFlow?
     }
 
@@ -355,6 +373,15 @@ final class PhotoTransitionRenderer {
                 case .crossWarp: state = try PhotoPort.crossWarp.makePipeline(device: context.device)
                 }
                 pipeline.withLockUnchecked { $0.states[style] = state }
+                let table: MTLRenderPipelineState
+                switch style {
+                case .dissolve: table = try PhotoPort.makeTableDissolve(device: context.device)
+                case .morph: table = try PhotoPort.morph.makePipeline(device: context.device, table: true)
+                case .dreamy: table = try PhotoPort.dreamy.makePipeline(device: context.device, table: true)
+                case .crossWarp: table = try PhotoPort.crossWarp.makePipeline(device: context.device, table: true)
+                default: return
+                }
+                pipeline.withLockUnchecked { $0.tableStates[style] = table }
             } catch {
                 DebugLog.log("photo transition unavailable: \(error)")
             }

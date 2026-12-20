@@ -10,4 +10,4 @@ The native host owns route history, favorites, filters and file access. App.svel
 receives display records and Map.svelte sends a frame index or a label key back to
 the current set. Never interpolate catalog fields into executable JavaScript.
 The page loads images through the local loupe-art scheme only. Use the debug
-collection comparison and library bench documented in docs/bench/collections-rendering.md.
+collection web bench and library bench documented in docs/bench/collections-rendering.md.

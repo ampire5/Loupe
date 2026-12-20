@@ -4,13 +4,8 @@ import WebKit
 import LoupeCore
 import QuartzCore
 
-@MainActor final class CollectionComparison: NSObject {
-    enum Failure: Error { case timeout, fallback, empty, scroll, interaction }
-    static var waiting = false
-    static var stamp: Double?
-    static func picture() {
-        if waiting && stamp == nil { stamp = CACurrentMediaTime() }
-    }
+@MainActor enum CollectionWebBench {
+    enum Failure: Error { case timeout, unavailable, scroll, interaction }
     static func children(_ view: NSView) -> [NSView] {
         [view] + view.subviews.flatMap { children($0) }
     }
@@ -25,22 +20,11 @@ import QuartzCore
         print("STATUS", label, memory(), Date().timeIntervalSince1970, getpid())
         fflush(stdout)
     }
-    private var frames = [Double]()
-    private var started = 0.0
-    private var scroll: NSScrollView?
-    @objc private func tick(_ link: CADisplayLink) {
-        let now = CACurrentMediaTime()
-        frames.append(now)
-        let y = min(6000, (now - started) * 2000)
-        scroll?.contentView.scroll(to: NSPoint(x: 0, y: y))
-        if y >= 6000 { link.invalidate() }
-    }
     static func run() async throws {
-        let useWeb = CommandLine.arguments.contains("--svelte")
         let store = ThumbnailStore(directory: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches/Loupe"),
             reader: FileReader(threads: 1), thumbSize: 512, limitBytes: 2 << 30)
         let win = NSWindow(contentRect: NSRect(x:0,y:0,width:1180,height:770), styleMask:[.titled,.resizable], backing:.buffered, defer:false)
-        win.title = useWeb ? "Collections · Svelte" : "Collections · SwiftUI"
+        win.title = "Collections · Svelte"
         win.level = .floating
         win.center()
         win.makeKeyAndOrderFront(nil)
@@ -48,22 +32,15 @@ import QuartzCore
         status("base")
         let start = CACurrentMediaTime()
         var subset = 0, frame: URL?
-        waiting = true
         let page = LibraryPage(store: store, language: { true }) { groups,_,_ in subset = groups.count }
-        page.state.webEnabled = useWeb
         page.state.openFrame = { _, current in frame = current }
         win.contentView = page
         func webView() -> WKWebView? { children(page).compactMap { $0 as? WKWebView }.first }
         func waitForPicture(_ label: String, _ screen: String, _ from: Double) async throws {
             while CACurrentMediaTime()-from < 12 {
-                if page.state.webEnabled != useWeb { throw Failure.fallback }
-                if useWeb {
-                    if let web = webView(), (try? await web.evaluateJavaScript("document.body?.dataset.screen === '\(screen)' && [...document.images].some(x=>x.naturalWidth>0)")) as? Bool == true {
-                        stamp = CACurrentMediaTime()
-                    }
-                }
-                if let stamp {
-                    print("IMAGE",label,Int((stamp-from)*1000))
+                if !page.state.openError.isEmpty { throw Failure.unavailable }
+                if let web = webView(), (try? await web.evaluateJavaScript("document.body?.dataset.screen === '\(screen)' && [...document.images].some(x=>x.naturalWidth>0)")) as? Bool == true {
+                    print("IMAGE", label, Int((CACurrentMediaTime() - from) * 1000))
                     return
                 }
                 try await Task.sleep(for:.milliseconds(8))
@@ -76,55 +53,32 @@ import QuartzCore
         print("SETS",sets.count)
         status("home")
         for round in 0..<3 {
-            stamp = nil
             let t = CACurrentMediaTime()
             page.state.push(.sets)
             try await waitForPicture("sets","sets",t)
             try await Task.sleep(for:.milliseconds(600))
             if round == 2 {
                 status("grid")
-                var intervals = [Double]()
-                if let web = webView() {
-                    let result = try await web.callAsyncJavaScript("""
-                    const frames=[];const start=performance.now();
-                    await new Promise(done=>{const timeout=setTimeout(done,5000);function run(){
-                    const t=performance.now();frames.push(t);
-                    scrollTo(0,Math.min(6000,2*(t-start)));
-                    if(t-start<3000)requestAnimationFrame(run);else done()
-                    }requestAnimationFrame(run)});
-                    return [scrollY,...frames]
-                    """, arguments:[:], in:nil, contentWorld:.page) as? [Double] ?? []
-                    print("SCROLL",result.first ?? -1)
-                    guard result.first ?? 0 > 5900 else { throw Failure.scroll }
-                    intervals = zip(result.dropFirst(2),result.dropFirst()).map(-)
-                } else {
-                    let probe = CollectionComparison()
-                    probe.scroll = children(page).compactMap { $0 as? NSScrollView }.max {
-                        ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0)
-                    }
-                    guard let scroll = probe.scroll else { throw Failure.scroll }
-                    probe.started = CACurrentMediaTime()
-                    let link = win.displayLink(target:probe,selector:#selector(tick(_:)))
-                    link.add(to:.main,forMode:.common)
-                    try await Task.sleep(for:.milliseconds(3250))
-                    link.invalidate()
-                    print("SCROLL",scroll.contentView.bounds.minY)
-                    guard scroll.contentView.bounds.minY > 5900 else { throw Failure.scroll }
-                    intervals = zip(probe.frames.dropFirst(),probe.frames).map { ($0-$1)*1000 }
-                }
+                guard let web = webView() else { throw Failure.unavailable }
+                let result = try await web.callAsyncJavaScript("""
+                const frames=[];const start=performance.now();
+                await new Promise(done=>{const timeout=setTimeout(done,5000);function run(){
+                const t=performance.now();frames.push(t);
+                scrollTo(0,Math.min(6000,2*(t-start)));
+                if(t-start<3000)requestAnimationFrame(run);else done()
+                }requestAnimationFrame(run)});
+                return [scrollY,...frames]
+                """, arguments:[:], in:nil, contentWorld:.page) as? [Double] ?? []
+                print("SCROLL",result.first ?? -1)
+                guard result.first ?? 0 > 5900 else { throw Failure.scroll }
+                let intervals = zip(result.dropFirst(2), result.dropFirst()).map(-)
                 let times = intervals.sorted()
                 guard !times.isEmpty else { throw Failure.scroll }
                 print("INTERVAL",times.count,times[times.count/2],times[times.count*95/100],times.last!,times.filter{$0>33.34}.count)
                 status("scrolled")
-                if let web = webView() { _ = try await web.evaluateJavaScript("scrollTo(0,0)") }
-                else {
-                    for scroll in children(page).compactMap({ $0 as? NSScrollView }) {
-                        scroll.contentView.scroll(to: .zero)
-                    }
-                }
+                _ = try await web.evaluateJavaScript("scrollTo(0,0)")
                 try await Task.sleep(for: .milliseconds(250))
             }
-            stamp = nil
             let back = CACurrentMediaTime()
             page.state.back()
             try await waitForPicture("return","home",back)

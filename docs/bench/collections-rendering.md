@@ -10,7 +10,7 @@ switching the folder query to an existence check, the warm enumeration took 136 
 The first cold measurement has no matched after-run. All enumeration is asynchronous.
 The separate reader avoids holding the thumbnail actor during SQL ranking.
 
-The native debug --library-bench exercised a 940 × 640 window and a 540 × 600
+The former SwiftUI renderer's debug --library-bench exercised a 940 × 640 window and a 540 × 600
 compact layout with four generated test photos. The first Collections visit
 took 91 ms of main-thread CPU through layout and returns took 69 and 63 ms.
 Switches to the year selector, month feed and set map took 6–28 ms in three
@@ -45,8 +45,8 @@ Each run opened a new debug process. The second pair reversed the order. Both
 renderers used LoupeCore to enumerate all 565 sets, including the 557 archives.
 In each process, open Sets and return to Home three times. During the third visit,
 scroll down 6,000 points over three seconds. The release app is separate from the
-test process. Run the debug Loupe executable with `--collection-compare` and add
-`--svelte` for the second renderer.
+test process. The comparison predates removal of the SwiftUI renderer. Run the debug
+Loupe executable with `--collection-web-bench` to repeat the Svelte measurements.
 
 | Metric | SwiftUI | Svelte / WKWebView |
 | --- | ---: | ---: |
@@ -69,9 +69,8 @@ occluded runs that stopped delivering frame callbacks are excluded. The controll
 runs used a foreground floating window. Test on Intel, high-refresh displays,
 multiple tabs and cold network folders before choosing a default for distribution.
 
-The test build starts with Svelte for browsing and keeps the combined label editor,
-photo grid, viewer and file handling native. Switch renderers with the menu beside
-the tile size slider. Swift owns navigation and provides a checked list of set IDs,
+Collections uses Svelte for browsing and keeps the combined label editor,
+photo grid, viewer and file handling native. Swift owns navigation and provides a checked list of set IDs,
 thumbnail requests, and subset commands. In the interaction probe, hovering a real
 100-photo set showed frame 54. Clicking the track selected frame 54, and the count
 opened a four-photo subset. The debug `--library-bench` also sends synthetic AppKit
@@ -82,7 +81,18 @@ back and forward button events through ViewerWindow.
 Prioritize Svelte for catalog composition. For large lists, test a virtual window
 of visible rows, smaller decoded surfaces matched to requested card sizes, and
 an explicit memory budget across hidden tabs. Repeat the same test including
-helper processes. Keep the native fallback until the cost is understood.
+helper processes. The SwiftUI catalog renderer has since been removed.
+
+### Svelte-only integration, 2026-12-20
+
+The debug `--library-bench --history-only` passed with the bundled Svelte page
+and four generated photos in a disposable catalog. Main-thread CPU through
+layout was 94.85 ms on first entry and 68.08 and 68.88 ms on returns. The
+three result-grid actions measured 67.28, 65.95 and 63.91 ms. Route changes
+measured 2.53–7.19 ms, excluding asynchronous document rendering. The bench
+verified the retained page, navigation history, frame playlists, filtered grids,
+Go to Set on Disk and adding a filter. Physical side-button input and Intel
+performance were not measured in this run.
 
 ## Passive collection during viewing
 
