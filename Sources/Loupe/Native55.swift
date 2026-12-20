@@ -5,36 +5,6 @@ import LoupeRender
 import HomeScreenModel
 import os
 
-// No second viewport. Only visible card geometry and up to three resident JPEGs
-// cross the boundary between two listings.
-struct Motion56 {
-    enum Route {
-        case descend(CGRect)
-        case ascend(String,[Cell55])
-        case sideways(CGFloat)
-        case chapter([String:Cell55])
-        case layout([String:CGRect])
-        case neighbors([String:CGRect])
-    }
-    var route:Route
-    var since=CACurrentMediaTime()
-    var start:CFTimeInterval?
-    var progress:CGFloat {
-        guard let start else {return 0}
-        let t=min(1,max(0,(CACurrentMediaTime()-start)/0.215))
-        return t*t*(3-2*t)
-    }
-    static func slot(_ i:Int,in box:CGRect)->CGRect {
-        let w=box.width/3
-        if i==0 {return CGRect(x:box.minX,y:box.minY,width:box.width,height:box.height*0.72)}
-        return CGRect(x:box.minX+CGFloat(i-1)*w,y:box.minY+box.height*0.72,width:w,height:box.height*0.28)
-    }
-    static func mix(_ a:CGRect,_ b:CGRect,_ t:CGFloat)->CGRect {
-        CGRect(x:a.minX+(b.minX-a.minX)*t,y:a.minY+(b.minY-a.minY)*t,
-               width:a.width+(b.width-a.width)*t,height:a.height+(b.height-a.height)*t)
-    }
-}
-
 // A window owns one active folder viewport and the transition into its tiled Viewer.
 // Only the bound page can release or update the surface.
 @MainActor final class WindowScene55 {
@@ -67,6 +37,8 @@ struct FolderGridPresentation: Equatable {
     let folders: Int
     let folded: Bool
     let referenceWidth: CGFloat
+    let hoverMetadata: Bool
+    let zen: Bool
 }
 
 private final class Canvas55: NSView {
@@ -190,6 +162,7 @@ private final class Canvas55: NSView {
     }
 
     fileprivate func beginOverview(at point: CGPoint) {
+        clearHover()
         inwardID = nil
         let local = convert(point, from: nil)
         pressedFolder = overview ? carousel.folder(at: local, size: bounds.size) : nil
@@ -294,9 +267,12 @@ private final class Canvas55: NSView {
     private var visibleObserver61:NSObjectProtocol?
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
         if let visibleObserver61 {NotificationCenter.default.removeObserver(visibleObserver61)}
         visibleObserver61=nil
         guard let window else {detach61();return}
+        NotificationCenter.default.addObserver(self, selector: #selector(clearHover),
+            name: NSWindow.didResignKeyNotification, object: window)
         visibleObserver61=NotificationCenter.default.addObserver(
             forName:NSWindow.didChangeOcclusionStateNotification,object:window,queue:.main
         ) { [weak self] _ in
@@ -361,72 +337,7 @@ private final class Canvas55: NSView {
         let p=plan.progress
         guard p<1,!NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {motion=nil;return}
         dirty=true
-        let n=min(cells.count,ids.count)
-        for i in 0..<n {
-            let target=cells[i].rect
-            var box=target
-            switch plan.route {
-            case .descend(let origin):
-                if i<3 {
-                    box=Motion56.mix(Motion56.slot(i,in:convert(origin,from:nil)),target,p)
-                } else { cells[i].opacity=Float(p) }
-            case .ascend:
-                cells[i].opacity=Float(0.18+0.82*p)
-            case .chapter(let staged):
-                if let card = staged[ids[i].1] {
-                    box = Motion56.mix(convert(card.rect, from: nil), target, p)
-                    if !cells[i].hasImage, card.hasImage {
-                        var preview = card
-                        preview.rect = box
-                        preview.plain = true
-                        preview.opacity = Float(1 - p * p)
-                        cells.append(preview)
-                    }
-                } else {
-                    box = target.offsetBy(dx: 0, dy: 24 * (1 - p))
-                    cells[i].opacity = Float(p)
-                }
-            case .sideways(let sign):
-                box=target.offsetBy(dx:sign*(1-p)*min(66,bounds.width*0.09),dy:0)
-                cells[i].opacity=Float(0.25+0.75*p)
-            case .neighbors(let frames):
-                if let source = frames[ids[i].1] {
-                    box = Motion56.mix(convert(source, from: nil), target, p)
-                } else { cells[i].opacity = Float(p) }
-            case .layout(let previous):
-                if let r=previous[ids[i].1] {box=Motion56.mix(r,target,p)}
-                else {cells[i].opacity=Float(p)}
-            }
-            cells[i].rect=box
-            ids[i].2=box
-            let dx=box.minX-target.minX,dy=box.maxY-target.maxY
-            cells[i].caption=cells[i].caption.offsetBy(dx:dx,dy:dy)
-            cells[i].detailRect=cells[i].detailRect.offsetBy(dx:dx,dy:dy)
-            if case .layout=plan.route {
-                cells[i].plain=box.width<target.width*0.9
-            } else if case .chapter = plan.route { cells[i].plain = false }
-            else {cells[i].plain=p<0.8}
-        }
-        if case .chapter(let staged) = plan.route {
-            let matched = Set(ids.prefix(n).map { $0.1 })
-            for (id, source) in staged where !matched.contains(id) {
-                var card = source
-                card.rect = convert(source.rect, from: nil).offsetBy(dx: 0, dy: -28 * p)
-                card.plain = true
-                card.opacity = Float(1 - p)
-                cells.append(card)
-            }
-        }
-        if case .ascend(let id,let outgoing)=plan.route,
-           let target=ids.first(where:{$0.1==id})?.2 {
-            for (i,old) in outgoing.enumerated() {
-                var c=old
-                c.rect=Motion56.mix(convert(old.rect,from:nil),Motion56.slot(i,in:target),p)
-                c.opacity=Float(1-p*p)
-                c.plain=true;c.overlay=true
-                cells.append(c)
-            }
-        }
+        plan.project(&cells, hits: &ids, width: bounds.width, progress: p) { convert($0, from: nil) }
     }
     private var previousSection:Bool?
     private var foldedTop:Double?
@@ -447,6 +358,49 @@ private final class Canvas55: NSView {
     private var shownTop = 0.0
     private var gen = -1, total = 0, folders = 0, first = 0
     private var photoOverlay = false, folderOverlay = false
+    private var tracking: NSTrackingArea?
+    private var hover = GridHover()
+    private var selectionCue: (id: String, start: Double)?
+
+    private func cueSelection(_ id: String) {
+        guard active, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+              !chapter.active, !overview, motion == nil, path == nil else { return }
+        selectionCue = (id, CACurrentMediaTime())
+        invalidateFrame()
+    }
+    private var scrollEndedAfter = 0.0
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeInKeyWindow,
+            .mouseMoved, .mouseEnteredAndExited], owner: self)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseExited(with event: NSEvent) { clearHover() }
+
+    @objc private func clearHover() {
+        guard hover.id != nil else { return }
+        hover = GridHover()
+        invalidateFrame()
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        guard active, window?.isKeyWindow == true, !overview, overviewDepth == 0, !chapter.active,
+              path == nil, motion == nil, CACurrentMediaTime() >= scrollEndedAfter,
+              NSEvent.pressedMouseButtons == 0 else { clearHover(); return }
+        let point = convert(event.locationInWindow, from: nil)
+        guard let (index, id, box) = shown.first(where: { $0.2.contains(point) }),
+              valid62(id), box.width > 0, box.height > 0 else { clearHover(); return }
+        let crop = square && index >= folders && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        guard crop || presentation?.hoverMetadata == true else { clearHover(); return }
+        let position = crop ? CGPoint(x: (point.x-box.minX)/box.width, y: (point.y-box.minY)/box.height)
+                            : CGPoint(x: 0.5, y: 0.5)
+        if hover.move(to: id, position: position, animated: crop, now: CACurrentMediaTime()) { invalidateFrame() }
+    }
+
     private var square = false, captions = true, metadata = false
     private var pad = 0.0, top = 0.0, photoY = 0.0, extent = 0.0
     private struct Layout {
@@ -459,6 +413,7 @@ private final class Canvas55: NSView {
     }
     private var groups: [DateGroup] = []
     private var photos = Layout(), dirs = Layout()
+    private var keyboardLayout: FolderGridLayout?
     private var presentation: FolderGridPresentation?
     var inputView67: NSView { doc }
     var focused: Bool { active && window?.firstResponder === doc }
@@ -503,6 +458,8 @@ private final class Canvas55: NSView {
     private var path: (start:Double, from:Double, to:Double, duration:Double)?
     var topOffset: Double { scroller.contentView.bounds.minY }
     private(set) var confirmedVisibleFolderCovers = (visible: 0, ready: 0)
+    var hoveredCardForBench: String? { hover.id }
+    func presentationTimes() -> [Double] { receipts.withLock { $0 } }
     var report: [String:Any] {
         let times = receipts.withLock { $0 }
         return ["transitions":played,"moving":motion != nil,"mode":"RenderLoop61","total":total,"first":visible.first ?? -1,"n":visible.count,"ready":ready,"top":topOffset,
@@ -564,6 +521,8 @@ private final class Canvas55: NSView {
     }
     private var holdDeadline: CFTimeInterval?
     func pause(_ release: Bool) {
+        hover = GridHover()
+        selectionCue = nil
         doc.clearPress()
         scroller.resetInput()
         carousel.reset()
@@ -621,6 +580,8 @@ private final class Canvas55: NSView {
             inwardID = nil
             inwardAmount = 0
         }
+        hover = GridHover()
+        selectionCue = nil
         let options = input.preferences
         let layout = FolderGridLayout(viewportSize: input.bounds.size, totalCount: input.count,
                                       folderCount: input.folders, folded: input.folded,
@@ -629,6 +590,7 @@ private final class Canvas55: NSView {
         let reshaping = mounted && !paused && gen == input.generation &&
             (photos.w != layout.photos.width || photos.h != layout.photos.media ||
              dirs.w != layout.folders.width || dirs.h != layout.folders.media)
+        keyboardLayout = layout
         presentation = input
         if frozen63 {
             if !changed, (page.generation == gen || page.retainedGridRevision),
@@ -740,6 +702,9 @@ private final class Canvas55: NSView {
     }
     @objc private func changed() {
         guard active else { return }
+        hover = GridHover()
+        selectionCue = nil
+        scrollEndedAfter = CACurrentMediaTime() + 0.12
         if motion != nil && abs(motionTop-topOffset) > 0.5 { motion = nil; revision &+= 1 }
         // A scrollbar, keyboard jump or accessibility scroll starts a new edge visit.
         if chapter.active && !paused { cancelChapter() }
@@ -808,10 +773,42 @@ private final class Canvas55: NSView {
             page.demand55(lastWindow,now.count,photos.w,dirs.w,dirs.w/max(1,dirs.h))
         }
         if let i=now.first {page.anchor55(i,y,rect(i).minY-y)}
+        if overviewDepth > 0 || chapter.active || path != nil || motion != nil { hover = GridHover() }
+        let elapsed = selectionCue.map { CACurrentMediaTime() - $0.start } ?? 1
+        if elapsed >= 0.12 || motion != nil || path != nil || chapter.active || overviewDepth > 0 {
+            selectionCue = nil
+        }
+        if selectionCue != nil { dirty = true }
+        let hoverID = hover.id
+        let hoverOnly = presentation?.hoverMetadata == true
+        let automatic = presentation?.preferences.captionPlacement == .auto
+        let hoverValue = hover.value(at: CACurrentMediaTime())
+        if hoverValue.animating { dirty = true }
         var cells=(now+warm).compactMap { i -> Cell55? in
             let box=rect(i).offsetBy(dx:0,dy:-y)
-            guard var cell = page.cell55(i,box,showName:captions,meta:metadata,cover:i<folders || square,overlayName:photoOverlay) else { return nil }
-            if captions && (cell.folder ? folderOverlay : photoOverlay) {
+            let pointed = hoverID != nil && page.id55(i) == hoverID
+            let contextual = hoverOnly && pointed
+            guard var cell = page.cell55(i,box,showName:captions,meta:metadata || contextual,cover:i<folders || square,overlayName:photoOverlay) else { return nil }
+            cell.photoStyle = !cell.folder
+            if cell.selected, let cue = selectionCue, page.id55(i) == cue.id {
+                cell.selectionPulse = Float(1 - elapsed / 0.12)
+            }
+            if pointed && !cell.folder {
+                cell.cropAnchor = hoverValue.position
+                cell.hoverAmount = hoverValue.amount
+            }
+            if hoverOnly && automatic && square && !cell.folder && !pointed && !cell.selected {
+                cell.title = ""
+                cell.caption = .zero
+            }
+            if contextual {
+                // Never add a row to the layout on pointer movement.
+                cell.inlineDetail = cell.detail
+                cell.detail = ""
+                cell.detailRect = .zero
+                cell.folderCount = nil
+            }
+            if captions && !cell.title.isEmpty && (cell.folder ? folderOverlay : photoOverlay) {
                 cell.caption.origin.y = box.maxY - 21
                 cell.detailRect.origin.y = box.maxY + 6
             }
@@ -835,6 +832,11 @@ private final class Canvas55: NSView {
         }
         if overviewDepth > 0 { carousel.project(&cells, size: size, depth: overviewDepth) }
         if chapter.active { chapter.project(&cells, size: size) }
+        if presentation?.zen == true {
+            for i in cells.indices {
+                cells[i].plain = true
+            }
+        }
         let scene=VisibleGrid60(generation:gen, revision:revision, top:y, size:size,
                                 scale:window.backingScaleFactor, cells:cells, hits:ids)
         working=true
@@ -955,10 +957,12 @@ private final class Canvas55: NSView {
         guard active, gen==page?.generation,shown.indices.contains(n) else {return}
         let (i,key,r)=shown[n]
         guard page?.id55(i)==key else {return}
+        if !double && !menu && !middle && page?.primary55 != i { cueSelection(key) }
         page?.pick55(i,r,cover:square,double:double,flags:flags,menu:menu,middle:middle)
     }
     private var lastPressedCard: String?
     func pick(_ point:CGPoint,_ event:NSEvent) {
+        clearHover()
         if page?.labOwner?.zoomTransit.hasReturn == true, event.type == .leftMouseDown,
            event.modifierFlags.intersection([.control, .command, .shift, .option]).isEmpty {
             // A single press on a moving image must never pick an old grid cell.
@@ -983,7 +987,10 @@ private final class Canvas55: NSView {
     func key(_ e:NSEvent)->Bool {
         if (e.keyCode == 36 || e.keyCode == 76), !e.isARepeat,
            e.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty, reopen() { return true }
-        if (123...126).contains(e.keyCode) { interruptReturn() }
+        if (123...126).contains(e.keyCode) {
+            clearHover()
+            interruptReturn()
+        }
         guard let page else {return false}
         if chapter.active {
             if e.keyCode == 36 || e.keyCode == 76 { confirmChapter(); return true }
@@ -1003,22 +1010,19 @@ private final class Canvas55: NSView {
         if e.modifierFlags.contains(.command) && e.keyCode==126 {page.up55();return true}
         if e.keyCode==36 || e.keyCode==76 || (e.keyCode==125 && e.modifierFlags.contains(.command)),let n=shown.firstIndex(where:{$0.0==i}){activate(n,double:true);return true}
         if page.nativeShortcut(e) { return true }
-        let cols=i<folders ? dirs.cols : photos.cols
-        guard let step=[123:-1,124:1,125:cols,126:-cols][Int(e.keyCode)] else {return false}
-        var j=i+step
-        if step == cols && i < folders && j >= folders && folders < total {
-            j = min(total-1, folders + min(photos.cols-1, Int((rect(i).midX-pad)/(photos.w + (square ? FolderGridLayout.squareGap : FolderGridLayout.gap)))))
-        } else if step == -cols && i >= folders && j < folders && first == 0 && folders > 0 {
-            j = min(folders-1, ((folders-1)/dirs.cols)*dirs.cols + Int((rect(i).midX-pad)/(dirs.w+12)))
+        let direction: FolderGridLayout.Direction
+        switch e.keyCode {
+        case 123: direction = .left
+        case 124: direction = .right
+        case 125: direction = .down
+        case 126: direction = .up
+        default: return false
         }
-        for _ in 0..<64 {
-            guard j >= first, j < total else { return true }
-            if page.isAvailable(j) { break }
-            j += step
-        }
-        if j>=first && j<total && page.isAvailable(j) {
+        if i >= first, i < total, let j = keyboardLayout?.destination(from: i, moving: direction,
+            midpoint: rect(i).midX, available: { page.isAvailable($0) }) {
             let b=rect(j)
             if b.minY<topOffset || b.maxY>topOffset+bounds.height {scroll(b.minY)}
+            if let id = page.id55(j) { cueSelection(id) }
             page.select55(j, extending: e.modifierFlags.contains(.shift)); invalidateFrame()
         }
         return true

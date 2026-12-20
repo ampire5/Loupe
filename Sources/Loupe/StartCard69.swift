@@ -133,7 +133,7 @@ final class StartCard69: NSButton {
         let blue = NSColor(red: 0.58, green: 0.79, blue: 1, alpha: 1)
         let focused = window?.firstResponder === self && window?.isKeyWindow == true
         if recent {
-            let cover = NSRect(x: 3, y: 3, width: max(0, bounds.width - 6), height: max(0, bounds.height - 40))
+            let cover = NSRect(x: 3, y: 3, width: max(0, bounds.width - 6), height: max(0, bounds.height - (Settings.shared.config.zenMode ? 6 : 40)))
             drawCover(cover)
             if selected69 || focused {
                 let path = NSBezierPath(roundedRect: cover.insetBy(dx: -2, dy: -2), xRadius: 8, yRadius: 8)
@@ -141,6 +141,7 @@ final class StartCard69: NSButton {
                 path.lineWidth = 2
                 path.stroke()
             }
+            guard !Settings.shared.config.zenMode else { return }
             drawText(heading, in: NSRect(x: 4, y: cover.maxY + 5, width: cover.width - 2, height: 16),
                      size: 12, weight: .semibold, color: selected69 || hovering ? blue : foreground)
             drawText(detail, in: NSRect(x: 4, y: cover.maxY + 21, width: cover.width - 2, height: 14),

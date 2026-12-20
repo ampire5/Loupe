@@ -1629,7 +1629,10 @@ extension Notification.Name {
     }
 
     private func showHistory(for urls: [URL]) {
-        guard !isPaused, historyWindowVisible, historyEpoch == fileViewHistory.currentEpoch,
+        // With no history there is nothing to publish. Avoid normalizing every
+        // visible URL here, since Foundation may probe disk for /private paths.
+        guard !historyChanges.isEmpty || markHistory.result?.dates.isEmpty == false,
+              !isPaused, historyWindowVisible, historyEpoch == fileViewHistory.currentEpoch,
               let path = gate.path, case .folder(let folder) = sourceTarget?.location,
               folder.quicklyStandardized.path == path else { return }
         let history = markHistory.result?.dates

@@ -155,6 +155,8 @@ final class FolderChrome67: NSObject {
                 button.state = .on
             }
         }
+        metadata.setButtonType(.momentaryPushIn)
+        refreshMetadataButton()
         for control in [sort, style] {
             control.segmentStyle = .capsule
             control.target = self
@@ -281,9 +283,7 @@ final class FolderChrome67: NSObject {
         }
         if let options = state["options"] as? [String: Any] {
             style.selectedSegment = options["style"] as? String == "square" ? 1 : 0
-            if let enabled = options["metadata"] as? Bool {
-                metadata.state = enabled ? .on : .off
-            }
+            refreshMetadataButton()
             if let names = options["names"] as? String {
                 if names != "off" { enabledNames = names }
                 captions.state = names == "off" ? .off : .on
@@ -363,7 +363,14 @@ final class FolderChrome67: NSObject {
             }
         case style: emit("gridOption", ["field": "style", "value": style.selectedSegment == 1 ? "square" : "aspect"])
         case metadata:
-            emit("gridOption", ["field": "metadata", "value": metadata.state == .on ? "true" : "false"])
+            let menu = NSMenu()
+            for mode in GridMetadataMode.allCases {
+                let item = menu.addItem(withTitle: mode.title, action: #selector(selectMetadata(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = mode.rawValue
+                item.state = mode == GridMetadataMode.read() ? .on : .off
+            }
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: metadata.bounds.maxY + 3), in: metadata)
         case captions:
             emit("gridOption", ["field": "names", "value": captions.state == .on ? enabledNames : "off"])
         case fold:
@@ -377,6 +384,23 @@ final class FolderChrome67: NSObject {
             updateStatus()
         default: break
         }
+    }
+
+    private func refreshMetadataButton() {
+        let mode = GridMetadataMode.read()
+        let symbol = mode == .hover ? "cursorarrow.rays" : mode == .always ? "info.circle.fill" : "info.circle"
+        metadata.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 14, weight: .regular))
+        metadata.contentTintColor = mode == .hidden ? .secondaryLabelColor : .controlAccentColor
+        metadata.toolTip = mode.title
+        metadata.setAccessibilityLabel("Metadata")
+        metadata.setAccessibilityValue(mode.title)
+    }
+
+    @objc private func selectMetadata(_ item: NSMenuItem) {
+        guard let raw = item.representedObject as? String, let mode = GridMetadataMode(rawValue: raw) else { return }
+        mode.save()
+        NotificationCenter.default.post(name: GridMetadataMode.changed, object: nil)
     }
 
     @objc private func resize(_ sender: SizeSlider) {

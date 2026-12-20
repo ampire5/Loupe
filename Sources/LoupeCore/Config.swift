@@ -617,6 +617,9 @@ public struct Config: Equatable, Sendable {
     /// `grid-names`: file names by the tile's size (`auto`, the default: under the photo with its facts from 160 pt,
     /// a band on hover on smaller tiles), off, on the photo, or under it.
     public var gridNames = GridNames.auto
+    public var tabCaptions = true
+    public var zenMode = false
+    public var showsTabCaptions: Bool { tabCaptions && !zenMode }
     /// `folder-cover`: the layout of a folder's, a zip's or a session's card picture (`FolderCoverLayout`).
     public var folderCover = FolderCoverLayout.hero
     /// `folder-cards`: how Home's browser draws a folder's folders and archives (`CardStyle`: a poster with a band of
@@ -788,7 +791,7 @@ public struct Config: Equatable, Sendable {
                               "haptic-long-armed", "haptic-detent",
                               "slot-left", "slot-right", "slot-bottom",
                               "stash-url", "stash-api-key", "stash-path-map", "stash-title",
-                              "appearance", "home-tab", "home-start", "category-language", "home-sidebar", "home-path-bar", "home-sidebar-width", "home-sidebar-compact", "home-sidebar-indent", "home-sidebar-folders-first", "home-sidebar-reroot", "browser-card-size", "grid-style", "grid-names", "folder-cover", "folder-cards", "grid-style-memory", "thumbs-ahead", "thumbs-depth", "thumbs-pill-delay", "recent-count", "session-restore",
+                              "appearance", "home-tab", "home-start", "category-language", "home-sidebar", "home-path-bar", "home-sidebar-width", "home-sidebar-compact", "home-sidebar-indent", "home-sidebar-folders-first", "home-sidebar-reroot", "browser-card-size", "grid-style", "grid-names", "tab-captions", "zen-mode", "folder-cover", "folder-cards", "grid-style-memory", "thumbs-ahead", "thumbs-depth", "thumbs-pill-delay", "recent-count", "session-restore",
                               "info-panel-font-size", "config-warnings", "toast-duration",
                               "stats-progress", "stats-progress-opacity", "stats-bar-opacity", "stats-bar-rows", "stats-folder-name", "toast-position", "stats-bar-with-toolbar", "stats-icons", "stats-monochrome", "icon-set",
                               "fullscreen-toolbar", "fullscreen-tabs", "stats-modified", "stats-bar-autohide", "stats-bar-hide-delay",
@@ -1005,6 +1008,8 @@ public struct Config: Equatable, Sendable {
         case "browser-card-size": return String(browserCardSize)
         case "grid-style": return gridStyle.rawValue
         case "grid-names": return gridNames.rawValue
+        case "tab-captions": return String(tabCaptions)
+        case "zen-mode": return String(zenMode)
         case "folder-cover": return folderCover.rawValue
         case "folder-cards": return folderCards.rawValue
         case "grid-style-memory": return gridStyleMemory.rawValue
@@ -1467,6 +1472,10 @@ public struct Config: Equatable, Sendable {
             if let v = Int(value), (60...480).contains(v) { browserCardSize = v } else { return .badValue }
         case "grid-style":
             if let v = GridStyle(rawValue: value.lowercased()) { gridStyle = v } else { return .badValue }
+        case "tab-captions":
+            if let v = Self.bool(value) { tabCaptions = v } else { return .badValue }
+        case "zen-mode":
+            if let v = Self.bool(value) { zenMode = v } else { return .badValue }
         case "grid-names":
             if let v = GridNames(rawValue: value.lowercased()) { gridNames = v } else { return .badValue }
         case "folder-cover":

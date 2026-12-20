@@ -1186,7 +1186,7 @@ Build the isolated lab with `LOUPE_ZOOM_LAB=1 scripts/make-app.sh`.
 The lab bundle keeps its workspace separate from Mission. The native ViewerToolbarController supplies the
 viewer commands including Nearby Photos.
 NativeFolderPresentation keeps folder navigation and model ownership. WindowScene55 owns the window grid,
-Atlas55 prepares bounded visible textures, and RenderLoop presents the grid or viewer on the
+Atlas55 supplies Loupe typography and the device to HomeScreenKit’s GridMetal, and RenderLoop presents the grid or viewer on the
 same drawable. ZoomTransit borrows the selected card until viewer presentation. A logical
 tab change cancels pending navigation and drops the prior transition origin.
 
@@ -1333,13 +1333,29 @@ until the browser returns. PDFKit bypasses photo transitions and owns the
 current document URL and reading position. See [6.8 measurements](bench/zoom68.md).
 
 NativeFolderPresentation coordinates the Swift listing, preferences and anchor with WindowScene55.
-FolderGridLayout in LoupeCore derives both sections in constant space. Native55 owns
+HomeScreenModel supplies FolderGridLayout and NavigationPinch through LoupeCore aliases.
+The layout derives both sections in constant space and maps arrows between sections.
+GridMetal.GridTransition projects the cells and their hit rectangles together. Native55 owns
 scrolling, visible indices, hit testing and keyboard focus. GridRenameEditor owns the
 transient AppKit field. BrowserGridBridge maps the viewport to card identities.
 BrowserImageStore supplies resident JPEG bytes and texture revisions directly.
 One parked Native55 retains the last confirmed Metal frame and caption masks.
-Parking another grid releases that frame. Atlas55 batches adjacent quads using the
-same texture into an immutable buffer, preserving painter order.
+Parking another grid releases that frame. GridMetal.GridAtlas batches adjacent quads using the
+same texture into an immutable buffer, preserving painter order. Its serial worker accepts one
+replaceable waiting request. A clear invalidates older generations. Native55 validates the window
+and page again after preparation, then accepts the texture map on presentation.
+
+The header metadata menu persists Always and Hidden as the existing Boolean and Hover as a string.
+New profiles use Hover. GridMetadataMode notifies mounted pages. Automatic Square names follow the
+pointer and selection in Hover mode. Facts follow only the pointer. Explicit label placement remains
+independent. GridHover animates the crop of the resident texture on the existing finite display link.
+Scroll, navigation, pause and focus loss discard hover. Reduce Motion retains contextual text.
+See GridCaptionTests and [scroll and hover measurements](bench/2026-12-20-native-grid.md).
+
+General → Home exposes `tab-captions` and `zen-mode`. Zen temporarily suppresses grid text,
+tab strip and overview captions, and recent cover labels. Tab and grid preferences stay intact.
+MissionTabStrip.showsCaptions controls the label layers and their veil, preserving accessible names.
+The app continues to own settings, tab identity, media demand and viewer handoff.
 
 ZoomTransit retains the browser card ID separately from the normalized playlist URL.
 Return validates that exact card, generation, display scale and window geometry.

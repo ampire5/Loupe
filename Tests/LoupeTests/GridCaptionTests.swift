@@ -53,3 +53,27 @@ import Testing
         #expect(returned.retainedBytes == grid.retainedBytes)
     }
 }
+
+@MainActor struct GridPreferenceTests {
+    @Test func preservesBooleanPreferencesAndPersistsHover() throws {
+        let suite = "grid-test-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        #expect(GridMetadataMode.read(defaults) == .hover)
+        for mode in [GridMetadataMode.hidden, .always, .hover] {
+            mode.save(defaults)
+            #expect(GridMetadataMode.read(defaults) == mode)
+        }
+    }
+
+    @Test func cancelledPreparationDoesNotPublish() async throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { return }
+        let atlas = Atlas55()
+        let task = Task { @MainActor in
+            await atlas.prepare(size: CGSize(width: 80, height: 80), scale: 1, cells: [], text: false)
+        }
+        task.cancel()
+        let result = await task.value
+        #expect(result == nil)
+    }
+}

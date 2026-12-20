@@ -139,6 +139,15 @@ import HomeScreenKit
     func hasPicture(_ slot: Int) -> Bool { pictures[slot] != nil }
     private func mosaic(_ i: Int) -> [CGImage] { (0..<3).compactMap { pictures[i * 3 + $0] } }
 
+    private var appliedZen = Settings.shared.config.zenMode
+    func refreshCaptions() {
+        let zen = Settings.shared.config.zenMode
+        guard appliedZen != zen else { return }
+        appliedZen = zen
+        needsLayout = true
+        for card in cards.values { card.needsDisplay = true }
+    }
+
     private func updateHeading() {
         group.stringValue = categoryIndex == 0 ? "Continue Viewing" : names[categoryIndex]
         link.title = ["All Recent ›", "Browse Files ›", "All Recent ›", "All Favorites ›", ""][categoryIndex]
@@ -218,7 +227,7 @@ import HomeScreenKit
         let target = recent ? CGFloat(slider.integerValue) : 206
         columns = max(1, Int((available + gap) / (target + gap)))
         cellWidth = floor((available + gap) / CGFloat(columns) - gap)
-        rowHeight = recent ? round(min(96, max(55, bounds.width * 0.06)) * target / 150) + 50 : 54
+        rowHeight = recent ? round(min(96, max(55, bounds.width * 0.06)) * target / 150) + (Settings.shared.config.zenMode ? 16 : 50) : 54
         let rows = (count + columns - 1) / columns
         canvas.frame.size = NSSize(width: scroll.contentSize.width, height: max(scroll.contentSize.height, CGFloat(rows) * rowHeight + 12))
         if restoreOffset {

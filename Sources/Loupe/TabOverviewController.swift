@@ -440,6 +440,10 @@ struct TabOverviewPreviewResult: Sendable {
         grid.reloadData()
     }
 
+    func updateCaptions(_ visible: Bool) {
+        for item in displayed.values { item.showCaptions(visible) }
+    }
+
     func stillOwnsWindow(_ owner: NSWindow) -> Bool { window === owner }
 
     /// The window uses this at its first-responder boundary, including async focus requests from the covered tab.
@@ -1150,6 +1154,10 @@ struct TabOverviewPreviewResult: Sendable {
         }
     }
 
+    func showCaptions(_ visible: Bool) {
+        for field in [name, folder, details] { field.isHidden = !visible }
+    }
+
     func show(_ card: TabOverviewCard, current: Bool, previews: [CGImage?]?, closeUnavailableReason: String?,
               choose: @escaping () -> Void, close: @escaping () -> Void, togglePin: @escaping () -> Void,
               drag: @escaping (NSView, NSEvent) -> Void) {
@@ -1159,6 +1167,7 @@ struct TabOverviewPreviewResult: Sendable {
         self.close = close
         self.togglePin = togglePin
         button.drag = drag
+        showCaptions(Settings.shared.config.showsTabCaptions)
         name.stringValue = card.name
         folder.stringValue = card.folder
         details.stringValue = "\(card.number) · \(card.kind.rawValue)" + (current ? " · Current" : "")

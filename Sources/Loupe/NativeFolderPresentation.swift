@@ -193,6 +193,7 @@ import HomeScreenModel
               total55 > 0, let owner = labOwner, owner.directFolder != nil, let home else { return false }
         let style = gridAppearance?(collection.location)
         let collectionCards = currentSurface != "folder"
+        let zen = Settings.shared.config.zenMode
         let saved = Self.preferences.integer(forKey: "FolderThumbnailWidth")
         let preferences = FolderGridLayout.Preferences(
             photoTarget: liveTargets?.photo ?? home.cardSize.rounded(),
@@ -200,10 +201,10 @@ import HomeScreenModel
             linked: true,
             folderStyle: .init(rawValue: style?.folderStyle.rawValue ?? "") ?? .posters,
             square: style?.style.rawValue == "square", independentFolderCoverAspect: true,
-            captionPlacement: collectionCards ? .below : (.init(rawValue: style?.names.rawValue ?? "") ?? .below),
-            metadata: collectionCards || (style?.metadata ?? false), namesBelowFrom: GridMetrics().namesBelowFrom)
+            captionPlacement: zen ? .off : collectionCards ? .below : (.init(rawValue: style?.names.rawValue ?? "") ?? .below),
+            metadata: !zen && (style?.metadata ?? false), namesBelowFrom: GridMetrics().namesBelowFrom)
         let input = FolderGridPresentation(bounds: shell.viewport.bounds, preferences: preferences, generation: generation,
-            count: total55, folders: count55, folded: first55 > 0, referenceWidth: shell.bounds.width)
+            count: total55, folders: count55, folded: first55 > 0, referenceWidth: shell.bounds.width, hoverMetadata: !zen && GridMetadataMode.read() == .hover, zen: zen)
         guard owner.scene55.present(self, input, shell.viewport) else { return false }
         if focusOnMount, let window = shell.window {
             focusOnMount = false
@@ -391,6 +392,8 @@ import HomeScreenModel
         images = BrowserImageStore()
         gridBridge = BrowserGridBridge(tab: tab, images: images)
         super.init()
+        NotificationCenter.default.addObserver(self, selector: #selector(metadataChanged),
+            name: GridMetadataMode.changed, object: nil)
         home.attachShell { [weak self] in self?.receiveWindowEvent($0) }
         images.changed = { [weak self] index in
             guard let self, running else { return }
@@ -813,7 +816,10 @@ import HomeScreenModel
         }
     }
 
+    @objc private func metadataChanged() { updateAppearance() }
+
     func updateAppearance() {
+        nativeStart?.refreshCaptions()
         guard running, let browser = home, currentSurface != nil else { return }
         guard nativeGrid else { return }
         presentFolderGrid()
@@ -1060,7 +1066,7 @@ extension NativeFolderPresentation {
                       state:info.state,dimmed:entry.isDimmed || marks.unavailable,
                       progress:entry.summary?.viewed ?? entry.progress ?? 0,
                       active:marks.selected && collection.selection.primaryID==id,
-                      folderCount:folder ? entry.summary?.photos ?? entry.count:nil)
+                      folderCount:folder && meta ? entry.summary?.photos ?? entry.count:nil)
         if !folder && meta {
             cell.mediaBadges = Self.photoBadges(entry.facts, format: entry.url.pathExtension, inline: inline)
             if inline { cell.detailRect = .zero }

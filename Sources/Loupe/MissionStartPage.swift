@@ -11,6 +11,13 @@ import HomeScreenKit
     private final class Canvas: NSView { override var isFlipped: Bool { true } }
     private let scroll = NSScrollView()
     private let canvas = Canvas()
+    private var appliedZen = Settings.shared.config.zenMode
+    func refreshCaptions() {
+        let zen = Settings.shared.config.zenMode
+        guard appliedZen != zen else { return }
+        appliedZen = zen
+        for card in cards { card.needsDisplay = true }
+    }
     private let title = NSTextField(labelWithString: "New Tab")
     private let resume = NSTextField(labelWithString: "Continue Viewing")
     private let tools = NSTextField(labelWithString: "Tools")
@@ -269,6 +276,7 @@ import HomeScreenKit
                     .draw(in: cell, from: crop, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
             }
             NSGraphicsContext.restoreGraphicsState()
+            guard !Settings.shared.config.zenMode else { return }
             text(title, 0, box.height + 6)
             text(detail, 0, box.height + 26, small: true)
         } else {

@@ -1234,7 +1234,7 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
     "photo-flow-adaptive": ("no", "maybe"), "photo-flow-subpixel": ("no", "maybe"), "photo-flow-occlusion": ("no", "maybe"),
     "launch-reveal": ("immediate", "later"),
     "open-in": ("window", "new"), "new-window-fullscreen": ("no", "yes"), "playback-autoplay": ("yes", "maybe"), "appearance": ("dark", "sepia"),
-    "home-tab": ("stash", "grid"), "home-start": ("folders", "home"), "category-language": ("ru", "fr"), "home-sidebar": ("no", "maybe"), "home-path-bar": ("no", "maybe"), "home-sidebar-width": ("180", "1601"), "home-sidebar-compact": ("no", "maybe"), "home-sidebar-indent": ("even", "wide"), "home-sidebar-folders-first": ("no", "maybe"), "home-sidebar-reroot": ("3", "2"), "browser-card-size": ("60", "59"), "grid-style": ("square", "round"), "grid-names": ("photo", "above"), "folder-cover": ("stack", "mosaic"), "folder-cards": ("list", "huge"), "grid-style-memory": ("folder", "window"), "recent-count": ("12", "201"), "session-restore": ("last", "always"),
+    "home-tab": ("stash", "grid"), "home-start": ("folders", "home"), "category-language": ("ru", "fr"), "home-sidebar": ("no", "maybe"), "home-path-bar": ("no", "maybe"), "home-sidebar-width": ("180", "1601"), "home-sidebar-compact": ("no", "maybe"), "home-sidebar-indent": ("even", "wide"), "home-sidebar-folders-first": ("no", "maybe"), "home-sidebar-reroot": ("3", "2"), "browser-card-size": ("60", "59"), "grid-style": ("square", "round"), "grid-names": ("photo", "above"), "zen-mode": ("yes", "maybe"), "tab-captions": ("no", "maybe"), "folder-cover": ("stack", "mosaic"), "folder-cards": ("list", "huge"), "grid-style-memory": ("folder", "window"), "recent-count": ("12", "201"), "session-restore": ("last", "always"),
     "thumbs-ahead": ("visible", "nope"), "thumbs-depth": ("3", "4"), "thumbs-pill-delay": ("2.5", "-1"),
     "cache-idle-trim": ("45", "1441"), "cache-idle-keep": ("preview", "none"), "keep-share": ("30", "81"),
     "jxl-threads-current": ("6", "17"), "jxl-threads-other": ("3", "0"), "jxl-dc-preview": ("no", "maybe"),
@@ -2105,4 +2105,14 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
     var c = Config()
     #expect(c.set("subject-recheck", "yes") == .ok && c.text(forKey: "subject-recheck") == "yes")
     #expect(c.set("subject-recheck", "maybe") == .badValue)
+}
+
+@Test func zenTemporarilyOverridesLabels() {
+    var (config, errors) = Config.parse("tab-captions=yes\nzen-mode=yes\ngrid-names=below")
+    #expect(errors.isEmpty)
+    #expect(!config.showsTabCaptions && config.tabCaptions && config.gridNames == .below)
+    config.zenMode = false
+    #expect(config.showsTabCaptions && config.gridNames == .below)
+    config.tabCaptions = false
+    #expect(!config.showsTabCaptions)
 }

@@ -2268,6 +2268,7 @@ import UniformTypeIdentifiers
     }
 
     private let windowTabs = MissionWindowTabs()
+    private var appliedTabCaptions: Bool?
     private weak var browserTabMount: MissionTabMount?
     var missionTabImage: CGImage? { compactTab.picture }
 
@@ -3318,7 +3319,6 @@ import UniformTypeIdentifiers
         return nil
     }
 
-    private static let metadataKey = "MissionGridMetadata"
 
     private func bindGridAppearance(_ page: NativeFolderPresentation) {
         page.gridAppearance = { [weak self] location in
@@ -3326,7 +3326,7 @@ import UniformTypeIdentifiers
             let style = self?.tabGridStyle.style(memory: config.gridStyleMemory, global: config.gridStyle,
                 folder: Self.folder(of: location), settings: self?.folderSettings) ?? config.gridStyle
             return BrowserGridAppearance(style: style, names: config.gridNames,
-                metadata: UserDefaults.standard.object(forKey: Self.metadataKey) as? Bool ?? true,
+                metadata: GridMetadataMode.read() == .always,
                 folderStyle: (self?.directFolder?.folders ?? self?.homeSources?.folders)?.cardStyle(for: location) ?? .posters)
         }
         page.onGridChange = { [weak self] change, location in self?.changeGrid(change, at: location) }
@@ -3342,7 +3342,7 @@ import UniformTypeIdentifiers
             }
         case .names(let names): Settings.shared.saveAsDefault(["grid-names": names.rawValue])
         case .metadata(let enabled):
-            UserDefaults.standard.set(enabled, forKey: Self.metadataKey)
+            (enabled ? GridMetadataMode.always : .hidden).save()
             homeView?.browser.showsCardData = enabled
         }
         applyBrowserSettings()
@@ -3364,6 +3364,13 @@ import UniformTypeIdentifiers
     }
 
     private func applyBrowserSettings() {
+        homeSources?.home.startPage?.refreshCaptions()
+        let captions = Settings.shared.config.showsTabCaptions
+        if appliedTabCaptions != captions {
+            appliedTabCaptions = captions
+            windowTabs.strip?.showsCaptions = captions
+            if let window { registry?.tabOverview(in: window)?.updateCaptions(captions) }
+        }
         guard let homeView else {
             folderPresentation?.applySidebarPreference()
             folderPresentation?.updateAppearance()
@@ -3374,8 +3381,8 @@ import UniformTypeIdentifiers
         applyFileViewSelection(to: view)
         view.cardSize = CGFloat(config.browserCardSize)
         applyGridStyle()
-        view.names = config.gridNames
-        view.showsCardData = UserDefaults.standard.object(forKey: Self.metadataKey) as? Bool ?? true
+        view.names = config.zenMode ? .off : config.gridNames
+        view.showsCardData = !config.zenMode && GridMetadataMode.read() == .always
         let coverLayout = HomeMosaic.Layout(rawValue: config.folderCover.rawValue) ?? .hero
         homeSources?.folders.coverLayout = coverLayout
         homeSources?.collections.coverLayout = coverLayout

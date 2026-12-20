@@ -110,11 +110,15 @@ extension SettingsPanel {
                 ], symbol: "photo.on.rectangle",
                 description: "Square crops photos to fill each thumbnail. Aspect shows the whole photo. "
                     + "⌥T in Folders. Default: Aspect."),
+                .toggle("zen-mode", "Zen Mode", symbol: "moon",
+                        description: "Hide captions and metadata on tabs and grid tiles in every window. Turn off to restore your choices."),
+                .toggle("tab-captions", "Show tab captions", symbol: "text.below.photo",
+                        description: "Show titles and details on tab previews. Zen Mode temporarily hides them."),
                 .choice("grid-names", "Thumbnail labels", [
                     (word: "auto", title: "By size"), (word: "off", title: "Off"), (word: "photo", title: "On photo"),
                     (word: "below", title: "Below"),
                 ], symbol: "character.textbox",
-                description: "By size shows names and details below thumbnails 160 pt or wider, and on hover for smaller ones. "
+                description: "Automatic labels appear below Fit thumbnails and on Square photos. With hover metadata, Square shows names on hover and selection. "
                     + "The bar shows the selected name even when labels are off. ⌥N in Folders. Default: By size."),
                 .choice("folder-cover", "Folder covers", [
                     (word: "grid", title: "Grid"), (word: "hero", title: "Hero"), (word: "stack", title: "Stack"),

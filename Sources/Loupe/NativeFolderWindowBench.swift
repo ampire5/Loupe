@@ -474,6 +474,49 @@ import ImageIO
             try await checkFolderCovers(grid, page: page, total: folderCount)
             return
         }
+        if CommandLine.arguments.contains("--grid-scroll-probe") {
+            page.onGridChange?(.style(.square), host.browserTab.collection.location)
+            try await wait("square grid") { page.native55?.confirmed62 != nil && (page.native55?.ready ?? 0) > 0 }
+            let grid = try require(page.native55)
+            try await Task.sleep(for: .milliseconds(400))
+            for destination in [1.0, 0, 1, 0] {
+                let start = CACurrentMediaTime()
+                let cpu = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                let gpu = grid.report["gpu"] as? Double ?? 0
+                grid.seek(destination, seconds: 1)
+                try await Task.sleep(for: .milliseconds(1100))
+                let ms = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - cpu) / 1e6
+                let times = grid.presentationTimes().filter { $0 >= start && $0 <= start + 1 }
+                let gaps = zip(times, times.dropFirst()).map { ($1 - $0) * 1000 }.sorted()
+                try check(!gaps.isEmpty, "No presented scroll frames")
+                let gpuMS = (grid.report["gpu"] as? Double ?? 0) - gpu
+                print("Square scroll", destination, "presented", times.count, "gap ms p50", gaps[gaps.count / 2],
+                      "p95", gaps[gaps.count * 95 / 100], "max", gaps.last!, "main CPU ms", ms, "GPU ms", gpuMS,
+                      "atlas bytes", grid.memory)
+            }
+            try await wait("idle") { grid.report["link"] as? Bool == false }
+            if CommandLine.arguments.contains("--grid-hover-probe") {
+                let id = try require(page.id55(0))
+                let box = try require(grid.selectedRect(id))
+                let point = grid.convert(CGPoint(x: box.minX + box.width * 0.8, y: box.midY), to: nil)
+                let event = try require(NSEvent.mouseEvent(with: .mouseMoved, location: point,
+                    modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 0, pressure: 0))
+                try await Task.sleep(for: .milliseconds(200))
+                let before = grid.frames
+                grid.mouseMoved(with: event)
+                try check(grid.hoveredCardForBench == id, "Hover did not target the presented photo")
+                try await wait("hover settled") { grid.frames > before && grid.report["link"] as? Bool == false }
+                let after = grid.frames
+                grid.mouseMoved(with: event)
+                try await Task.sleep(for: .milliseconds(100))
+                try check(grid.frames == after, "Stationary hover kept drawing")
+                grid.seek(0.5)
+                try check(grid.hoveredCardForBench == nil, "Scroll kept stale hover")
+                print("Hover PASS frames", after - before, "idle and scroll cancellation")
+            }
+            return
+        }
         if CommandLine.arguments.contains("--grid-cell-probe") {
             try await Task.sleep(for: .milliseconds(350))
             let indices = Array(0..<96)

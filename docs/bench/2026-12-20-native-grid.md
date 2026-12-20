@@ -22,3 +22,40 @@ The former slot patch queue waited at least 3 ms before marking a frame dirty.
 Its consumer discarded the slot set. The native display link now coalesces
 resident changes itself. The removed delay is a scheduling change and is
 excluded from the table. Actual presentation depends on the display deadline.
+
+## Square scrolling and hover
+
+Apple M4 Max, macOS 27.3, arm64 debug, 1040 × 720 window, approximately
+60 Hz presentation. Run the lab bundle in an isolated configuration with
+`--native-folder-bench --grid-scroll-probe --grid-hover-probe`. The fixture
+uses 260 synthetic 1600 × 1067 JPEGs on local storage. Each run consists of
+four one-second linear sweeps, alternating down and up. Gaps use presented
+frames. The table reports the highest per-sweep p95 and maximum gap, total
+presentations, mean cumulative main-thread CPU and GPU times per 1.1 s
+observation, and largest end-of-sweep atlas snapshot.
+
+| Build | Frames | p95 ms | Max ms | CPU ms | GPU ms | Atlas MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Original, metadata always visible | 222 | 16.67 | 50.00 | 144.20 | 12.13 | 47.91 |
+| Shared renderer, hover metadata | 222 | 16.67 | 50.00 | 133.60 | 10.47 | 47.96 |
+| Skip empty history | 222 | 16.67 | 50.00 | 121.31 | 10.42 | 47.96 |
+| Final, shared arrow navigation | 222 | 16.67 | 66.67 | 175.60 | 10.73 | 47.96 |
+| Final, auxiliary window A | 222 | 16.67 | 50.00 | 191.30 | 10.41 | 47.96 |
+| Final, auxiliary window B | 221 | 16.67 | 50.00 | 170.64 | 10.97 | 47.96 |
+| Final, main window repeat | 221 | 16.67 | 50.00 | 181.43 | 10.43 | 47.96 |
+
+A sample of the intermediate build showed file existence checks under
+`Native55.tick → demand55 → FolderBrowserSource.showHistory → quicklyStandardized`
+for the temporary path. Empty history now returns before normalization.
+Final CPU totals exceed the single baseline despite stable p95 gaps. The
+measurements do not isolate the cause or demonstrate an overall speedup.
+Test release builds on Intel and network folders separately.
+
+In the key window the hover probe presented 10 frames, stopped at rest and
+cancelled on scroll. Auxiliary windows without key focus are excluded from
+hover checks. A concurrent run without presented frames was discarded.
+The navigation probe passed three rounds of 36 interruptions before the
+arrow-key routing move. The tab resize probe recorded zero scroll jumps
+over 384 actions. Main-thread CPU p95 was 0.179 ms and maximum 9.336 ms.
+Cycle time including yield reached 234.78 ms with p95 7.33 ms. Mount p95
+was 0.744 ms.

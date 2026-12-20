@@ -41,6 +41,7 @@ let package = Package(
                                                         .product(name: "LogiHIDPP", package: "LogiHIDPP"),
                                                         .product(name: "InfoPanelKit", package: "InfoPanelKit"),
                                                         .product(name: "HomeScreenKit", package: "HomeScreenKit"),
+                                                        .product(name: "GridMetal", package: "HomeScreenKit"),
                                                         .product(name: "HomeChrome", package: "HomeScreenKit"),
                                                         .product(name: "Slots", package: "HomeScreenKit"),
                                                         .product(name: "SlotChrome", package: "HomeScreenKit"),

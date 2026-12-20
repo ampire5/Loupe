@@ -159,6 +159,7 @@ typealias MissionTabMount = HomeScreenKit.MissionTabMount
             bar.autoresizingMask = [.width, .height]
             bar.onHeight = { [weak self] height in self?.resize(height) }
         }
+        bar.showsCaptions = Settings.shared.config.showsTabCaptions
         // Keep the measured fullscreen frame budget during live resizing.
         bar.maximumResizeFrameRate = window.styleMask.contains(.fullScreen) ? 60 : nil
         if bar.superview !== destination {
