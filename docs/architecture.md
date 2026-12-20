@@ -203,6 +203,14 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
    protected regions → `SubjectComposition.resolve` → feasible pan before minimum outzoom. `BrowseFraming` owns
    cross-photo centre memory; current-photo constraints always win. The profile editor owns only its draft;
    `DetectorProfileFiles` serializes profile writes, and tab/folder options use the existing config layering.
+   `ThumbnailStore` also exposes category counts and paged all-of queries through `SubjectIndex`
+   in Catalog.db. A file_subjects insert projects Vision and mapped detector boxes into subject_hits
+   in the same transaction. Each subject_scans row retains analysis identity, orientation, version
+   and searched kinds. Only one analysis may satisfy a combination. Files changed or removed lose
+   every scan, while clearing thumbnail bytes preserves them. Removing the catalog removes this index.
+   Historical import is explicit. `LoupeBench subject-index <Catalog.db> [category ...]` populates the
+   index without opening photos. App callers request one cancellable batch at a time, pausing on an
+   unchanged cursor during foreground loads. See `ThumbnailDatabaseTests`.
    With selected protection and positive `adaptive-context`, `SmartComposition` separates
    required subjects from additional mapped detections. `SubjectComposition.resolve` compares the protected
    group and a wider framing using the actual viewport. The worst lost fraction per additional category

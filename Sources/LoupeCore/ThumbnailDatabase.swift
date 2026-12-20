@@ -57,6 +57,7 @@ public final class ThumbnailDatabase {
     /// `pendingStampLimit`).
     private var pendingStamps: [SummaryKey: Double] = [:]
     private struct SummaryKey: Hashable { let volume: String; let path: String }
+    var subjectIndex: SubjectIndex { SubjectIndex(catalog) }
     private var catalog: SQLiteConnection
     private var thumbs: SQLiteConnection
     private var catalogID: String
@@ -860,6 +861,7 @@ public final class ThumbnailDatabase {
             // `Thumbs.db` is emptied below, and every file id handed out before is void.
             if let format = try readMeta(db)["format_version"], format != String(formatVersion) {
                 try db.execute("""
+                    \(SubjectIndex.reset)
                     DROP TABLE IF EXISTS photo_metadata; DROP TABLE IF EXISTS file_facts; DROP TABLE IF EXISTS file_subjects;
                     DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS folders; DROP TABLE IF EXISTS volumes;
                     DELETE FROM meta;
@@ -869,6 +871,7 @@ public final class ThumbnailDatabase {
             try db.execute(summarySchema)
             try db.execute(listingSchema)
             try db.execute(factsSchema)
+            try db.execute(SubjectIndex.schema)
             // A catalog without an id is a new one (or the remains of one): it gets a new id.
             catalogID = try readMeta(db)["catalog_id"] ?? UUID().uuidString
             try writeMeta(db, catalogID: catalogID, thumbSize: thumbSize)
