@@ -465,6 +465,7 @@ import LoupeInspector
     }
 
     func filter(_ value: BrowserFilter) {
+        page.labOwner?.zoomTransit.cancelReturn()
         pendingAnchor = nil
         pendingSelection = nil
         browserTab.rearrange(filter: value, info: options) { [weak self] in self?.publish() }
@@ -474,11 +475,13 @@ import LoupeInspector
         switch command {
         case .navigate(let place): load(place)
         case .card(let action, let id):
+            page.labOwner?.zoomTransit.cancelReturn()
             pendingSetFile = nil
             pendingSelection = nil
             browserTab.perform(action, id: id, selectionChanged: { self.selectionChanged() }, open: open)
         case .openSelected: if let entry = target.selectedEntry { open(entry, .open) }
         case .sort(let key):
+            page.labOwner?.zoomTransit.cancelReturn()
             _ = collection.chooseSort(key)
             browserTab.rearrange(info: options) { [weak self] in self?.publish() }
             source.setSort(collection.sortChoice.current, for: location)

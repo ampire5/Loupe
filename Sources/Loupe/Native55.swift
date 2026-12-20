@@ -470,6 +470,11 @@ private final class Canvas55: NSView {
     }
     func revealReturn(_ index: Int) {
         guard active, index >= first, index < total else { return }
+        // A photo return owns its destination. A previous folder or layout
+        // animation must not move the target after it has been positioned.
+        if motion != nil || path != nil { revision &+= 1 }
+        motion = nil
+        path = nil
         let box = rect(index)
         if box.minY < topOffset || box.maxY > topOffset + bounds.height {
             scroll(box.midY - bounds.height / 2)

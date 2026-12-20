@@ -142,6 +142,11 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
    File cards use the same standardized path as `BrowseTarget`, including for aliases such as `/tmp` and
    `/private/tmp`. Returning from a photo in an already-open folder keeps the browser instance and its filter
    and selects the viewed frame. Loupe presents an action to clear a name filter when it hides the frame or all matches.
+   `NativeFolderPresentation` retains the return card's identity through provisional listings and layout changes
+   until the completed grid presents that card in its viewport. The current photo takes precedence over a saved
+   browser anchor, including on return to a restored tab or a recursive listing. `ZoomTransit` waits for matching
+   current geometry and texture for the reverse flight. If the bounded animation wait expires, the viewport request
+   still resolves with the listing. User navigation cancels the pending reveal. See `--navigation-return-probe`.
    Read-only volumes and permission errors remain ordinary failures in single and batch removal.
    Trash failures on volumes without a Trash share one permanent-delete confirmation. Changed folders
    refresh through the current listing stream, or through a single reload for recursive views.

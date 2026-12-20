@@ -128,6 +128,47 @@ a four-second delayed reader and cancellation, and right-drag zoom.
 Hardware trackpad feel, Intel, ProMotion, network volumes, raw files and mixed
 resolutions remain outside this fixture.
 
+## Returning during a listing or viewport change
+
+The follow-up `--navigation-return-probe` uses the same generated folder and
+adds a nested folder of 260 photos. Open a card, move to the last photo,
+and then browse the new folder and the previous folder from distant photos.
+The probe also switches logical tabs with a viewer open and exercises the
+recursive grid. It requires the actual last photo to be selected and visible
+in a confirmed frame, and a completed Metal reverse. Run it with
+`--native-folder-bench --navigation-probe --navigation-return-probe` in the
+isolated lab configuration described above.
+
+On the M4 Max debug build, the original code failed two of three returns.
+The same-folder return consumed its scroll request before a refreshed listing
+changed the final row. A subsequent prepared scene omitted the requested card
+and cancelled the reverse. The new-folder return received its listing after
+the synchronous return command, so it selected the photo but stayed at the top.
+The previous-folder return succeeded.
+
+The corrected page retains the current photo's ID through listing and layout
+updates, reapplies the scroll ahead of the old anchor, and clears the request
+when the verified grid presents the card. The reverse waits asynchronously
+for current geometry and a ready texture. In the five-scenario debug pass,
+all returned to the target with animation in three consecutive runs (15/15).
+The existing continuous navigation replay also completed all five reverse
+flights and the interruption checks after the change. Four measured returns gave the
+following main-thread command and first reverse drawable times:
+
+| Destination | Return CPU (ms) | First reverse drawable (ms) |
+|---|---:|---:|
+| Same folder, last photo | 10.1 | 175 |
+| New folder | 63.9 | 236 |
+| Previously visited folder | 117.5 | 286 |
+| Restored viewer tab | 102.8 | 272 |
+
+An earlier successful new-folder replay reached 303 ms on return to the
+previous folder. The 450 ms asynchronous budget accommodates those observed
+prepared-frame times and bounds the wait when a share is slow. The scroll
+request survives expiry and is cancelled when the user navigates elsewhere.
+Cached-listing and tab restoration still include their existing synchronous
+window setup cost. These fixture results do not measure SMB thumbnail latency.
+
 ## Verification
 
 The full renderer run reported 172 tests, four skipped, with no failures.

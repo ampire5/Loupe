@@ -10,7 +10,8 @@ import ImageIO
     // A benchmark can coexist with another full-screen app without taking
     // keyboard focus. Ordinary focus-sensitive window checks keep their policy.
     static var auxiliaryWindow: Bool {
-        CommandLine.arguments.contains("--navigation-probe") || CommandLine.arguments.contains("--navigation-window")
+        CommandLine.arguments.contains("--navigation-probe") || CommandLine.arguments.contains("--navigation-window") ||
+            CommandLine.arguments.contains("--navigation-return-probe")
     }
 
     private final class TestCollection: HomeScreenModel.BrowserListingSource {
@@ -500,6 +501,10 @@ import ImageIO
         }
         try await wait("Metal") { page.native55?.confirmed62 != nil && (page.native55?.ready ?? 0) > 0 }
         let grid = try require(page.native55)
+        if CommandLine.arguments.contains("--navigation-return-probe") {
+            try await navigationReturnProbe(viewer, grid: grid, host: host, folder: folder)
+            return
+        }
         if CommandLine.arguments.contains("--navigation-probe") {
             try await navigationProbe(viewer, grid: grid, host: host)
             return

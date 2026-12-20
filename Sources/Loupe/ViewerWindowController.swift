@@ -2789,19 +2789,41 @@ import UniformTypeIdentifiers
             host.load(item.location, selecting: item.select)
         } else if let saved = restoreBrowserAt {
             restoreBrowserAt = nil
-            var anchor = saved.browser?.anchor
-            if let id = anchor?.id { anchor?.id = BrowseTarget.restoredCardID(id) }
-            host.load(.folder(saved.folder), selecting: saved.browser?.selection.map(BrowseTarget.restoredCardID),
-                      anchor: anchor, restoring: saved.browser)
+            if returning, !activatingMission, let reveal, reveal.isFileURL, !PDFFile.matches(reveal), let state = saved.browser {
+                let item = BrowseTarget.location(for: reveal)
+                let root = saved.folder.quicklyStandardized
+                let contains: Bool
+                if case .folder(let folder) = item.location {
+                    let current = folder.quicklyStandardized
+                    contains = current.path == root.path || (state.recursive == true && current.pathComponents.starts(with: root.pathComponents))
+                } else { contains = false }
+                host.load(contains ? .folder(saved.folder) : item.location, selecting: item.select,
+                          restoring: contains ? state : nil, rememberingViewport: false)
+            } else {
+                var anchor = saved.browser?.anchor
+                if let id = anchor?.id { anchor?.id = BrowseTarget.restoredCardID(id) }
+                host.load(.folder(saved.folder), selecting: saved.browser?.selection.map(BrowseTarget.restoredCardID),
+                          anchor: anchor, restoring: saved.browser)
+            }
         } else if let reveal {
             let item = BrowseTarget.location(for: reveal)
             browserTab.cards.lastOpenedID = item.select
-            if (item.location == host.location || host.target.includesSubfolders), browserTab.collection.index(of: item.select) != nil {
-                if !browserTab.collection.selection.ids.contains(item.select) {
+            let retained: Bool
+            if host.target.includesSubfolders, case .folder(let root) = host.location,
+               case .folder(let folder) = item.location {
+                retained = folder.pathComponents.starts(with: root.quicklyStandardized.pathComponents)
+            } else { retained = item.location == host.location }
+            let status = browserTab.listingStatus
+            if retained, browserTab.collection.index(of: item.select) != nil {
+                if browserTab.collection.selection.primaryID != item.select {
                     browserTab.collection.select(.single, id: item.select, visibleFrom: 0)
                 }
                 host.sync()
-            } else { host.load(item.location, selecting: item.select) }
+            } else if retained, status.phase != .complete, status.phase != .failed {
+                host.sync()
+            } else {
+                host.load(retained ? host.location : item.location, selecting: item.select, rememberingViewport: false)
+            }
         } else if host.location == MissionStartPage.location { host.load(.places) }
         else if browserTab.collection.listing == nil { host.load(.places) }
         else { host.sync() }

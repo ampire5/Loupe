@@ -252,9 +252,12 @@ import QuartzCore
 
     private(set) var firstReturnTime: Double?
     private(set) var returning61=false
+    private weak var returnPage: NativeFolderPresentation?
     var hasReturn: Bool { returning61 || pendingReturn != nil }
     var activeProgress: Double? { opening?.last62 }
     func cancelReturn() {
+        returnPage?.cancelReturnCard()
+        returnPage = nil
         guard hasReturn else { return }
         back = "interrupted"
         end()
@@ -312,6 +315,14 @@ import QuartzCore
         let document = grid?.superview ?? folder.container
         defer { forget62() }
         let key = originCard ?? url.path
+        let returnID: String?
+        if case .folder = folder.location, url.isFileURL, !PDFFile.matches(url), view.session.playlist?.current == url {
+            returnID = BrowseTarget.location(for: url).select
+        } else { returnID = nil }
+        if let returnID {
+            returnPage = folder.page
+            folder.page.requestReturnCard(returnID)
+        }
         if Flight59.enabled, let old = last62 {
             print("Reverse conditions", old.owner == url, old.background62 != nil,
                   originGrid62?.valid62(key) == true, view.window === document.window,
@@ -328,27 +339,25 @@ import QuartzCore
         }
         // A step or a resize invalidates the old geometry. The browser can
         // restore the current identity as soon as its new layout is known.
-        if let native = grid, case .folder = folder.location,
-           !PDFFile.matches(url), url.isFileURL, view.session.playlist?.current == url {
-            let id = BrowseTarget.location(for: url).select
-            if let index = folder.browserTab.collection.index(of: id), folder.page.currentCard(index, id) {
-                folder.page.returnCardID = id
-                back = "restore"
-                if !(last62?.owner == url && last62?.last62 == 0),
-                   view.session.entry?.url == url, view.session.image != nil,
-                   view.session.shownLayout == nil, !view.session.spreadRules(url).on,
-                   !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                    pendingReturn = (id, url)
-                    waitingGrid61 = native
-                    let ticket = serial
-                    // Same upper bound as the grid's disconnected-share hold.
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
-                        guard let self, serial == ticket, pendingReturn != nil else { return }
-                        end()
-                    }
+        if let returnID {
+            back = "restore"
+            if !(last62?.owner == url && last62?.last62 == 0),
+               view.session.entry?.url == url, view.session.image != nil,
+               view.session.shownLayout == nil, !view.session.spreadRules(url).on,
+               !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                pendingReturn = (returnID, url)
+                waitingGrid61 = grid
+                let ticket = serial
+                // Listing and thumbnail work stay asynchronous. Bound the visual
+                // hold; the page keeps the identity-based scroll request after it.
+                // Replayed returns took up to 303 ms to first reverse presentation
+                // (docs/bench/2026-12-20-continuous-navigation.md).
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+                    guard let self, serial == ticket, pendingReturn != nil else { return }
+                    end()
                 }
-                return
             }
+            return
         }
         if last62 != nil {back="restore";return}
         guard self.view == nil, visited == url, view.session.entry?.url == url,
@@ -381,17 +390,21 @@ import QuartzCore
     func acceptDestination(_ frame: GridFrame61, scene: VisibleGrid60, native: Native55, view: ViewerView) -> Bool {
         guard let pending = pendingReturn else { return false }
         guard view.session.entry?.url == pending.url, view.session.shownLayout == nil,
-              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+              native.chapterPage === returnPage, view.session.playlist?.current == pending.url,
+              view.window === native.window else {
             end()
             return false
         }
-        guard waitingGrid61 === native, view.session.playlist?.current == pending.url,
-              view.window === native.window, abs(scene.top - native.topOffset) < 1,
+        waitingGrid61 = native
+        guard abs(scene.top - native.topOffset) < 1,
               let hit = scene.hits.first(where: { $0.1 == pending.id }),
+              returnPage?.currentCard(hit.0, pending.id) == true,
               let cell = scene.cells.first(where: { !$0.folder && $0.rect == hit.2 }),
               view.bounds.width > 0, view.bounds.height > 0 else {
-            end()
-            return false
+            // A names-only or older layout can arrive before the target is
+            // visible. Keep the request for the next confirmed destination.
+            return true
         }
         guard let tile = frame.prepared.borrow(cell.key) else {
             // A thumbnail arrival or the bounded deadline wakes the grid.
@@ -425,7 +438,9 @@ import QuartzCore
             guard self.view?.window?.frame.size == windowSize,
                   self.view?.window?.backingScaleFactor == scale,
                   self.view?.session.playlist?.current == url else {
-                cancelReturn()
+                // A new viewport invalidates this frozen flight. The page
+                // still reveals the current photo in the new layout.
+                if self.view?.session.playlist?.current == url { end() } else { cancelReturn() }
                 return
             }
             if time > 0, firstReturnTime == nil { firstReturnTime = time }

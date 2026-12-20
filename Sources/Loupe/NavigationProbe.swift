@@ -5,6 +5,98 @@ import os
 extension NativeFolderWindowBench {
     private enum ReplayFailure: Error { case timeout(String), mismatch(String) }
 
+    static func navigationReturnProbe(_ viewer: ViewerWindowController, grid: Native55,
+                                      host: DirectFolderHost, folder: URL) async throws {
+        func wait(_ label: String, _ ready: () -> Bool) async throws {
+            let limit = CACurrentMediaTime() + 6
+            while !ready() {
+                guard CACurrentMediaTime() < limit else { throw ReplayFailure.timeout(label) }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        let other = folder.appendingPathComponent("Other", isDirectory: true)
+        try await Task.detached(priority: .utility) {
+            try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+            for index in 0..<260 {
+                try FileManager.default.copyItem(at: folder.appendingPathComponent("photo\(index).jpg"),
+                    to: other.appendingPathComponent("photo\(index).jpg"))
+            }
+        }.value
+        var failures = 0
+        for (label, destination) in [("same-folder", folder), ("new-folder", other), ("previous-folder", folder),
+                                     ("restored-tab", other)] {
+            try await wait("grid ready") { host.page.native55?.confirmed62 != nil && host.page.native55?.ready ?? 0 > 0 && viewer.isShowingHome }
+            (host.page.native55 ?? grid).testPick()
+            try await wait("opening") { !viewer.isShowingHome && viewer.zoomTransit.result == "presented" }
+            if label == "restored-tab", let original = viewer.missionSessions?.selected {
+                viewer.missionAdd(folder, start: true)
+                try await wait("other tab") { viewer.isShowingHome && host.page.showsStart }
+                viewer.missionSelect(original)
+                try await wait("restored viewer") { !viewer.isShowingHome && viewer.session.entry?.url == viewer.session.playlist?.current }
+            }
+            if label != "same-folder" {
+                viewer.open(destination.appendingPathComponent("photo259.jpg", isDirectory: false))
+            } else {
+                viewer.session.goLast()
+            }
+            try await wait("destination photo") {
+                viewer.session.playlist?.current.deletingLastPathComponent().quicklyStandardized == destination.quicklyStandardized &&
+                    viewer.session.entry?.url == viewer.session.playlist?.current && viewer.session.image != nil
+            }
+            guard let url = viewer.session.playlist?.current else { throw ReplayFailure.mismatch("playlist") }
+            let id = BrowseTarget.location(for: url).select
+            let start = CACurrentMediaTime(), cpu = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+            viewer.browseFolder(nil)
+            let returnCPU = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - cpu) / 1e6
+            try await wait("returned grid") {
+                viewer.isShowingHome && !viewer.zoomTransit.hasReturn && host.browserTab.collection.hasComplete &&
+                    (host.page.native55?.lastPresentation61 ?? 0) > start
+            }
+            try await Task.sleep(for: .milliseconds(300))
+            guard let grid = host.page.native55 else { throw ReplayFailure.mismatch("missing return grid") }
+            let hit = grid.valid62(id), selected = host.browserTab.collection.selection.primaryID == id
+            let animated = viewer.zoomTransit.firstReturnTime != nil && viewer.zoomTransit.back == "metal"
+            print("RETURN TARGET", label, "selected", selected, "visible", hit, "animated", animated,
+                  "top", grid.topOffset, "back", viewer.zoomTransit.back, "returnCPU", returnCPU,
+                  "firstMS", viewer.zoomTransit.firstReturnTime.map { Int(($0 - start) * 1000) } ?? -1,
+                  "gridMS", Int((grid.lastPresentation61 - start) * 1000))
+            fflush(nil)
+            if !(hit && selected && animated) { failures += 1 }
+        }
+        host.load(.folder(folder))
+        host.target.includesSubfolders = true
+        host.reload()
+        try await wait("recursive listing") { host.browserTab.collection.hasComplete && host.page.total55 >= 520 }
+        let scrolled = CACurrentMediaTime()
+        host.page.native55?.seek(0.2)
+        try await wait("recursive grid") { host.page.native55?.ready ?? 0 > 0 && (host.page.native55?.lastPresentation61 ?? 0) > scrolled }
+        host.page.native55?.testPick()
+        try await wait("recursive viewer") {
+            !viewer.isShowingHome && viewer.zoomTransit.result == "presented" && viewer.session.playlist?.files.count == 520
+        }
+        guard let playlist = viewer.session.playlist,
+              let target = playlist.files.lastIndex(where: { $0.deletingLastPathComponent().quicklyStandardized == other.quicklyStandardized }) else {
+            throw ReplayFailure.mismatch("recursive target")
+        }
+        viewer.session.go(by: target - playlist.index)
+        let url = playlist.files[target], id = BrowseTarget.location(for: url).select
+        try await wait("recursive destination") { viewer.session.entry?.url == url && viewer.session.image != nil }
+        let began = CACurrentMediaTime()
+        viewer.browseFolder(nil)
+        try await wait("recursive return") {
+            viewer.isShowingHome && !viewer.zoomTransit.hasReturn && (host.page.native55?.lastPresentation61 ?? 0) > began
+        }
+        let retainedRoot: Bool
+        if case .folder(let root) = host.location { retainedRoot = root.quicklyStandardized == folder.quicklyStandardized }
+        else { retainedRoot = false }
+        let recursive = retainedRoot && host.target.includesSubfolders &&
+            host.browserTab.collection.selection.primaryID == id && host.page.native55?.valid62(id) == true && viewer.zoomTransit.back == "metal"
+        print("RETURN TARGET recursive", recursive, "back", viewer.zoomTransit.back)
+        fflush(nil)
+        if !recursive { failures += 1 }
+        if failures > 0 { throw ReplayFailure.mismatch("return targets: \(failures)") }
+    }
+
     static func navigationProbe(_ viewer: ViewerWindowController, grid: Native55, host: DirectFolderHost) async throws {
         let view = viewer.viewerView, transit = viewer.zoomTransit
         func wait(_ name: String, until ready: () -> Bool) async throws {

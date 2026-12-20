@@ -210,23 +210,35 @@ import HomeScreenModel
             if window.firstResponder === window || window.firstResponder == nil { native55?.focus() }
         }
         nativePlaceChanged = false
-        if let end = chapterEnd, collection.location == .folder(end), total55 > 0 {
+        if let id = returnCardID {
+            if let index = collection.index(of: id), currentCard(index, id) {
+                if collection.selection.primaryID != id {
+                    collection.select(.single, id: id, visibleFrom: 0)
+                }
+                tab.cards.lastOpenedID = id
+                native55?.revealReturn(index)
+            } else if returnListingSettled {
+                cancelReturnCard()
+            }
+        } else if let end = chapterEnd, collection.location == .folder(end), total55 > 0 {
             native55?.seek(1)
             chapterEnd = nil
         } else if let anchor = nativeAnchor, let index = anchor.target(count: total55, index: collection.index(of:)) {
             native55?.reveal(index, offset: anchor.offset)
         }
         nativeAnchor = nil
-        if let id = returnCardID {
-            returnCardID = nil
-            if let index = collection.index(of: id), currentCard(index, id) {
-                native55?.revealReturn(index)
-            }
-        }
         return true
     }
 
-    func nativeFramePresented() { if running && native55 != nil { finishReveal() } }
+    func nativeFramePresented() {
+        guard running, let grid = native55 else { return }
+        if let id = returnCardID, !resetQueued, returnListingSettled,
+           collection.selection.primaryID == id, grid.valid62(id),
+           let rect = grid.selectedRect(id), grid.bounds.intersects(rect) {
+            cancelReturnCard()
+        }
+        finishReveal()
+    }
 
     var overview: (() -> Void)?
     private var spaceTask: Task<Void, Never>?
@@ -257,7 +269,22 @@ import HomeScreenModel
     private(set) var phases: [String] = []
     private var active = false
     private var resetQueued = false
-    var returnCardID: String?
+    private var returnCardID: String?
+    private var returnListingSettled: Bool {
+        let status = tab.listingStatus
+        return !status.isWaiting && (status.phase == .complete || status.phase == .failed)
+    }
+
+    func requestReturnCard(_ id: String) {
+        returnCardID = id
+        restore = nil
+        nativeAnchor = nil
+        pending56 = nil
+        chapterEnd = nil
+        invalidate()
+    }
+
+    func cancelReturnCard() { returnCardID = nil }
     private var restore: BrowserAnchor?
     #if DEBUG
     func restoreLabAnchor(_ anchor: BrowserAnchor) {
@@ -508,7 +535,7 @@ import HomeScreenModel
 
     private func cancelZoomWork() {
         if labOwner?.directFolder?.page === self { labOwner?.zoomTransit.cancelReturn() }
-        returnCardID = nil
+        cancelReturnCard()
         neighborTask?.cancel(); neighborTask=nil; pending56=nil
     }
     func stop() {
@@ -777,7 +804,10 @@ import HomeScreenModel
                 if let anchor { nativeAnchor = anchor }
                 if total55 == 0 && !status.isWaiting { labOwner?.scene55.detach(self) }
                 shell?.apply(message)
-                if total55 == 0 { finishReveal() }
+                if total55 == 0 {
+                    if returnListingSettled { cancelReturnCard() }
+                    finishReveal()
+                }
             }
             updateAppearance()
         }
