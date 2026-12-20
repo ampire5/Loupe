@@ -27,8 +27,9 @@ requires each injected stall to include a new sample actually presented by
 the render clock. The motion probe similarly tests a discrete zoom, mouse
 pan coast, edge spring and right-button zoom coast to a 100% detent. Set
 `zoom-animation=800` in its isolated configuration. It also checks motion
-handoff and hiding the viewer. `ViewerMotionTests` checks the anchored curve,
-edge/spring termination and preservation of the detent result.
+handoff, hiding the viewer and covering it with the grid. `ViewerMotionTests`
+checks the anchored curve, edge/spring termination, preservation of the detent
+result and late presentation receipts from a replaced flight.
 
 ## Diagnosis and measures
 
@@ -68,3 +69,15 @@ transition-enabled, reduced-motion, pause, resume, error and final-photo
 cases. The core pass had one thumbnail-cover timeout; that suite and the
 motion tests passed in the isolated 176-test repeat. The final shared-solver
 pass reported 78 tests without failures.
+
+## Concurrency review replay
+
+After isolating presentation receipts per flight and making retirement
+identity-specific, the focused Swift 6 pass completed 38 tests. The real
+window motion probe presented three, two, three and three new frames during
+the 45 ms main-thread stalls on the four motion types, and passed handoff,
+visibility and grid-cover assertions. The four-route Cinematic replay
+completed both 24-thumbnail batches and passed every injected-stall
+assertion. The two stressed routes had two and zero late presentations
+(maximum 33.33 ms), with main tick CPU medians of 0.60 and 0.70 ms. The
+quiet routes had nine and zero late presentations.

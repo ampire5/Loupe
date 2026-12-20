@@ -21,6 +21,21 @@ struct ViewerMotionTests {
         }
     }
 
+    @Test func latePresentationFromAnOldFlightCannotReplaceTheCurrentReceipt() {
+        let target = start.withMode(.actual(1.5))
+        let animation = ZoomAnimation(from: start, to: target, start: 10, duration: 1)
+        let old = ZoomFlight(owner: owner, animation: animation)
+        let current = ZoomFlight(owner: owner, animation: animation)
+        let shown = current.sample(at: 10.5)
+        current.presentation.record(shown, at: 10.5)
+        old.presentation.record(old.sample(at: 10.8), at: 10.8)
+        current.presentation.record(current.sample(at: 10.2), at: 10.2)
+        current.presentation.record(current.sample(at: 11), at: 0)
+        #expect(current.presentation.latest?.time == 10.5)
+        #expect(current.presentation.latest?.sample.transform == shown.transform)
+        #expect(old.presentation.latest?.time == 10.8)
+    }
+
     @Test func panFlightIntegratesEachRenderIntervalAndSettlesAtTheEdge() {
         var edge = start
         edge.center = CGPoint(x: 0, y: 0.5)

@@ -8,8 +8,24 @@ import os
 protocol ViewerMotion: AnyObject, Sendable {
     var owner: URL { get }
     var from: ViewTransform { get }
+    var presentation: ViewerMotionPresentation { get }
     func sample(at time: CFTimeInterval) -> ViewerMotionSample
     func isFinished(at time: CFTimeInterval) -> Bool
+}
+
+/// Metal may deliver a presented handler after its flight has been replaced.
+/// Keep the receipt with that flight, and retain only its newest valid sample.
+final class ViewerMotionPresentation: Sendable {
+    private let receipt = OSAllocatedUnfairLock<(sample: ViewerMotionSample, time: CFTimeInterval)?>(initialState: nil)
+
+    var latest: (sample: ViewerMotionSample, time: CFTimeInterval)? { receipt.withLock { $0 } }
+
+    func record(_ sample: ViewerMotionSample, at time: CFTimeInterval) {
+        guard time.isFinite, time > 0 else { return }
+        receipt.withLock { latest in
+            if time > (latest?.time ?? 0) { latest = (sample, time) }
+        }
+    }
 }
 
 struct ViewerMotionSample: Sendable {
@@ -54,6 +70,7 @@ struct ViewerMotionSample: Sendable {
 
 final class ZoomFlight: ViewerMotion {
     let owner: URL
+    let presentation = ViewerMotionPresentation()
     let animation: ZoomAnimation
     var from: ViewTransform { animation.from }
 
@@ -79,6 +96,7 @@ final class InertialFlight: ViewerMotion {
     }
 
     let owner: URL
+    let presentation = ViewerMotionPresentation()
     let from: ViewTransform
     private let state: OSAllocatedUnfairLock<State>
 

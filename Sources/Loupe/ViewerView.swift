@@ -25,6 +25,7 @@ import UniformTypeIdentifiers
     func neighborFrame(_ frame: GridFrame61) { renderLoop.grid61(frame, browser: false) }
     func browser62(_ showing:Bool) {
         if showing && NeighborOverview.enabled { neighbors.cancel() }
+        if showing, inertiaLink != nil || cinematic.visit != nil { stopInertiaAtZoomTarget() }
         renderLoop.browser62(showing)
     }
     func finishReturn62(_ frame: GridFrame61) {
@@ -373,15 +374,21 @@ import UniformTypeIdentifiers
             if cinematic.isMoving { session.applyMotionFrame(transform) }
             else { session.transform = transform }
         }
-        cinematic.onFrames = { [weak self] moving in
+        cinematic.onFrames = { [weak self] flight, moving in
             guard let self else { return }
-            #if DEBUG
-            if !CommandLine.arguments.contains("--cadence-main-clock") { renderLoop.setViewerMotion(cinematic.flight) }
-            #else
-            renderLoop.setViewerMotion(cinematic.flight)
-            #endif
-            if moving { ensureInertiaLink() }
-            else if coast == nil, zoomCoast == nil, zoomAnimation == nil, !rubber.isAnimating { stopInertiaLink() }
+            if moving {
+                #if DEBUG
+                if !CommandLine.arguments.contains("--cadence-main-clock") { renderLoop.setViewerMotion(flight) }
+                #else
+                renderLoop.setViewerMotion(flight)
+                #endif
+                ensureInertiaLink()
+            } else {
+                renderLoop.clearViewerMotion(flight)
+                if !cinematic.isMoving, coast == nil, zoomCoast == nil, zoomAnimation == nil, !rubber.isAnimating {
+                    stopInertiaLink()
+                }
+            }
         }
         cinematic.onRetryAppearance = { [weak self] in
             guard let self, validateCinematicOwner(), cinematic.fit == session.transform else { return }
@@ -1077,7 +1084,7 @@ import UniformTypeIdentifiers
 
     func cancelCinematicRoute() {
         let visit = cinematic.visit
-        let presented = cinematic.flight.flatMap { renderLoop.presentedMotion(for: $0)?.sample.transform }
+        let presented = cinematic.flight.flatMap { $0.presentation.latest?.sample.transform }
         releaseCinematicAppearance()
         session.abandonCinematicArrival()
         cinematicNeedsSubjects = false
@@ -2035,7 +2042,7 @@ import UniformTypeIdentifiers
 
     private func startRenderInertiaIfNeeded() {
         guard inertialFlight == nil, zoomAnimation == nil, !cinematic.isMoving,
-              gridOpening == nil, !session.hasPhotoTransition, window != nil,
+              gridOpening == nil, !session.hasPhotoTransition, window != nil, !isCovered(),
               let owner = session.entry?.url, owner == session.playlist?.current, session.image != nil else { return }
         let inertia: ViewerMotionSample.Inertia
         if let zoomCoast { inertia = .zoom(zoomCoast, landedOnStop: false) }
@@ -2058,7 +2065,7 @@ import UniformTypeIdentifiers
             coast = glide
             rubber = spring
         case .zoom(let glide, _):
-            zoomCoast = glide
+            zoomCoast = sample.finished ? nil : glide
         case nil: return
         }
         if settling { session.finishMotion(at: sample.transform) }
@@ -2071,7 +2078,7 @@ import UniformTypeIdentifiers
 
     private func interruptInertialFlight() {
         guard let flight = inertialFlight else { return }
-        let displayed = renderLoop.presentedMotion(for: flight)
+        let displayed = flight.presentation.latest
         inertialFlight = nil
         renderLoop.clearViewerMotion(flight)
         if ownsInertialFlight(flight), let displayed, displayed.time > lastInertialPresentation {
@@ -2080,7 +2087,7 @@ import UniformTypeIdentifiers
     }
 
     private func advanceInertialPresentation(_ flight: InertialFlight) {
-        guard ownsInertialFlight(flight), window?.occlusionState.contains(.visible) == true,
+        guard ownsInertialFlight(flight), !isCovered(), window?.occlusionState.contains(.visible) == true,
               !isHiddenOrHasHiddenAncestor else {
             interruptInertialFlight()
             coast = nil
@@ -2089,17 +2096,15 @@ import UniformTypeIdentifiers
             stopInertiaLink()
             return
         }
-        let displayed = renderLoop.presentedMotion(for: flight)
+        let displayed = flight.presentation.latest
         let latest = flight.latest
         if latest.finished {
             // A dropped final drawable must not leave the UI driver alive.
             // Committing the final transform also requests an ordinary frame.
             inertialFlight = nil
-            renderLoop.clearViewerMotion(flight)
-            applyInertialSample(latest, settling: true)
-            coast = nil
-            zoomCoast = nil
             stopInertiaLink()
+            applyInertialSample(latest, settling: true)
+            renderLoop.clearViewerMotion(flight)
         } else if let displayed, displayed.time > lastInertialPresentation {
             lastInertialPresentation = displayed.time
             applyInertialSample(displayed.sample, settling: false)
@@ -2169,7 +2174,7 @@ import UniformTypeIdentifiers
         cancelSubjectPan()
         interruptInertialFlight()
         if let flight = zoomFlight {
-            let displayed = renderLoop.presentedMotion(for: flight)?.sample.transform
+            let displayed = flight.presentation.latest?.sample.transform
             renderLoop.clearViewerMotion(flight)
             zoomFlight = nil
             if let displayed, flight.owner == session.entry?.url,
@@ -2220,10 +2225,12 @@ import UniformTypeIdentifiers
             session.applyMotionFrame(a.transform(at: time))
             return
         }
+        let completed = zoomFlight
+        zoomFlight = nil
         zoomAnimation = nil
         session.transform = a.to
-        session.zoomTarget = nil
-        clearZoomFlight()
+        if let completed { renderLoop.clearViewerMotion(completed) }
+        if zoomAnimation == nil, session.zoomTarget == a.to { session.zoomTarget = nil }
         DebugLog.log("zoom animation done in \(zoomFrames) frames, \(Int(((time - a.start) * 1000).rounded())) ms")
     }
 
@@ -2235,7 +2242,7 @@ import UniformTypeIdentifiers
         guard let a = zoomAnimation else { return }
         zoomAnimation = nil
         let displayed = zoomFlight.flatMap { flight in
-            flight.owner == session.entry?.url ? renderLoop.presentedMotion(for: flight)?.sample.transform : nil
+            flight.owner == session.entry?.url ? flight.presentation.latest?.sample.transform : nil
         }
         clearZoomFlight()
         guard session.zoomTarget == a.to else { return }
@@ -2333,7 +2340,8 @@ import UniformTypeIdentifiers
         guard dt > 0 else { return }
         if zoomAnimation != nil {
             zoomAnimationTick(at: link.targetTimestamp)
-            if zoomAnimation == nil { stopInertiaLink() }   // it runs alone (`animateZoom`)
+            if link === inertiaLink, zoomAnimation == nil, !cinematic.isMoving,
+               coast == nil, zoomCoast == nil, !rubber.isAnimating { stopInertiaLink() }
             return
         }
         if zoomCoast != nil { zoomInertiaTick(dt: dt); return }

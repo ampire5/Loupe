@@ -30,6 +30,48 @@ import Testing
         #expect(camera.flight == nil)
     }
 
+    @Test func terminalTransformObserverCanCancelOrReplaceTheFlight() throws {
+        for replace in [false, true] {
+            let camera = CinematicController()
+            let start = ViewTransform(imageSize: CGSize(width: 2400, height: 1600),
+                                      viewSize: CGSize(width: 1200, height: 800)).withMode(.fit)
+            let end = start.withMode(.actual(1))
+            let visit = CinematicController.Visit(navigation: 1, url: URL(fileURLWithPath: "/test.jpg"),
+                source: nil, image: ObjectIdentifier(camera), revision: 1, appliesOrientation: true)
+            var rendered: CinematicFlight?
+            var retired: [CinematicFlight] = []
+            camera.onFrames = { flight, moving in
+                if moving { rendered = flight }
+                else {
+                    retired.append(flight)
+                    if rendered === flight { rendered = nil }
+                }
+            }
+            func begin() throws {
+                camera.begin(visit, fit: start, configuration: .init(enabled: true))
+                camera.setTargets(.init(views: [end]), for: visit, at: CACurrentMediaTime())
+                try #require(camera.appearanceForSnapshot(transition: nil)).presented(CACurrentMediaTime())
+            }
+            try begin()
+            let original = try #require(camera.flight)
+            camera.onTransform = { _ in
+                camera.cancel()
+                if replace {
+                    do { try begin() }
+                    catch { Issue.record("Could not start replacement camera: \(error)") }
+                }
+            }
+            camera.tick(at: original.started + original.move.duration + 1)
+            #expect(retired.count == 1)
+            #expect(retired.first === original)
+            #expect(rendered === camera.flight)
+            #expect(camera.isMoving == replace)
+            camera.onTransform = nil
+            camera.cancel()
+            #expect(rendered == nil)
+        }
+    }
+
     @Test func missedAppearanceRetriesOnceAndRetainsTransitionAndTargets() throws {
         let camera = CinematicController()
         let start = ViewTransform(imageSize: CGSize(width: 1600, height: 900),

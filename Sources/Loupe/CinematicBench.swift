@@ -1128,7 +1128,21 @@ import QuartzCore
         try require(view.isCinematicDisplayDriverIdle && abs(session.transform.scale - 1.5) < 1e-8,
                     "hiding the window left a zoom flight alive")
         view.setUpscaleVisibility(true, active: true)
-        print("MOTION handoff and visibility PASS")
+        view.setManualZoom(percent: 125)
+        try await wait("grid zoom did not start") { !view.isCinematicDisplayDriverIdle }
+        view.browser62(true)
+        try require(view.isCinematicDisplayDriverIdle && abs(session.transform.scale - 1.25) < 1e-8,
+                    "covering the viewer with the grid left a zoom flight alive")
+        view.browser62(false)
+        view.debugRelease(velocity: CGVector(dx: -850, dy: 200))
+        try await wait("grid coast did not start") { !view.isCinematicDisplayDriverIdle }
+        view.browser62(true)
+        let covered = session.transform
+        try await Task.sleep(for: .milliseconds(150))
+        try require(view.isCinematicDisplayDriverIdle && session.transform == covered,
+                    "covering the viewer with the grid left a coast alive")
+        view.browser62(false)
+        print("MOTION handoff, visibility and grid cover PASS")
     }
 }
 #endif

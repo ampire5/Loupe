@@ -6,6 +6,7 @@ import QuartzCore
 /// Sampling on the presentation clock keeps the camera independent of UI delivery latency.
 final class CinematicFlight: ViewerMotion {
     let owner: URL
+    let presentation = ViewerMotionPresentation()
     let from: ViewTransform
     let to: ViewTransform
     let started: CFTimeInterval
@@ -102,7 +103,7 @@ final class CinematicFlight: ViewerMotion {
     // At most one one-shot wait for an appearance, late subjects, or the pause at the first composition.
     private var wait: Task<Void, Never>?
     var onTransform: ((ViewTransform) -> Void)?
-    var onFrames: ((Bool) -> Void)?
+    var onFrames: ((CinematicFlight, Bool) -> Void)?
     var onRetryAppearance: (() -> Void)?
     var onDetectionTimeout: ((Visit) -> Void)?
     var onResolved: ((Visit, Outcome) -> Void)?
@@ -173,8 +174,10 @@ final class CinematicFlight: ViewerMotion {
         }
         route?.leg = nil
         onTransform?(leg.to)
+        // The transform observer can synchronously cancel or start another route.
+        // Retire this exact leg even if its route no longer owns the view.
+        onFrames?(leg, false)
         guard route?.id == current.id else { return }
-        onFrames?(false)
         if current.targetIndex + 1 >= (current.targets?.count ?? 0) {
             finish(.settled)
             return
@@ -291,8 +294,9 @@ final class CinematicFlight: ViewerMotion {
         guard let owner = route?.visit.url else { return }
         let move = CinematicMove(from: from, to: to, style: config.style, baseMS: config.movementMS,
                                  final: final, intensity: config.panOnly ? 0 : config.intensity, maximumFitScale: config.maximumFitScale)
-        route?.leg = CinematicFlight(owner: owner, from: from, to: to, started: CACurrentMediaTime(), move: move)
-        onFrames?(true)
+        let leg = CinematicFlight(owner: owner, from: from, to: to, started: CACurrentMediaTime(), move: move)
+        route?.leg = leg
+        onFrames?(leg, true)
     }
 
     private func schedule(after seconds: CFTimeInterval, id: UInt64,
@@ -301,7 +305,7 @@ final class CinematicFlight: ViewerMotion {
         wait = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(seconds)) }
             catch { return }
-            guard let self, route?.id == id else { return }
+            guard !Task.isCancelled, let self, route?.id == id else { return }
             wait = nil
             action(self)
         }
@@ -312,7 +316,7 @@ final class CinematicFlight: ViewerMotion {
         route = nil
         wait?.cancel()
         wait = nil
-        if current.leg != nil { onFrames?(false) }
+        if let leg = current.leg { onFrames?(leg, false) }
         onResolved?(current.visit, outcome)
     }
 }

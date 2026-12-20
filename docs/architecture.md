@@ -352,12 +352,14 @@ or clearing the cache invalidates the corresponding decode result as well as its
 Autonomous photo motion (`ViewerMotion`) is sampled on the Metal drawable's target presentation clock.
 `CinematicFlight` and `ZoomFlight` evaluate the existing camera and anchored zoom curves; `InertialFlight`
 advances the existing pan, rubber-band and right-drag coast solvers. A presentation carries its transform and
-inertia state back to the main actor for gesture takeover and detent feedback. AppKit retains route scheduling,
+inertia state back to the main actor for gesture takeover and detent feedback. Each flight owns its latest presentation
+receipt, so asynchronous callbacks from replaced flights cannot overwrite it. Flight retirement is identity-checked,
+including when a terminal transform synchronously cancels or replaces its route. AppKit retains route scheduling,
 native input phases, visibility, cache decisions and window ownership. The main motion notification updates the
 viewer and overlays without replaying folder, listing and session updates. Status and inspector text refresh at
 up to 10 Hz during movement; ordinary changes and terminal frames use the full notification path. Render motion
 does not late-latch to the input phase. The render link draws the endpoint and becomes idle, and a changed photo,
-viewport, hidden window or new gesture cancels the obsolete flight. PDF pointer motion remains in the PDF viewer.
+viewport, hidden window, grid cover or new gesture cancels the obsolete flight. PDF pointer motion remains in the PDF viewer.
 See [autonomous motion measurements](bench/2026-12-21-autonomous-motion.md), `ViewerMotionTests`,
 `--cinematic-bench --cadence-probe --cadence-manual --cadence-stall` and `--motion-probe`.
 The viewer loading indicator stops animating while Home covers it or the window is hidden. Reduce Motion

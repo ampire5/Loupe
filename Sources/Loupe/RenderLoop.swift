@@ -333,7 +333,6 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
     }
 
     private let state = OSAllocatedUnfairLock(uncheckedState: Snapshot())
-    private let motionPresented = OSAllocatedUnfairLock<(flight: any ViewerMotion, sample: ViewerMotionSample, time: CFTimeInterval)?>(initialState: nil)
 
     /// Frame statistics for the extended stats bar. Recorded only while `enabled` (the UI sets it while the
     /// bar is extended), so at rest and with the bar hidden or compact no presented handler is even added.
@@ -431,7 +430,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         CFRunLoopWakeUp(wake)
     }
 
-    func setViewerMotion(_ flight: (any ViewerMotion)?) {
+    func setViewerMotion(_ flight: any ViewerMotion) {
         changeIfNeeded { s in
             guard s.viewerMotion !== flight else { return false }
             s.viewerMotion = flight
@@ -446,13 +445,6 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
             s.viewerMotion = nil
             s.inputPhase = InputPhase()
             return true
-        }
-    }
-
-    func presentedMotion(for flight: any ViewerMotion) -> (sample: ViewerMotionSample, time: CFTimeInterval)? {
-        motionPresented.withLock { latest in
-            guard let latest, latest.flight === flight else { return nil }
-            return (latest.sample, latest.time)
         }
     }
 
@@ -1249,12 +1241,8 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
             }
         }
         if let viewerMotion, let motionSample, (pictures.first || pictures.second), motion == nil, !snapshot.held {
-            drawable.addPresentedHandler { [motionPresented] presented in
-                let time = presented.presentedTime
-                guard time > 0 else { return }
-                motionPresented.withLock { latest in
-                    if time > (latest?.time ?? 0) { latest = (viewerMotion, motionSample, time) }
-                }
+            drawable.addPresentedHandler { [presentation = viewerMotion.presentation] presented in
+                presentation.record(motionSample, at: presented.presentedTime)
             }
         }
         let painted: Bool
