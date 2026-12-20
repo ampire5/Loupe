@@ -543,14 +543,11 @@ public struct Config: Equatable, Sendable {
     /// `info-panel-font-size`: the photo viewer's information panel text size in points.
     public var infoPanelFontSize = 12
     public static let infoPanelFontSizeRange = 8...40
-    /// `stats-progress`: the stats bar is lightened from the left up to the photo's place in the folder.
+    /// `stats-progress`: briefly show folder progress above the photo counter.
     public var statsProgress = true
-    /// `stats-progress-opacity`: how strongly the filled part is lightened, as the opacity of white laid over the bar,
-    /// 0.02...0.6 (user, Build 2 trial: the first fill, the bar's own grey a little more opaque, was hard to see).
+    /// `stats-progress-opacity`: brightness of the progress bar, 0.02...0.6.
     public var statsProgressOpacity = 0.15
-    /// `stats-bar-opacity`: how dark the stats bar is, 0.3...1. White text needs about 0.6 to be read over a white sky, the
-    /// coloured values (yellow, green, amber) about 0.7; the part the fill has not reached, which the fill lightens by
-    /// `stats-progress-opacity`.
+    /// `stats-bar-opacity`: darkness of the text backdrop, 0.3...1.
     public var statsBarOpacity = 0.7
     /// `stats-bar-rows`: 2, the facts over the names, or 1 (the default), everything in one row (the names, the file and
     /// the folder, in the middle).
