@@ -114,6 +114,7 @@ private final class Canvas55: NSView {
         else if grid?.overview == true { grid?.clickOverview(at: e.locationInWindow) }
     }
     override func rightMouseDown(with e: NSEvent) {
+        grid?.interruptReturn()
         if grid?.canOverview == true {
             window?.makeFirstResponder(self)
             press = e
@@ -289,7 +290,7 @@ private final class Canvas55: NSView {
         return page.currentCard(item.0, id)
     }
     private weak var viewer61:ViewerView?
-    private var lastPresentation61=0.0
+    private(set) var lastPresentation61=0.0
     private var visibleObserver61:NSObjectProtocol?
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -466,6 +467,17 @@ private final class Canvas55: NSView {
         guard active, index >= first, index < total else { return }
         scroll(rect(index).minY - offset)
         invalidateFrame()
+    }
+    func revealReturn(_ index: Int) {
+        guard active, index >= first, index < total else { return }
+        let box = rect(index)
+        if box.minY < topOffset || box.maxY > topOffset + bounds.height {
+            scroll(box.midY - bounds.height / 2)
+        }
+        invalidateFrame()
+        // The asynchronous listing reset already coalesced layout. Start the
+        // first demand here instead of spending a display period on a blank tick.
+        if display != nil, !working, page?.labOwner?.zoomTransit.pendingReturn != nil { tick() }
     }
     func editorFrame(_ index: Int) -> CGRect? {
         guard active, index >= first, index < total else { return nil }
@@ -833,7 +845,7 @@ private final class Canvas55: NSView {
             self.holdDeadline = nil
             // Keep a stationary drawable while the missing captions are built.
             // Scroll and layout motion still present the latest prepared geometry.
-            if !self.chapter.active, grid.hasDeferredText, self.attempts < max(12, min(48, scene.cells.count)), self.motion == nil, self.path == nil,
+            if owner.zoomTransit.pendingReturn == nil, !self.chapter.active, grid.hasDeferredText, self.attempts < max(12, min(48, scene.cells.count)), self.motion == nil, self.path == nil,
                abs(scene.top - self.topOffset) < 0.5,
                (self.confirmed62 == nil || abs(scene.top - self.shownTop) < 0.5) {
                 self.retry61(scene.cells.count)
@@ -848,7 +860,7 @@ private final class Canvas55: NSView {
             self.viewer61=viewer
             let ticket=scene.revision
             let hits=scene.hits, offset=scene.top
-            viewer.grid61(GridFrame61(owner:self.owner61,prepared:grid,viewport:viewport,
+            let frame = GridFrame61(owner:self.owner61,prepared:grid,viewport:viewport,
                 presented:{ [weak self] time in
                     guard let self, self.active, self.revision==ticket,
                           time>self.lastPresentation61 else {return}
@@ -865,7 +877,9 @@ private final class Canvas55: NSView {
                     self.receipts.withLock { if $0.count>=600 {$0.removeFirst(300)};$0.append(time) }
                     self.expose61()
                     self.page?.nativeFramePresented()
-                },gpu:{ [weak self] ms in self?.gpuMS += ms }))
+                },gpu:{ [weak self] ms in self?.gpuMS += ms })
+            if owner.zoomTransit.acceptDestination(frame, scene: scene, native: self, view: viewer) { return }
+            viewer.grid61(frame)
             self.record61(scene,grid,page)
         }
     }
@@ -911,7 +925,16 @@ private final class Canvas55: NSView {
     }
     func borrow(_ key:String)->CardSurface58? {atlas.borrow(key)}
     func selectedRect(_ key:String)->CGRect? {shown.first{$0.1==key}?.2}
+    fileprivate func interruptReturn() { page?.labOwner?.zoomTransit.cancelReturn() }
+
+    private func reopen() -> Bool {
+        guard let owner = page?.labOwner else { return false }
+        return owner.zoomTransit.reopen(owner)
+    }
+
     func navigate(_ direction: NavigationPinch.Direction, at windowPoint: CGPoint) {
+        if direction != .inward && reopen() { return }
+        interruptReturn()
         guard active, let page, gen == page.generation, motion == nil else { return }
         if direction == .inward { page.up55(); return }
         let point = convert(windowPoint, from: nil)
@@ -931,6 +954,13 @@ private final class Canvas55: NSView {
     }
     private var lastPressedCard: String?
     func pick(_ point:CGPoint,_ event:NSEvent) {
+        if page?.labOwner?.zoomTransit.hasReturn == true, event.type == .leftMouseDown,
+           event.modifierFlags.intersection([.control, .command, .shift, .option]).isEmpty {
+            // A single press on a moving image must never pick an old grid cell.
+            if event.clickCount > 0, event.clickCount.isMultiple(of: 2) { _ = reopen() }
+            return
+        }
+        interruptReturn()
         if chapter.active { cancelChapter(); return }
         let p=CGPoint(x:point.x,y:point.y-topOffset)
         if let n=shown.firstIndex(where:{ item in
@@ -946,6 +976,9 @@ private final class Canvas55: NSView {
         }
     }
     func key(_ e:NSEvent)->Bool {
+        if (e.keyCode == 36 || e.keyCode == 76), !e.isARepeat,
+           e.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty, reopen() { return true }
+        if (123...126).contains(e.keyCode) { interruptReturn() }
         guard let page else {return false}
         if chapter.active {
             if e.keyCode == 36 || e.keyCode == 76 { confirmChapter(); return true }

@@ -89,9 +89,18 @@ final class Opening58: Sendable {
     let background62:GridFrame61?
     let reverse62:Double?
 
-    private let presented62=OSAllocatedUnfairLock(initialState:0.0)
-    func confirm62(_ p:Double) {presented62.withLock { $0=p }}
-    var last62:Double {presented62.withLock {$0}}
+    private let presented: OSAllocatedUnfairLock<(time: Double, progress: Double)>
+    func confirm62(_ p: Double, at time: Double) {
+        presented.withLock { if time > $0.time { $0 = (time, p) } }
+    }
+    var last62: Double { presented.withLock { $0.progress } }
+    private let motion: GridFlight
+    private let takeover = OSAllocatedUnfairLock<(time: Double, progress: Double)?>(initialState: nil)
+    var hasManualInput: Bool { takeover.withLock { $0 != nil } }
+    func manualInput() {
+        guard reverse62 == nil else { return }
+        takeover.withLock { if $0 == nil { $0 = (CACurrentMediaTime(), last62) } }
+    }
     let trace:Flight59?
     let tile:CardSurface58
     let owner:URL
@@ -100,20 +109,22 @@ final class Opening58: Sendable {
     let fill:Bool
     let shown:@MainActor @Sendable (Bool,CFTimeInterval,Bool)->Void
     private let start=OSAllocatedUnfairLock<CFTimeInterval?>(initialState:nil)
-    init(origin:Double,background:GridFrame61?=nil,reverse:Double?=nil,tile:CardSurface58,owner:URL,source:CGRect,clip:CGRect,fill:Bool,
+    init(origin:Double,background:GridFrame61?=nil,reverse:Double?=nil, resume: Double = 0, tile:CardSurface58,owner:URL,source:CGRect,clip:CGRect,fill:Bool,
          shown:@escaping @MainActor @Sendable (Bool,CFTimeInterval,Bool)->Void) {
         background62=background;reverse62=reverse
+        motion = GridFlight(from: reverse ?? resume, to: reverse == nil ? 1 : 0)
+        presented = OSAllocatedUnfairLock(initialState: (0, reverse ?? resume))
         trace=Flight59.enabled ? Flight59(origin):nil
         self.tile=tile;self.owner=owner;self.source=source;self.clip=clip;self.fill=fill;self.shown=shown
     }
     func fraction(_ now:Double)->Double {
         let origin=start.withLock { s in if let s {return s};s=now;return now }
-        if let from=reverse62 {
-            let t=max(0,min(1,(now-origin)/max(0.06,0.26*sqrt(from))))
-            return from*(1-t*t*(3-2*t))
-        }
-        let t=max(0,min(1,(now-origin)/0.29))
-        return t*t*(3-2*t)
+        let normal = motion.progress(elapsed: now - origin)
+        guard let input = takeover.withLock({ $0 }) else { return normal }
+        // Keep processing the live transform immediately. Finish the surrounding
+        // grid fade over the existing minimum reversal interval, without rewinding.
+        let t = min(1, max(0, (now - input.time) / 0.06))
+        return max(normal, input.progress + (1 - input.progress) * t)
     }
     func geometry(_ target:ViewTransform,_ p:Double)->(ViewTransform,CGRect,CGRect) {
         let size=target.viewSize
@@ -976,7 +987,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
             ? Self.gridSpace61 : (pair.layer ?? snapshot.pages.leadImage?.colorSpace ?? snapshot.expected ?? Self.noImageColorSpace)
         guard retagIfNeeded(for: outputSpace) else {
             flight?.mark("retag",seq)
-            photoTransitions?.discard()
+            photoTransitions?.retag(for: snapshot.transition, space: outputSpace)
             return
         }
         let target = drawable.texture
@@ -1082,6 +1093,14 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
                     if cb.gpuEndTime>0 {flight.mark("gpuEnd",seq,cb.gpuEndTime)}
                 }
             }
+            // The first step can arrive on the same main-queue turn that releases
+            // the grid. Its terminal live drawable is already the full photo.
+            // Reuse the ordinary capture proof and never sample a tile or a fade.
+            if final, !reverse, live, let output, let owner = snapshot.photoOwner {
+                _ = photoTransitions?.record(owner: owner, output: output, generation: snapshot.generation,
+                                             stable: !snapshot.pages.colorRunning(at: drawTime),
+                                             target: target, commands: commands, drawable: drawable)
+            }
             let completed=final && (live || reverse)
             let sharp=live
             drawable.addPresentedHandler { [weak self] d in
@@ -1089,7 +1108,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
                 flight?.mark("receipt",seq)
                 if time <= 0 { flight?.mark("discarded",seq) }
                 if time>0 {
-                    opening.confirm62(p)
+                    opening.confirm62(p, at: time)
                     flight?.mark("present",seq,time)
                     DispatchQueue.main.async {
                         flight?.mark("main",seq)
@@ -1333,18 +1352,16 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
                                   target: MTLTexture) -> PhotoTransitionRenderer.Output? {
         guard snapshot.transitionStyle != .instant, snapshot.photoOwner != nil, !snapshot.held,
               PhotoTransitionRenderer.canCapture(target) else { return nil }
-        if snapshot.transitionStyle.blends {
-            // The tile renderer writes other transfer curves through an unorm alias. An sRGB blend
-            // on those stored numbers would use the wrong linearization. Unequal tags also cut.
-            // A decoder-generated ICC profile may have no CG name even though
-            // its measured transfer curve uses the exact same Metal pipeline.
-            let named = space.name == CGColorSpace.sRGB || space.name == CGColorSpace.displayP3
-            if !named {
-                guard let image = snapshot.pages.leadImage, image.colorSpace == space,
-                      image.curve == .srgb else { return nil }
+        var output = PhotoTransitionRenderer.Output(epoch: snapshot.transitionEpoch,
+            width: target.width, height: target.height, space: space)
+        if snapshot.transitionStyle.blends, space.name != CGColorSpace.sRGB, space.name != CGColorSpace.displayP3 {
+            guard let image = snapshot.pages.leadImage, image.colorSpace == space, let curve = image.curve else { return nil }
+            if case .table = curve {
+                guard let transfer = image.photoTransfer else { return nil }
+                output.transfer = transfer
             }
         }
-        return .init(epoch: snapshot.transitionEpoch, width: target.width, height: target.height, space: space)
+        return output
     }
 
     private func hasCurrentTransition(_ snapshot: Snapshot) -> Bool {

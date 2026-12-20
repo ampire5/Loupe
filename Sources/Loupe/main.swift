@@ -4,7 +4,7 @@ import LoupeCore
 if CommandLine.arguments.contains("--native-folder-bench"),
    Bundle.main.object(forInfoDictionaryKey: "LoupeZoomLab") as? Bool == true {
     MainActor.assumeIsolated {
-        NSApplication.shared.setActivationPolicy(.regular)
+        NSApplication.shared.setActivationPolicy(CommandLine.arguments.contains("--navigation-probe") ? .accessory : .regular)
         Task { @MainActor in
             do { try await NativeFolderWindowBench.run(); exit(0) }
             catch { print("Native grid failure", error); exit(1) }

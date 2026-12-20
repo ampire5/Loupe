@@ -21,8 +21,8 @@ public final class ConfigSettingsStore: SettingsStore {
     private let mergedFolderValues: ((URL) -> [String: String])?
     private let editFolder: ((String, String, URL) -> Void)?
     private let editFile: ((FileEdit) -> Void)?
-    /// Quality controls edit the shown folder; their defaults are saved explicitly by the viewer commands.
-    public static let folderFilterKeys = Config.scalingFolderKeys + EffectFolderKeys.keys(.grain)
+    /// Quality and transition controls edit the shown folder; their defaults are saved explicitly by the viewer commands.
+    public static let folderFilterKeys = Config.scalingFolderKeys + EffectFolderKeys.keys(.grain) + Config.transitionFolderKeys
     private let profile: MachineProfile
     private let defaults: UserDefaults
     public static let thumbnailKeys: Set<String> = ["thumbnail-format", "thumbnail-quality"]
@@ -141,7 +141,7 @@ public final class ConfigSettingsStore: SettingsStore {
         if let editFolder, Self.folderFilterKeys.contains(key), let folder = folder() {
             guard validate(value, forKey: key) == nil else {
                 throw NSError(domain: "LoupeSettings", code: 1,
-                              userInfo: [NSLocalizedDescriptionKey: "Not a valid filter setting"])
+                              userInfo: [NSLocalizedDescriptionKey: "Not a valid folder setting"])
             }
             let parsed = Config.parse("\(key)=\(value)").0
             guard let canonical = parsed.text(forKey: key) else { return }

@@ -126,6 +126,20 @@ private func infoThroughRegistry(_ data: Data) throws -> ImageInfo { try Decoder
     #expect(EmbeddedColorSpace.resolve(iccData: gray, convertsGray: true).name == "Gray → Display P3")
 }
 
+@Test func transitionProfileComparisonRequiresTheSameMatrixAndCurves() throws {
+    let adobe = try #require(CGColorSpace(name: CGColorSpace.adobeRGB1998))
+    let srgb = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+    #expect(!ICCDescription.sameMatrix(adobe, srgb))
+    var data = try #require(adobe.copyICCData() as Data?)
+    let matrix = try #require(ICCDescription.matrixTags(data))
+    data[25] ^= 1
+    #expect(ICCDescription.matrixTags(data) == matrix)
+    let curve = try #require(data.range(of: Data("curv".utf8)))
+    data[curve.lowerBound + 12] ^= 1
+    #expect(ICCDescription.matrixTags(data) != matrix)
+    for n in 0..<data.count { #expect(ICCDescription.matrixTags(data.prefix(n)) == nil) }
+}
+
 // MARK: - ICCDescription on hostile input
 
 private func realProfiles() -> [Data] {

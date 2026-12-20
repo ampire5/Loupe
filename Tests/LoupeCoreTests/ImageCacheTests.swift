@@ -1364,15 +1364,20 @@ struct ImageCacheTests {
         let files = fileURLs(10)
         let log = TraceEvents()
         await rig.cache.setTrace { log.add($0) }
-        let held = BlockingGate()
+        // A decodeWait trace also precedes a job that immediately takes the slot.
+        // Admit n2 only once n1 owns it, independent of read completion order.
+        let read = AsyncGate(), held = BlockingGate()
+        rig.reader.hang(files[2], on: read)
         rig.decoder.gateFullCalls(files[1], [held])
         await rig.focus(files, 0, dwelling: true, needsFull: true)
         #expect(await eventually { rig.decoder.calls(files[1]).contains(.full) })
+        read.open()
         #expect(await eventually {
             log.events.contains { $0.url == files[2] && $0.kind == .decodeWait && $0.goal == .ready }
         })
         #expect(log.events.contains { $0.url == files[2] && $0.kind == .probeWait && $0.goal == .ready },
                 "fixture: the ready job probed n2 itself")
+        #expect(await rig.cache.inspect([files[2]])[0]?.jobs[.ready] == true, "fixture: n2 is still waiting")
         await rig.focus(files, 2, needsFull: true, previous: 0)
         #expect(await eventually { await rig.state(files[2]) == .full }, "sharp while n1's ready decode is held")
         #expect(!log.events.contains { $0.url == files[2] && $0.kind == .readyAwait })
