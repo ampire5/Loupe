@@ -128,4 +128,45 @@ extension NativeFolderWindowBench {
         print("INTERRUPT PASS")
         if failures > 0 { throw ReplayFailure.mismatch("current card returns: \(failures)") }
     }
+
+    static func checkGridTransitions(_ viewer: ViewerWindowController, grid: Native55) async throws {
+        let view = viewer.viewerView
+        let samples = OSAllocatedUnfairLock(initialState: [RenderLoop.PhotoBenchFrame]())
+        view.setPhotoTransitionBenchPresentation { frame, outcome in
+            guard case .presented(let t) = outcome, t > 0 else { return }
+            samples.withLock { if $0.count < 512 { $0.append(frame) } }
+        }
+        defer { view.setPhotoTransitionBenchPresentation(nil) }
+        grid.testPick()
+        let end = CACurrentMediaTime() + 5
+        while viewer.zoomTransit.result != "presented" && CACurrentMediaTime() < end {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        guard viewer.zoomTransit.result == "presented" else { throw ReplayFailure.timeout("opening") }
+        print("Effect", view.photoTransitionConfiguration.style, view.photoTransitionConfiguration.durationMS,
+              "camera", view.cinematicConfiguration.enabled)
+        var missing = 0
+        for step in 1...4 {
+            guard let window = view.window, window.isKeyWindow else { throw ReplayFailure.timeout("focus") }
+            let old = viewer.session.playlist?.current
+            samples.withLock { $0.removeAll() }
+            let forward = step != 3
+            let glyph = forward ? "\u{F703}" : "\u{F702}"
+            guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.function, .numericPad],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                characters: glyph, charactersIgnoringModifiers: glyph, isARepeat: false, keyCode: forward ? 124 : 123)
+            else { throw ReplayFailure.mismatch("arrow event") }
+            window.sendEvent(event)
+            let target = viewer.session.playlist?.current
+            try await Task.sleep(for: .milliseconds(max(1100, view.photoTransitionConfiguration.durationMS + 250)))
+            let frames = samples.withLock { $0.filter { $0.owner == target && $0.visible } }
+            let moving = frames.filter { ($0.fraction ?? 0) > 0 && ($0.fraction ?? 0) < 1 }
+            guard window.isKeyWindow else { throw ReplayFailure.timeout("lost focus") }
+            print("STEP", step, "presented", frames.count, "motion", moving.count)
+            fflush(nil)
+            if old == target || moving.isEmpty { missing += 1 }
+        }
+        if missing > 0 { throw ReplayFailure.mismatch("missing photo transition") }
+        print("PHOTO TRANSITION PASS")
+    }
 }

@@ -64,10 +64,11 @@ extension SettingsPanel {
         ]),
         SettingsSection("Photo Transitions", rows: [
             .choice("photo-transition", "Effect", [
+                (word: "off", title: "Off"),
                 (word: "optical-flow-raw", title: "Optical Flow Raw"), (word: "optical-flow-smooth", title: "Optical Flow Smooth"),
                 (word: "dissolve", title: "Dissolve"), (word: "cross-warp", title: "CrossWarp"),
                 (word: "dreamy", title: "Dreamy"), (word: "morph", title: "Morph"),
-                (word: "off", title: "Off"), (word: "slide", title: "Short Slide"),
+                (word: "slide", title: "Short Slide"),
             ], symbol: "square.on.square", description: "Applies to deliberate steps between photos.", nested: [
                 .number("photo-transition-duration", "Duration", unit: "ms", step: 10,
                         description: "0–1500 ms, default 600. Set to 0 for an immediate change."),

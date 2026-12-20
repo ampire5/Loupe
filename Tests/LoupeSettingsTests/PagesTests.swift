@@ -29,8 +29,8 @@ struct PagesTests {
     }
 
     @Test func photoTransitionEffectsFollowConfiguredOrder() {
-        #expect(words("photo-transition") == ["optical-flow-raw", "optical-flow-smooth", "dissolve", "cross-warp",
-                                               "dreamy", "morph", "off", "slide"])
+        #expect(words("photo-transition") == ["off", "optical-flow-raw", "optical-flow-smooth", "dissolve", "cross-warp",
+                                               "dreamy", "morph", "slide"])
     }
 
     @Test func zoomOpensWithNavigationAndBreakawayDependsOnAdaptiveMode() throws {

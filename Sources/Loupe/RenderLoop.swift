@@ -1073,6 +1073,14 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
                     if cb.gpuEndTime>0 {flight.mark("gpuEnd",seq,cb.gpuEndTime)}
                 }
             }
+            // The first step can arrive on the same main-queue turn that releases
+            // the grid. Its terminal live drawable is already the full photo.
+            // Reuse the ordinary capture proof and never sample a tile or a fade.
+            if final, !reverse, live, let output, let owner = snapshot.photoOwner {
+                _ = photoTransitions?.record(owner: owner, output: output, generation: snapshot.generation,
+                                             stable: !snapshot.pages.colorRunning(at: drawTime),
+                                             target: target, commands: commands, drawable: drawable)
+            }
             let completed=final && (live || reverse)
             let sharp=live
             drawable.addPresentedHandler { [weak self] d in

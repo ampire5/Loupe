@@ -275,7 +275,7 @@ final class PhotoTransitionRenderer {
         return true
     }
 
-    /// Called only on an ordinary draw with resident, visible photo pixels. A failed or unpresented write can
+    /// Requires visible, resident photo pixels, including a completed grid opening. A failed or unpresented write can
     /// never lend its texture to a later effect.
     func record(owner: URL, output: Output, generation: Int, stable: Bool, target: MTLTexture,
                 commands: MTLCommandBuffer, drawable: CAMetalDrawable) -> Bool {

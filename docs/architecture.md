@@ -618,6 +618,10 @@ Test first visits with `--photo-transition-bench --cold-pair` and two matching i
 retires the prior effect immediately. Renderer handoff occurs once with the replaced photo and the new
 snapshot. `RenderLoop` uses one bounded GPU copy of an earlier positively presented photo in compatible
 output geometry and color. A static generation keeps its capture during presentation retries.
+The last forward grid-opening frame can supply that capture once the live photo
+fills its final geometry. Thumbnail, mixed grid and reverse frames never qualify.
+Check the first arrow and subsequent paused steps with Zoom Lab's
+`--native-folder-bench --navigation-window --grid-transition-probe` on an active display.
 An identical redraw can confirm visibility if the original blit succeeded but its drawable
 was skipped. Receipts never cross a generation, owner, or output change.
 If a replacement arrives before the outgoing presentation callback, the render thread can
