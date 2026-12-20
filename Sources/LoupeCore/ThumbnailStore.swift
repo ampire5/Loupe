@@ -271,6 +271,7 @@ public actor ThumbnailStore {
         case cancelled
     }
 
+    var passive = PassiveLibrary()
     var activity = CacheActivity.idle
     /// Covers' thumbnail reads in flight (`coverCell`), by number: cancelled when the viewer's current photo needs the
     /// share (`setActivity(.current)`), and made again once the viewer is idle.
@@ -396,6 +397,7 @@ public actor ThumbnailStore {
         // Equal arrays and dictionaries of one playlist compare by identity first: free on every step.
         if let old = windows[window], old.request.files == request.files, old.stamps == stamps {
             windows[window]?.request = request
+            passiveRequest(window, request, changed: false)
             return []
         }
         let listings = Self.listings(request.files, stamps)
@@ -404,6 +406,7 @@ public actor ThumbnailStore {
         await openListings(listings) { $0.windows[window]?.listings }
         await openProvisional(unstamped) { $0.windows[window]?.provisional }
         await reopenWalkFolders()
+        if let latest = windows[window]?.request { passiveRequest(window, latest, changed: true) }
         // This request's files among them (another call may have opened some meanwhile: each takes its own).
         let changed = request.files.filter { provisionalChanged.contains($0) }
         provisionalChanged.subtract(changed)
@@ -449,6 +452,7 @@ public actor ThumbnailStore {
     private func setActivity(_ activity: CacheActivity) {
         if self.activity == .current && activity != .current { scheduleTabOverviewThumbnailChange() }
         self.activity = activity
+        if activity != .idle { passiveInput() } else { schedulePassive() }
         switch activity {
         case .idle, .neighbours:
             if idleSince == nil { idleSince = .now }
@@ -642,6 +646,10 @@ public actor ThumbnailStore {
     public func keepSubjects(_ boxes: [URL: SubjectBoxes]) {
         let items = boxes.compactMap { url, b in ids[url].map { (id: $0, boxes: b) } }
         _ = perform("subjects", { try $0.putSubjects(items) })
+        if passive.enabled, wantsDisk {
+            for item in items { queueObjects(item.id) }
+            schedulePassive()
+        }
     }
 
     private static func aspect(_ size: PixelSize) -> Double? {
@@ -694,31 +702,14 @@ public actor ThumbnailStore {
         resyncFolders()   // which also queues what memory holds for the database
     }
 
-    /// "Clean Up Thumbnails": drops the catalog rows (and thumbnails) of files that are gone from volumes
-    /// mounted now. Listing every catalogued folder takes a while on a share, so only that runs off the
-    /// actor (strips keep getting their cells meanwhile); the rows are read and deleted on the store's own
-    /// connection, the one writer (spec §3.2).
-    public func cleanUp() async {
-        defer { replan() }
-        guard database() != nil else { return }
-        commit()
-        guard let rows = perform("clean-up", { try $0.catalogedFiles() }) else { return }
-        let epoch = databaseEpoch
-        let gone = await Self.offActor { () -> [Int64] in
-            let files = MountedFiles()
-            return rows.filter { files.isPresent($0.location) == false }.map(\.id)
-        }
-        // Databases made anew meanwhile number their files afresh: these ids would hit other files.
-        guard !gone.isEmpty, epoch == databaseEpoch, case .open = disk else { return }
-        invalidateTabOverviewThumbnails()
-        _ = perform("clean-up", { try $0.deleteFiles(gone) })
-        if let bytes = perform("count", { try $0.storedBytes() }) { storedBytes = bytes }
-        refreshStored()
-    }
+    // Independent of foreground covers. See docs/bench/catalog-maintenance.md.
+    static let maintenanceWidth = max(1, min(3, Machine.physicalCores / 4))
+    nonisolated let maintenanceThreads = CoverThreads(limit: ThumbnailStore.maintenanceWidth + ThumbnailStore.coverOfflineTimeouts)
 
     /// "Clear Thumbnail Cache": every thumbnail goes, in memory and in `Thumbs.db` (the catalog stays); the
     /// open folders' thumbnails are made again.
     public func clear() async {
+        resetPassiveJobs()
         defer { replan() }
         invalidateTabOverviewThumbnails()
         commitTimer?.cancel()

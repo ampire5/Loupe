@@ -65,6 +65,10 @@ extension SettingsPanel {
         ]),
         SettingsSection("Home", [
             SettingsCard([
+                .choice("category-language", "Category language", [
+                    (word: "en", title: "English"), (word: "ru", title: "Русский"),
+                ], symbol: "character.bubble",
+                description: "People & Categories searches both languages and aliases regardless of the display language."),
                 .choice("home-tab", "Open Home to", [
                     (word: "recent", title: "Recent"), (word: "sessions", title: "Sessions"),
                     (word: "folders", title: "Folders"), (word: "stash", title: "Stash"),

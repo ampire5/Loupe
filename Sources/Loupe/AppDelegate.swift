@@ -16,6 +16,8 @@ import UniformTypeIdentifiers
     /// The process-wide photo cache (M2): every viewer reads from it. Made after the first config read.
     private var cache: ImageCache<MetalPyramidLoader>?
     /// The app's one thumbnail store (one per cache directory): every window's strip asks it.
+    private let library = LibraryCommands()
+    private let catalogMaintenance = CatalogMaintenanceWindow()
     private var thumbnails: ThumbnailStore?
     /// Finishes once the store knows the cache's activity (`connect`); every session waits for it.
     private var thumbnailsReady: Task<Void, Never>?
@@ -155,7 +157,7 @@ import UniformTypeIdentifiers
         self.thumbnails = thumbnails
         registry.pathStores.append(thumbnails)   // a folder renamed in the browser keeps its card's summary
         Settings.shared.thumbnails = thumbnails
-        thumbnailsReady = Self.connect(cache, to: thumbnails, framingGate: framingLibrary.gate)
+        thumbnailsReady = Self.connect(cache, to: thumbnails, framingGate: framingLibrary.gate, detects: config.detectorSetup.detects)
         registry.makeController = { [unowned self] in self.makeController() }
         registry.tabOverviewSources = { $0.tabOverviewSources(rank: $1) }
         registry.tabOverviewThumbnailInvalidations = { await $0.tabOverviewInvalidations(epoch: $1) }
@@ -259,9 +261,12 @@ import UniformTypeIdentifiers
     /// status changes to every strip. The task returned finishes once the first activity reached the store: the
     /// store starts out `.idle`, so the sessions hold their first request until then. Nonisolated: the forwarding
     /// never waits for the main thread.
-    nonisolated private static func connect(_ cache: ImageCache<MetalPyramidLoader>, to store: ThumbnailStore, framingGate: FramingWorkGate) -> Task<Void, Never> {
+    nonisolated private static func connect(_ cache: ImageCache<MetalPyramidLoader>, to store: ThumbnailStore, framingGate: FramingWorkGate, detects: Bool) -> Task<Void, Never> {
         let (activities, sink) = AsyncStream.makeStream(of: CacheActivity.self)
         return Task {
+            if LibraryCommands.usesPreviewWorker || (detects && !UserDefaults.standard.bool(forKey: "DisablePassiveLibrary")) {
+                await store.enablePassiveLibrary(LibraryCommands.passiveClassifier)
+            }
             await store.setOnThumbnail { url in
                 Task { @MainActor in NotificationCenter.default.post(name: .thumbnailChanged, object: url) }
             }
@@ -601,6 +606,16 @@ import UniformTypeIdentifiers
     /// File › Reopen Closed Tab (⇧⌘T): the tab closed last, beside the current one.
     @objc func reopenClosedTab(_ sender: Any?) { registry.reopenClosedTab() }
 
+    @objc func goToSetOnDisk(_ sender: Any?) {
+        guard let viewer = registry.current, let file = viewer.libraryFileOnDisk else { return }
+        viewer.goToSetOnDisk(file)
+    }
+
+    @objc func libraryCommand(_ sender: NSMenuItem) {
+        guard let thumbnails, let viewer = registry.current else { return }
+        library.handle(sender.tag, viewer: viewer, store: thumbnails)
+    }
+
     @objc func openDocument(_ sender: Any?) {
         if let viewer = registry.current, viewer.missionSessions != nil {
             viewer.chooseMissionItem()
@@ -830,6 +845,13 @@ import UniformTypeIdentifiers
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(cleanUpThumbnails(_:)) {
+            return thumbnails != nil && registry.current != nil && !catalogMaintenance.running && Settings.shared.config.thumbCacheBytes > 0
+        }
+        if item.action == #selector(goToSetOnDisk(_:)) { return registry.current?.libraryFileOnDisk != nil }
+        if item.action == #selector(libraryCommand(_:)) {
+            return registry.current != nil && library.validate(item)
+        }
         if item.action == #selector(showInFinder(_:)) || item.action == #selector(copyPath(_:)) {
             return registry.current?.hasFileMenuTarget == true
         }
@@ -853,11 +875,9 @@ import UniformTypeIdentifiers
         return true
     }
 
-    /// File › Clean Up Thumbnails: forget the thumbnails of files gone from the mounted volumes.
     @objc func cleanUpThumbnails(_ sender: Any?) {
-        guard let thumbnails else { return }
-        DebugLog.log("thumbnails: clean up")
-        Task { await thumbnails.cleanUp() }
+        guard let thumbnails, let window = registry.current?.window else { return }
+        catalogMaintenance.run(store: thumbnails, window: window)
     }
 
     /// File › Clear Thumbnail Cache…: after a confirmation, every thumbnail goes (the open folders' are made again).
@@ -1013,6 +1033,19 @@ import UniformTypeIdentifiers
         // The standard selector: the tab bar's + sends it too.
         file.addItem(withTitle: "New Tab", action: #selector(newWindowForTab(_:)), keyEquivalent: "t")
         file.addItem(withTitle: "Open…", action: #selector(openDocument(_:)), keyEquivalent: "o")
+        let people = file.addItem(withTitle: "People & Categories…", action: #selector(libraryCommand(_:)), keyEquivalent: "k")
+        people.keyEquivalentModifierMask = [.command, .option]
+        people.tag = 4
+        file.addItem(withTitle: "Go to Set on Disk", action: #selector(goToSetOnDisk(_:)), keyEquivalent: "r")
+            .keyEquivalentModifierMask = [.option, .command]
+        if LibraryCommands.analyzer != nil {
+            let analyze = file.addItem(withTitle: "Analyze People & Categories…", action: #selector(libraryCommand(_:)), keyEquivalent: "")
+            analyze.tag = 5
+        }
+        for (tag, title) in ["Search Objects…", "Index Photo Folders…", "Import Classifier Results…", "Stop Indexing"].enumerated() {
+            let item = file.addItem(withTitle: title, action: #selector(libraryCommand(_:)), keyEquivalent: "")
+            item.tag = tag
+        }
         file.addItem(withTitle: "Open in New Tab…", action: #selector(openInNewTab(_:)), keyEquivalent: "o")
             .keyEquivalentModifierMask = [.command, .option]
         file.addItem(withTitle: "Open in New Window…", action: #selector(openInNewWindow(_:)), keyEquivalent: "o")
@@ -1056,7 +1089,7 @@ import UniformTypeIdentifiers
         file.addItem(withTitle: "Save Session As…", action: #selector(ViewerWindowController.saveSessionAs(_:)),
                      keyEquivalent: "")
         file.addItem(.separator())
-        file.addItem(withTitle: "Clean Up Thumbnails", action: #selector(cleanUpThumbnails(_:)), keyEquivalent: "")
+        file.addItem(withTitle: "Catalog Maintenance…", action: #selector(cleanUpThumbnails(_:)), keyEquivalent: "")
         file.addItem(withTitle: "Clear Thumbnail Cache…", action: #selector(clearThumbnailCache(_:)), keyEquivalent: "")
         file.addItem(.separator())
         // Shown only with `stash-url` (`refreshStashItem`).

@@ -203,6 +203,71 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
    protected regions → `SubjectComposition.resolve` → feasible pan before minimum outzoom. `BrowseFraming` owns
    cross-photo centre memory; current-photo constraints always win. The profile editor owns only its draft;
    `DetectorProfileFiles` serializes profile writes, and tab/folder options use the existing config layering.
+   `ThumbnailStore` also exposes category counts and paged all-of queries through `SubjectIndex`
+   in Catalog.db. A file_subjects insert projects Vision and mapped detector boxes into subject_hits
+   in the same transaction. Each subject_scans row retains analysis identity, orientation, version
+   and searched kinds. Only one analysis may satisfy a combination. Files changed or removed lose
+   every scan, while clearing thumbnail bytes preserves them. Removing the catalog removes this index.
+   Historical import is explicit. `LoupeBench subject-index <Catalog.db> [category ...]` populates the
+   index without opening photos. App callers request one cancellable batch at a time, pausing on an
+   unchanged cursor during foreground loads. See `ThumbnailDatabaseTests`.
+   File › Search Objects imports historical detections before presenting the query.
+   Start › Collections and File › People & Categories navigate to `LibraryPage.location`. The viewer captures
+   the folder and photo before leaving the viewer. `LoupeHomeSource` creates one retained `LibraryPage`
+   per host. `DirectToolPage` parks it during grid navigation and restores it on Back. Hidden pages
+   cancel searches and suspend thumbnail tasks. Its SwiftUI `LibraryBrowser` uses `LibraryFacets` through the shared
+   ThumbnailStore for label counts, covers and the same paged filter as `LibrarySearch`. Person
+   membership can widen to a folder independently of photo-level predicates. The browser cancels
+   obsolete facet and cover tasks and hands off ordered results to the existing viewer grid.
+   `LibraryCollection` opens short-lived read-only catalog connections off the store actor for the
+   set list, facet ranking and the detailed frame map. Cached artwork stays with ThumbnailStore.
+   `CollectionWeb` hosts the year feed, studios, cards and set map in a bundled Svelte page
+   (`Web/Collections`). The bridge maps tracks to selected grid entries
+   in natural file order. Opening the full set goes through ordinary folder or archive navigation.
+   The host handles local Back and Forward before leaving Collections. ViewerWindow sends
+   side-button events through MouseButtons also when the folder grid is parked. Opening a
+   frame keeps the collection route below the ordered viewer playlist. The track count opens
+   a filtered grid instead. Exercise with LibraryCollectionTests and debug --library-bench.
+   ViewerWindowController.goToSetOnDisk takes the current playlist photo or the result
+   card's first file. It skips the intervening results history entry when returning to
+   the retained catalog. DirectFolderHost resolves the selection against the live listing.
+   `CategoryPageState` owns history, current folder and frame navigation for the page.
+   The web page receives display metadata and opaque IDs. Only the native bridge resolves a URL,
+   fetches a thumbnail, opens a file, or submits a query. Scheme tasks cancel on stop, queued
+   work pauses while hidden and the search builder remains native. A failed web document can
+   be reloaded through Refresh Index. See [the measurements](bench/collections-rendering.md)
+   and debug --collection-web-bench.
+   File › Catalog Maintenance opens CatalogMaintenanceWindow. CatalogMaintenance reads
+   one folder at a time per worker on a separate read-only connection. MountedFiles
+   verifies mount identity for negative results and rejects incomplete probes. No
+   filesystem probe runs in a write transaction. The user can optimize only or approve
+   removal. A second pass rechecks candidates and the thumbnail store checks the
+   catalog generation, file ID, location and revision before deleting in small transactions.
+   Stop preserves committed batches. See CatalogMaintenanceTests, MountedFilesTests
+   and [maintenance measurements](bench/catalog-maintenance.md).
+   PassiveLibrary on ThumbnailStore records real window visits in library_visits when stamped
+   thumbnail requests have file IDs. The subtree walk does not register visits. CollectionSets
+   includes visited folders and previously scored folders. LibraryBrowser checks a revision on
+   activation. Passive work is off by default without a configured detector or preview worker.
+   The store projects saved detections. With LibraryPreviewExecutable configured it retains
+   a bounded queue of folder identities after navigation, resolves missing unclassified
+   previews one at a time through ThumbnailStore.generate at cover priority, and checks
+   volume, file ID and stamp before caching. The child only receives staged previews.
+   It yields to viewer input,
+   cache activity, manual indexing and pause. Resetting the store cancels queued work.
+   See PassiveLibraryTests and the debug --passive-bench.
+   The full-resolution local analyzer runs only on explicit user request via LibraryCommands.
+   The command writes revision-bound records in a temporary directory, waits off the main actor,
+   terminates the child on cancellation and imports the completed output in checked batches.
+   `LibraryCommands` owns one cancellable indexing job for explicitly selected folders, skips
+   subfolders and symlinks, and hands one file at a time to `LibraryIndexer` on `ThumbnailStore`.
+   The reader and detector use a background task and yield to foreground loads between stages.
+   Indexing uses local Vision and the configured detector. Optional classifier imports use
+   `library_scores` with independent provider identity and revision checks. No network service
+   is needed. `LibrarySearch` resolves mounted volumes and groups matches in natural filename order
+   against catalogued images. `CollectionSource` supplies result covers and the existing browser grid.
+   The viewer opens an ordered playlist for a selected group or the grid's photos.
+   See [Object search](object-search.md), `LibrarySearchTests` and the debug `--library-bench`.
    With selected protection and positive `adaptive-context`, `SmartComposition` separates
    required subjects from additional mapped detections. `SubjectComposition.resolve` compares the protected
    group and a wider framing using the actual viewport. The worst lost fraction per additional category

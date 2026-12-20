@@ -7,7 +7,7 @@ import HomeScreenKit
 @MainActor final class MissionStartPage: NSView {
     static let sourceID = "mission-start"
     static let location = BrowserLocation.source(sourceID)
-    enum Route: Int { case files, recent, favorites, tools, chooseFolder, webImages, compare, sessions }
+    enum Route: Int { case files, recent, favorites, tools, chooseFolder, webImages, compare, sessions, categories }
     private final class Canvas: NSView { override var isFlipped: Bool { true } }
     private let scroll = NSScrollView()
     private let canvas = Canvas()
@@ -60,6 +60,7 @@ import HomeScreenKit
         add(.recent, "Recent", "clock", .systemOrange)
         add(.favorites, "Favorites", "star", .systemOrange)
         add(.tools, "Tools", "square.grid.2x2", .systemPurple)
+        add(.categories, "Collections", "person.2", .systemTeal)
         add(.webImages, "Web Images", "globe", .systemPurple, "Find images online")
         add(.compare, "Compare", "rectangle.split.2x1", .systemTeal, "Choose two photos")
         for i in 0..<3 {
@@ -162,7 +163,7 @@ import HomeScreenKit
         let width = scroll.contentSize.width
         let pad: CGFloat = width < 550 ? 16 : 28
         let w = max(0, width - 2 * pad)
-        let columns = w < 490 ? 2 : 4
+        let columns = w < 490 ? 2 : (w < 670 ? 3 : 5)
         let cardColumns = w < 380 ? 1 : (w < 545 ? 2 : 3)
         title.frame = CGRect(x: pad, y: 18, width: max(0, w - 147), height: 32)
         routes[.chooseFolder]?.frame = CGRect(x: pad + w - 144, y: 17, width: 144, height: 34)
@@ -171,10 +172,10 @@ import HomeScreenKit
             return CGRect(x: pad + CGFloat(n % columns) * (cell + gap), y: y + CGFloat(n / columns) * (h + gap),
                           width: cell, height: h).integral
         }
-        for (i, route) in [Route.files, .recent, .favorites, .tools].enumerated() {
+        for (i, route) in [Route.files, .recent, .favorites, .categories, .tools].enumerated() {
             routes[route]?.frame = row(i, columns, 70, 41, 8)
         }
-        let y: CGFloat = columns == 4 ? 137 : 186
+        let y: CGFloat = columns == 5 ? 137 : (columns == 3 ? 186 : 235)
         resume.frame = CGRect(x: pad, y: y, width: max(0, w - 92), height: 24)
         all.frame = CGRect(x: pad + w - 92, y: y, width: 92, height: 24)
         let imageHeight = min(218, max(86, row(0, cardColumns, 0, 0, 12).width / 2.12))

@@ -17,6 +17,12 @@ enum SessionCardAction {
 /// clicks and menus go back to the window as actions.
 @MainActor final class CollectionSource {
     weak var sourceTarget: (any BrowserSourceTarget)?
+    static let libraryID = "object-library"
+    var library = [String: LibraryGroup]()
+    var libraryEntries = [BrowserEntry]()
+    var libraryTitle = "Objects"
+    var showSetOnDisk: ((URL) -> Void)?
+    var libraryOpen: ((BrowserEntry, LibraryGroup) -> Void)?
     var onRecent: ((RecentEntry, HomeCardAction) -> Void)?
     var onRecentFirstUnseen: ((RecentEntry) -> Void)?
     var onSession: ((SavedSession, SessionCardAction) -> Void)?
@@ -73,6 +79,9 @@ enum SessionCardAction {
 
     func info(for id: String) -> HomeSourceInfo {
         switch id {
+        case Self.libraryID:
+            HomeSourceInfo(title: libraryTitle, sortKeys: [.name], noun: "result",
+                           emptyHint: "Choose File › Search Objects… to search the catalog.")
         case HomeCollections.sessions:
             HomeSourceInfo(title: "Sessions", sortKeys: [.date, .name], noun: "session",
                            emptyHint: "To keep your open tabs, choose File › Save Session As…")
@@ -89,6 +98,9 @@ enum SessionCardAction {
     /// Recent read afresh from the store (dimmed after the reachability check), or the sessions; a page has none.
     func list(_ id: String) -> AsyncThrowingStream<BrowserListing, Error> {
         switch id {
+        case Self.libraryID:
+            let listing = BrowserListing(entries: libraryEntries, complete: true)
+            return AsyncThrowingStream { $0.yield(listing); $0.finish() }
         case HomeCollections.recent:
             return listRecent()
         case HomeCollections.sessions:
@@ -331,7 +343,9 @@ enum SessionCardAction {
         requestedPictures = []
     }
 
-    func sort(for id: String) -> BrowserSort { sorts[id] ?? BrowserSort(key: .date, ascending: false) }
+    func sort(for id: String) -> BrowserSort {
+        sorts[id] ?? (id == Self.libraryID ? BrowserSort(key: .name, ascending: true) : BrowserSort(key: .date, ascending: false))
+    }
     func setSort(_ sort: BrowserSort, for id: String) { sorts[id] = sort }
 
     // MARK: Pictures
@@ -400,7 +414,11 @@ enum SessionCardAction {
     private func makePicture(_ id: String, pass: PicturePass, gone: Set<String>, thumbnails: ThumbnailStore) async {
         let maxPixel = Int((pass.width * pass.scale).rounded())
         let cellPixels = pass.layout.cellPixels(width: pass.width, scale: pass.scale)
-        if let e = shownRecent[id] {
+        if let url = library[id]?.files.first {
+            let image = await thumbnails.cover(url, maxPixel: maxPixel)
+            guard !Task.isCancelled, library[id]?.files.first == url else { return }
+            sourceTarget?.setImage(image, for: id)
+        } else if let e = shownRecent[id] {
             guard !gone.contains(e.path) else { return }
             if FolderShell67.enabled, e.kind == .folder,
                let cover = await FolderArtwork.shared.resolve(e.url, store: thumbnails) {
@@ -440,6 +458,7 @@ enum SessionCardAction {
     }
 
     func menu(for entry: BrowserEntry) -> [HomeMenuItem] {
+        if library[entry.id] != nil { return [HomeMenuItem(id: "set-on-disk", title: "Go to Set on Disk")] }
         switch HomeCollections.target(entry.id) {
         case .recent:
             let standard = HomeCollections.recentMenu()
@@ -457,6 +476,10 @@ enum SessionCardAction {
     }
 
     func open(_ entry: BrowserEntry, how: HomeClick) {
+        if let group = library[entry.id] {
+            libraryOpen?(entry, group)
+            return
+        }
         if let e = shownRecent[entry.id] {
             switch how {
             case .open: onRecent?(e, .open)
@@ -469,6 +492,10 @@ enum SessionCardAction {
     }
 
     func perform(_ item: String, on entry: BrowserEntry) {
+        if item == "set-on-disk", let url = library[entry.id]?.files.first {
+            showSetOnDisk?(url)
+            return
+        }
         if let e = shownRecent[entry.id] {
             if item == "first-unseen", showsFirstUnseen(for: entry.id) {
                 onRecentFirstUnseen?(e)

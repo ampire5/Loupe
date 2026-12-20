@@ -618,7 +618,16 @@ import UniformTypeIdentifiers
         window.onKeyDown = { [weak self] in self?.windowKey($0) ?? false }
         window.onCancelCoverageDrag = { [weak strip] in strip?.cancelCoverageDrag() ?? false }
         window.onFileViewKey = { [weak self] in self?.fileViewKey($0) ?? false }
-        window.onPhotoShowInput = { [weak self] in self?.pausePhotoShowForInput() }
+        var lastCatalogInput = ContinuousClock.now - .seconds(1)
+        window.onPhotoShowInput = { [weak self] in
+            guard let self else { return }
+            pausePhotoShowForInput()
+            // Coalesce continuous gestures. Photo changes signal the store directly as well.
+            if LibraryCommands.usesPreviewWorker, ContinuousClock.now - lastCatalogInput >= .milliseconds(250) {
+                lastCatalogInput = .now
+                Task { [thumbnails] in await thumbnails.passiveInput() }
+            }
+        }
         if NeighborOverview.enabled {
             viewerView.neighbors.onBrowseFolder = { [weak self] in self?.browseFromNeighbors() }
         }
@@ -2535,6 +2544,30 @@ import UniformTypeIdentifiers
             library.page.navigate(to: paths[i])
         }
         collections.openPhotoOrFolder = { [weak self] in self?.choosePhotoOrFolder() }
+        collections.showSetOnDisk = { [weak self] url in self?.goToSetOnDisk(url) }
+        source.makeLibraryPage = { [weak self] in
+            guard let self else { return nil }
+            let page = LibraryPage(store: thumbnails, language: { [weak self] in
+                self?.effectiveConfig.categoryLanguage == "ru"
+            }) { [weak self] groups, view, title in
+                self?.showLibrary(groups, view: view, title: title)
+            }
+            page.state.openFrame = { [weak self] files, current in
+                guard let self else { return }
+                pausePhotoShowForInput()
+                clearCustomViewer()
+                stopPhotos()
+                stashPicks.cancel()
+                hideHome()
+                returnsTo = .folders
+                session.openSource(files, current: current)
+            }
+            page.state.openFolder = { [weak self] folder in
+                if let host = self?.directFolder { host.load(.folder(folder)) }
+                else { self?.homeView?.browser.show(.folder(folder), selecting: nil) }
+            }
+            return page
+        }
         source.webImagesTabVisible = browserWindowIsVisible
         folders.setHistoryWindowVisible(browserWindowIsVisible)
         source.onWebImageOpen = { [weak self] result, search in self?.openWebImage(result, in: search) }
@@ -2734,7 +2767,10 @@ import UniformTypeIdentifiers
         host.source.photos.setPaused(!photosIsVisible, reloadOnResume: false)
         if start { host.load(MissionStartPage.location) }
         else if activatingMission, let surface = missionSessions?.current.surface { host.load(surface) }
-        else if !activatingMission, returning, let reveal, let album = PhotosLocation.album(in: reveal), tab == .folders || tab == .recent {
+        else if returning, tab == .folders, (host.location == .source(CollectionSource.libraryID) || host.location == LibraryPage.location),
+                session.playlist?.isSourceOrdered == true {
+            host.sync()
+        } else if !activatingMission, returning, let reveal, let album = PhotosLocation.album(in: reveal), tab == .folders || tab == .recent {
             let place = BrowserLocation.source(PhotosLocation.collection(album))
             let sameAlbum = host.location == place
             host.load(place, selecting: reveal.absoluteString, anchor: sameAlbum ? host.browserAnchor : nil, keepFilter: sameAlbum)
@@ -2777,6 +2813,98 @@ import UniformTypeIdentifiers
         if host.page.running { host.page.focusContent(in: window) } else if host.showsTool { host.tools.focusPage() }
         updateTitle()
         updateBackButton()
+    }
+
+    var libraryFolder: URL? {
+        if !isShowingHome { return session.playlist?.current.deletingLastPathComponent() }
+        if case .folder(let url) = directFolder?.location ?? homeView?.browser.location { return url }
+        return nil
+    }
+
+    var libraryFileOnDisk: URL? {
+        guard !isTabOverviewVisible, let location = directFolder?.location ?? homeView?.browser.location else { return nil }
+        if isShowingHome {
+            guard location == .source(CollectionSource.libraryID),
+                  let entry = directFolder?.target.selectedEntry ?? homeView?.browser.selectedEntry else { return nil }
+            return homeSources?.collections.library[entry.id]?.files.first
+        }
+        guard location == .source(CollectionSource.libraryID) || location == LibraryPage.location,
+              session.playlist?.isSourceOrdered == true else { return nil }
+        return session.playlist?.current
+    }
+
+    /// Leave the virtual source. Back should return to its retained catalog page,
+    /// not the intermediate results grid.
+    func goToSetOnDisk(_ photo: URL) {
+        guard photo.isFileURL else { return }
+        let target = BrowseTarget.location(for: photo)
+        let card = photo.quicklyStandardized.path
+        if !isShowingHome { showHome(tab: .folders) }
+        if let host = directFolder {
+            if host.location == .source(CollectionSource.libraryID) {
+                var history = host.browserTab.collection.history
+                if history.back(), history.current == LibraryPage.location {
+                    host.performFolderCommand(.history(back: true))
+                }
+            }
+            host.browserTab.cards.lastOpenedID = card
+            host.load(target.location, selecting: card, rememberingViewport: false, revealSetFile: photo.lastPathComponent)
+        } else if let browser = homeView?.browser {
+            if browser.location == .source(CollectionSource.libraryID), homeSources?.home.categories?.window != nil {
+                browser.goBack()
+            }
+            browser.show(target.location, selecting: card)
+            browser.takeFocus()
+        }
+    }
+
+    func showCategories() {
+        let folder = libraryFolder
+        let photo = isShowingHome ? nil : session.playlist?.current
+        if !isShowingHome { showHome(tab: .folders) }
+        guard let page = homeSources?.home.categories else { return }
+        if let folder { page.setContext(folder, photo: photo) }
+        if let host = directFolder {
+            host.load(LibraryPage.location)
+            host.tools.focusPage()
+        } else {
+            homeView?.browser.show(LibraryPage.location, selecting: nil)
+            homeView?.browser.takeFocus()
+        }
+    }
+
+    func showLibrary(_ groups: [LibraryGroup], view: LibraryView, title: String) {
+        if !isShowingHome { showHome(tab: .folders) }
+        guard let collections = directFolder?.collections ?? homeSources?.collections else { return }
+        collections.stopPictures()
+        collections.libraryTitle = title
+        collections.library.removeAll()
+        collections.libraryEntries = groups.map { group in
+            let first = group.files[0]
+            let count = group.files.count
+            let detail = view == .photos ? first.deletingLastPathComponent().lastPathComponent
+                : "\(count) matching · \(group.total) in set"
+            let entry = BrowserEntry(url: first, name: group.title, kind: .collection,
+                                     key: "objects:" + first.path, subtitle: detail)
+            collections.library[entry.id] = group
+            return entry
+        }
+        collections.libraryOpen = { [weak self, weak collections] entry, group in
+            guard let self, let collections else { return }
+            let files = view == .photos
+                ? (directFolder?.browserTab.collection.entries.map(\.url) ?? collections.libraryEntries.map(\.url))
+                : group.files
+            pausePhotoShowForInput()
+            clearCustomViewer()
+            stopPhotos()
+            stashPicks.cancel()
+            hideHome()
+            returnsTo = .folders
+            session.openSource(files, current: entry.url)
+        }
+        let location = BrowserLocation.source(CollectionSource.libraryID)
+        if let host = directFolder { host.load(location) }
+        else { homeView?.browser.show(location, selecting: nil) }
     }
 
     private func makeHome() -> HomeView {
@@ -3754,6 +3882,7 @@ import UniformTypeIdentifiers
             case .favorites: host.load(.source(HomeFavorites.sourceID))
             case .recent: host.load(.source(HomeCollections.recent))
             case .sessions: host.load(.source(HomeCollections.sessions))
+            case .categories: showCategories()
             case .webImages: host.load(.source(HomeCollections.webImages))
             case .chooseFolder: chooseStartFolder()
             case .compare: chooseComparisonPhotos()
@@ -3767,6 +3896,7 @@ import UniformTypeIdentifiers
         case .recent: browser.show(.source(HomeCollections.recent), selecting: nil)
         case .favorites: browser.show(.source(HomeFavorites.sourceID), selecting: nil)
         case .sessions: browser.show(.source(HomeCollections.sessions), selecting: nil)
+        case .categories: showCategories(); return
         case .webImages: browser.show(.source(HomeCollections.webImages), selecting: nil)
         case .chooseFolder: chooseStartFolder(); return
         case .tools: homeSources?.home.startPage?.showTools(); return
@@ -6546,6 +6676,11 @@ private final class ViewerWindow: NSWindow {
             }
             return
         }
+        if (event.type == .otherMouseDown || event.type == .otherMouseUp),
+           (event.buttonNumber == 3 || event.buttonNumber == 4),
+           let controller = windowController as? ViewerWindowController,
+           controller.isShowingHome, controller.directFolder?.location == LibraryPage.location,
+           MouseButtons.shared.otherMouse(event, down: event.type == .otherMouseDown) { return }
         if event.type == .leftMouseDown {
             if MissionTitleAction.handle(event, in: self) { return }
             if MissionTitleAction.canDrag(event, in: self) {

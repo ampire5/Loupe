@@ -65,6 +65,7 @@ extension ThumbnailStore {
     /// New database files: what the old ones held is gone, and after `.catalog` so are their ids. Thumbnails
     /// waiting for a batch are kept by URL and find their new ids in the sync.
     func reopened(_ result: ThumbnailDatabase.Reopened) {
+        resetPassiveJobs()
         databaseEpoch += 1
         storedBytes = perform("count", { try $0.storedBytes() }) ?? 0
         if result == .catalog {
@@ -77,6 +78,7 @@ extension ThumbnailStore {
     }
 
     func closeDatabase() {
+        resetPassiveJobs()
         invalidateTabOverviewThumbnails()
         if case .open(let db) = disk { db.close() }
         databaseEpoch += 1
@@ -105,6 +107,7 @@ extension ThumbnailStore {
     /// again when their folder is next synced (`sync` queues `made` entries whose stamp matches), or in the
     /// very next batch when the write failed on a damaged file that was just made anew.
     func commit() {
+        defer { schedulePassive() }
         commitTimer?.cancel()
         commitTimer = nil
         guard case .open = disk, !uncommitted.isEmpty || !touched.isEmpty || !pendingSummaries.isEmpty else { return }
@@ -131,6 +134,10 @@ extension ThumbnailStore {
             return
         }
         uncommitted = []
+        if passive.enabled, let first = batch.first, let latest = passive.last?.url,
+           latest.deletingLastPathComponent() == first.url.deletingLastPathComponent() {
+            queuePreviews(first.item.id, url: first.url)
+        }
         for (url, _) in batch {
             removeMade(url)
             stored.insert(url)

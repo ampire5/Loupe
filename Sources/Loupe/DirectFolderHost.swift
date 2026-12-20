@@ -76,6 +76,8 @@ import LoupeInspector
     }
     var locationTitle: String {
         switch location {
+        case .source(CollectionSource.libraryID): collections.libraryTitle
+        case .source(LibraryPage.sourceID): "Collections"
         case .source(HomeCollections.webImages): "Web Images"
         case .source(HomeCollections.everything): "Everything"
         case .source(HomeCollections.stash): "Library"
@@ -96,6 +98,7 @@ import LoupeInspector
     var sortKeys: [BrowserSort.Key] {
         switch location {
         case .folder: BrowserSort.Key.allCases
+        case .source(CollectionSource.libraryID): [.name]
         case .source(HomeCollections.sessions), .source(HomeCollections.recent): [.date, .name]
         default: photosInfo?.sortKeys ?? []
         }
@@ -119,6 +122,7 @@ import LoupeInspector
     var onChange: (() -> Void)?
     private var pendingAnchor: BrowserAnchor?
     private var pendingSelection: String?
+    private var pendingSetFile: String?
     private var observers: [NSObjectProtocol] = []
 
     init(tab: BrowserTab, folders: FolderBrowserSource, places: BrowserPlaces, source: LoupeHomeSource, collections: CollectionSource,
@@ -291,7 +295,9 @@ import LoupeInspector
 
     func load(_ place: BrowserLocation, selecting: String? = nil, anchor: BrowserAnchor? = nil,
               root: SidebarTree.Root? = nil, keepFilter: Bool = false,
-              restoring saved: SessionSnapshot.Browser? = nil, rememberingViewport: Bool = true) {
+              restoring saved: SessionSnapshot.Browser? = nil, rememberingViewport: Bool = true,
+              revealSetFile: String? = nil) {
+        pendingSetFile = revealSetFile
         header.cancelSiblingMenu()
         let photos: Bool
         if case .source(let id) = place { photos = PhotosLocation.owns(id) } else { photos = false }
@@ -353,6 +359,17 @@ import LoupeInspector
         if case .folder = location, let listing = collection.listing, listing.complete {
             sidebar.listingComplete(location, entries: listing.entries, recursive: target.includesSubfolders)
         }
+        // A result card has a virtual ID. The live folder can also use a different
+        // spelling of the mount path. Resolve the immediate child's real grid ID once.
+        if let name = pendingSetFile, case .folder = location, !collection.entries.isEmpty {
+            if let index = collection.entries.firstIndex(where: { $0.url.lastPathComponent == name }) {
+                let id = collection.entries[index].id
+                collection.select(.single, id: id, visibleFrom: 0)
+                pendingAnchor = BrowserAnchor(id: id, offset: 0, index: index)
+                browserTab.cards.lastOpenedID = id
+                pendingSetFile = nil
+            } else if collection.hasComplete { pendingSetFile = nil }
+        }
         if let anchor = pendingAnchor, !collection.entries.isEmpty {
             event?(.restore(anchor))
             if collection.index(of: anchor.id) != nil || collection.hasComplete { pendingAnchor = nil }
@@ -399,10 +416,10 @@ import LoupeInspector
             current = parent
         }
         header.showsGridControls = !showsTool
-        header.allowsNameFilter = location != MissionStartPage.location
+        header.allowsNameFilter = location != MissionStartPage.location && location != LibraryPage.location
         if case .folder(let url) = location { header.supportsRecursion = folders.supportsRecursiveListing(in: url) }
         else { header.supportsRecursion = false }
-        let name = (showsTool || photosInfo != nil) ? locationTitle : current == MissionStartPage.location ? "Start" : NativeFolderPresentation.gridSurface(current)?.capitalized ?? "Places"
+        let name = (showsTool || photosInfo != nil || current == .source(CollectionSource.libraryID)) ? locationTitle : current == MissionStartPage.location ? "Start" : NativeFolderPresentation.gridSurface(current)?.capitalized ?? "Places"
         path.append((name, current))
         header.kind = collection.filter.kind
         header.recursive = target.includesSubfolders
@@ -457,6 +474,7 @@ import LoupeInspector
         switch command {
         case .navigate(let place): load(place)
         case .card(let action, let id):
+            pendingSetFile = nil
             pendingSelection = nil
             browserTab.perform(action, id: id, selectionChanged: { self.selectionChanged() }, open: open)
         case .openSelected: if let entry = target.selectedEntry { open(entry, .open) }
@@ -487,6 +505,10 @@ import LoupeInspector
     }
 
     private func move(_ step: BrowserTab.Move) {
+        if location == LibraryPage.location {
+            if case .back = step, source.categories?.state.back() == true { return }
+            if case .forward = step, source.categories?.state.forward() == true { return }
+        }
         guard let arrival = browserTab.navigate(step, offset: CGFloat(browserTab.scrollOffset)) else { return }
         target.includesSubfolders = false
         browserTab.cards.resetPlace()
@@ -513,7 +535,7 @@ import LoupeInspector
         let rows: [(String, BrowserLocation)] = [("Files", .places), ("Start", MissionStartPage.location),
             ("Recent", .source(HomeCollections.recent)), ("Favorites", .source(HomeFavorites.sourceID)),
             ("Sessions", .source(HomeCollections.sessions)), ("Photos", .source(PhotosLocation.root)),
-            ("Web Images", .source(HomeCollections.webImages))] + extraSources
+            ("Collections", LibraryPage.location), ("Web Images", .source(HomeCollections.webImages))] + extraSources
         for (name, place) in rows {
             let item = menu.addItem(withTitle: name, action: #selector(chooseSource(_:)), keyEquivalent: "")
             item.target = self

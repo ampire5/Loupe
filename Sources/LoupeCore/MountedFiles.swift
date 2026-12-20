@@ -1,71 +1,111 @@
 import Foundation
 
-/// Answers "Clean Up Thumbnails"' question for each catalog row: is this file still there? Only for volumes
-/// mounted now: a share that is not mounted answers nil, so its rows stay (a disconnected share is not
-/// deleted photos, spec §3.3). Each folder is listed once, not `stat`ed per file, which over SMB is the
-/// difference between one round trip and thousands. A file counts as gone only when the system says its
-/// folder does not exist: any other failure (a share that dropped but is still in the mount table) keeps it.
-/// Blocking: run it off any actor that has other work.
-final class MountedFiles {
-    /// Volume key (as `ThumbnailLocation.volume`) → where that volume is mounted now.
-    private let mountPoints: [String: String]
-    /// Folder path → its file names; nil when the folder exists but cannot be listed (cannot tell).
-    private var listings: [String: Set<String>?] = [:]
+/// A mount snapshot is a routing hint. Revalidate the filesystem that actually
+/// answered before trusting negative evidence, including a mount lost mid-scan.
+struct MountedFiles: Sendable {
+    private let points: [String: String]
 
     init() {
-        var points: [String: String] = [:]
-        var list: UnsafeMutablePointer<statfs>?
-        // MNT_NOWAIT: the kernel's cached table, without asking a hung server for fresh statistics.
-        let count = getmntinfo(&list, MNT_NOWAIT)
-        for i in 0..<Int(max(0, count)) {
-            guard var fs = list?[i] else { continue }
-            let mountPoint = ThumbnailLocation.string(from: &fs.f_mntonname)
-            let isLocal = fs.f_flags & UInt32(MNT_LOCAL) != 0
-            let uuid = isLocal
-                ? (try? URL(fileURLWithPath: mountPoint).resourceValues(forKeys: [.volumeUUIDStringKey]))?.volumeUUIDString
-                : nil
-            let key = ThumbnailLocation.volumeKey(mountPoint: mountPoint, mountFrom: ThumbnailLocation.string(from: &fs.f_mntfromname),
-                                                  isLocal: isLocal, volumeUUID: uuid)
-            // The first mount of a volume wins, as `statfs` would report for a path on it.
-            if points[key] == nil { points[key] = mountPoint }
+        var roots = [String: String]()
+        for mount in ThumbnailStore.mounts() {
+            let uuid = mount.local ? (try? URL(fileURLWithPath: mount.point, isDirectory: true)
+                .resourceValues(forKeys: [.volumeUUIDStringKey]))?.volumeUUIDString : nil
+            let key = ThumbnailLocation.volumeKey(mountPoint: mount.point, mountFrom: mount.from,
+                                                  isLocal: mount.local, volumeUUID: uuid)
+            if roots[key] == nil { roots[key] = mount.point }
         }
-        mountPoints = points
+        points = roots
     }
 
-    /// Mount point → whether it can be listed now. A share that dropped stays in the mount table, and
-    /// everything on it fails to list; one that fails at its root is not trusted about any folder.
-    private var reachable: [String: Bool] = [:]
+    func mounted(_ key: String) -> Bool { points[key] != nil }
 
-    /// True / false for a file on a mounted volume, nil when its volume is not mounted or not reachable, or
-    /// its folder cannot be examined. `ThumbnailLocation.folder` is relative to the mount point, except on
-    /// the Data volume, where it is the firmlinked absolute path; the mount point plus it is a real path in
-    /// both cases.
     func isPresent(_ location: ThumbnailLocation) -> Bool? {
-        guard let mountPoint = mountPoints[location.volume] else { return nil }
-        if reachable[mountPoint] == nil {
-            reachable[mountPoint] = (try? FileManager.default.contentsOfDirectory(atPath: mountPoint)) != nil
-        }
-        guard reachable[mountPoint] == true else { return nil }
-        let folder = mountPoint == "/" ? location.folder
-            : location.folder == "/" ? mountPoint : mountPoint + location.folder
-        if listings[folder] == nil { listings[folder] = .some(Self.names(in: folder)) }
-        guard let names = listings[folder] ?? nil else { return nil }
-        return names.contains(location.name)
+        missing(volume: location.volume, path: location.folder, names: [location.name])?.isEmpty
     }
 
-    /// The folder's file names; empty only when the folder is certainly gone (`ENOENT`, `ENOTDIR`), nil when
-    /// it cannot be listed for any other reason (permissions, a share timing out: `EIO`, `ETIMEDOUT`, …).
-    static func names(in folder: String) -> Set<String>? {
-        // A zip's rows are its entries (Stash spec §2.4): listing the file as a folder would fail with ENOTDIR and
-        // count them as gone.
-        let url = URL(fileURLWithPath: folder)
-        if ArchivePath.hasArchiveExtension(url), (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true {
-            guard let entries = try? ArchiveReader.shared.entries(of: url) else { return nil }
-            return Set(entries.map(\.url.lastPathComponent))
+    private func matches(_ path: String, volume: String, root: String) -> Bool {
+        var fs = statfs()
+        guard statfs(path, &fs) == 0 else { return false }
+        let actual = ThumbnailLocation.string(from: &fs.f_mntonname)
+        let local = fs.f_flags & UInt32(MNT_LOCAL) != 0
+        // The startup volume and its firmlinked Data mount can have the same UUID.
+        guard actual == root || (local && root == "/" && actual == "/System/Volumes/Data") else { return false }
+        let uuid = local ? (try? URL(fileURLWithPath: actual, isDirectory: true)
+            .resourceValues(forKeys: [.volumeUUIDStringKey]))?.volumeUUIDString : nil
+        return ThumbnailLocation.volumeKey(mountPoint: actual, mountFrom: ThumbnailLocation.string(from: &fs.f_mntfromname),
+                                           isLocal: local, volumeUUID: uuid) == volume
+    }
+
+    /// nil means inconclusive. Only a successful listing can prove absence.
+    func missing(volume: String, path: String, names: [String], archiveDate: Double? = nil,
+                 confirming: Bool = false) -> Set<String>? {
+        // A mount point alone cannot distinguish two removable disks.
+        guard !volume.hasPrefix("mnt:"), let root = points[volume], path.hasPrefix("/"), !path.split(separator: "/").contains(".."),
+              !path.contains("\0"), names.allSatisfy({ !$0.contains("/") && !$0.contains("\0") && $0 != "." && $0 != ".." })
+        else { return nil }
+        let folder = root == "/" ? path : path == "/" ? root : root + path
+        let url = URL(fileURLWithPath: folder, isDirectory: false)
+        let remote = volume.hasPrefix("net:")
+        var before = stat()
+        if lstat(folder, &before) != 0 {
+            guard errno == ENOENT, folder != root else { return nil }
+            let parent = url.deletingLastPathComponent().path
+            guard let siblings = Self.directory(parent), (!remote || !siblings.isEmpty),
+                  !siblings.contains(url.lastPathComponent), matches(parent, volume: volume, root: root),
+                  lstat(folder, &before) != 0, errno == ENOENT,
+                  matches(parent, volume: volume, root: root) else { return nil }
+            return Set(names)
         }
-        if let names = try? FileManager.default.contentsOfDirectory(atPath: folder) { return Set(names) }
+        let archive = before.st_mode & S_IFMT == S_IFREG && ArchivePath.hasArchiveExtension(url)
+        guard archive || before.st_mode & S_IFMT == S_IFDIR else { return nil }
+        // Unchanged archives only ever produce a keep decision on the fast path.
+        if archive, !confirming, let archiveDate, FileStamp(before).modified.timeIntervalSinceReferenceDate == archiveDate {
+            return []
+        }
+        guard let found = archive ? Self.archiveNames(url) : Self.directory(folder) else { return nil }
+        let absent = Set(names).subtracting(found)
+        guard !absent.isEmpty else { return [] }
+        guard (!remote || !found.isEmpty), matches(folder, volume: volume, root: root) else { return nil }
+        var after = stat()
+        guard lstat(folder, &after) == 0, before.st_dev == after.st_dev, before.st_ino == after.st_ino,
+              FileStamp(before) == FileStamp(after) else { return nil }
+        if confirming && !archive {
+            // Check only candidates. A case-only rename on an insensitive volume
+            // and access failures must both preserve the row.
+            let verified = absent.filter { name in
+                var st = stat()
+                return lstat(folder + "/" + name, &st) != 0 && errno == ENOENT
+            }
+            guard matches(folder, volume: volume, root: root) else { return nil }
+            return verified
+        }
+        return absent
+    }
+
+    private static func directory(_ path: String) -> Set<String>? {
+        guard let dir = opendir(path) else { return nil }
+        defer { closedir(dir) }
+        var result = Set<String>()
+        while true {
+            errno = 0
+            guard let entry = readdir(dir) else { return errno == 0 ? result : nil }
+            guard let name = withUnsafeBytes(of: &entry.pointee.d_name, { raw in
+                String(bytes: raw.prefix { $0 != 0 }, encoding: .utf8)
+            }) else { return nil }
+            if name != "." && name != ".." { result.insert(name) }
+        }
+    }
+
+    private static func archiveNames(_ url: URL) -> Set<String>? {
+        guard let entries = try? ArchiveReader().entries(of: url) else { return nil }
+        return Set(entries.map(\.url.lastPathComponent))
+    }
+
+    static func names(in folder: String) -> Set<String>? {
+        let url = URL(fileURLWithPath: folder, isDirectory: false)
         var st = stat()
-        if lstat(folder, &st) == 0 { return nil }   // there, but not listable
-        return errno == ENOENT || errno == ENOTDIR ? [] : nil
+        guard lstat(folder, &st) == 0 else { return nil }
+        if st.st_mode & S_IFMT == S_IFREG, ArchivePath.hasArchiveExtension(url) { return archiveNames(url) }
+        return directory(folder)
     }
 }

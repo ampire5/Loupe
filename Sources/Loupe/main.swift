@@ -30,6 +30,38 @@ if let i = CommandLine.arguments.firstIndex(of: "--framing-learning-bench"), Com
 }
 
 #if DEBUG
+if let i = CommandLine.arguments.firstIndex(of: "--passive-bench"), CommandLine.arguments.count > i + 1 {
+    MainActor.assumeIsolated {
+        NSApplication.shared.setActivationPolicy(.regular)
+        Task { @MainActor in
+            do { try await PassiveBench.run(CommandLine.arguments[i+1]); exit(0) }
+            catch { print("Passive bench failed", error); exit(1) }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 230) { exit(2) }
+        NSApplication.shared.run()
+    }
+}
+if CommandLine.arguments.contains("--collection-web-bench") {
+    MainActor.assumeIsolated {
+        NSApplication.shared.setActivationPolicy(.regular)
+        Task { @MainActor in
+            do { try await CollectionWebBench.run(); exit(0) }
+            catch { print("Collections web bench failed", error); exit(1) }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 55) { exit(2) }
+        NSApplication.shared.run()
+    }
+}
+if CommandLine.arguments.contains("--library-bench") {
+    MainActor.assumeIsolated {
+        NSApplication.shared.setActivationPolicy(.regular)
+        Task { @MainActor in
+            do { try await LibraryBench.run(); exit(0) }
+            catch { print("Library bench failed", error); exit(1) }
+        }
+        NSApplication.shared.run()
+    }
+}
 if CinematicBench.wantsRun {
     MainActor.assumeIsolated {
         CinematicBench.makePhotoShowAdapter = { $0.photoShowBenchAdapter() }

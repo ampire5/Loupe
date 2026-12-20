@@ -64,10 +64,10 @@ public final class SQLiteConnection {
     /// `auto_vacuum`) only take effect on a new file and must come before `journal_mode=WAL`, which writes
     /// the header. The file's header is read before returning, so a file that is not a database fails here
     /// (`SQLITE_NOTADB`) rather than at the first query.
-    public init(path: String, pragmas: [String]) throws {
+    public init(path: String, pragmas: [String], readOnly: Bool = false) throws {
         self.path = path
         var handle: OpaquePointer?
-        let rc = sqlite3_open_v2(path, &handle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX, nil)
+        let rc = sqlite3_open_v2(path, &handle, (readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE) | SQLITE_OPEN_NOMUTEX, nil)
         guard rc == SQLITE_OK, let handle else {
             let message = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "cannot open"
             sqlite3_close_v2(handle)
