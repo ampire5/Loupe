@@ -6082,6 +6082,11 @@ import UniformTypeIdentifiers
 
     func makeSmartZoomPanel() -> SmartZoomPanel {
         let panel = SmartZoomPanel()
+        panel.directorInput = { [weak self] in
+            guard let self else { return nil }
+            return DirectorComparison(config: effectiveConfig, boxes: session.entry.flatMap { session.subjectBoxes($0.url) },
+                                      view: session.transform, browse: session.browse)
+        }
         panel.source = { [weak self] in
             guard let self else { return .init(mode: .off, profile: "Vision", profiles: [], groups: [], selected: nil,
                 kinds: [], options: .init(), size: 0.6, note: "No photo", showsBoxes: false) }
@@ -6146,6 +6151,12 @@ import UniformTypeIdentifiers
         panel.chooseWorkflow = { [weak self] in self?.selectZoomWorkflow($0) }
         panel.chooseMode = { [weak self] in self?.setSmartZoomMode($0) }
         panel.chooseProfile = { [weak self] in self?.setDetector($0 == "Vision" ? nil : $0) }
+        panel.chooseDirector = { [weak self] name in
+            guard let self else { return }
+            let playing = session.smartZoom.mode != .off && effectiveConfig.cinematicMotion
+            setDetector(name)
+            if playing { selectZoomWorkflow(.cinema) }
+        }
         panel.chooseGroup = { [weak self] kind in
             guard let self else { return }; session.browse.followed = kind
             if session.smartZoom.mode == .off { setSmartZoomMode(preferredSmartMode) }
