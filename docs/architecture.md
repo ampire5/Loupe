@@ -349,6 +349,19 @@ The File View margin and work for other windows still wait for the normal delay.
 Cell readers share an in-flight decode at the same URL, pixel size and orientation. Changing the source revision
 or clearing the cache invalidates the corresponding decode result as well as its cached cells.
 `RenderLoop` passes locked snapshots to its own thread, pauses the display link at rest and stops it on close.
+Autonomous photo motion (`ViewerMotion`) is sampled on the Metal drawable's target presentation clock.
+`CinematicFlight` and `ZoomFlight` evaluate the existing camera and anchored zoom curves; `InertialFlight`
+advances the existing pan, rubber-band and right-drag coast solvers. A presentation carries its transform and
+inertia state back to the main actor for gesture takeover and detent feedback. Each flight owns its latest presentation
+receipt, so asynchronous callbacks from replaced flights cannot overwrite it. Flight retirement is identity-checked,
+including when a terminal transform synchronously cancels or replaces its route. AppKit retains route scheduling,
+native input phases, visibility, cache decisions and window ownership. The main motion notification updates the
+viewer and overlays without replaying folder, listing and session updates. Status and inspector text refresh at
+up to 10 Hz during movement; ordinary changes and terminal frames use the full notification path. Render motion
+does not late-latch to the input phase. The render link draws the endpoint and becomes idle, and a changed photo,
+viewport, hidden window, grid cover or new gesture cancels the obsolete flight. PDF pointer motion remains in the PDF viewer.
+See [autonomous motion measurements](bench/2026-12-21-autonomous-motion.md), `ViewerMotionTests`,
+`--cinematic-bench --cadence-probe --cadence-manual --cadence-stall` and `--motion-probe`.
 The viewer loading indicator stops animating while Home covers it or the window is hidden. Reduce Motion
 keeps its loading mark static.
 Neural Upscale inference is an opt-in viewer mode. `FolderSettings` stores recursive model overrides separately from loupe.conf values. `ViewerUpscale` resolves the nearest folder rule against the installed catalog for the viewer and batch inputs. `ViewerUpscale` submits the settled current photo first.

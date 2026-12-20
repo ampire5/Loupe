@@ -417,6 +417,7 @@ import UniformTypeIdentifiers
         windowToolbarController.toolbar.isVisible = toolbarWasWanted
 
         session.onChange = { [weak self] in self?.sessionDidChange() }
+        session.onMotionFrame = { [weak self] in self?.motionFrameDidChange() }
         session.onFolderMembershipChange = { [weak self] folder in
             guard let self else { return }
             recentViewerMembership = nil
@@ -4516,7 +4517,22 @@ import UniformTypeIdentifiers
     /// The photo and chain whose subjects were asked for last.
     private var subjectsAsked: SubjectRequest?
 
+    private var lastMotionChromeUpdate: CFTimeInterval = 0
+
+    private func motionFrameDidChange() {
+        // The photo and listing are the same. Keep the render state, overlays and
+        // scale-dependent cache decisions live, while the text controls refresh
+        // at a readable rate. Structural changes and leg endings use onChange.
+        viewerView.sessionDidChange()
+        let now = CACurrentMediaTime()
+        guard now - lastMotionChromeUpdate >= 0.1 else { return }
+        lastMotionChromeUpdate = now
+        updateStatus()
+        updateInfoPanel()
+    }
+
     private func sessionDidChange() {
+        lastMotionChromeUpdate = CACurrentMediaTime()
         surfaceColour.invalidateIfChanged(session.playlist?.current)
         updateWebImageViewer()
         folderSlots?.synchronize(folder: session.playlist?.current.isFileURL == true ? session.playlist?.current.deletingLastPathComponent() : nil)
@@ -4727,6 +4743,9 @@ import UniformTypeIdentifiers
         viewerView.onCinematicRouteResolved = { [weak self] visit, outcome in
             guard let self else { return }
             photoShow.cameraResolved(visit, outcome: outcome, transform: session.transform)
+            updateStatus()
+            updateInfoPanel()
+            registry?.contentChanged()
         }
         viewerView.onPhotoShowInput = { [weak self] in self?.pausePhotoShowForInput() }
     }

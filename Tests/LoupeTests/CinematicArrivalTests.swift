@@ -5,6 +5,73 @@ import Testing
 @testable import Loupe
 
 @MainActor struct CinematicArrivalTests {
+    @Test func renderFlightSamplesTheSameLegWithoutMainThreadTicks() throws {
+        let camera = CinematicController()
+        let start = ViewTransform(imageSize: CGSize(width: 2400, height: 1600),
+                                  viewSize: CGSize(width: 1200, height: 800)).withMode(.fit)
+        let end = start.withMode(.actual(1))
+        let visit = CinematicController.Visit(navigation: 1, url: URL(fileURLWithPath: "/test.jpg"),
+            source: nil, image: ObjectIdentifier(camera), revision: 1, appliesOrientation: true)
+        var transforms: [ViewTransform] = []
+        camera.onTransform = { transforms.append($0) }
+        camera.begin(visit, fit: start, configuration: .init(enabled: true))
+        camera.setTargets(.init(views: [end]), for: visit, at: CACurrentMediaTime())
+        try #require(camera.appearanceForSnapshot(transition: nil)).presented(CACurrentMediaTime())
+        let flight = try #require(camera.flight)
+        let time = flight.started + flight.move.duration * 0.5
+        let middle = flight.frame(at: time)
+        #expect(flight.frame(at: flight.started - 1) == start)
+        #expect(flight.frame(at: flight.started + flight.move.duration + 1) == end)
+        #expect(middle.scale > start.scale && middle.scale < end.scale)
+        #expect(transforms.isEmpty)
+        camera.tick(at: time)
+        #expect(transforms == [middle])
+        camera.cancel()
+        #expect(camera.flight == nil)
+    }
+
+    @Test func terminalTransformObserverCanCancelOrReplaceTheFlight() throws {
+        for replace in [false, true] {
+            let camera = CinematicController()
+            let start = ViewTransform(imageSize: CGSize(width: 2400, height: 1600),
+                                      viewSize: CGSize(width: 1200, height: 800)).withMode(.fit)
+            let end = start.withMode(.actual(1))
+            let visit = CinematicController.Visit(navigation: 1, url: URL(fileURLWithPath: "/test.jpg"),
+                source: nil, image: ObjectIdentifier(camera), revision: 1, appliesOrientation: true)
+            var rendered: CinematicFlight?
+            var retired: [CinematicFlight] = []
+            camera.onFrames = { flight, moving in
+                if moving { rendered = flight }
+                else {
+                    retired.append(flight)
+                    if rendered === flight { rendered = nil }
+                }
+            }
+            func begin() throws {
+                camera.begin(visit, fit: start, configuration: .init(enabled: true))
+                camera.setTargets(.init(views: [end]), for: visit, at: CACurrentMediaTime())
+                try #require(camera.appearanceForSnapshot(transition: nil)).presented(CACurrentMediaTime())
+            }
+            try begin()
+            let original = try #require(camera.flight)
+            camera.onTransform = { _ in
+                camera.cancel()
+                if replace {
+                    do { try begin() }
+                    catch { Issue.record("Could not start replacement camera: \(error)") }
+                }
+            }
+            camera.tick(at: original.started + original.move.duration + 1)
+            #expect(retired.count == 1)
+            #expect(retired.first === original)
+            #expect(rendered === camera.flight)
+            #expect(camera.isMoving == replace)
+            camera.onTransform = nil
+            camera.cancel()
+            #expect(rendered == nil)
+        }
+    }
+
     @Test func missedAppearanceRetriesOnceAndRetainsTransitionAndTargets() throws {
         let camera = CinematicController()
         let start = ViewTransform(imageSize: CGSize(width: 1600, height: 900),

@@ -25,6 +25,7 @@ import UniformTypeIdentifiers
     func neighborFrame(_ frame: GridFrame61) { renderLoop.grid61(frame, browser: false) }
     func browser62(_ showing:Bool) {
         if showing && NeighborOverview.enabled { neighbors.cancel() }
+        if showing, inertiaLink != nil || cinematic.visit != nil { stopInertiaAtZoomTarget() }
         renderLoop.browser62(showing)
     }
     func finishReturn62(_ frame: GridFrame61) {
@@ -260,6 +261,9 @@ import UniformTypeIdentifiers
     /// `to` while it runs; a target the session changed (`settleZoom`) means it is over. `zoomFrames` counts its frames
     /// for the debug log.
     private var zoomAnimation: ZoomAnimation?
+    private var zoomFlight: ZoomFlight?
+    private var inertialFlight: InertialFlight?
+    private var lastInertialPresentation: CFTimeInterval = 0
     private var zoomFrames = 0
     private var inertiaLink: CADisplayLink?
     private var inertiaLastTimestamp: CFTimeInterval?
@@ -367,12 +371,24 @@ import UniformTypeIdentifiers
         }
         cinematic.onTransform = { [weak self] transform in
             guard let self, validateCinematicOwner() else { return }
-            session.transform = transform
+            if cinematic.isMoving { session.applyMotionFrame(transform) }
+            else { session.transform = transform }
         }
-        cinematic.onFrames = { [weak self] moving in
+        cinematic.onFrames = { [weak self] flight, moving in
             guard let self else { return }
-            if moving { ensureInertiaLink() }
-            else if coast == nil, zoomCoast == nil, zoomAnimation == nil, !rubber.isAnimating { stopInertiaLink() }
+            if moving {
+                #if DEBUG
+                if !CommandLine.arguments.contains("--cadence-main-clock") { renderLoop.setViewerMotion(flight) }
+                #else
+                renderLoop.setViewerMotion(flight)
+                #endif
+                ensureInertiaLink()
+            } else {
+                renderLoop.clearViewerMotion(flight)
+                if !cinematic.isMoving, coast == nil, zoomCoast == nil, zoomAnimation == nil, !rubber.isAnimating {
+                    stopInertiaLink()
+                }
+            }
         }
         cinematic.onRetryAppearance = { [weak self] in
             guard let self, validateCinematicOwner(), cinematic.fit == session.transform else { return }
@@ -795,6 +811,7 @@ import UniformTypeIdentifiers
                 // A zoom key pressed during the fingers' momentum took over: momentum events are ignored while the zoom
                 // animation runs rather than fight it, and pan again once it is over.
                 if zoomAnimation != nil { return }
+                interruptInertialFlight()
                 coast = nil                   // the momentum ends a glide, but not a spring of the fingers' gesture
                 zoomCoast = nil
             }
@@ -1066,10 +1083,18 @@ import UniformTypeIdentifiers
     }
 
     func cancelCinematicRoute() {
+        let visit = cinematic.visit
+        let presented = cinematic.flight.flatMap { $0.presentation.latest?.sample.transform }
         releaseCinematicAppearance()
         session.abandonCinematicArrival()
         cinematicNeedsSubjects = false
         cinematic.cancel()
+        // A manual gesture takes over the picture actually shown by the render clock.
+        if let visit, let presented, session.cinematicVisit == visit,
+           presented.viewSize == session.transform.viewSize, presented.imageSize == session.transform.imageSize,
+           session.zoomTarget == nil, presented != session.transform {
+            session.transform = presented
+        }
     }
 
     private func beginCinematic(_ visit: CinematicController.Visit, fit: ViewTransform, boxes: SubjectBoxes?, slideshow: Bool = false, preview: Bool = false,
@@ -1420,6 +1445,7 @@ import UniformTypeIdentifiers
         renderLoop.setBenchPresentation(observe)
     }
 
+    var cinematicBenchTick: ((CFTimeInterval, Double) -> Void)?
     var isCinematicDisplayDriverIdle: Bool { inertiaLink == nil }
     #endif
     var isPausedForPhotoTransitionBench: Bool { renderLoop.isPausedForPhotoTransitionBench }
@@ -1429,7 +1455,11 @@ import UniformTypeIdentifiers
     /// window closes.
     func setUpscaleVisibility(_ visible: Bool, active: Bool) {
         guard visible != visibleForUpscale || active != activeForUpscale else { return }
-        if !visible || !active { cancelSubjectPan(); cancelCinematicRoute() }
+        if !visible || !active {
+            cancelSubjectPan()
+            cancelCinematicRoute()
+            if zoomFlight != nil || inertialFlight != nil { stopInertiaAtZoomTarget() }
+        }
         visibleForUpscale = visible
         activeForUpscale = active
         neuralUpscale.onChange?()
@@ -1988,12 +2018,11 @@ import UniformTypeIdentifiers
 
     // MARK: Drag inertia
 
-    // Spec §8.2. A main-thread display link drives the coast: each tick moves the picture by the closed-form
-    // displacement for the real frame time (`InertiaCoast`, `inertia-deceleration`), so 60 and 120 Hz glide
-    // identically. The same link runs the rubber band's springs (M4a spec §2.1). It is created on release and
-    // invalidated when the coast and the springs are done or anything else takes over (`stopInertia`).
+    // The render clock integrates the released glide and spring. The main link
+    // observes presentations, updates the session, and delivers detent feedback.
 
     private func startInertia(velocity: CGVector) {
+        interruptInertialFlight()
         coast = nil          // a spring released with it keeps running on the link
         zoomCoast = nil
         guard window != nil else { return }
@@ -2009,6 +2038,77 @@ import UniformTypeIdentifiers
         guard window != nil, !z.isFinished else { return }
         zoomCoast = z
         ensureInertiaLink()
+    }
+
+    private func startRenderInertiaIfNeeded() {
+        guard inertialFlight == nil, zoomAnimation == nil, !cinematic.isMoving,
+              gridOpening == nil, !session.hasPhotoTransition, window != nil, !isCovered(),
+              let owner = session.entry?.url, owner == session.playlist?.current, session.image != nil else { return }
+        let inertia: ViewerMotionSample.Inertia
+        if let zoomCoast { inertia = .zoom(zoomCoast, landedOnStop: false) }
+        else if coast != nil || rubber.isAnimating { inertia = .pan(coast, rubber) }
+        else { return }
+        let flight = InertialFlight(owner: owner, from: session.transform, inertia: inertia, started: CACurrentMediaTime())
+        inertialFlight = flight
+        lastInertialPresentation = 0
+        renderLoop.setViewerMotion(flight)
+    }
+
+    private func ownsInertialFlight(_ flight: InertialFlight) -> Bool {
+        session.entry?.url == flight.owner && session.playlist?.current == flight.owner
+            && session.transform.imageSize == flight.from.imageSize && session.transform.viewSize == flight.from.viewSize
+    }
+
+    private func applyInertialSample(_ sample: ViewerMotionSample, settling: Bool) {
+        switch sample.inertia {
+        case .pan(let glide, let spring):
+            coast = glide
+            rubber = spring
+        case .zoom(let glide, _):
+            zoomCoast = sample.finished ? nil : glide
+        case nil: return
+        }
+        if settling { session.finishMotion(at: sample.transform) }
+        else { session.applyMotionFrame(sample.transform) }
+        if case .zoom(let glide, let landed) = sample.inertia {
+            zoomStopFeedback(justHit: landed)
+            rmbZoomFeedback(scale: sample.transform.scale, stretch: 1, limits: glide.zoom.start.scaleLimits, justHit: landed)
+        }
+    }
+
+    private func interruptInertialFlight() {
+        guard let flight = inertialFlight else { return }
+        let displayed = flight.presentation.latest
+        inertialFlight = nil
+        renderLoop.clearViewerMotion(flight)
+        if ownsInertialFlight(flight), let displayed, displayed.time > lastInertialPresentation {
+            applyInertialSample(displayed.sample, settling: true)
+        }
+    }
+
+    private func advanceInertialPresentation(_ flight: InertialFlight) {
+        guard ownsInertialFlight(flight), !isCovered(), window?.occlusionState.contains(.visible) == true,
+              !isHiddenOrHasHiddenAncestor else {
+            interruptInertialFlight()
+            coast = nil
+            zoomCoast = nil
+            rubber.reset()
+            stopInertiaLink()
+            return
+        }
+        let displayed = flight.presentation.latest
+        let latest = flight.latest
+        if latest.finished {
+            // A dropped final drawable must not leave the UI driver alive.
+            // Committing the final transform also requests an ordinary frame.
+            inertialFlight = nil
+            stopInertiaLink()
+            applyInertialSample(latest, settling: true)
+            renderLoop.clearViewerMotion(flight)
+        } else if let displayed, displayed.time > lastInertialPresentation {
+            lastInertialPresentation = displayed.time
+            applyInertialSample(displayed.sample, settling: false)
+        }
     }
 
     // MARK: Zoom animation
@@ -2072,6 +2172,16 @@ import UniformTypeIdentifiers
         gridOpening?.manualInput()
         cancelCinematicRoute()
         cancelSubjectPan()
+        interruptInertialFlight()
+        if let flight = zoomFlight {
+            let displayed = flight.presentation.latest?.sample.transform
+            renderLoop.clearViewerMotion(flight)
+            zoomFlight = nil
+            if let displayed, flight.owner == session.entry?.url,
+               displayed.viewSize == session.transform.viewSize, displayed.imageSize == session.transform.imageSize {
+                session.transform = displayed
+            }
+        }
         let now = CACurrentMediaTime()
         let from = session.transform
         zoomAnimation = nil
@@ -2090,6 +2200,11 @@ import UniformTypeIdentifiers
         zoomAnimation = animation
         zoomFrames = 0
         session.zoomTarget = target
+        if let owner = session.entry?.url, gridOpening == nil, !session.hasPhotoTransition {
+            let flight = ZoomFlight(owner: owner, animation: animation)
+            zoomFlight = flight
+            renderLoop.setViewerMotion(flight)
+        }
         ensureInertiaLink()
     }
 
@@ -2100,18 +2215,22 @@ import UniformTypeIdentifiers
         let now = session.transform
         guard session.zoomTarget == a.to, now.imageSize == a.to.imageSize, now.viewSize == a.to.viewSize else {
             zoomAnimation = nil
+            clearZoomFlight()
             if session.zoomTarget == a.to { session.zoomTarget = nil }
             DebugLog.log("zoom animation dropped after \(zoomFrames) frames")
             return
         }
         zoomFrames += 1
         guard a.isFinished(at: time) else {
-            session.transform = a.transform(at: time)
+            session.applyMotionFrame(a.transform(at: time))
             return
         }
+        let completed = zoomFlight
+        zoomFlight = nil
         zoomAnimation = nil
         session.transform = a.to
-        session.zoomTarget = nil
+        if let completed { renderLoop.clearViewerMotion(completed) }
+        if zoomAnimation == nil, session.zoomTarget == a.to { session.zoomTarget = nil }
         DebugLog.log("zoom animation done in \(zoomFrames) frames, \(Int(((time - a.start) * 1000).rounded())) ms")
     }
 
@@ -2122,8 +2241,12 @@ import UniformTypeIdentifiers
     private func stopZoomAnimation() {
         guard let a = zoomAnimation else { return }
         zoomAnimation = nil
+        let displayed = zoomFlight.flatMap { flight in
+            flight.owner == session.entry?.url ? flight.presentation.latest?.sample.transform : nil
+        }
+        clearZoomFlight()
         guard session.zoomTarget == a.to else { return }
-        let now = session.transform
+        let now = displayed ?? session.transform
         if now.imageSize == a.to.imageSize, now.viewSize == a.to.viewSize {
             session.transform = now.withStretch(nil)   // zeroes the offset too
         }
@@ -2131,8 +2254,14 @@ import UniformTypeIdentifiers
         DebugLog.log("zoom animation stopped by a gesture after \(zoomFrames) frames")
     }
 
+    private func clearZoomFlight() {
+        if let zoomFlight { renderLoop.clearViewerMotion(zoomFlight) }
+        zoomFlight = nil
+    }
+
     /// Starts the link unless it already runs (a spring and a glide share it).
     private func ensureInertiaLink() {
+        startRenderInertiaIfNeeded()
         guard inertiaLink == nil, window != nil else { return }
         inertiaLastTimestamp = nil
         let link = displayLink(target: DisplayLinkTarget { [weak self] in self?.inertiaTick($0) },
@@ -2155,6 +2284,7 @@ import UniformTypeIdentifiers
     private func stopInertia(catching: Bool = false, keepingCinematicArrival: Bool = false) {
         // Image adoption can have armed a route for the incoming photo. Its driver has not started yet.
         if !keepingCinematicArrival || cinematic.isMoving { cancelCinematicRoute() }
+        interruptInertialFlight()
         stopInertiaLink()
         coast = nil
         zoomCoast = nil
@@ -2184,8 +2314,20 @@ import UniformTypeIdentifiers
 
     private func inertiaTick(_ link: CADisplayLink) {
         if link === inertiaLink, cinematic.isMoving {
+            #if DEBUG
+            let observe = cinematicBenchTick
+            let cpu = observe == nil ? 0 : ThreadCPU.milliseconds()
+            defer { observe?(link.targetTimestamp, ThreadCPU.milliseconds() - cpu) }
+            #endif
             if validateCinematicOwner() { cinematic.tick(at: link.targetTimestamp) }
             return
+        }
+        if link === inertiaLink, zoomAnimation == nil {
+            startRenderInertiaIfNeeded()
+            if let flight = inertialFlight {
+                advanceInertialPresentation(flight)
+                return
+            }
         }
         guard link === inertiaLink, coast != nil || zoomCoast != nil || zoomAnimation != nil || rubber.isAnimating else {
             link.invalidate()
@@ -2198,29 +2340,15 @@ import UniformTypeIdentifiers
         guard dt > 0 else { return }
         if zoomAnimation != nil {
             zoomAnimationTick(at: link.targetTimestamp)
-            if zoomAnimation == nil { stopInertiaLink() }   // it runs alone (`animateZoom`)
+            if link === inertiaLink, zoomAnimation == nil, !cinematic.isMoving,
+               coast == nil, zoomCoast == nil, !rubber.isAnimating { stopInertiaLink() }
             return
         }
         if zoomCoast != nil { zoomInertiaTick(dt: dt); return }
-        let before = session.transform
-        var t = before
-        if var c = coast {
-            let want = c.step(dt: dt)
-            // An axis that cannot move all of `want` has met an image edge (or the image fits the view on it): its
-            // glide is gone, and with `rubber-band` it bounces off the edge with the glide's speed (`PanRubber`
-            // ignores an axis on which the image fits).
-            let left = t.panLeftover(want)
-            let hitX = abs(left.dx) > 0.01, hitY = abs(left.dy) > 0.01
-            if hitX || hitY {
-                t = rubber.bounce(x: hitX ? c.velocity.dx : nil, y: hitY ? c.velocity.dy : nil, on: t)
-                c.stopAxis(x: hitX, y: hitY)
-            }
-            t = t.panned(by: want).withOffset(t.offset)   // the glide moves the clamped centre, the stretch stays
-            coast = c.isFinished ? nil : c
-        }
-        if rubber.isAnimating, let sprung = rubber.step(dt: dt, on: t) { t = sprung }
-        if t != before { session.transform = t }
-        if coast == nil, !rubber.isAnimating { stopInertiaLink() }
+        let sample = ViewerMotionSample(transform: session.transform, finished: false, inertia: .pan(coast, rubber))
+            .advancingInertia(dt: dt)
+        applyInertialSample(sample, settling: sample.finished)
+        if sample.finished { stopInertiaLink() }
     }
 
     // MARK: Debug: LOUPE_AUTOPAN
@@ -2252,10 +2380,21 @@ import UniformTypeIdentifiers
         if glide != .zero { startInertia(velocity: glide) }
     }
 
+    #if DEBUG
+    func debugZoomRelease(velocity: Double, stops: [ZoomStop]) {
+        let transform = session.transform
+        let anchor = CGPoint(x: transform.viewSize.width / 2, y: transform.viewSize.height / 2)
+        let zoom = RMBZoom(anchor: anchor, transform: transform, pointsPerDoubling: RMBZoom.pointsPerDoubling)
+        startZoomInertia(RMBZoomCoast(zoom: zoom, stops: ZoomStopGesture(transform: transform, stops: stops),
+                                      doublings: 0, velocity: velocity))
+    }
+    #endif
+
     // MARK: Rubber band
 
     /// Fingers lifted or the button released: a held stretch springs back with `velocity` (px/s) on its axis.
     private func releaseRubber(velocity: CGVector = .zero) {
+        interruptInertialFlight()
         let t = session.transform
         let released = rubber.release(velocity: velocity, on: t)
         if released != t { session.transform = released }
@@ -2280,12 +2419,14 @@ import UniformTypeIdentifiers
     /// `rubber-band` after a config reread: turned off, a stretch on screen goes at once.
     func setRubberBand(_ on: Bool) {
         guard rubber.enabled != on else { return }
+        interruptInertialFlight()
         rubber.enabled = on
         if !on { dropStretch() }
+        if coast != nil || rubber.isAnimating { ensureInertiaLink() }
     }
 
     private func zoomInertiaTick(dt: TimeInterval) {
-        guard var z = zoomCoast else { return }
+        guard let z = zoomCoast else { return }
         // Like the drag, the glide is computed from the transform at the press: if the image or the view size
         // changed since, that transform is stale and writing it back would jump the picture.
         let now = session.transform
@@ -2293,13 +2434,10 @@ import UniformTypeIdentifiers
             stopInertia()
             return
         }
-        let frame = z.advance(dt: dt)
-        DebugLog.log("rmb zoom coast -> \(frame.transform.scale)\(frame.landedOnStop ? " stop" : "")")
-        session.transform = frame.transform
-        zoomStopFeedback(justHit: frame.landedOnStop)
-        rmbZoomFeedback(scale: frame.transform.scale, stretch: 1, limits: z.zoom.start.scaleLimits,
-                        justHit: frame.landedOnStop)
-        if z.isFinished { stopInertia() } else { zoomCoast = z }
+        let sample = ViewerMotionSample(transform: now, finished: false, inertia: .zoom(z, landedOnStop: false))
+            .advancingInertia(dt: dt)
+        applyInertialSample(sample, settling: sample.finished)
+        if sample.finished { stopInertia() }
     }
 
     // MARK: Right-button zoom
