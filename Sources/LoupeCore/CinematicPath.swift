@@ -26,7 +26,7 @@ package enum CinematicPath {
     package static func plan(from start: ViewTransform, boxes: SubjectBoxes, chain: [SubjectKind],
                                 options: CompositionOptions, size: Double,
                                 maximumFitScale: Double, intensity: Double, mode: SmartZoomMode = .frame,
-                                closeUps: Bool = false, framing: DetectorFraming = SubjectFraming.detector) -> CinematicPlan {
+                                closeUps: Bool = false, attention: Bool = false, framing: DetectorFraming = SubjectFraming.detector) -> CinematicPlan {
         guard mode != .off, intensity > 0, maximumFitScale > 0, !boxes.isEmpty else { return .init(views: []) }
         // The live transform starts playback. Always derive the destination from a
         // stable reference so replaying a partial-strength move cannot compound it.
@@ -34,6 +34,7 @@ package enum CinematicPath {
         fit.center = CGPoint(x: 0.5, y: 0.5)
         let emphasize = closeUps && mode == .frame
         var plan = CinematicPlan(views: [])
+        if attention { plan.attention = CameraAttention(boxes: boxes, framing: framing, chain: chain) }
         var favorite: SubjectKind?
         var visitedRegions: [CGRect] = []
         var detailRegions: [CGRect] = []

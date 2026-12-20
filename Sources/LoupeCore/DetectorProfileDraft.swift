@@ -59,6 +59,7 @@ public struct DetectorProfileDraft: Equatable, Sendable {
         if !creating && !exists { throw Invalid.missing }
         try validate(known: Set(setup.kinds + SubjectKind.vision))
         var values = composition.values
+        values["director-style"] = composition.directorData
         var validator = Config()
         for (key, value) in camera {
             guard Config.profileCameraKeys.contains(key), validator.set(key, value) == .ok,

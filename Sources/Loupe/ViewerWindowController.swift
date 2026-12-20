@@ -4505,7 +4505,7 @@ import UniformTypeIdentifiers
     }
 
     private static func cinematicConfiguration(_ config: Config) -> CinematicController.Configuration {
-        .init(enabled: config.cinematicMotion, closeUps: config.cinematicCloseUps, style: config.cinematicStyle, ending: config.cinematicEnding,
+        .init(enabled: config.cinematicMotion, closeUps: config.cinematicCloseUps, attention: config.cinematicAttention, style: config.cinematicStyle, ending: config.cinematicEnding,
             movementMS: config.cinematicMoveMilliseconds, pauseMS: config.cinematicPauseMilliseconds,
             maximumFitScale: config.cinematicMaxZoom, intensity: config.cinematicIntensity)
     }
@@ -6120,7 +6120,8 @@ import UniformTypeIdentifiers
                 camera: viewerView.cinematicConfiguration, canPreview: canPreviewCinematicMotion,
                 playing: viewerView.isCinematicRouteInProgress, followed: session.browse.followed, modelUnavailable: unavailable,
                 cameraEdited: rules.detector.map { cameraDrafts[$0.name] != nil } ?? false,
-                savingProfile: smartZoomSaveInFlight)
+                savingProfile: smartZoomSaveInFlight,
+                directorProfiles: Set(effectiveConfig.detectorSetup.modes.filter { $0.composition.hasDirectorStyle }.map(\.name)))
         }
         panel.editCamera = { [weak self] key, value in
             guard let self else { return }

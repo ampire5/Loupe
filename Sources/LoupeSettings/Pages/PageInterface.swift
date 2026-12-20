@@ -92,6 +92,8 @@ extension SettingsPanel {
                     (word: "subtle", title: "Subtle"), (word: "cinematic", title: "Cinematic"),
                     (word: "explore", title: "Explore"),
                 ], description: "Subtle moves directly to the subject or through a group view. Cinematic uses up to three shots. Explore visits up to four."),
+                .toggle("cinematic-attention", "Skip repeated views",
+                        description: "Track which subjects are already clear. Keep the selected ending and skip stops that reveal little."),
                 .toggle("cinematic-close-ups", "Favor close-ups",
                         description: "Auto framing gives individual subjects more space on screen. Zoom and crop limits still apply."),
                 .choice("cinematic-ending", "Final framing", [
