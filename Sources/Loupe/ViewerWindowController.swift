@@ -4438,6 +4438,8 @@ import UniformTypeIdentifiers
         let modelChanged = effectiveConfig.detectorSetup.analysisID != config.detectorSetup.analysisID
         let keepZoomChanged = effectiveConfig.keepZoomPosition != config.keepZoomPosition
         let photoTransitionChanged = config.photoTransition != effectiveConfig.photoTransition
+            || config.photoTransitionDebounce != effectiveConfig.photoTransitionDebounce
+            || config.photoTransitionResume != effectiveConfig.photoTransitionResume
             || config.photoTransitionDurationMilliseconds != effectiveConfig.photoTransitionDurationMilliseconds
             || config.photoOpticalFlow != effectiveConfig.photoOpticalFlow
             || config.photoFlowRawSmoothingPercent != effectiveConfig.photoFlowRawSmoothingPercent
@@ -4488,7 +4490,8 @@ import UniformTypeIdentifiers
         let duration = style == .instant ? 0 : config.photoTransitionDurationMilliseconds
         var flow = config.photoOpticalFlow
         if style == .opticalFlowRaw { flow.smoothingPercent = config.photoFlowRawSmoothingPercent }
-        viewerView.photoTransitionConfiguration = .init(style: style, durationMS: duration, flow: flow)
+        viewerView.photoTransitionConfiguration = .init(style: style, durationMS: duration, flow: flow,
+            debounceMS: config.photoTransitionDebounce, resumeMS: config.photoTransitionResume)
     }
 
     private static func cinematicConfiguration(_ config: Config) -> CinematicController.Configuration {
@@ -5769,16 +5772,34 @@ import UniformTypeIdentifiers
         return true
     }
 
-    /// N/J remember only this folder; Shift saves all parameters through the usual default path.
+    /// N/J/Y remember only this folder; Shift saves all parameters through the usual default path.
     private func effectKey(_ action: KeyAction) -> Bool {
         guard let folder, let entry = session.entry, entry.url == session.playlist?.current else { return false }
+        if action == .togglePhotoTransition || action == .savePhotoTransition {
+            let key = "photo-transition"
+            let global = Settings.shared.config.photoTransition
+            let fallback = global != .off ? global.rawValue : Settings.effectPreferences.string(forKey: Settings.transitionMemory)
+            let last = folderSettings.rememberedEffectMode(key, for: folder) ?? fallback
+            let preferred = effectiveConfig.photoTransition == .off
+                ? (last.flatMap(PhotoTransitionStyle.init(rawValue:)) ?? .opticalFlowSmooth) : effectiveConfig.photoTransition
+            if action == .savePhotoTransition {
+                saveAsDefault(Config.transitionFolderKeys, from: folder, toast: "Photo transitions saved as default") {
+                    Settings.effectPreferences.set(preferred.rawValue, forKey: Settings.transitionMemory)
+                }
+            } else {
+                let value: PhotoTransitionStyle = effectiveConfig.photoTransition == .off ? preferred : .off
+                folderSettings.setEffectMode(key, value.rawValue, remembering: effectiveConfig.photoTransition.rawValue, for: folder)
+                toast.show(value == .off ? "Photo transitions off" : "Photo transitions on")
+            }
+            return true
+        }
         let effect: DisplayEffect = action == .toggleDeband || action == .saveDeband ? .deband : .grain
         if action == .saveDeband || action == .saveGrain {
             saveAsDefault(EffectFolderKeys.keys(effect), from: folder)
         } else {
             let key = EffectFolderKeys.modeKey(effect)
             let global = Settings.shared.config.text(forKey: key)
-            let fallback = global != "off" ? global : Settings.grainPreferences.string(forKey:
+            let fallback = global != "off" ? global : Settings.effectPreferences.string(forKey:
                 effect == .grain ? GrainToggle.lastStyleKey : "deband.lastEnabledMode")
             let remembered = folderSettings.rememberedEffectMode(key, for: folder) ?? fallback
             let value = EffectFolderKeys.toggled(effect, config: effectiveConfig, remembered: remembered)
@@ -6315,7 +6336,8 @@ import UniformTypeIdentifiers
     /// value anyway, from an ancestor or the new loupe.conf (`ScalingKeys.keysToClear`); ancestors are never touched.
     /// A failed write changes nothing.
     /// `message` is the toast on success (the keys, by default).
-    private func saveAsDefault(_ keys: [String], from folder: URL, toast message: String? = nil) {
+    private func saveAsDefault(_ keys: [String], from folder: URL, toast message: String? = nil,
+                               onSaved: (() -> Void)? = nil) {
         let config = effectiveConfig
         let values = Dictionary(uniqueKeysWithValues: keys.compactMap { key in config.text(forKey: key).map { (key, $0) } })
         let originalFolderValues = folderSettings.ownValues(for: folder)
@@ -6334,6 +6356,7 @@ import UniformTypeIdentifiers
                 for key in clearTab { tabZoomValues[key] = nil }
                 if !clearTab.isEmpty { updateEffectiveConfig() }
             }
+            onSaved?()
             toast.show(message ?? ScalingKeys.toast(savedAsDefault: keys))
         }
     }

@@ -753,7 +753,7 @@ import UniformTypeIdentifiers
                 folderValues: { [weak self] url in self?.folderSettings?.values(for: url) ?? [:] },
                 editFolder: { [weak self] key, value, url in
                     guard let folders = self?.folderSettings else { return }
-                    if key == "deband" || key == "grain" {
+                    if key == "deband" || key == "grain" || key == "photo-transition" {
                         let previous = folders.values(for: url)[key] ?? Settings.shared.config.text(forKey: key)
                         folders.setEffectMode(key, value, remembering: previous, for: url)
                     } else { folders.set(key, value, for: url) }
@@ -1149,6 +1149,8 @@ import UniformTypeIdentifiers
         let subjects = view.addItem(withTitle: "Show Subjects", action: #selector(ViewerWindowController.toggleSubjects(_:)),
                                     keyEquivalent: "")
         subjects.showKey(of: .toggleSubjects)
+        view.addItem(.viewerKey("Toggle Photo Transitions", .togglePhotoTransition))
+        view.addItem(.viewerKey("Save Photo Transitions as Default", .savePhotoTransition))
         view.addItem(withTitle: "Preview Cinematic Motion",
                      action: #selector(ViewerWindowController.previewCinematicMotion(_:)), keyEquivalent: "")
         let photoShow = NSMenu(title: "Photo Slideshow")

@@ -60,8 +60,10 @@ import QuartzCore
         let reader = FileReader(threads: 1)
         let cache = ImageCache(loader: MetalPyramidLoader(), reader: reader)
         let thumbs = ThumbnailStore(directory: nil, reader: reader, thumbSize: 320, limitBytes: 0)
+        let folders = FolderSettings(database: nil)
+        Settings.shared.folderSettings = folders
         let controller = ViewerWindowController(cache: cache, thumbnails: thumbs, thumbnailsReady: nil,
-            positions: FolderPositions(database: nil), folderSettings: FolderSettings(database: nil), recent: nil)
+            positions: FolderPositions(database: nil), folderSettings: folders, recent: nil)
         guard let window = controller.window else { throw Failure(description: "viewer window") }
         let view = controller.viewerView, session = controller.session
         defer { window.close() }
@@ -159,9 +161,46 @@ import QuartzCore
                         "expected an on-disk transition with Cinematic Motion disabled")
             view.setFrameStatsEnabled(true)
             try await open(Array(files.prefix(2)))
+            if CommandLine.arguments.contains("--transition-defaults") {
+                let env = ProcessInfo.processInfo.environment
+                try require(env["LOUPE_CONFIG_DIR"]?.isEmpty == false && env["LOUPE_GRAIN_PREFERENCES_SUITE"]?.isEmpty == false,
+                            "use an isolated configuration and preferences suite")
+                let folder = files[0].deletingLastPathComponent()
+                func pressY(shift: Bool) throws {
+                    let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: shift ? .shift : [],
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                        characters: shift ? "Y" : "y", charactersIgnoringModifiers: shift ? "Y" : "y",
+                        isARepeat: false, keyCode: 16)!
+                    try require(view.handleKey(event), "transition binding")
+                }
+                folders.setEffectMode("photo-transition", "dreamy", remembering: nil, for: folder)
+                folders.set("photo-transition-debounce", "95", for: folder)
+                folders.set("photo-transition-resume", "315", for: folder)
+                folders.set("photo-flow-warp", "65", for: folder)
+                try await wait("folder effect") { view.photoTransitionConfiguration.style == .dreamy }
+                for enabled in [false, true] {
+                    try pressY(shift: false)
+                    try await wait("toggle") { view.photoTransitionConfiguration.style == (enabled ? .dreamy : .instant) }
+                    let expected = controller.effectiveConfig
+                    try require(Settings.shared.config.photoTransition != expected.photoTransition, "toggle changed defaults")
+                    try pressY(shift: true)
+                    await Settings.shared.waitForFileWork()
+                    let saved = await Task.detached { Config.load(from: Config.fileURL).0 }.value
+                    for key in Config.transitionFolderKeys {
+                        try require(saved.text(forKey: key) == expected.text(forKey: key), "default mismatch " + key)
+                    }
+                    try require(Settings.effectPreferences.string(forKey: Settings.transitionMemory) == "dreamy", "lost effect")
+                }
+                print("transition keys and defaults passed")
+                return
+            }
             let size = session.transform.viewSize
             print("configured", config.style, config.durationMS, "camera off", size)
             try await wait("no configured outgoing frame") { captured(files[0], after: 0) }
+            if CommandLine.arguments.contains("--paused-step") {
+                try await Task.sleep(for: .seconds(1))
+                try await ensureForeground()
+            }
             if CommandLine.arguments.contains("--cadence-check") {
                 var presented: [Bool] = []
                 for i in 0..<6 {

@@ -7,6 +7,7 @@ import Metal
 package final class PhotoOpticalFlow: @unchecked Sendable {
     package struct Result {
         fileprivate let textures: [MTLTexture]
+        fileprivate let transfer: PhotoTransfer?
         fileprivate let width: Int
         fileprivate let height: Int
         fileprivate let options: PhotoOpticalFlowOptions
@@ -38,6 +39,7 @@ package final class PhotoOpticalFlow: @unchecked Sendable {
     private let subpixel: MTLComputePipelineState
     private let visibility: MTLComputePipelineState
     private let render: MTLRenderPipelineState
+    private let tableRender: MTLRenderPipelineState
 
     package init(device: MTLDevice) throws {
         self.device = device
@@ -60,6 +62,8 @@ package final class PhotoOpticalFlow: @unchecked Sendable {
         descriptor.fragmentFunction = library.makeFunction(name: "blendPhoto")
         descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm_srgb
         render = try device.makeRenderPipelineState(descriptor: descriptor)
+        descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
+        tableRender = try device.makeRenderPipelineState(descriptor: descriptor)
     }
 
     private enum FlowError: Error { case unavailable }
@@ -90,9 +94,10 @@ package final class PhotoOpticalFlow: @unchecked Sendable {
         encoder.endEncoding()
     }
 
-    private func pyramid(_ image: MTLTexture, width: Int, height: Int, commands: MTLCommandBuffer) throws -> [MTLTexture] {
+    private func pyramid(_ image: MTLTexture, transfer: PhotoTransfer?, width: Int, height: Int,
+                         commands: MTLCommandBuffer) throws -> [MTLTexture] {
         let first = try texture(.r8Uint, width, height)
-        try dispatch(commands, luma, [image, first], first)
+        try dispatch(commands, luma, [image, first] + (transfer.map { [$0.forward] } ?? []), first)
         var levels = [first]
         while let last = levels.last, min(last.width, last.height) >= 32, levels.count < 6 {
             let next = try texture(.r8Uint, (last.width + 1) / 2, (last.height + 1) / 2)
@@ -154,7 +159,7 @@ package final class PhotoOpticalFlow: @unchecked Sendable {
 
     /// The longest analysis dimension is bounded by the selected preset and never exceeds the drawable.
     package func analyze(outgoing: MTLTexture, incoming: MTLTexture, options: PhotoOpticalFlowOptions,
-                         commands: MTLCommandBuffer) -> Result? {
+                         transfer: PhotoTransfer? = nil, commands: MTLCommandBuffer) -> Result? {
         guard outgoing.width == incoming.width, outgoing.height == incoming.height,
               outgoing.pixelFormat == .bgra8Unorm_srgb, incoming.pixelFormat == outgoing.pixelFormat,
               PhotoOpticalFlowOptions.analysisWidths.contains(options.analysisWidth),
@@ -165,8 +170,12 @@ package final class PhotoOpticalFlow: @unchecked Sendable {
         let width = max(1, Int((Double(outgoing.width) * scale).rounded()))
         let height = max(1, Int((Double(outgoing.height) * scale).rounded()))
         do {
-            let pa = try pyramid(outgoing, width: width, height: height, commands: commands)
-            let pb = try pyramid(incoming, width: width, height: height, commands: commands)
+            func view(_ source: MTLTexture) -> MTLTexture? {
+                transfer == nil ? source : source.makeTextureView(pixelFormat: .bgra8Unorm)
+            }
+            guard let first = view(outgoing), let second = view(incoming) else { return nil }
+            let pa = try pyramid(first, transfer: transfer, width: width, height: height, commands: commands)
+            let pb = try pyramid(second, transfer: transfer, width: width, height: height, commands: commands)
             var forward = try flow(pa, pb, commands: commands)
             var backward = try flow(pb, pa, commands: commands)
             if options.subpixel {
@@ -177,22 +186,24 @@ package final class PhotoOpticalFlow: @unchecked Sendable {
             let b = try field(backward, guide: pb[0], options: options, commands: commands)
             let va = options.occlusion ? try visibilityMap(forward, backward, width: width, height: height, commands: commands) : forward
             let vb = options.occlusion ? try visibilityMap(backward, forward, width: width, height: height, commands: commands) : backward
-            return Result(textures: [outgoing, incoming, a.base, b.base, a.smooth, b.smooth, a.strong, b.strong, va, vb],
-                          width: width, height: height, options: options)
+            return Result(textures: [first, second, a.base, b.base, a.smooth, b.smooth, a.strong, b.strong, va, vb],
+                          transfer: transfer, width: width, height: height, options: options)
         } catch { return nil }
     }
 
     package func encode(_ result: Result, target: MTLTexture, fraction: Float, raw: Bool = false, commands: MTLCommandBuffer) -> Bool {
         guard (0...1).contains(fraction), let input = result.textures.first,
-              target.width == input.width, target.height == input.height, target.pixelFormat == input.pixelFormat,
-              !result.textures.prefix(2).contains(where: { $0 === target }) else { return false }
+              target.width == input.width, target.height == input.height, target.pixelFormat == .bgra8Unorm_srgb,
+              !result.textures.prefix(2).contains(where: { $0 === target || $0.parent === target }) else { return false }
         let pass = MTLRenderPassDescriptor()
-        pass.colorAttachments[0].texture = target
+        guard let output = result.transfer == nil ? target : target.makeTextureView(pixelFormat: .bgra8Unorm) else { return false }
+        pass.colorAttachments[0].texture = output
         pass.colorAttachments[0].loadAction = .dontCare
         pass.colorAttachments[0].storeAction = .store
         guard let encoder = commands.makeRenderCommandEncoder(descriptor: pass) else { return false }
         encoder.label = "Optical Flow Smooth composite"
-        encoder.setRenderPipelineState(render)
+        encoder.setRenderPipelineState(result.transfer == nil ? render : tableRender)
+        result.transfer?.bind(encoder)
         for (index, texture) in result.textures.enumerated() { encoder.setFragmentTexture(texture, index: index) }
         var parameters = Parameters(progress: fraction, strength: Float(result.options.warpPercent) / 100,
                                     analysisWidth: Float(result.width), analysisHeight: Float(result.height),
@@ -207,13 +218,17 @@ package final class PhotoOpticalFlow: @unchecked Sendable {
     private static let source = """
     #include <metal_stdlib>
     using namespace metal;
+    \(PhotoTransfer.shader)
     constexpr sampler linearSampler(coord::normalized, address::clamp_to_edge, filter::linear);
 
     kernel void prepareLuma(texture2d<float, access::sample> image [[texture(0)]],
-                            texture2d<uint, access::write> output [[texture(1)]], uint2 p [[thread_position_in_grid]]) {
+                            texture2d<uint, access::write> output [[texture(1)]],
+                            texture1d<float> decode [[texture(2)]], uint2 p [[thread_position_in_grid]]) {
         if (p.x >= output.get_width() || p.y >= output.get_height()) return;
         float2 uv = (float2(p) + 0.5) / float2(output.get_width(), output.get_height());
-        float luma = dot(image.sample(linearSampler, uv).rgb, float3(0.2126, 0.7152, 0.0722));
+        float3 rgb = image.sample(linearSampler, uv).rgb;
+        if (!is_null_texture(decode)) rgb = photoLookup(decode, rgb);
+        float luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
         output.write(uint4(uint(round(sqrt(saturate(luma)) * 255.0))), p);
     }
     kernel void downsample(texture2d<uint, access::read> source [[texture(0)]],
@@ -421,7 +436,8 @@ package final class PhotoOpticalFlow: @unchecked Sendable {
         texture2d<float> backward [[texture(3)]], texture2d<float> smoothForward [[texture(4)]],
         texture2d<float> smoothBackward [[texture(5)]], texture2d<float> strongForward [[texture(6)]],
         texture2d<float> strongBackward [[texture(7)]], texture2d<float> visibilityA [[texture(8)]],
-        texture2d<float> visibilityB [[texture(9)]], constant Parameters& p [[buffer(0)]]) {
+        texture2d<float> visibilityB [[texture(9)]],
+        texture1d<float> decode [[texture(10)]], texture1d<float> encode [[texture(11)]], constant Parameters& p [[buffer(0)]]) {
         float2 uv=position.xy/float2(a.get_width(),a.get_height());
         float t=p.progress;
         if(t<=0.0) return a.sample(linearSampler,uv);
@@ -441,7 +457,7 @@ package final class PhotoOpticalFlow: @unchecked Sendable {
             float wb=float(all(ub>=0.0)&&all(ub<=1.0));
             float4 warpedA=a.sample(linearSampler,mix(uv,ua,wa));
             float4 warpedB=b.sample(linearSampler,mix(uv,ub,wb));
-            return mix(warpedA,warpedB,occlusionBlend(visibilityA,visibilityB,uv,t,p.occlusion));
+            return photoMix(warpedA,warpedB,occlusionBlend(visibilityA,visibilityB,uv,t,p.occlusion),decode,encode);
         }
     // Each screen position has a time-independent motion vector. Confidence and the
         // boundary guard are evaluated once in this fixed reference domain for the entire animation.
@@ -457,7 +473,7 @@ package final class PhotoOpticalFlow: @unchecked Sendable {
         float motionT=t*t*(3.0-2.0*t);
         float4 warpedA=a.sample(linearSampler,uv-motionT*fa);
         float4 warpedB=b.sample(linearSampler,uv-(1.0-motionT)*gb);
-        return mix(warpedA,warpedB,occlusionBlend(visibilityA,visibilityB,uv,motionT,p.occlusion));
+        return photoMix(warpedA,warpedB,occlusionBlend(visibilityA,visibilityB,uv,motionT,p.occlusion),decode,encode);
     }
     """
 }

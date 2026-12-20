@@ -122,6 +122,8 @@ public enum InputConfTemplate {
     # C save-auto-color                             # save auto colour as default
     # v toggle-vibrance                             # vibrance in this folder, on/off
     # V save-vibrance                               # save vibrance as default
+    # y toggle-photo-transition                     # switch photo transitions for this folder
+    # Y save-photo-transition                       # save mode, timing and optical flow as defaults
     # j toggle-grain                                # folder grain on/off; restore the last enabled style
     # J save-grain                                  # save grain and parameters as default
     # n toggle-deband                               # folder debanding on/off

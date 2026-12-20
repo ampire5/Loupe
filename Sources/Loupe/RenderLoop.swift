@@ -967,7 +967,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
             ? Self.gridSpace61 : (pair.layer ?? snapshot.pages.leadImage?.colorSpace ?? snapshot.expected ?? Self.noImageColorSpace)
         guard retagIfNeeded(for: outputSpace) else {
             flight?.mark("retag",seq)
-            photoTransitions?.discard()
+            photoTransitions?.retag(for: snapshot.transition, space: outputSpace)
             return
         }
         let target = drawable.texture
@@ -1332,18 +1332,16 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
                                   target: MTLTexture) -> PhotoTransitionRenderer.Output? {
         guard snapshot.transitionStyle != .instant, snapshot.photoOwner != nil, !snapshot.held,
               PhotoTransitionRenderer.canCapture(target) else { return nil }
-        if snapshot.transitionStyle.blends {
-            // The tile renderer writes other transfer curves through an unorm alias. An sRGB blend
-            // on those stored numbers would use the wrong linearization. Unequal tags also cut.
-            // A decoder-generated ICC profile may have no CG name even though
-            // its measured transfer curve uses the exact same Metal pipeline.
-            let named = space.name == CGColorSpace.sRGB || space.name == CGColorSpace.displayP3
-            if !named {
-                guard let image = snapshot.pages.leadImage, image.colorSpace == space,
-                      image.curve == .srgb else { return nil }
+        var output = PhotoTransitionRenderer.Output(epoch: snapshot.transitionEpoch,
+            width: target.width, height: target.height, space: space)
+        if snapshot.transitionStyle.blends, space.name != CGColorSpace.sRGB, space.name != CGColorSpace.displayP3 {
+            guard let image = snapshot.pages.leadImage, image.colorSpace == space, let curve = image.curve else { return nil }
+            if case .table = curve {
+                guard let transfer = image.photoTransfer else { return nil }
+                output.transfer = transfer
             }
         }
-        return .init(epoch: snapshot.transitionEpoch, width: target.width, height: target.height, space: space)
+        return output
     }
 
     private func hasCurrentTransition(_ snapshot: Snapshot) -> Bool {

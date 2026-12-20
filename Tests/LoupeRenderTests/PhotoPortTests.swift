@@ -1,5 +1,6 @@
 import LoupeCore
-import LoupeRender
+@testable import LoupeRender
+import CoreGraphics
 import Metal
 import Testing
 
@@ -11,7 +12,7 @@ import Testing
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm_srgb,
             width: width, height: height, mipmapped: false)
         descriptor.storageMode = .private
-        descriptor.usage = [.renderTarget, .shaderRead]
+        descriptor.usage = [.renderTarget, .shaderRead, .pixelFormatView]
         let texture = try #require(context.device.makeTexture(descriptor: descriptor))
         let rowLength = width * 4
         let bytesPerRow = (rowLength + 255) & ~255
@@ -61,13 +62,15 @@ import Testing
         return bytes
     }
 
-    @Test(arguments: PhotoPort.allCases)
-    func effectKeepsEndpointsAndChangesMidpoint(_ mode: PhotoPort) async throws {
+    @Test(arguments: PhotoPort.allCases, [false, true])
+    func effectKeepsEndpointsAndChangesMidpoint(_ mode: PhotoPort, _ table: Bool) async throws {
         let width = 128, height = 96
         let old = photograph(offsetX: 10, offsetY: 9, width: width, height: height)
         let incoming = photograph(offsetX: 43, offsetY: 20, width: width, height: height)
         let history = try surface(old, width: width, height: height)
-        let warp = try mode.makePipeline(device: context.device)
+        let warp = try mode.makePipeline(device: context.device, table: table)
+        let curve = ColorCurve.of(try #require(CGColorSpace(name: CGColorSpace.adobeRGB1998)))
+        let transfer = try #require(context.curveTables(for: curve)?.photoTransfer)
         let pipeline = try PhotoTransitionComposite.makeDissolvePipeline(
             device: context.device, pixelFormat: .bgra8Unorm_srgb)
         let dissolve = try surface(incoming, width: width, height: height)
@@ -83,7 +86,7 @@ import Testing
             let fresh = try surface(incoming, width: width, height: height)
             let commands = try #require(context.queue.makeCommandBuffer())
             try #require(PhotoPort.encode(outgoing: history, incoming: fresh, target: target,
-                                     fraction: fraction, pipeline: warp, commands: commands))
+                                     fraction: fraction, transfer: table ? transfer : nil, pipeline: warp, commands: commands))
             commands.commit()
             let result = try await TestImages.readTexture(target, context: context)
             try #require(result.count == old.count)
@@ -102,8 +105,27 @@ import Testing
         }
     }
 
-    @Test(arguments: [false, true])
-    func opticalFlowUsesOnePairAndPreservesEndpoints(_ raw: Bool) async throws {
+    @Test func tableDissolveUsesProfileLight() async throws {
+        let curve = ColorCurve.of(try #require(CGColorSpace(name: CGColorSpace.adobeRGB1998)))
+        let transfer = try #require(context.curveTables(for: curve)?.photoTransfer)
+        let pipeline = try PhotoPort.makeTableDissolve(device: context.device)
+        let black = try surface([0, 0, 0, 255], width: 1, height: 1)
+        let white = try surface([255, 255, 255, 255], width: 1, height: 1)
+        for fraction: Float in [0, 0.01, 0.5, 1] {
+            let output = try surface([0, 0, 0, 255], width: 1, height: 1)
+            let buffer = try #require(context.queue.makeCommandBuffer())
+            try #require(PhotoPort.encode(outgoing: black, incoming: white, target: output, fraction: fraction,
+                                          transfer: transfer, pipeline: pipeline, commands: buffer))
+            buffer.commit()
+            let bytes = try await TestImages.readTexture(output, context: context)
+            let expected = Int((curve.encode(fraction) * 255).rounded())
+            #expect(bytes.prefix(3).allSatisfy { abs(Int($0) - expected) <= 1 })
+            #expect(bytes.last == 255)
+        }
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func opticalFlowUsesOnePairAndPreservesEndpoints(_ raw: Bool, _ table: Bool) async throws {
         let width = 129, height = 97
         let old = photograph(offsetX: 4, offsetY: 3, width: width, height: height)
         let incoming = photograph(offsetX: 23, offsetY: 10, width: width, height: height)
@@ -112,7 +134,10 @@ import Testing
         let target = try surface(incoming, width: width, height: height)
         let flow = try PhotoOpticalFlow(device: context.device)
         let commands = try #require(context.queue.makeCommandBuffer())
-        let result = try #require(flow.analyze(outgoing: history, incoming: next, options: .init(), commands: commands))
+        let curve = ColorCurve.of(try #require(CGColorSpace(name: CGColorSpace.adobeRGB1998)))
+        let transfer = try #require(context.curveTables(for: curve)?.photoTransfer)
+        let result = try #require(flow.analyze(outgoing: history, incoming: next, options: .init(),
+                                               transfer: table ? transfer : nil, commands: commands))
         try #require(flow.encode(result, target: target, fraction: 0, raw: raw, commands: commands))
         commands.commit()
         #expect(try await TestImages.readTexture(target, context: context) == old)

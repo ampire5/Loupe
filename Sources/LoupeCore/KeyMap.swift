@@ -35,6 +35,7 @@ public enum KeyAction: String, CaseIterable, Sendable {
     case cycleFilter, saveFilters, toggleAntiring, saveAntiring
     case toggleAutoColor, saveAutoColor, toggleVibrance, saveVibrance
     /// Global output grain; restores the last enabled style.
+    case togglePhotoTransition, savePhotoTransition
     case toggleGrain, saveGrain, toggleDeband, saveDeband
     /// Tabs and windows, as ⌘T, ⌘N, ⌘W and ⌘⇧] / ⌘⇧[ do: no built-in key or button, only `input.conf` lines.
     case newTab, newWindow, closeTab, nextTab, previousTab, showTabOverview
@@ -188,7 +189,7 @@ public struct KeyMap: Sendable, Equatable {
         .zoomSubject, .cycleStepPan, .saveStepPan, .cycleZoomAnchor, .saveZoomAnchor,
         .toggleZoomSet, .screenShare, .fillSubject, .cycleSubjectTarget, .cycleDetectorMode, .saveDetectorSize, .nextTarget, .toggleSubjects, .rememberZoom, .toggleStepZoom, .toggleSmartZoom, .manualZoom,
         .cycleFilter, .saveFilters, .toggleAntiring, .saveAntiring, .toggleAutoColor, .saveAutoColor, .toggleVibrance, .saveVibrance, .toggleGrain, .saveGrain, .toggleDeband, .saveDeband,
-        .toggleStrip, .toggleStripPlacement, .cycleStats, .cheatSheet, .cyclePanIndicators, .savePanIndicators, .toggleInfoPanel,
+        .togglePhotoTransition, .savePhotoTransition, .toggleStrip, .toggleStripPlacement, .cycleStats, .cheatSheet, .cyclePanIndicators, .savePanIndicators, .toggleInfoPanel,
         .toggleSpread, .saveSpread, .shiftSpread,
     ]
 
@@ -344,6 +345,8 @@ public struct KeyMap: Sendable, Equatable {
         .toggleFullScreen: ("Toggle full screen", .view),
         .exitFullScreen: ("Leave full screen", .view),
         .cycleStats: ("Stats bar on/off", .view),
+        .togglePhotoTransition: ("Photo transitions on/off (this folder)", .view),
+        .savePhotoTransition: ("Save photo transitions as default", .view),
         .toggleStrip: ("Hide or show the strip", .view),
         .toggleStripPlacement: ("Strip beside or over the photo", .view),
         .cheatSheet: ("Show or hide this sheet", .view),
@@ -469,6 +472,8 @@ public struct KeyMap: Sendable, Equatable {
         KeyBinding(character: "f", allowsRepeat: false, action: .toggleFullScreen),
         KeyBinding(character: "i", allowsRepeat: false, action: .cycleStats),
         // ⇧T first, as plain letters ignore Shift.
+        KeyBinding(character: "y", modifiers: .shift, allowsRepeat: false, action: .savePhotoTransition),
+        KeyBinding(character: "y", allowsRepeat: false, action: .togglePhotoTransition),
         KeyBinding(character: "t", modifiers: .shift, allowsRepeat: false, action: .toggleStripPlacement),
         KeyBinding(character: "t", allowsRepeat: false, action: .toggleStrip),
         // Pan indicators: ⇧ first, as plain letters ignore Shift.

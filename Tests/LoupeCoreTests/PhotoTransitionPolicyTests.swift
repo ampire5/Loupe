@@ -2,6 +2,22 @@ import Testing
 @testable import LoupeCore
 
 struct PhotoTransitionPolicyTests {
+    @Test func configurableDebounceDoesNotChangeCameraCadence() {
+        var cadence = PhotoTransitionPolicy.Cadence()
+        func step(_ time: Double) -> Bool { cadence.record(at: time, debounceMS: 100, resumeMS: 300) }
+        #expect(!step(0))
+        #expect(!step(0.12))
+        #expect(cadence.cameraRapid)
+        #expect(step(0.2))
+        #expect(step(0.46))
+        #expect(!cadence.cameraRapid)
+        #expect(!step(0.8))
+        #expect(step(0.85))
+        let disabled = cadence.record(at: 0.86, debounceMS: 0)
+        #expect(!disabled)
+        #expect(cadence.cameraRapid)
+    }
+
     @Test func rapidBypass() {
         #expect(!PhotoTransitionPolicy.allows(durationMS: 90, repeated: false, scrubbing: false,
                                               reduceMotion: false, rapid: true))

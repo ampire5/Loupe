@@ -20,6 +20,12 @@
 - [x] Reverse from the last presented progress. Exercise return during opening, reopen during return, photo steps, zoom and pan. Reject late callbacks on tab changes, hide and close.
 - [x] Check bounded work, return clock cleanup and input after interruption. Run rapid pairs, cold opening and the core suite. Update the architecture map and compare measurements.
 
+## Follow-up · Photo transitions
+
+- [x] Preserve the last presented live frame on grid opening. Keep Off first.
+- [x] Check Adobe RGB transfer tables and equivalent ICC tags with paused arrow steps.
+- [x] Expose debounce and resume intervals, folder toggle Y and global save Shift-Y. Verify saved settings while both off and on.
+
 ## Handoff
 
 See the [replay procedure and results](../../bench/2026-12-20-continuous-navigation.md).

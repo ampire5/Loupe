@@ -69,9 +69,13 @@ extension SettingsPanel {
                 (word: "dissolve", title: "Dissolve"), (word: "cross-warp", title: "CrossWarp"),
                 (word: "dreamy", title: "Dreamy"), (word: "morph", title: "Morph"),
                 (word: "slide", title: "Short Slide"),
-            ], symbol: "square.on.square", description: "Applies to deliberate steps between photos.", nested: [
+            ], symbol: "square.on.square", description: "Y toggles transitions for this folder. Shift-Y saves the effect and all transition settings as defaults.", nested: [
                 .number("photo-transition-duration", "Duration", unit: "ms", step: 10,
                         description: "0–1500 ms, default 600. Set to 0 for an immediate change."),
+                .number("photo-transition-debounce", "Debounce", unit: "ms", step: 10,
+                        description: "Skip effects when steps are closer than this. 0 disables debounce. Default 160 ms."),
+                .number("photo-transition-resume", "Resume after", unit: "ms", step: 10,
+                        description: "After rapid steps, resume on the next step after this gap. At least Debounce. Default 240 ms."),
             ], off: ["off"]),
         ]),
         SettingsSection("Optical Flow", rows: [

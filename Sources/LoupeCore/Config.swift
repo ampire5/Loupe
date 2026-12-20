@@ -355,6 +355,8 @@ public struct Config: Equatable, Sendable {
     public var photoTransition = PhotoTransitionStyle.opticalFlowSmooth
     /// `photo-transition-duration`: milliseconds for the selected effect. Zero makes the change immediate.
     public var photoTransitionDurationMilliseconds = 600
+    public var photoTransitionDebounce = 160
+    public var photoTransitionResume = 240
     public var photoOpticalFlow = PhotoOpticalFlowOptions()
     public var photoFlowRawSmoothingPercent = 80
     public static let photoTransitionDurationRange = 0...1500
@@ -748,6 +750,7 @@ public struct Config: Equatable, Sendable {
                               "rubber-band", "drag-inertia", "inertia-deceleration", "rmb-zoom-invert",
                               "pan-indicators", "pan-indicators-hide", "pan-indicators-fade",
                               "pan-indicators-on-switch", "photo-transition", "photo-transition-duration",
+                              "photo-transition-debounce", "photo-transition-resume",
                               "photo-flow-analysis", "photo-flow-warp", "photo-flow-smoothing", "photo-flow-raw-smoothing",
                               "photo-flow-adaptive", "photo-flow-subpixel", "photo-flow-occlusion",
                               "cinematic-motion", "cinematic-move-duration", "cinematic-pause-duration",
@@ -799,8 +802,9 @@ public struct Config: Equatable, Sendable {
     /// The two-page keys a folder sets for itself.
     public static let spreadFolderKeys = ["spread", "spread-shift", "spread-direction", "spread-landscape",
                                           "spread-wide-ratio"]
+    public static let transitionFolderKeys = keys.filter { $0.hasPrefix("photo-transition") || $0.hasPrefix("photo-flow-") }
     /// The keys a folder may set for itself.
-    public static let folderKeys = scalingFolderKeys + colorFolderKeys + zoomFolderKeys + spreadFolderKeys + detectorFolderKeys
+    public static let folderKeys = scalingFolderKeys + colorFolderKeys + zoomFolderKeys + spreadFolderKeys + detectorFolderKeys + transitionFolderKeys
     /// Home's own keys in a folder's settings: its sort (`BrowserSort.settingKey`), how its folders are drawn
     /// (`CardStyle.settingKey`) and Square / Aspect under `grid-style-memory=folder` (`GridStyle.settingKey`). Home
     /// reads them itself; a folder's config neither takes nor refuses them.
@@ -871,6 +875,8 @@ public struct Config: Equatable, Sendable {
         case "pan-indicators-fade": return String(panIndicatorsFadeMilliseconds)
         case "pan-indicators-on-switch": return panIndicatorsOnSwitch ? "yes" : "no"
         case "photo-transition": return photoTransition.rawValue
+        case "photo-transition-debounce": return String(photoTransitionDebounce)
+        case "photo-transition-resume": return String(photoTransitionResume)
         case "photo-transition-duration": return String(photoTransitionDurationMilliseconds)
         case "photo-flow-analysis": return String(photoOpticalFlow.analysisWidth)
         case "photo-flow-warp": return String(photoOpticalFlow.warpPercent)
@@ -1156,6 +1162,10 @@ public struct Config: Equatable, Sendable {
         case "photo-transition":
             guard let style = PhotoTransitionStyle(rawValue: value.lowercased()) else { return .badValue }
             photoTransition = style
+        case "photo-transition-debounce", "photo-transition-resume":
+            guard let ms = Int(value), (0...1500).contains(ms) else { return .badValue }
+            if key == "photo-transition-debounce" { photoTransitionDebounce = ms }
+            else { photoTransitionResume = ms }
         case "photo-transition-duration":
             guard let duration = Int(value), Self.photoTransitionDurationRange.contains(duration) else { return .badValue }
             photoTransitionDurationMilliseconds = duration

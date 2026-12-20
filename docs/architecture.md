@@ -607,7 +607,18 @@ the selected destination, pinned order, and available viewer state.
 
 `ViewerView` classifies keyboard, mouse and trackpad steps using one cadence.
 Only a successful file change commits the timing sample. The first step plays immediately.
-Intervals below 160 ms suppress motion until a gap of 240 ms, without queuing input.
+By default, intervals below 160 ms suppress motion until a gap of 240 ms.
+Interface → Photo Transitions sets Debounce and Resume after in milliseconds.
+Zero debounce disables rapid-step suppression for transitions. The resume threshold
+is at least the debounce interval. Input is never queued. The camera keeps its
+own 160/240 ms thresholds. Held keys, scrubbing and Reduce Motion still bypass effects.
+With a photo open, the transition and optical flow editors use folder settings.
+Y toggles the effect and restores the last enabled style. Shift-Y saves all
+\`Config.transitionFolderKeys\` as global defaults through the viewer's standard
+save path, including Off. Folder effect memory and the global last enabled style
+allow re-enabling without losing the choice. Test both states with
+\`--photo-transition-bench --configured-step --transition-defaults\`, using disposable
+\`LOUPE_CONFIG_DIR\` and \`LOUPE_GRAIN_PREFERENCES_SUITE\` values and Cinematic Motion off.
 For repeated deliberate steps, the effect uses at most 60% of the last interval
 so the next photo has time to present a still frame. A pause restores the configured
 duration. Verify with `--photo-transition-bench --configured-step --cadence-check`.
@@ -628,8 +639,15 @@ If a replacement arrives before the outgoing presentation callback, the render t
 defer up to two display ticks without blocking. The single BGRA8 surface is capped at 81 MiB
 for a 6144 × 3456 backing store. Use `--photo-transition-bench --configured-step` with
 an isolated configuration and Cinematic Motion off for manual steps. Add `--wheel-step`
-for a discrete notch. Dissolve accepts a matching unnamed profile when the
-uploaded image already uses the sRGB transfer curve. The layer composites the next photo in linear light for Dissolve, or moves
+for a discrete notch or \`--paused-step\` to wait one second after the outgoing capture.
+For matching ICC table curves, \`PhotoTransfer\` reuses the uploaded inverse table
+and adds a 256-entry forward table. Optical Flow analyzes profile-decoded samples.
+All blends use UNORM views and the profile's transfer tables for linear mixing.
+Table-curve Dissolve uses a second bounded surface like Morph. Hardware sRGB
+Dissolve keeps its single-surface path. On retag the layer still defers one frame.
+Only an equivalent RGB matrix profile with matching primaries, curves and white
+and black points can retain the previous capture across the tag change.
+The layer composites the next photo in linear light for Dissolve, or moves
 both photo frames for Short Slide. The current photo can register a presentation once its pixels appear.
 Morph, Dreamy and CrossWarp use the MIT-licensed MTTransitions fragments in
 `LoupeRender/PhotoPort.swift` (see `third_party/MTTransitions`). Selected pipelines compile

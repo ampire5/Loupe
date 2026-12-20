@@ -21,12 +21,17 @@ package enum PhotoTransitionPolicy {
 
         package init() {}
 
-        package mutating func record(at time: Double) -> Bool {
-            guard time.isFinite, time >= 0, lastStep.map({ time >= $0 }) ?? true else { return true }
+        package private(set) var cameraRapid = false
+
+        package mutating func record(at time: Double, debounceMS: Int = 160, resumeMS: Int = 240) -> Bool {
+            guard time.isFinite, time >= 0, lastStep.map({ time >= $0 }) ?? true else { cameraRapid = true; return true }
             defer { lastStep = time }
             guard let lastStep else { return false }
             interval = time - lastStep
-            fast = time - lastStep < (fast ? 0.24 : 0.16)
+            let elapsed = time - lastStep
+            cameraRapid = elapsed < (cameraRapid ? 0.24 : 0.16)
+            let threshold = fast ? max(debounceMS, resumeMS) : debounceMS
+            fast = debounceMS > 0 && elapsed < Double(threshold) / 1000
             return fast
         }
     }

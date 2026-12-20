@@ -138,3 +138,28 @@ immediately took the slot. The fixture now releases the second read only
 after the first ready decode holds the slot and checks that the second job
 is still waiting. The cache implementation is unchanged. The final core
 run reported 2,645 tests, six skipped, with no failures.
+
+## Paused photo steps with ICC profiles
+
+M4 Max, macOS 27.3, Debug, Optical Flow Smooth 600 ms, Cinematic Motion off.
+The debug photo bench used generated JPEGs with an Adobe RGB (1998) profile,
+a local cache and a single right arrow. The baseline rejected the outgoing
+frame before the step, even on small images. The candidate waits one second
+after confirming the outgoing capture to model a deliberate press.
+
+| Input and drawable | Before | Presented intermediate frames | GPU p50 / p90 |
+| --- | --- | ---: | ---: |
+| Small pair, equivalent matrix profiles with different metadata, 1880 × 1216 | Cut at retag | 34 | 0.50 / 0.91 ms |
+| 89 MP pair, matching profiles, 6144 × 3132 | Same profile gate, no large baseline timing | 34 | 7.22 / 8.67 ms |
+
+These are single successful runs. The large pair took 124 ms from input to first
+visible blended pixels. They measure the display path, excluding network reads
+and real-world image complexity. Focus loss cancels a transition and invalidates
+a run. Use a separate configuration directory with the effect on and run
+`--photo-transition-bench A.jpg B.jpg C.jpg --configured-step --paused-step`
+on an active display. Add `--six-k` for the large surface. The first two images
+must use the intended profiles. Inspect the last fraction as well as frame count.
+
+The Release navigation replay after the ICC changes showed all 108 photos across
+three 36-step bursts. Return to the correct grid card took 415, 411 and 414 ms.
+All five returns matched the target and the interruption check passed.

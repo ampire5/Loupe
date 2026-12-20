@@ -969,8 +969,9 @@ import UniformTypeIdentifiers
         // this proposal, so a dropped event or a folder edge cannot extend a burst.
         var cadence = photoTransitionCadence
         let time = timestamp > 0 ? timestamp : ProcessInfo.processInfo.systemUptime
-        let rapid = source != .slideshow && cadence.record(at: time)
-        var motion = PhotoStepMotion(cadence: cadence, cinematic: wantsCamera && !rapid && !repeated)
+        let rapid = source != .slideshow && cadence.record(at: time, debounceMS: config.debounceMS, resumeMS: config.resumeMS)
+        let cameraRapid = source != .slideshow && cadence.cameraRapid
+        var motion = PhotoStepMotion(cadence: cadence, cinematic: wantsCamera && !cameraRapid && !repeated)
         let allowed = wantsTransition && PhotoTransitionPolicy.allows(durationMS: config.durationMS, repeated: repeated,
             scrubbing: session.isScrubbing,
             reduceMotion: reducePhotoMotion, rapid: rapid)
@@ -2801,7 +2802,8 @@ import UniformTypeIdentifiers
         case .toggleSubjects: onToggleSubjects?()
         case .cycleFilter, .saveFilters, .toggleAntiring, .saveAntiring: return onScalingKey?(action) ?? false
         case .toggleAutoColor, .saveAutoColor, .toggleVibrance, .saveVibrance: return onColourKey?(action) ?? false
-        case .toggleGrain, .saveGrain, .toggleDeband, .saveDeband: return onEffectKey?(action) ?? false
+        case .toggleGrain, .saveGrain, .toggleDeband, .saveDeband, .togglePhotoTransition, .savePhotoTransition:
+            return onEffectKey?(action) ?? false
         case .toggleKeepZoom, .saveKeepZoom, .toggleZoomCarry, .saveZoomCarry, .rememberZoom, .cycleZoomStops, .saveZoomStops:
             return onZoomKey?(action) ?? false
         case .cyclePanIndicators, .savePanIndicators: return onPanIndicatorKey?(action) ?? false
