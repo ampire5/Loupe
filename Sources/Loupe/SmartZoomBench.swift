@@ -9,6 +9,9 @@ import LoupeCore
     static func run() -> Never {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory); app.finishLaunching()
+        let setup = DetectorSetup.load(from: DetectorSetup.fileURL).0
+        let directors = setup.modes.filter { $0.composition.hasDirectorStyle }
+        print("Director profiles: \(directors.count)")
         print("round\taction\tmain-thread-ms")
         for round in 1...5 {
             let window = NSWindow(contentRect: CGRect(x: 100, y: 100, width: 1100, height: 850),
@@ -28,6 +31,11 @@ import LoupeCore
             var state = SmartZoomPanel.Snapshot(mode: .frame, profile: "balanced", profiles: ["balanced", "portrait", "scene"],
                 groups: groups, selected: groups.first, kinds: kinds, options: .init(), size: 0.85,
                 note: "Group: Face · All selected objects retained", showsBoxes: false, canEditProfile: true, camera: .init(enabled: true), canPreview: true)
+            if let director = directors.first {
+                state.options = director.composition
+                state.directorProfiles = Set(directors.map(\.name))
+                state.profiles += directors.map(\.name)
+            }
             host.register(SlotTabDescriptor(id: FolderSlotSettings.smartzoom, title: "SmartZoom", singleton: true) { _ in
                 let page = panel ?? SmartZoomPanel(); panel = page
                 page.source = { state }
@@ -85,7 +93,8 @@ import LoupeCore
                 state.camera.maximumFitScale = 2.5
                 state.camera.intensity = 0.85
                 state.camera.ending = .subject
-                state.profile = "balanced"
+                state.profile = directors.first?.name ?? "balanced"
+                state.camera.attention = true
                 state.selected = .face
                 panel.refresh()
                 for i in [0, 1, 2, 0] {

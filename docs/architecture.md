@@ -724,6 +724,15 @@ Vision uses `Settings.editConfigFile` for global defaults. Framing and Tools are
 The controller publishes route start and end to the sidebar and skips per-frame group evaluation.
 `ZoomRules(config:editingProfile:)` keeps the editable profile accessible while its detector is unavailable.
 The viewer uses the ordinary initializer and continues to fall back to Vision.
+A named profile can carry a bounded detector-specific reference table in `director-style`.
+`DirectorStyle` scores nearby Auto crops inside the ordinary protection solver. The
+`scene-context` flag changes reference weights using the current category counts.
+Pan-only and explicit steady centers bypass this step. The private reference table stays
+in the detector profile and is retained in learned profile snapshots.
+`cinematic-attention` enables `CameraAttention` on the existing plan. It checks
+per-subject visibility and detail, including partial crops during interpolated moves,
+before reordering or dropping stops. The chosen ending and required group opening stay fixed.
+See `DirectorStyleTests` and the [SmartZoom panel measurements](bench/director-framing.md).
 The Interface settings control movement independently of the photo-transition style. View › Preview
 Cinematic Motion runs one route for the current photo. See `CinematicPathTests` and `--cinematic-bench`.
 

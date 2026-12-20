@@ -23,6 +23,7 @@ package struct CinematicPlan: Sendable {
     var opensWithGroup: Bool
     var primary: ViewTransform?
     var ambiguous: Bool
+    var attention: CameraAttention?
 
     package init(views: [ViewTransform], opensWithGroup: Bool = false,
                  primary: ViewTransform? = nil, ambiguous: Bool = false) {
@@ -86,7 +87,7 @@ package struct CinematicPlan: Sendable {
             visit(opening, used: 0, travel: 0, reward: 0)
         }
         if !Self.same(best.last ?? start, final) { best.append(final) }
-        return best
+        return attention?.refine(start: start, stops: best, keepOpening: !opening.isEmpty) ?? best
     }
 
     private static func same(_ a: ViewTransform, _ b: ViewTransform) -> Bool {
@@ -142,7 +143,7 @@ package struct CinematicMove {
 
 extension Config {
     package static let profileCameraKeys: Set<String> = [
-        "smart-zoom", "cinematic-motion", "cinematic-style", "cinematic-ending", "cinematic-close-ups",
+        "smart-zoom", "cinematic-motion", "cinematic-style", "cinematic-ending", "cinematic-close-ups", "cinematic-attention",
         "cinematic-move-duration", "cinematic-pause-duration", "cinematic-max-zoom", "cinematic-intensity"
     ]
 

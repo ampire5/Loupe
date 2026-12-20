@@ -13,6 +13,7 @@ public struct SubjectComposition: Equatable, Sendable {
     public var support: CGRect? = nil
     public var circles: [Region] = []
     public var protectedRegions: [Region] = []
+    var directorScene: DirectorScene?
     var adaptiveContext = 0.0
     var contextRegions: [Region] = []
 
@@ -110,6 +111,7 @@ extension SubjectFraming {
         var result = SubjectComposition(frame: valid, desiredCenter: CGPoint(x: sx / total, y: sy / total),
                                         maxZoom: options.maxZoom.isFinite ? min(max(options.maxZoom, 0.25), 4) : 1,
                                         panOverflow: options.panOverflow, objects: objects)
+        result.directorScene = options.directorStyle?.prepare(boxes, framing: framing, adapt: options.sceneContext)
         result.support = validRect(union)
         result.circles = circles
         let selectedOnly = options.protectionScope == .selected

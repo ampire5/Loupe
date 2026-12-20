@@ -19,6 +19,10 @@ public struct CompositionOptions: Equatable, Sendable {
     public var protectionScope = ProtectionScope.all
     /// Zoom share worth giving up to keep one more whole category in Auto.
     public var adaptiveContext = 0.0
+    var directorStyle: DirectorStyle?
+    private(set) var directorData: String?
+    public var hasDirectorStyle: Bool { directorStyle != nil }
+    public var sceneContext = true
     public var steadyFraming = true
     public init() {}
 
@@ -40,6 +44,13 @@ public struct CompositionOptions: Equatable, Sendable {
         case "adaptive-context":
             guard let v = Self.share(value, in: 0...1) else { return false }
             adaptiveContext = v
+        case "director-style":
+            guard let style = DirectorStyle(value) else { return false }
+            directorStyle = style
+            directorData = value
+        case "scene-context":
+            guard ["yes", "no"].contains(value.lowercased()) else { return false }
+            sceneContext = value.lowercased() == "yes"
         case "steady-framing":
             guard ["yes", "no"].contains(value.lowercased()) else { return false }; steadyFraming = value.lowercased() == "yes"
         case "pan-overflow":
@@ -75,6 +86,7 @@ public struct CompositionOptions: Equatable, Sendable {
          "steady-framing": steadyFraming ? "yes" : "no",
          "pan-overflow": panOverflow.rawValue, "max-zoom": "\(maxZoom * 100)%", "margin": "\(margin * 100)%", "weight-normalization": normalization.rawValue,
          "weights": weights.sorted { $0.key.rawValue < $1.key.rawValue }.map { "\($0.key.rawValue):\($0.value)" }.joined(separator: ",")]
+        if hasDirectorStyle || !sceneContext { result["scene-context"] = sceneContext ? "yes" : "no" }
         if adaptiveContext > 0 { result["adaptive-context"] = "\(adaptiveContext * 100)%" }
         return result
     }

@@ -22,6 +22,29 @@ extension SubjectComposition {
     /// its nearest point changes pan first. Scale decreases only when either intersection cannot exist at all.
     public func resolve(_ t: ViewTransform, autoZoom: Bool, size: Double,
                         preferredCenter: CGPoint? = nil) -> Resolution {
+        if autoZoom, preferredCenter == nil, let scene = directorScene {
+            // Every alternative passes through the same hard constraints. Keep any
+            // optional regions that the original adaptive decision already retained.
+            var plain = self
+            plain.directorScene = nil
+            let base = plain.resolve(t, autoZoom: true, size: size)
+            guard base.transform.scale.isFinite, base.transform.scale > 0,
+                  t.imageSize.width > 0, t.imageSize.height > 0 else { return base }
+            if base.protectedCount > protectedRegions.count { plain.protectedRegions += contextRegions }
+            var best = base
+            var score = scene.score(base.transform)
+            let window = base.transform.visibleRect
+            for (dx, dy, factor) in [(0.0, 0.0, 0.9), (0, 0, 1.1), (-0.08, 0, 1),
+                                     (0.08, 0, 1), (0, -0.08, 1), (0, 0.08, 1)] {
+                let center = CGPoint(x: base.transform.center.x + dx * window.width / t.imageSize.width,
+                                     y: base.transform.center.y + dy * window.height / t.imageSize.height)
+                let candidate = plain.resolvedView(t, autoZoom: true, size: size * factor, preferredCenter: center)
+                guard candidate.transform != base.transform else { continue }
+                let reward = scene.score(candidate.transform)
+                if reward > score { best = candidate; score = reward }
+            }
+            return best
+        }
         let primary = resolvedView(t, autoZoom: autoZoom, size: size, preferredCenter: preferredCenter)
         guard autoZoom, adaptiveContext > 0, !contextRegions.isEmpty,
               t.imageSize.width > 0, t.imageSize.height > 0, primary.transform.scale > 0 else { return primary }

@@ -7,6 +7,7 @@ import QuartzCore
     struct Configuration: Equatable {
         var enabled = false
         var closeUps = false
+        var attention = false
         var panOnly = false
         var preview = false
         var afterBurst = false
