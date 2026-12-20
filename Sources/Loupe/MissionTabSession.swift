@@ -57,6 +57,11 @@ import LoupeCore
         }
     }
 
+    struct ToolbarPin: Codable, Equatable, Sendable {
+        var pinned: Bool
+        var tabsMode: String
+    }
+
     struct Snapshot: Codable, Equatable, Sendable {
         struct Entry: Codable, Equatable, Sendable {
             var id: Int
@@ -78,6 +83,7 @@ import LoupeCore
         var tabs: [Entry]
         var selected: Int
         var nextID: Int
+        var viewerToolbarPin: ToolbarPin?
     }
 
     private static func isPhotosAsset(_ url: URL) -> Bool {
@@ -91,6 +97,7 @@ import LoupeCore
 
     private(set) var tabs: [Tab]
     private(set) var selected: Int
+    var viewerToolbarPin: ToolbarPin?
     private var nextID = 2
     private var recentlyClosed: [(index: Int, tab: Tab)] = []
     var canReopen: Bool { !recentlyClosed.isEmpty }
@@ -114,7 +121,7 @@ import LoupeCore
             return Snapshot.Entry(id: tab.id, folder: tab.folder, saved: saved,
                                   scroll: tab.history.scroll(for: location), pinned: tab.pinned,
                                   viewer: tab.viewer, view: tab.view, gallery: tab.gallery, zoomMemory: tab.zoomMemory, start: tab.start, source: source, places: tab.surface == .places, surfaceTitle: tab.surfaceTitle)
-        }, selected: selected, nextID: nextID)
+        }, selected: selected, nextID: nextID, viewerToolbarPin: viewerToolbarPin)
     }
 
     func namedWindow(frame: CGRect, screen: String?, fullScreen: Bool) -> SessionSnapshot.Window {
@@ -228,6 +235,7 @@ import LoupeCore
             return tab
         }
         recentlyClosed.removeAll()
+        viewerToolbarPin = snapshot.viewerToolbarPin
         selected = snapshot.selected
         nextID = max(nextID, snapshot.nextID)
         return true

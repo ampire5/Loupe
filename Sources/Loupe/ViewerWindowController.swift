@@ -187,19 +187,23 @@ import UniformTypeIdentifiers
     }
     private var windowedToolbarWanted: Bool { windowedToolbarVisibility.wanted }
     private var fullScreenToolbarPin: Bool?
-    /// Full screen starts from the windowed pin, then can change it for that visit only.
+    /// Only viewer commands change the saved pin. File View pins the native host independently.
     private var toolbarPinnedOverride: Bool? {
         get { isFullScreen ? fullScreenToolbarPin : windowedToolbarPin }
         set {
-            if isFullScreen { fullScreenToolbarPin = newValue }
-            else { windowedToolbarPin = newValue }
+            if isFullScreen {
+                fullScreenToolbarPin = newValue
+                missionSessions?.viewerToolbarPin = newValue.map {
+                    .init(pinned: $0, tabsMode: appliedFullScreenTabs.rawValue)
+                }
+            } else { windowedToolbarPin = newValue }
         }
     }
     private var lastLayoutToolbarPinned: Bool?
     private var toolbarLayoutReconcileScheduled = false
     private var appliedFullScreenTabs = Settings.shared.config.fullScreenTabs
     private var fullScreenTabBarPinsToolbar: Bool {
-        Settings.shared.config.fullScreenTabs == .shown && (missionSessions?.tabs.count ?? 1) > 1
+        appliedFullScreenTabs == .shown && (missionSessions?.tabs.count ?? 1) > 1
     }
     private var toolbarVisibility: ViewerToolbarVisibility {
         guard isFullScreen else { return windowedToolbarVisibility }
@@ -207,9 +211,12 @@ import UniformTypeIdentifiers
     }
     private func fullScreenToolbarVisibility(pinOverride: Bool?) -> ViewerToolbarVisibility {
         let enabled = fullScreenToolbar
-        return ViewerToolbarVisibility(.fullScreen(enabled: enabled,
-                                                  tabsPinToolbar: pinOverride == nil && enabled && fullScreenTabBarPinsToolbar),
-                                       pinOverride: pinOverride)
+        // The workspace may arrive after willEnterFullScreen. Read the restored
+        // choice here so either launch order works and an explicit Hide still wins.
+        let saved = missionSessions?.viewerToolbarPin
+        let remembered = enabled && saved?.tabsMode == appliedFullScreenTabs.rawValue ? saved?.pinned : nil
+        return ViewerToolbarVisibility(.fullScreen(enabled: enabled, tabsPinToolbar: fullScreenTabBarPinsToolbar),
+                                       pinOverride: pinOverride ?? remembered)
     }
     private var viewerToolbarPinned: Bool { toolbarVisibility.pinned }
     private var toolbarWanted: Bool { toolbarVisibility.wanted }
@@ -706,11 +713,7 @@ import UniformTypeIdentifiers
                 self?.session.setFitUpscale(Settings.shared.config.fitUpscale)
                 self?.statsBar.apply(Settings.shared.config)
                 self?.updateInfoPanelFontSize()
-                if let self, self.appliedFullScreenTabs != Settings.shared.config.fullScreenTabs {
-                    self.appliedFullScreenTabs = Settings.shared.config.fullScreenTabs
-                    self.toolbarPinnedOverride = nil
-                    self.applyFullScreenToolbar()
-                }
+                self?.applyFullScreenTabs(Settings.shared.config.fullScreenTabs)
                 self?.updateStatus()
                 self?.applyStatsLayout()
                 self?.applyToastPosition()
@@ -4700,6 +4703,14 @@ import UniformTypeIdentifiers
         }
         statsBar.reveal()
         applyStatsLayout()
+    }
+
+    func applyFullScreenTabs(_ mode: FullScreenTabs) {
+        guard appliedFullScreenTabs != mode else { return }
+        appliedFullScreenTabs = mode
+        missionSessions?.viewerToolbarPin = nil
+        toolbarPinnedOverride = nil
+        applyFullScreenToolbar()
     }
 
     func toggleToolbarPin() {

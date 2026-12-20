@@ -84,6 +84,62 @@ import Testing
         #expect(browser.browserTab.collection.filter.text == "Coast")
     }
 
+    @Test(arguments: [false, true])
+    func restoredViewerKeepsAutoHideWithAlwaysVisibleTabs(quitInGrid: Bool) throws {
+        let registry = makeRegistry()
+        defer { close(registry) }
+        let defaults = UserDefaults.standard
+        let previous = defaults.object(forKey: "fullScreenToolbar")
+        defer { defaults.set(previous, forKey: "fullScreenToolbar") }
+        defaults.set(true, forKey: "fullScreenToolbar")
+        let folder = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let owner = try #require(registry.makeController?())
+        let original = try #require(owner.missionSessions)
+        owner.startEmpty()
+        original.pin(original.selected)
+        original.pin(owner.missionAdd(folder))
+        let photo = folder.appendingPathComponent("sample.png")
+        let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 2, pixelsHigh: 2,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0))
+        try #require(bitmap.representation(using: .png, properties: [:])).write(to: photo)
+        owner.open(photo)
+        owner.applyFullScreenTabs(.shown)
+        let originalWindow = try #require(owner.window)
+        NotificationCenter.default.post(name: NSWindow.willEnterFullScreenNotification, object: originalWindow)
+        let header = try #require(originalWindow.titlebarAccessoryViewControllers.first { $0.layoutAttribute == .bottom })
+        #expect(header.fullScreenMinHeight > 0)
+        owner.toggleToolbarPin()
+        #expect(header.fullScreenMinHeight == 0)
+        if quitInGrid {
+            owner.showHome(tab: .folders)
+            #expect(header.fullScreenMinHeight > 0)
+        }
+        owner.captureMission()
+        let data = try JSONEncoder().encode(original.snapshot())
+        let restored = try #require(registry.makeController?())
+        restored.applyFullScreenTabs(.shown)
+        let window = try #require(restored.window)
+        NotificationCenter.default.post(name: NSWindow.willEnterFullScreenNotification, object: window)
+        let snapshot = try JSONDecoder().decode(MissionTabSessions.Snapshot.self, from: data)
+        let sessions = try #require(restored.missionSessions)
+        let startup = try #require(snapshot.forStartup(restoreAll: false))
+        try #require(sessions.restore(startup))
+        restored.activateMission()
+        #expect(restored.isShowingHome == quitInGrid)
+        if quitInGrid { restored.open(photo) }
+        #expect(!restored.isShowingHome)
+        let tabs = try #require(window.titlebarAccessoryViewControllers.first { $0.layoutAttribute == .bottom })
+        #expect(!tabs.isHidden)
+        #expect(window.toolbar?.isVisible == true)
+        #expect(tabs.fullScreenMinHeight == 0)
+        restored.applyFullScreenTabs(.auto)
+        restored.applyFullScreenTabs(.shown)
+        #expect(tabs.fullScreenMinHeight > 0)
+        #expect(sessions.snapshot().viewerToolbarPin == nil)
+    }
+
     @Test func directGridSharesItsStripAcrossLogicalViewer() throws {
         let registry = makeRegistry()
         defer { close(registry) }

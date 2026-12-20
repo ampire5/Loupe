@@ -59,9 +59,12 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
   `ViewerToolbarController` reflects the session's zoom state in the native controls. Switching between Manual and
   SmartZoom replaces only the preset group in the active toolbar. When File View is active, the viewer's next
   toolbar layout picks up the current group on return. The zoom percentage opens the full controls in narrow windows.
-  `ViewerWindowController` reconciles `fullscreen-tabs`, the temporary B override and stats layout
+  `ViewerWindowController` reconciles `fullscreen-tabs`, the viewer pin and stats layout
   on tab strip layout, logical selection and settings changes. In the viewer, the default auto mode hides tabs and toolbar
   together. The shown mode keeps the whole header stable, and File View keeps its toolbar pinned.
+  `MissionTabSessions.Snapshot` stores the fullscreen viewer pin per window with the tabs mode it overrides.
+  Restoring only pinned tabs preserves this choice. File View never writes its own pin into the viewer preference.
+  Changing `fullscreen-tabs` clears the override. Older snapshots use the configured mode.
   `ViewerToolbarVisibility` derives the windowed reveal, fullscreen and status decisions from the current intent.
   The controller applies native auto-hide before the final visibility command and leaves unselected tabs alone.
   Fullscreen entry installs AppKit's edge tracking before the active surface applies pinning to the native host.
