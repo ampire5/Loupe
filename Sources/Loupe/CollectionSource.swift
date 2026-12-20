@@ -432,7 +432,7 @@ enum SessionCardAction {
             if let image { sourceTarget?.setImage(image, for: id) }
         } else if let s = shownSessions[id] {
             let files = s.snapshot.windows.flatMap(\.tabs).compactMap { tab -> URL? in
-                if case .file(let path, _) = tab, path.hasPrefix("/") { return URL(fileURLWithPath: path) }
+                if case .file(let path, _) = tab, path.hasPrefix("/") { return URL(fileURLWithPath: path, isDirectory: false) }
                 return nil
             }.prefix(4)
             var pictures: [CGImage] = []

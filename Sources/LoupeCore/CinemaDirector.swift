@@ -107,13 +107,15 @@ struct CinemaDirector {
         return r
     }
 
-    mutating func choose(original: [Int], limit: Int, automatic: Bool, group: Int?,
+    mutating func choose(original: [Int], limit: Int, automaticEndings: Set<Int>?, group: Int?,
                          variation: Int, skipRepeats: Bool) -> [ViewTransform] {
         let reference = rate(original)
         let last = original.last!
+        let automatic = automaticEndings != nil
+        let endings = automaticEndings?.union([last]) ?? [last]
         var choices: [([Int], Double)] = [(original, reference.value + 0.015)]
         func visit(_ path: [Int], _ used: Int, _ director: inout CinemaDirector) {
-            if let end = path.last, (automatic || end == last), path != original,
+            if let end = path.last, endings.contains(end), path != original,
                skipRepeats || path.count >= original.count {
                 let score = director.rate(path)
                 // An automatic ending can move a close-up from mid-route to the end.

@@ -57,3 +57,32 @@ first show, 7.9 ms for panel return, 10.7 ms to request the comparison and
 8.0 ms to request it again (main-thread CPU). The asynchronous estimates and
 subsequent layout are outside those request timings. The bench separately
 checks that nine rows appear and are reused on reopening.
+
+## Automatic ending eligibility (2026-12-20)
+
+A reported hand close-up was reproduced from cached detection boxes. Its target
+was a small region occupying about 2.5% of the image and touching the photo's
+boundary. The automatic Director route ended at that crop on three of five
+visits. After filtering independent fragments and constraining automatic endings,
+all five visits ended at the intact leading subject, alternating two scales.
+
+The same machine replayed 99 local records with nine profiles (891 cases), using
+`sampleDirector` and the cached boxes from `LOUPE_DIRECTOR_REPLAY`. The table
+compares the first two variations at each photo/profile combination.
+
+| Measure | Before | After |
+|---|---:|---:|
+| Plans with multiple target views | 297 | 297 |
+| Different Director routes | 202 | 144 |
+| Different Director final transforms | 194 | 130 |
+| Director endings at first composition | 210 | 228 |
+| Director cases with no move | 441 | 441 |
+| Median first plan and route time (ms) | 1.86 | 2.06 |
+| p95 first plan and route time (ms) | 5.39 | 5.88 |
+
+These debug-build measurements exclude detection and image I/O. The decrease in
+variation reflects the restriction on secondary endpoints. The replay measures
+route changes and invariants; visual acceptance of every crop requires inspection.
+`CinematicSubjectSelectionTests` covers hand-only targets, hand-and-object context,
+border fragments, anonymous foreground patches, weighted primary subjects and the
+four-view budget when anonymous targets precede a recognized subject.

@@ -16,7 +16,7 @@ public enum WindowTitle {
         switch tab {
         case .file(let path, _):
             if let url = URL(string: path), PhotosLocation.asset(in: url) != nil { url.lastPathComponent }
-            else { ArchivePath.shortName(URL(fileURLWithPath: path)) }
+            else { ArchivePath.shortName(URL(fileURLWithPath: path, isDirectory: false)) }
         case .gallery(_, _, _, _, let file, _): file ?? "Stash"
         case .home(let home), .homeOver(let home, _, _, _): title(of: home)
         }

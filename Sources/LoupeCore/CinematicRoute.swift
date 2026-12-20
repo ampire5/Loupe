@@ -25,6 +25,7 @@ package struct CinematicPlan: Sendable {
     var ambiguous: Bool
     var attention: CameraAttention?
     var alternatives: [ViewTransform] = []
+    var preferredEndings: [ViewTransform] = []
     var skipRepeats = true
 
     package init(views: [ViewTransform], opensWithGroup: Bool = false,
@@ -40,7 +41,10 @@ package struct CinematicPlan: Sendable {
         guard let first = views.first, maximumStops > 0 else { return [] }
         let final: ViewTransform
         switch ending {
-        case .automatic: final = style == .subtle || ambiguous ? first : primary ?? first
+        case .automatic:
+            let intended = style == .subtle || ambiguous ? first : primary ?? first
+            final = preferredEndings.isEmpty || preferredEndings.contains(intended) ? intended
+                : views.first(where: { preferredEndings.contains($0) }) ?? intended
         case .subject: final = primary ?? first
         case .group: final = first
         case .overview:
@@ -99,9 +103,13 @@ package struct CinematicPlan: Sendable {
             }
             let group = opensWithGroup && !Self.same(start, first)
                 ? candidates.firstIndex(where: { Self.same($0, first) }) : nil
+            let endings = Set(candidates.indices.dropFirst().filter {
+                preferredEndings.isEmpty || preferredEndings.contains(candidates[$0])
+            })
             var director = CinemaDirector(attention: attention, views: candidates)
             return director.choose(original: Array(1...best.count), limit: limit,
-                                   automatic: ending == .automatic, group: group == best.count && ending != .automatic ? nil : group,
+                                   automaticEndings: ending == .automatic ? endings : nil,
+                                   group: group == best.count && ending != .automatic ? nil : group,
                                    variation: variation, skipRepeats: skipRepeats)
         }
         return attention?.refine(start: start, stops: best, keepOpening: !opening.isEmpty) ?? best

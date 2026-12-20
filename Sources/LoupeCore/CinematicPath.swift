@@ -33,10 +33,12 @@ package enum CinematicPath {
         var fit = start.withMode(mode == .frame ? .fit : .actual(start.scale))
         fit.center = CGPoint(x: 0.5, y: 0.5)
         let emphasize = closeUps && mode == .frame
+        let subjects = CinematicSubjects(boxes: boxes, chain: chain, framing: framing)
         var plan = CinematicPlan(views: [])
         plan.skipRepeats = attention
-        if attention || director { plan.attention = CameraAttention(boxes: boxes, framing: framing, chain: chain) }
+        if attention || director { plan.attention = CameraAttention(subjects: subjects) }
         var favorite: SubjectKind?
+        var endingKinds = Set<SubjectKind>()
         var visitedRegions: [CGRect] = []
         var detailRegions: [CGRect] = []
         let cameraLimit = max(fit.scale, fit.fitScale * maximumFitScale)
@@ -54,10 +56,12 @@ package enum CinematicPath {
             let opening = adaptive && plan.views.isEmpty
             let shotOptions = adaptive && !opening ? detailOptions : options
             if kind.isCombination || opening {
-                compositions = SubjectFraming.composition(boxes, kind: kind, options: shotOptions,
-                                                          imageSize: fit.imageSize, framing: framing).map { [$0] } ?? []
+                let selected = kind.isCombination ? subjects.groupRegions(kind)
+                    : subjects.independentRegions(kind).map { SubjectComposition.Region(kind: kind, rect: $0) }
+                compositions = SubjectFraming.composition(boxes, selected: selected, expandHeads: !kind.isCombination,
+                    options: shotOptions, imageSize: fit.imageSize, framing: framing).map { [$0] } ?? []
             } else {
-                let rects = boxes.boxes(kind, framing: framing).compactMap(SubjectFraming.validRect)
+                let rects = subjects.independentRegions(kind)
                     .sorted { $0.midX == $1.midX ? $0.midY < $1.midY : $0.midX < $1.midX }
                 compositions = rects.compactMap { rect in
                     SubjectFraming.composition(boxes, selected: [.init(kind: kind, rect: rect)], expandHeads: true,
@@ -93,6 +97,9 @@ package enum CinematicPath {
                     guard target.scale >= overview.scale * 1.15 else { continue }
                 }
                 guard (changed || plan.views.isEmpty), !plan.views.contains(target) else { continue }
+                // Reserve the last slot for a recognized subject when the chain
+                // starts with several anonymous foreground patches.
+                if plan.views.count == 3, endingKinds.isEmpty, !subjects.preferredEnding(kind) { continue }
                 if multiple {
                     plan.opensWithGroup = true
                     plan.ambiguous = true
@@ -102,13 +109,14 @@ package enum CinematicPath {
                     // Stable sorting preserves chain order for equal weights.
                     plan.opensWithGroup = true
                     let members = kind.parts
-                    details = remaining.filter { members.contains($0) }.sorted {
+                    let eligible = members.filter { !subjects.independentRegions($0).isEmpty }
+                    details = remaining.filter { eligible.contains($0) }.sorted {
                         (options.weights[$0] ?? 1) > (options.weights[$1] ?? 1)
                     }[...]
                     if let top = details.first {
                         favorite = top
                         let weight = options.weights[top] ?? 1
-                        plan.ambiguous = members.contains { $0 != top && (options.weights[$0] ?? 1) >= weight }
+                        plan.ambiguous = eligible.contains { $0 != top && (options.weights[$0] ?? 1) >= weight }
                     }
                     remaining.removeAll { members.contains($0) }
                 }
@@ -121,6 +129,16 @@ package enum CinematicPath {
                         if compositions.count > 1 { plan.ambiguous = true }
                     }
                 }
+                // The profile's leading subject or group owns the resting frame.
+                // Equally weighted stand-alone members can give it different legitimate endings.
+                if endingKinds.isEmpty, subjects.preferredEnding(kind) {
+                    endingKinds.insert(kind)
+                    if plan.views.isEmpty, kind.isCombination, let top = details.first {
+                        let weight = options.weights[top] ?? 1
+                        endingKinds.formUnion(details.filter { (options.weights[$0] ?? 1) == weight })
+                    }
+                }
+                let preferred = endingKinds.contains(kind)
                 // Keep an already framed overview as a possible endpoint.
                 if director, mode == .frame, plan.alternatives.count < 2, target.scale > fit.scale * 1.15 {
                     // A second crop of this group, still subject to the same protection
@@ -128,9 +146,14 @@ package enum CinematicPath {
                     let scale = max(fit.scale, target.scale * 0.82)
                     let wider = composition.resolve(fit.withMode(.actual(scale)), autoZoom: false,
                         size: framingSize, preferredCenter: target.center).transform
-                    if CinematicPlan.distance(wider, fit) >= 0.10 { plan.alternatives.append(wider) }
+                    if CinematicPlan.distance(wider, fit) >= 0.10 {
+                        plan.alternatives.append(wider)
+                        if preferred { plan.preferredEndings.append(wider) }
+                    }
                 }
-                plan.views.append(changed ? target : fit)
+                let view = changed ? target : fit
+                plan.views.append(view)
+                if preferred { plan.preferredEndings.append(view) }
                 if plan.views.count == 4 { return plan }
                 if isDetail { detailRegions.append(contentsOf: composition.objects) }
                 else { visitedRegions.append(contentsOf: composition.objects) }

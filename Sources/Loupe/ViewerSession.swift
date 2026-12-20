@@ -792,6 +792,8 @@ import UniformTypeIdentifiers
     func setPhotosViewerVisible(_ visible: Bool) {
         guard photosViewerVisible != visible else { return }
         photosViewerVisible = visible
+        // File View has its own folder listing. A covered viewer can defer its refresh until it is shown again.
+        watcher.isPaused = !requestedCacheVisible || !visible
         if !visible {
             cancelPhotoTransition()
             longImage.cancelScreenStep()
@@ -824,7 +826,7 @@ import UniformTypeIdentifiers
         let sourceVisible = comparisonFiles != nil ? visible : (playlist?.isSourceOrdered != true || photosViewerVisible)
         let active = active && sourceVisible, visible = visible && sourceVisible
         self.lastActive = lastActive
-        watcher.isPaused = !visible
+        watcher.isPaused = !visible || !photosViewerVisible
         colorCorrector.isPaused = !visible
         guard active != isCacheActive || visible != isCacheVisible else { return }
         let cache = self.cache, id = cacheID

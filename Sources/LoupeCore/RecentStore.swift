@@ -51,8 +51,9 @@ public struct RecentEntry: Equatable, Sendable {
     public var opened: Date
     public var hidden: Bool
 
-    public var url: URL { kind == .pdf ? URL(fileURLWithPath: path, isDirectory: false) : URL(fileURLWithPath: path) }
-    public var coverURL: URL? { kind == .pdf ? url : file.map { url.appendingPathComponent($0) } }
+    /// The persisted kind is sufficient to construct a URL, even when its share is offline.
+    public var url: URL { URL(fileURLWithPath: path, isDirectory: kind == .folder) }
+    public var coverURL: URL? { kind == .pdf ? url : file.map { url.appendingPathComponent($0, isDirectory: false) } }
     public var displayTitle: String { title ?? url.lastPathComponent }
 }
 

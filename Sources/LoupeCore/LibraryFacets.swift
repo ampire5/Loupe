@@ -129,7 +129,7 @@ extension SubjectIndex {
 
 extension ThumbnailStore {
     func facetLocation(_ f: LibraryFilter) async -> ThumbnailLocation? {
-        guard let u = f.photo ?? f.folder?.appendingPathComponent(".scope") else { return nil }
+        guard let u = f.photo ?? f.folder?.appendingPathComponent(".scope", isDirectory: false) else { return nil }
         let resolve = locate
         return await Self.offActor { resolve(u) }
     }
@@ -178,7 +178,8 @@ extension ThumbnailStore {
                 let uuid = m.local ? try? root.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString : nil
                 if ThumbnailLocation.volumeKey(mountPoint: m.point, mountFrom: m.from, isLocal: m.local,
                                                volumeUUID: uuid) == loc.volume {
-                    return root.appendingPathComponent(loc.folder).appendingPathComponent(loc.name)
+                    return root.appendingPathComponent(loc.folder, isDirectory: true)
+                        .appendingPathComponent(loc.name, isDirectory: false)
                 }
             }
             return nil

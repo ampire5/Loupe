@@ -20,7 +20,7 @@ public enum RecentOpen {
         if let gallery = e.gallery { return .gallery(id: gallery.id, list: gallery.list) }
         guard folderExists else { return .notAvailable(name: e.displayTitle) }
         if e.kind == .pdf { return .file(e.url) }
-        if let file = e.file, fileExists { return .file(e.url.appendingPathComponent(file)) }
+        if let file = e.coverURL, fileExists { return .file(file) }
         return .folder(e.url)
     }
 

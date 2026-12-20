@@ -9,12 +9,14 @@ struct CameraAttention: Sendable {
     let targets: [Target]
 
     init?(boxes: SubjectBoxes, framing: DetectorFraming, chain: [SubjectKind]) {
-        var seen = Set<SubjectKind>()
+        self.init(subjects: CinematicSubjects(boxes: boxes, chain: chain, framing: framing))
+    }
+
+    init?(subjects: CinematicSubjects) {
         var result = [Target]()
-        for kind in chain.flatMap(\.parts) where seen.insert(kind).inserted {
-            for rect in boxes.boxes(kind, framing: framing) {
-                guard let valid = SubjectFraming.validRect(rect) else { continue }
-                result.append(Target(rect: valid, face: kind == .face || framing.heads.contains(kind)))
+        for kind in subjects.kinds {
+            for rect in subjects.independentRegions(kind) {
+                result.append(Target(rect: rect, face: kind == .face || subjects.framing.heads.contains(kind)))
                 // For crowded scenes retain the complete original plan.
                 if result.count > 64 { return nil }
             }

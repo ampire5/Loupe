@@ -142,7 +142,7 @@ public actor ThumbsWalk {
             guard let listed = await list(place), !Task.isCancelled else { break }
             var listing = CoverListing(names: CoverNames(files: [], folders: []))
             if case .listed(let value) = listed { listing = value }
-            let files = ThumbnailStore.finderSorted(listing.names.files).map { place.url.appendingPathComponent($0) }
+            let files = ThumbnailStore.finderSorted(listing.names.files).map { place.url.appendingPathComponent($0, isDirectory: false) }
             // Below the depth only: a folder at the depth is listed and its photos made, its subfolders left alone.
             // (Its card may still show a photo of a subfolder when Home shows it: `folderCard`'s own pick for a folder
             // without photos, Home's card, not the walk going deeper.)
@@ -156,7 +156,7 @@ public actor ThumbsWalk {
                 progress.folders.total = places.count
             }
             let stamps = network ? nil : Dictionary(
-                listing.fileStamps.map { (place.url.appendingPathComponent($0.key), $0.value) },
+                listing.fileStamps.map { (place.url.appendingPathComponent($0.key, isDirectory: false), $0.value) },
                 uniquingKeysWith: { first, _ in first })
             await prepare(files, stamps: stamps, location: place.location)
             guard !Task.isCancelled else { break }

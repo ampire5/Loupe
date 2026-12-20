@@ -1559,14 +1559,14 @@ import UniformTypeIdentifiers
                 openPhotos(album: album, asset: asset, restoring: true, restoringView: view.flatMap(SavedView.init(text:)))
                 return
             }
-            let url = URL(fileURLWithPath: path)
+            let url = URL(fileURLWithPath: path, isDirectory: false)
             if PDFFile.matches(url) {
                 showPDF(url, view: view, restoring: true)
                 return
             }
             clearCustomViewer()
             session.open(url, view: view.flatMap(SavedView.init(text:)))
-            window?.title = URL(fileURLWithPath: path).lastPathComponent
+            window?.title = url.lastPathComponent
         case .gallery(let id, let list, let index, let count, _, _):
             let context = list.map { StashGalleryListContext(variables: $0, index: index ?? 0, count: count) }
             // As from a Recent card: Home stays while Stash is asked; a gallery that cannot be reached is a toast there.
@@ -2421,7 +2421,7 @@ import UniformTypeIdentifiers
             switch sessionTab() {
             case .file(let path, let view):
                 tab.viewer = URL(string: path).flatMap { PhotosLocation.asset(in: $0) != nil ? $0 : nil }
-                    ?? URL(fileURLWithPath: path)
+                    ?? URL(fileURLWithPath: path, isDirectory: false)
                 tab.view = view
                 tab.gallery = nil
             case .gallery:
@@ -3807,14 +3807,14 @@ import UniformTypeIdentifiers
             toast.show("Path copied")
             return
         case .showInFinder:
-            let file = entry.file.map { entry.url.appendingPathComponent($0) }
+            let file = entry.coverURL
             NSWorkspace.shared.activateFileViewerSelecting([file.flatMap { ArchivePath.split($0)?.archive } ?? file ?? entry.url])
             return
         }
         guard let recent = session.recent, let visit = recent.visitToken(for: entry.url) else { return }
         // A share that does not answer within a second is tried as if it were there.
         recentOpen.submit(inCurrentTab: force == nil) {
-            let file = entry.file.map { entry.url.appendingPathComponent($0) }
+            let file = entry.kind == .pdf ? nil : entry.coverURL
             let inArchive = entry.kind == .archive
             let paths = [entry.path] + (file.map { inArchive ? [] : [$0.path] } ?? [])
             let found = await HomeGrid.availability(of: paths, timeout: .seconds(1))

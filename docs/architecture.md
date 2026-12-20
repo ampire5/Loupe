@@ -145,6 +145,8 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
    Read-only volumes and permission errors remain ordinary failures in single and batch removal.
    Trash failures on volumes without a Trash share one permanent-delete confirmation. Changed folders
    refresh through the current listing stream, or through a single reload for recursive views.
+   File View pauses the covered viewer's folder watcher. The browser owns visible listing updates;
+   the viewer records missed folder events and refreshes on return when needed.
    Local File View folders send one stamped filesystem listing. Shares can still send names ahead of stamps.
    A remembered or catalog listing can supply the grid while live enumeration runs. Closing or changing the
    listing discards a finished enumeration that has lost its request.
@@ -811,9 +813,16 @@ in the detector profile and is retained in learned profile snapshots.
 `cinematic-attention` enables `CameraAttention` on the existing plan. It checks
 per-subject visibility and detail, including partial crops during interpolated moves,
 before reordering or dropping stops. The chosen ending and required group opening stay fixed.
+`CinematicSubjects` selects independent stops from the cached boxes. Isolated hand
+details, small border fragments with intact alternatives, and weak foreground patches
+within a person may remain in group context without becoming individual close-ups.
+An unlabelled saliency region yields to recognized subjects. The plan keeps eligible
+automatic endings separate from intermediate targets, including protected wider variants.
 In Director mode, `CinematicPath` also proposes up to two wider protected variants.
 `CinemaDirector` ranks ordered paths of at most three stops using a frozen linear
-model. Only Automatic can switch endpoints. The viewer's `CinematicController`
+model. Automatic can vary among the leading composition and its eligible highest-weight
+members, or distinct instances of a leading kind. Secondary targets can still connect
+the route. The viewer's `CinematicController`
 counts actual play starts per URL for the latest 64 photos and cycles through up to
 five near-scoring distinct routes. It retains no pixels and does not persist history.
 The expandable comparison in `SmartZoomPanel` computes weighted reference summaries

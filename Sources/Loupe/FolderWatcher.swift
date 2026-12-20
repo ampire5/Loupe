@@ -29,6 +29,7 @@ import LoupeCore
             DebugLog.log("folder watch \(folder.lastPathComponent): \(isPaused ? "paused" : "resumed")")
             if isPaused {
                 cancelPoll()
+                if debounceTask != nil { missedSince = missedSince ?? .now }
                 debounceTask?.cancel()   // the re-read when the pause is lifted covers it
                 debounceTask = nil
             } else {

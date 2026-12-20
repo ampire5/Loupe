@@ -84,7 +84,7 @@ extension ThumbnailStore {
     /// folder already synced under the mount table's key keeps it for the session: syncing it again under the
     /// resolved one would leave the first rows behind as a second folder in the catalog.
     public func knowLocation(of folder: URL, _ location: ThumbnailLocation) {
-        let dir = folder.appendingPathComponent("_").deletingLastPathComponent()
+        let dir = folder.appendingPathComponent("_", isDirectory: false).deletingLastPathComponent()
         guard locations[dir] == nil || shareLocated.contains(dir) else { return }
         if let open = folders[dir], !open.provisional { return }
         shareLocated.remove(dir)

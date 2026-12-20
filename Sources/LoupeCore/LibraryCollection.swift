@@ -159,7 +159,7 @@ public enum LibraryCollection {
 extension ThumbnailStore {
     public func collectionContext(_ folder: URL) async -> ThumbnailLocation? {
         let resolve = locate
-        return await Self.offActor { resolve(folder.appendingPathComponent(".scope")) }
+        return await Self.offActor { resolve(folder.appendingPathComponent(".scope", isDirectory: false)) }
     }
 
     public func collectionSets() async throws -> [LibrarySet] {

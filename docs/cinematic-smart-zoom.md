@@ -85,8 +85,9 @@ in that tie. A member omitted from the standalone chain never gets its own close
 
 The profile chain chooses eligible subjects. Weights influence the group center and the favorite.
 The ending choice sets the destination without modifying the ordinary saved view.
-An independent per-class ending priority is a possible extension if users want to distinguish
-a subject that balances a group from one that should close the route.
+In Director style, Automatic can vary the route and the framing of the leading composition.
+For a group, its highest-weight individually eligible members can also end the route; equal
+weights preserve alternatives. Lower-weight details can help tell the story along the way.
 
 The equivalent global settings in `loupe.conf` are
 
@@ -110,6 +111,11 @@ Style values are `subtle`, `cinematic`, `explore`. Ending values are `automatic`
    weighting, protection margins, crop limits and pan policy. A leading combination opens access
    to nested details. A detail must gain at least 15% in scale after applying strength and protection.
    Test actual occupied rectangles so an object between group members remains eligible.
+   The independent stops need a plausible subject. Isolated hands, small cut-off regions near
+   the photo boundary when another intact subject is available, and small unlabelled patches
+   inside a person can remain contextual. An explicit group can still frame a hand with an object.
+   Saliency is a fallback when there is no recognized target, and an independent foreground
+   object can support the route without replacing the recognized leading subject at its end.
 2. **Choose the destination.** Reserve it before choosing intermediate views. Keep up to four
    candidates in profile order. A group can establish context before a detail. If the group is
    the destination, avoid showing it twice.

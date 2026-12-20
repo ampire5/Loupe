@@ -34,7 +34,7 @@ public enum SessionRestorePlan {
                 case .home(let home):
                     return .home(home, notAvailable: nil, keeps: nil)
                 case .file(let path, _) where exists(path) == false:
-                    return .home(.recent, notAvailable: URL(fileURLWithPath: path).lastPathComponent, keeps: tab)
+                    return .home(.recent, notAvailable: URL(fileURLWithPath: path, isDirectory: false).lastPathComponent, keeps: tab)
                 default:
                     return i == selected ? .open(tab) : .lazy(tab)
                 }

@@ -165,6 +165,6 @@ import Foundation
         let s = store()
         enter(s, "/photos/Trip")
         #expect(s.shown(limit: 24).first?.displayTitle == "Trip")
-        #expect(s.shown(limit: 24).first?.url == URL(fileURLWithPath: "/photos/Trip"))
+        #expect(s.shown(limit: 24).first?.url == folder("/photos/Trip"))
     }
 }
