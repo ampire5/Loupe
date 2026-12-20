@@ -2,6 +2,34 @@ import Foundation
 import LoupeCore
 import QuartzCore
 
+/// One immutable camera leg, shared by the main-thread route and the render clock.
+/// Sampling on the presentation clock keeps the camera independent of UI delivery latency.
+final class CinematicFlight: ViewerMotion {
+    let owner: URL
+    let from: ViewTransform
+    let to: ViewTransform
+    let started: CFTimeInterval
+    let move: CinematicMove
+
+    init(owner: URL, from: ViewTransform, to: ViewTransform, started: CFTimeInterval, move: CinematicMove) {
+        self.owner = owner
+        self.from = from
+        self.to = to
+        self.started = started
+        self.move = move
+    }
+
+    func isFinished(at time: CFTimeInterval) -> Bool { time - started >= move.duration }
+
+    func frame(at time: CFTimeInterval) -> ViewTransform {
+        move.frame(from: from, to: to, fraction: (time - started) / move.duration)
+    }
+
+    func sample(at time: CFTimeInterval) -> ViewerMotionSample {
+        .init(transform: frame(at: time), finished: isFinished(at: time))
+    }
+}
+
 /// One route owns the transform until a gesture takes over, the visit changes, or the route finishes.
 @MainActor final class CinematicController {
     struct Configuration: Equatable {
@@ -55,13 +83,6 @@ import QuartzCore
         }
     }
 
-    private struct Leg {
-        var from: ViewTransform
-        var to: ViewTransform
-        var started: CFTimeInterval
-        let move: CinematicMove
-    }
-
     private struct Route {
         let id: UInt64
         let visit: Visit
@@ -72,7 +93,7 @@ import QuartzCore
         var retriedAppearance = false
         var firstPresentation: CFTimeInterval?
         var targets: [ViewTransform]?
-        var leg: Leg?
+        var leg: CinematicFlight?
         var targetIndex = 0
     }
 
@@ -92,6 +113,7 @@ import QuartzCore
     var visit: Visit? { route?.visit }
     var needsAppearance: Bool { route.map { $0.request == nil && $0.firstPresentation == nil } ?? false }
     var isMoving: Bool { route?.leg != nil }
+    var flight: CinematicFlight? { route?.leg }
 
     func begin(_ visit: Visit, fit: ViewTransform, configuration: Configuration) {
         cancel()
@@ -145,9 +167,8 @@ import QuartzCore
 
     func tick(at time: CFTimeInterval) {
         guard let current = route, let leg = current.leg else { return }
-        let fraction = (time - leg.started) / leg.move.duration
-        if fraction < 1 {
-            onTransform?(leg.move.frame(from: leg.from, to: leg.to, fraction: fraction))
+        if !leg.isFinished(at: time) {
+            onTransform?(leg.frame(at: time))
             return
         }
         route?.leg = nil
@@ -267,9 +288,10 @@ import QuartzCore
     }
 
     private func startLeg(from: ViewTransform, to: ViewTransform, final: Bool, config: Configuration) {
+        guard let owner = route?.visit.url else { return }
         let move = CinematicMove(from: from, to: to, style: config.style, baseMS: config.movementMS,
                                  final: final, intensity: config.panOnly ? 0 : config.intensity, maximumFitScale: config.maximumFitScale)
-        route?.leg = Leg(from: from, to: to, started: CACurrentMediaTime(), move: move)
+        route?.leg = CinematicFlight(owner: owner, from: from, to: to, started: CACurrentMediaTime(), move: move)
         onFrames?(true)
     }
 

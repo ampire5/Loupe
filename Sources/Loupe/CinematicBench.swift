@@ -549,7 +549,9 @@ import QuartzCore
         guard let window = controller.window else { throw Failure(description: "viewer window unavailable") }
         let view = controller.viewerView, session = controller.session
         defer { window.close() }
-        window.setContentSize(NSSize(width: 940, height: 660))
+        if (CommandLine.arguments.contains("--cadence-probe") || CommandLine.arguments.contains("--motion-probe")), let screen = NSScreen.main {
+            window.setContentSize(NSSize(width: screen.visibleFrame.width * 0.8, height: screen.visibleFrame.height * 0.8))
+        } else { window.setContentSize(NSSize(width: 940, height: 660)) }
         window.level = .floating
         window.collectionBehavior.insert(.canJoinAllSpaces)
         window.center()
@@ -617,6 +619,15 @@ import QuartzCore
         try require(session.smartZoom.mode == .frame, "Auto SmartZoom did not activate")
         session.openSource(files, current: files[0])
         try await wait("initial photo did not load") { session.cinematicVisit?.url == files[0] }
+
+        if CommandLine.arguments.contains("--cadence-probe") {
+            try await exerciseCadence(view, session: session, window: window, reader: reader, thumbs: thumbs, file: files[0])
+            return
+        }
+        if CommandLine.arguments.contains("--motion-probe") {
+            try await exerciseViewerMotion(view, session: session, window: window)
+            return
+        }
 
         if CommandLine.arguments.contains("--space-loss") {
             window.level = .normal
@@ -934,6 +945,190 @@ import QuartzCore
         print("Manual, SmartZoom, Cinema, power resume and folder edge passed")
         print(String(format: "camera preview %.3f ms CPU, camera photo step %.3f ms CPU", previewCPU, stepCPU))
         print("positive Fit, cached/late endpoint, static and Reduce Motion, saved view, press, filmstrip and profile cancellation, X2, stale visit, idle")
+    }
+
+    private static func exerciseCadence(_ view: ViewerView, session: ViewerSession, window: NSWindow,
+                                        reader: FileReader, thumbs: ThumbnailStore, file: URL) async throws {
+        struct Presented: Sendable {
+            let transform: ViewTransform
+            let input: Double
+            let time: Double
+        }
+        let shown = OSAllocatedUnfairLock(initialState: [Presented]())
+        let made = OSAllocatedUnfairLock(initialState: 0)
+        var ticks: [(target: Double, cpu: Double)] = []
+        var outcome: CinematicController.Outcome?
+        let refresh = Double(window.screen?.maximumFramesPerSecond ?? 60)
+        let period = 1 / refresh
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let copies = try await Task.detached(priority: .utility) {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            return try (0..<96).map { index in
+                let url = folder.appendingPathComponent("photo-\(index).jpg", isDirectory: false)
+                try FileManager.default.linkItem(at: file, to: url)
+                return url
+            }
+        }.value
+        let stamp = try await reader.stamp(file, priority: 0)
+        let stamps = Dictionary(uniqueKeysWithValues: copies.map { ($0, stamp) })
+        await thumbs.setOnThumbnail { _ in made.withLock { $0 += 1 } }
+        view.setCinematicBenchTransformPresentation { transform, input, time in
+            guard time > 0 else { return }
+            shown.withLock { if $0.count < 4096 { $0.append(.init(transform: transform, input: input, time: time)) } }
+        }
+        view.cinematicBenchTick = { target, cpu in
+            if ticks.count < 4096 { ticks.append((target, cpu)) }
+        }
+        view.onCinematicRouteResolved = { _, result in outcome = result }
+        defer { view.cinematicBenchTick = nil; view.setCinematicBenchTransformPresentation(nil) }
+        view.cinematicConfiguration = .init(enabled: true, closeUps: true, attention: true, style: .director,
+                                              movementMS: 1400, pauseMS: 0, maximumFitScale: 2,
+                                              intensity: 1, maximumStops: 1)
+        try await wait("initial camera did not settle") { !view.isCinematicRouteInProgress }
+        func stats(_ values: [Double]) -> String {
+            let sorted = values.sorted()
+            guard !sorted.isEmpty else { return "none" }
+            return String(format: "%.2f/%.2f/%.2f", sorted[sorted.count / 2], sorted[sorted.count * 95 / 100], sorted.last!)
+        }
+        let manual = CommandLine.arguments.contains("--cadence-manual")
+        let rounds = CommandLine.arguments.contains("--cadence-short") ? 4 : 8
+        let backgroundStart = rounds / 2
+        if manual { view.photoTransitionConfiguration = .init(style: .opticalFlowRaw, durationMS: 600) }
+        for round in 0..<rounds {
+            let background = round >= backgroundStart
+            if !window.isKeyWindow { try await bringShowWindowForward(window, view: view) }
+            var fit = session.transform.withMode(.fit)
+            fit.center = CGPoint(x: 0.5, y: 0.5)
+            session.transform = fit
+            try await Task.sleep(for: .milliseconds(200))
+            shown.withLock { $0.removeAll(keepingCapacity: true) }
+            ticks.removeAll(keepingCapacity: true)
+            outcome = nil
+            var stalls: [(Double, Double)] = []
+            let before = made.withLock { $0 }
+            if manual {
+                let previous = session.playlist?.current
+                view.perform(.action(round.isMultiple(of: 2) ? .next : .previous), at: CACurrentMediaTime(), fresh: true)
+                try await wait("manual camera did not begin") {
+                    session.cinematicVisit?.url != previous && view.isCinematicRouteInProgress
+                }
+            } else { try require(view.previewCinematicRoute(), "cadence preview rejected") }
+            try await wait("camera did not start its moving leg") { !view.isCinematicDisplayDriverIdle }
+            if background {
+                let offset = (round - backgroundStart) * 24
+                let batch = Array(copies[offset..<offset + 24])
+                _ = await thumbs.setRequest(window: 98765,
+                    ThumbnailRequest(files: batch, current: -1, visible: Array(batch.indices), isKey: false, isHome: true),
+                    stamps: stamps.filter { batch.contains($0.key) })
+            }
+            if CommandLine.arguments.contains("--cadence-stall"), background {
+                // Diagnostic-only main-queue stalls to check that the render clock
+                // continues presenting the moving camera during unrelated UI work.
+                for _ in 0..<2 {
+                    try await Task.sleep(for: .milliseconds(260))
+                    let start = CACurrentMediaTime()
+                    usleep(45_000)
+                    stalls.append((start, CACurrentMediaTime()))
+                }
+            }
+            try await wait("cadence route did not settle") { !view.isCinematicRouteInProgress }
+            try await Task.sleep(for: .milliseconds(100))
+            let frames = shown.withLock { $0.sorted { $0.time < $1.time } }
+            let end = session.transform
+            try require(outcome == .settled, "camera finished with \(String(describing: outcome)), key \(window.isKeyWindow), visible \(window.occlusionState.contains(.visible))")
+            try require(end != fit && ticks.count > 5, "no moving camera in cadence probe")
+            let firstTick = ticks[0].target, lastTick = ticks[ticks.count - 1].target
+            let moving = frames.filter { $0.time >= firstTick && $0.time <= lastTick && $0.transform != fit && $0.transform != end }
+            guard moving.count > 5 else {
+                throw Failure(description: "no presented camera movement")
+            }
+            let gaps = zip(moving, moving.dropFirst()).map { $1.time - $0.time }
+            let inputGaps = zip(ticks, ticks.dropFirst()).map { $1.target - $0.target }
+            let phase = zip(moving, moving.dropFirst()).map { abs(($1.input - $0.input) - ($1.time - $0.time)) * 1000 }
+            if !CommandLine.arguments.contains("--cadence-main-clock") {
+                for (start, end) in stalls {
+                    try require(moving.contains { $0.input > start && $0.input < end && $0.time > start && $0.time < end },
+                                "camera failed to sample and present during a main-queue stall")
+                }
+            }
+            print("CADENCE", background ? "thumbs" : "quiet", "round", round,
+                  "refresh", refresh, "ticks", ticks.count, "presented", moving.count,
+                  "mainCPU", stats(ticks.map(\.cpu)), "tickGaps", stats(inputGaps.map { $0 * 1000 }),
+                  "gaps", stats(gaps.map { $0 * 1000 }), "late", gaps.filter { $0 > period * 1.5 }.count,
+                  "phase", stats(phase), "thumbs", made.withLock { $0 } - before)
+            fflush(nil)
+        }
+        _ = await thumbs.setRequest(window: 98765, nil, stamps: [:])
+    }
+
+    private static func exerciseViewerMotion(_ view: ViewerView, session: ViewerSession, window: NSWindow) async throws {
+        struct Presentation: Sendable { let transform: ViewTransform; let sampled: Double; let shown: Double }
+        let frames = OSAllocatedUnfairLock(initialState: [Presentation]())
+        view.cinematicConfiguration.enabled = false
+        view.cancelPhotoTransition()
+        view.setUpscaleVisibility(true, active: true)
+        view.setCinematicBenchTransformPresentation { transform, sampled, shown in
+            guard shown > 0 else { return }
+            frames.withLock { if $0.count < 4096 { $0.append(.init(transform: transform, sampled: sampled, shown: shown)) } }
+        }
+        defer { view.setCinematicBenchTransformPresentation(nil) }
+        try require(Settings.shared.config.zoomAnimationMilliseconds >= 400, "motion probe needs zoom-animation of at least 400 ms")
+
+        func measure(_ name: String, start: () -> Void) async throws {
+            if !window.isKeyWindow { try await bringShowWindowForward(window, view: view) }
+            try await Task.sleep(for: .milliseconds(100))
+            frames.withLock { $0.removeAll(keepingCapacity: true) }
+            start()
+            try await wait("\(name) did not animate") { !view.isCinematicDisplayDriverIdle }
+            try await Task.sleep(for: .milliseconds(100))
+            let stalledAt = CACurrentMediaTime()
+            usleep(45_000)
+            let resumedAt = CACurrentMediaTime()
+            try await wait("\(name) remained active") { view.isCinematicDisplayDriverIdle }
+            try await Task.sleep(for: .milliseconds(100))
+            let records = frames.withLock { $0.sorted { $0.shown < $1.shown } }
+            let during = records.filter { $0.sampled > stalledAt && $0.sampled < resumedAt && $0.shown < resumedAt }
+            try require(window.isKeyWindow && !during.isEmpty, "\(name) failed to present during the main-queue delay")
+            try require(session.transform.offset == .zero && session.transform.stretch == nil, "\(name) left a stretch")
+            print("MOTION", name, "frames", records.count, "during main stall", during.count, "scale", session.transform.scale)
+            fflush(nil)
+        }
+
+        session.transform = session.transform.withMode(.fit)
+        try await measure("zoom") { view.setManualZoom(percent: 150) }
+        try require(abs(session.transform.scale - 1.5) < 1e-8, "zoom endpoint changed")
+        var centred = session.transform
+        centred.center = CGPoint(x: 0.5, y: 0.5)
+        session.transform = centred
+        try await measure("pan-coast") { view.debugRelease(velocity: CGVector(dx: 900, dy: -250)) }
+        try require(session.transform.center != centred.center, "pan coast did not move")
+        var edge = session.transform
+        edge.center = CGPoint(x: 0, y: 0.5)
+        session.transform = edge.clamped
+        view.debugDrag(by: CGVector(dx: 400, dy: 0))
+        try await measure("edge-spring") { view.debugRelease(velocity: .zero) }
+        session.transform = session.transform.withMode(.actual(0.75))
+        try await measure("zoom-coast") { view.debugZoomRelease(velocity: 1, stops: [.percent(100)]) }
+        try require(abs(session.transform.scale - 1) < 1e-8, "zoom coast missed its detent")
+
+        view.debugRelease(velocity: CGVector(dx: -850, dy: 200))
+        try await wait("handoff coast did not start") { !view.isCinematicDisplayDriverIdle }
+        try await Task.sleep(for: .milliseconds(100))
+        view.setManualZoom(percent: 125)
+        try await wait("handoff zoom did not settle") { view.isCinematicDisplayDriverIdle }
+        let settled = session.transform
+        try await Task.sleep(for: .milliseconds(200))
+        try require(abs(settled.scale - 1.25) < 1e-8 && session.transform == settled,
+                    "an interrupted coast changed the replacement zoom")
+
+        view.setManualZoom(percent: 150)
+        try await wait("visibility test did not start") { !view.isCinematicDisplayDriverIdle }
+        view.setUpscaleVisibility(false, active: false)
+        try require(view.isCinematicDisplayDriverIdle && abs(session.transform.scale - 1.5) < 1e-8,
+                    "hiding the window left a zoom flight alive")
+        view.setUpscaleVisibility(true, active: true)
+        print("MOTION handoff and visibility PASS")
     }
 }
 #endif

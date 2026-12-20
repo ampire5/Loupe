@@ -337,14 +337,29 @@ import UniformTypeIdentifiers
     }
 
     /// The view sets `viewSize`; switching photos restores the tab's framing or uses `PhotoSwitchView`.
-    /// Every change is reported through `onChange`.
-    var transform = ViewTransform(imageSize: .zero, viewSize: .zero) {
-        didSet {
-            guard transform != oldValue else { return }
-            onChange?()
-            transformDidChange()
-            if transform.viewSize != oldValue.viewSize { viewSizeDidChange() }
-        }
+    private var displayedTransform = ViewTransform(imageSize: .zero, viewSize: .zero)
+    var transform: ViewTransform {
+        get { displayedTransform }
+        set { setTransform(newValue, motionFrame: false) }
+    }
+
+    func applyMotionFrame(_ transform: ViewTransform) { setTransform(transform, motionFrame: true) }
+
+    /// An autonomous motion may finish on a transform the UI already sampled.
+    /// Publish its final state once so session persistence and the controls settle.
+    func finishMotion(at transform: ViewTransform) {
+        if transform == self.transform { onChange?() }
+        else { self.transform = transform }
+    }
+
+    private func setTransform(_ next: ViewTransform, motionFrame: Bool) {
+        let previous = displayedTransform
+        guard next != previous else { return }
+        displayedTransform = next
+        if motionFrame, let onMotionFrame { onMotionFrame() }
+        else { onChange?() }
+        transformDidChange()
+        if transform.viewSize != previous.viewSize { viewSizeDidChange() }
     }
 
     /// Where a running zoom animation of the view ends (M4b spec §2.2), nil when none runs: the stats bar, the info
@@ -537,6 +552,7 @@ import UniformTypeIdentifiers
 
     /// Called on the main actor after any state change above.
     var onChange: (() -> Void)?
+    var onMotionFrame: (() -> Void)?
     /// Photo-only events. The view publishes a replacement just before updating the render snapshot.
     var onPhotoTransition: ((PhotoTransitionIntent.Event) -> Void)?
     var onFolderMembershipChange: ((URL) -> Void)?

@@ -286,6 +286,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         var pages = RenderPages.none
         /// Laid out at the size of the picture the pages make: one page's oriented size, or a spread's virtual one.
         var transform = ViewTransform(imageSize: .zero, viewSize: .zero)
+        var viewerMotion: (any ViewerMotion)?
         /// `background`, in linear light (the `_srgb` drawable encodes it).
         var background = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
         /// The resampling keys (`upscale`, `downscale`, `lanczos-antiring`, `pixel-art`).
@@ -332,6 +333,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
     }
 
     private let state = OSAllocatedUnfairLock(uncheckedState: Snapshot())
+    private let motionPresented = OSAllocatedUnfairLock<(flight: any ViewerMotion, sample: ViewerMotionSample, time: CFTimeInterval)?>(initialState: nil)
 
     /// Frame statistics for the extended stats bar. Recorded only while `enabled` (the UI sets it while the
     /// bar is extended), so at rest and with the bar hidden or compact no presented handler is even added.
@@ -353,6 +355,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
     /// the generation, so the frame at the fade's end (`mix` 1) is drawn too and the link idles only after it.
     private var drawnColorRunning = false
     private var drawnPhotoTransitionRunning = false
+    private var drawnMotionRunning = false
     private var photoTransitions: PhotoTransitionRenderer?
     private var idlePolicy = IdlePolicy()
     private var returnClock: CADisplayLink?
@@ -396,9 +399,13 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         // control; rendering remains on its own thread. Use checked locking when CFRunLoop gains Sendable in the SDK.
         let wake: CFRunLoop? = state.withLockUnchecked { s in
             guard !s.stopped else { return nil }
-            s.inputPhase.recordInput(at: now)
             s.pages = pages
             if s.transform.viewSize != transform.viewSize { s.transitionEpoch &+= 1 }
+            if let flight = s.viewerMotion,
+               (flight.owner != photoOwner || flight.from.viewSize != transform.viewSize || flight.from.imageSize != transform.imageSize) {
+                s.viewerMotion = nil
+            }
+            if s.viewerMotion == nil { s.inputPhase.recordInput(at: now) }
             s.transform = transform
             if let transition {
                 s.transition = transition
@@ -422,6 +429,31 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         guard let wake else { return }
         CFRunLoopPerformBlock(wake, CFRunLoopMode.defaultMode.rawValue) { [self] in resume() }
         CFRunLoopWakeUp(wake)
+    }
+
+    func setViewerMotion(_ flight: (any ViewerMotion)?) {
+        changeIfNeeded { s in
+            guard s.viewerMotion !== flight else { return false }
+            s.viewerMotion = flight
+            s.inputPhase = InputPhase()
+            return true
+        }
+    }
+
+    func clearViewerMotion(_ flight: any ViewerMotion) {
+        changeIfNeeded { s in
+            guard s.viewerMotion === flight else { return false }
+            s.viewerMotion = nil
+            s.inputPhase = InputPhase()
+            return true
+        }
+    }
+
+    func presentedMotion(for flight: any ViewerMotion) -> (sample: ViewerMotionSample, time: CFTimeInterval)? {
+        motionPresented.withLock { latest in
+            guard let latest, latest.flight === flight else { return nil }
+            return (latest.sample, latest.time)
+        }
     }
 
     @MainActor func setPhotoTransitionStyle(_ style: PhotoTransitionIntent.Style) {
@@ -472,6 +504,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
             guard s.browser62 != showing else {return false}
             s.browser62=showing
             if !showing {s.grid61=nil}
+            if showing { s.viewerMotion = nil }
             return true
         }
     }
@@ -824,11 +857,14 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         // never closer than `latchMargin` to the deadline. The log line carries the callback's own time.
         let callbackTime = CACurrentMediaTime()
         let target = update.targetTimestamp
+        let presentationTime = update.targetPresentationTimestamp
         let period = framePeriod.record(targetTimestamp: target)
         // The snapshot as of the callback is kept too (read only, no state change): this callback's
         // drawable has the drawableSize of this moment, which a resize during the latch may change.
         let (wanted, early) = state.withLock { s -> (TimeInterval, Snapshot) in
-            (s.inputPhase.latchDelay(callbackAt: callbackTime, period: period), s)
+            // Autonomous geometry is sampled at the drawable's presentation time.
+            // Waiting for a main-thread input phase can only spend render budget.
+            (s.viewerMotion == nil ? s.inputPhase.latchDelay(callbackAt: callbackTime, period: period) : 0, s)
         }
         let latch = min(wanted, target - Self.latchMargin - callbackTime)
         let latching = latch >= Self.minLatch
@@ -849,7 +885,9 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
             let retryCapture = !s.browser62 && s.grid61 == nil && s.transitionStyle != .instant && !s.held
                 && photoTransitions?.requestCaptureRetry(generation: s.generation) == true
             let action = idlePolicy.frame(changed: s.generation != drawnGeneration || drawnColorRunning
-                || drawnPhotoTransitionRunning || retry || retryCapture, at: target)
+                || drawnPhotoTransitionRunning || drawnMotionRunning
+                || s.viewerMotion.map { !$0.isFinished(at: presentationTime) } == true
+                || retry || retryCapture, at: target)
             if action == .pause { s.paused = true }
             return (action == .draw ? s : nil, action)
         }
@@ -864,6 +902,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
                 drawnGeneration=snapshot.generation
                 drawnColorRunning=false
                 drawnPhotoTransitionRunning=false
+                drawnMotionRunning=false
                 break
             }
             let drawable = update.drawable
@@ -926,6 +965,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         guard retagIfNeeded(for:Self.gridSpace61) else {return}
         drawnColorRunning=false
         drawnPhotoTransitionRunning=false
+        drawnMotionRunning=false
         photoTransitions=nil
         drawnGeneration=generation
         guard let buffer=context.queue.makeCommandBuffer(),
@@ -962,9 +1002,23 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         buffer.commit()
     }
 
-    private func draw(_ snapshot: Snapshot, drawable: CAMetalDrawable,
+    private func draw(_ supplied: Snapshot, drawable: CAMetalDrawable,
                       timing: (callback: CFTimeInterval, drawable: CFTimeInterval)?, photoTime: CFTimeInterval,
                       allowTransition: Bool, directPeriod: Double? = nil) {
+        let motionTime = photoTime.isFinite && photoTime > 0 ? photoTime : CACurrentMediaTime()
+        let viewerMotion: (any ViewerMotion)?
+        if !supplied.browser62, supplied.opening == nil, supplied.transition == nil,
+           let flight = supplied.viewerMotion, flight.owner == supplied.photoOwner {
+            viewerMotion = flight
+        } else { viewerMotion = nil }
+        if viewerMotion == nil { drawnMotionRunning = false }
+        let motionSample = viewerMotion?.sample(at: motionTime)
+        let snapshot: Snapshot
+        if let motionSample {
+            var sampled = supplied
+            sampled.transform = motionSample.transform
+            snapshot = sampled
+        } else { snapshot = supplied }
         if snapshot.browser62 && (snapshot.opening == nil || !allowTransition) {return}
         previousGrid64=nil
         let viewSize = snapshot.transform.viewSize
@@ -972,6 +1026,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
             drawnGeneration = snapshot.generation   // no view yet (before the first layout): nothing to draw
             drawnColorRunning = false
             drawnPhotoTransitionRunning = false
+            drawnMotionRunning = false
             photoTransitions = nil
             return
         }
@@ -1188,9 +1243,18 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         let encodedAt = timing.map { _ in CACurrentMediaTime() }
         let incoming = motion.map { $0.fraction > 0 && !$0.transitionClip.isEmpty } ?? true
         if shown != nil, incoming, let observe = snapshot.benchPresentation {
-            let transform = snapshot.transform, input = snapshot.inputTime
+            let transform = snapshot.transform, input = viewerMotion == nil ? snapshot.inputTime : motionTime
             drawable.addPresentedHandler { presented in
                 observe(transform, input, presented.presentedTime)
+            }
+        }
+        if let viewerMotion, let motionSample, (pictures.first || pictures.second), motion == nil, !snapshot.held {
+            drawable.addPresentedHandler { [motionPresented] presented in
+                let time = presented.presentedTime
+                guard time > 0 else { return }
+                motionPresented.withLock { latest in
+                    if time > (latest?.time ?? 0) { latest = (viewerMotion, motionSample, time) }
+                }
             }
         }
         let painted: Bool
@@ -1342,6 +1406,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         drawnGeneration = snapshot.generation
         drawnColorRunning = !snapshot.bypassColour && snapshot.pages.colorRunning(at: drawTime)
         drawnPhotoTransitionRunning = motion != nil
+        drawnMotionRunning = motionSample.map { !$0.finished } ?? false
         let t = snapshot.transform
         DebugLog.log("frame \(snapshot.generation): \(target.width)x\(target.height) scale \(t.scale) mode \(t.mode) "
                      + String(format: "center %.4f,%.4f", t.center.x, t.center.y)
