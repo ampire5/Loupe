@@ -1,0 +1,1 @@
+{"name":"loupe-collections","private":true,"type":"module","scripts":{"build":"node build.mjs"},"devDependencies":{"svelte":"5.57.2","vite":"8.3.5","@sveltejs/vite-plugin-svelte":"7.3.1"}}

@@ -273,7 +273,7 @@ import HomeScreenModel
     private var location: BrowserLocation?
     private var lastURL: URL?
     private var lastGrid: BrowserLocation?
-    static let gridSources: Set<String> = [HomeCollections.recent, HomeFavorites.sourceID, HomeCollections.sessions]
+    static let gridSources: Set<String> = [CollectionSource.libraryID, HomeCollections.recent, HomeFavorites.sourceID, HomeCollections.sessions]
     private var currentSurface: String? {
         Self.gridSurface(collection.location) ?? (home?.photosInfo == nil ? nil : "photos")
     }
@@ -281,6 +281,7 @@ import HomeScreenModel
     static func gridSurface(_ location: BrowserLocation) -> String? {
         switch location {
         case .places: return "places"
+        case .source(CollectionSource.libraryID): return "objects"
         case .source(HomeCollections.sessions): return "sessions"
         case .folder: return "folder"
         case .source(HomeCollections.recent): return "recent"
@@ -686,6 +687,7 @@ import HomeScreenModel
         case "recent": navigateStart?(.recent)
         case "favorites": navigateStart?(.favorites)
         case "sessions": navigateStart?(.sessions)
+        case "categories": navigateStart?(.categories)
         case "webImages": navigateStart?(.webImages)
         case "compare": navigateStart?(.compare)
         default: break
@@ -714,7 +716,7 @@ import HomeScreenModel
                 title = folder.lastPathComponent.isEmpty ? "/" : folder.lastPathComponent
             } else {
                 url = nil
-                title = browser.photosInfo?.title ?? surface.capitalized
+                title = browser.locationTitle
             }
             let moved = lastGrid != collection.location
             // The first reply can be an empty loading snapshot or a names-only

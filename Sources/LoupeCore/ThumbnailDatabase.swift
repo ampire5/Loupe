@@ -722,6 +722,60 @@ public final class ThumbnailDatabase {
         try thumbs.execute("PRAGMA incremental_vacuum")
     }
 
+    func matchesCatalog(_ expected: String) -> Bool {
+        expected == catalogID && !catalog.fileChanged && !thumbs.fileChanged
+    }
+
+    func removeMissing(_ group: CatalogReview.Group, rows: [CatalogReview.Record],
+                       catalogID: String) throws -> (ids: Set<Int64>, bytes: Int) {
+        guard matchesCatalog(catalogID) else { throw CancellationError() }
+        var gone = [Int64](), bytes = 0
+        try catalog.transaction {
+            for row in rows {
+                let key = ThumbnailLocation(volume: group.volume, folder: group.path, name: row.name)
+                guard let current = try file(at: key), current.id == row.id, current.stamp == row.stamp else { continue }
+                gone.append(row.id)
+            }
+            guard !gone.isEmpty else { return }
+            let args = [Self.idList(gone)]
+            try thumbs.query("SELECT coalesce(sum(length(jpeg)),0) FROM thumbs WHERE file_id IN (SELECT value FROM json_each(?))", args) {
+                bytes = Int($0.int(0))
+            }
+            try deleteThumbs(gone)
+            for table in ["file_facts", "photo_metadata", "file_subjects"] {
+                try catalog.run("DELETE FROM \(table) WHERE file_id IN (SELECT value FROM json_each(?))", args)
+            }
+            try catalog.run("DELETE FROM files WHERE id IN (SELECT value FROM json_each(?))", args)
+            for table in ["folder_listings", "folder_summaries", "recursive_folder_listings"] {
+                try catalog.run("DELETE FROM \(table) WHERE volume=? AND path=?", [.text(group.volume), .text(group.path)])
+            }
+        }
+        return (Set(gone), bytes)
+    }
+
+    func optimizeCatalog() throws {
+        for connection in [catalog, thumbs] {
+            try connection.execute("PRAGMA optimize")
+        }
+    }
+
+    func reclaimCatalogPages() throws -> Bool {
+        var more = false
+        for connection in [catalog, thumbs] {
+            func free() throws -> Int64 {
+                var pages: Int64 = 0
+                try connection.query("PRAGMA freelist_count", []) { pages = $0.int(0) }
+                return pages
+            }
+            let before = try free()
+            guard before > 0 else { continue }
+            try connection.execute("PRAGMA incremental_vacuum(64)")
+            let after = try free()
+            if after > 0 && after < before { more = true }
+        }
+        return more
+    }
+
     /// Closes both connections; any later call throws. For a caller about to delete the files.
     public func close() {
         catalog.close()

@@ -42,6 +42,8 @@ cp "$built" "$app/Contents/MacOS/Loupe"
 grain_bundle="$(dirname "$built")/Loupe_LoupeRender.bundle"
 [[ -d "$grain_bundle" ]] || { echo "error: missing grain resource bundle" >&2; exit 1; }
 cp -R "$grain_bundle" "$app/Contents/Resources/"
+mkdir -p "$app/Contents/Resources/Collections"
+cp Web/Collections/dist/{app.js,Svelte-LICENSE.txt} "$app/Contents/Resources/Collections/"
 mkdir -p "$app/Contents/Resources/Licenses/libplacebo"
 mkdir -p "$app/Contents/Resources/Licenses/MTTransitions"
 cp third_party/MTTransitions/LICENSE third_party/MTTransitions/SOURCE "$app/Contents/Resources/Licenses/MTTransitions/"

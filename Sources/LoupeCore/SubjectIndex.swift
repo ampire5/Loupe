@@ -5,7 +5,7 @@ import Foundation
 public final class SubjectIndex {
     // M4 Max, debug, 3,139 real scans in 289 ms at 32 rows per transaction (~3 ms per batch).
     public static let batchSize = 32
-    private let db: SQLiteConnection
+    let db: SQLiteConnection
 
     init(_ db: SQLiteConnection) { self.db = db }
 
@@ -34,6 +34,8 @@ public final class SubjectIndex {
     }
 
     static let reset = """
+        DROP TABLE IF EXISTS library_visits;
+        DROP TABLE IF EXISTS library_scores;
         DROP TABLE IF EXISTS subject_hits;
         DROP TABLE IF EXISTS subject_scans;
         """
@@ -44,6 +46,21 @@ public final class SubjectIndex {
             return "SELECT NEW.id, '\(kind.rawValue)', 1.0, value FROM source, json_each(payload,'$.\(key)')"
         }.joined(separator: " UNION ALL ")
         return """
+        CREATE TABLE IF NOT EXISTS library_visits(folder INTEGER PRIMARY KEY);
+        CREATE TRIGGER IF NOT EXISTS library_visit_forget AFTER DELETE ON folders BEGIN
+            DELETE FROM library_visits WHERE folder=OLD.id;
+        END;
+        CREATE TABLE IF NOT EXISTS library_scores(
+            file_id INTEGER NOT NULL, provider TEXT NOT NULL, label TEXT NOT NULL, score REAL NOT NULL,
+            PRIMARY KEY(file_id,provider,label));
+        CREATE INDEX IF NOT EXISTS library_by_label ON library_scores(label,score,file_id);
+        CREATE TRIGGER IF NOT EXISTS library_forget AFTER DELETE ON files BEGIN
+            DELETE FROM library_scores WHERE file_id=OLD.id;
+        END;
+        CREATE TRIGGER IF NOT EXISTS library_change AFTER UPDATE OF size,mtime ON files
+        WHEN NEW.size != OLD.size OR NEW.mtime != OLD.mtime BEGIN
+            DELETE FROM library_scores WHERE file_id=OLD.id;
+        END;
         CREATE TABLE IF NOT EXISTS subject_scans(
             id INTEGER PRIMARY KEY, file_id INTEGER NOT NULL, analysis TEXT NOT NULL,
             version INTEGER NOT NULL, applied INTEGER NOT NULL, searched TEXT NOT NULL,

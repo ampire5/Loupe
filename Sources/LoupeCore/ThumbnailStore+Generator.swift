@@ -60,6 +60,7 @@ extension ThumbnailStore {
     public func pauseAhead(_ on: Bool) async {
         if aheadPaused != on {
             aheadPaused = on
+            if on { passive.worker?.cancel() } else { schedulePassive() }
             queueIsStale = true
             pump()
         }
@@ -133,6 +134,7 @@ extension ThumbnailStore {
     }
 
     func start(_ url: URL, listedStamp: FileStamp) {
+        if passive.processing { passiveInput() }
         nextToken += 1
         let token = nextToken
         let recipe = Recipe(url: url, listedStamp: listedStamp, maxSide: thumbSize, reader: reader,
@@ -217,6 +219,7 @@ extension ThumbnailStore {
         // the job ran.
         if status(url) == .pending { queueIsStale = true }
         pump()
+        if jobs.isEmpty { schedulePassive() }
     }
 
     func add(_ url: URL, _ thumbnail: Made) {

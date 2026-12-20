@@ -1,0 +1,312 @@
+import AppKit
+import LoupeCore
+
+/// Application-wide so that closing a grid never starts another indexing worker.
+@MainActor final class LibraryCommands: NSObject {
+    private var job: Task<Void, Never>?
+    private var lookup: Task<Void, Never>?
+    private var progress = ""
+    private let recentKey = "LibraryObjectQueries"
+    private var recent: [String] { UserDefaults.standard.stringArray(forKey: recentKey) ?? [] }
+
+    func validate(_ item: NSMenuItem) -> Bool {
+        if item.tag == 3 {
+            item.title = job == nil ? "Stop Indexing" : "Stop Indexing · " + progress
+            return job != nil
+        }
+        return item.tag == 0 || item.tag == 4 || job == nil
+    }
+
+    func handle(_ tag: Int, viewer: ViewerWindowController, store: ThumbnailStore) {
+        guard let window = viewer.window else { return }
+        if tag == 4 {
+            viewer.showCategories()
+            return
+        }
+        if tag == 3 { job?.cancel(); return }
+        if tag == 0 {
+            lookup?.cancel()
+            lookup = Task { [weak viewer] in
+                do {
+                    var cursor: Int64 = 0
+                    while let next = try await store.importSubjectBatch(after: cursor) {
+                        if next == cursor { try await Task.sleep(for: .milliseconds(100)) }
+                        cursor = next
+                    }
+                    let counts = try await store.subjectCounts(minimumScore: 0.5)
+                    let labels = try await store.libraryLabels(minimum: 0.1)
+                    guard let viewer, !Task.isCancelled, window.isVisible else { return }
+                    searchSheet(counts: counts, labels: labels, store: store, viewer: viewer, window: window)
+                } catch { if !Task.isCancelled { message(error.localizedDescription, window) } }
+            }
+            return
+        }
+        guard job == nil else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = tag != 2
+        panel.canChooseFiles = tag == 2
+        panel.allowsMultipleSelection = tag != 2
+        panel.prompt = tag == 1 ? "Index Folders" : "Import"
+        panel.message = tag == 1 ? "Analyze photos in each selected folder on this Mac. Subfolders are separate sets."
+            : "Choose a JSON Lines file of scores for this catalog."
+        if tag == 5 {
+            guard let analyzer = Self.analyzer else { return }
+            panel.prompt = "Analyze"
+            panel.message = "Index selected folders and send their file paths to the local analyzer at " + analyzer.path
+        }
+        let setup = viewer.effectiveConfig.detectorSetup
+        panel.beginSheetModal(for: window) { [weak self, weak window] result in
+            guard let self, result == .OK, job == nil else { return }
+            let urls = panel.urls
+            progress = "Starting…"
+            job = Task(priority: .utility) { [weak window] in
+                await store.pausePassiveLibrary(true)
+                defer {
+                    self.job = nil
+                    Task { await store.pausePassiveLibrary(false) }
+                }
+                do {
+                    let summary = try await Self.run(urls, importing: tag == 2, store: store, setup: setup, analyzer: tag == 5 ? Self.analyzer : nil) { count in
+                        self.progress = "\(count) processed"
+                    }
+                    if let window, window.isVisible { self.message(summary, window) }
+                } catch {
+                    if let window, window.isVisible, !Task.isCancelled { self.message(error.localizedDescription, window) }
+                }
+            }
+        }
+    }
+
+    // Only a per-user installation can register this tool. Never take executable paths
+    // from a collection, a classifier result or a folder configuration.
+    nonisolated static var analyzer: URL? {
+        guard let path = UserDefaults.standard.string(forKey: "LibraryAnalyzerExecutable"),
+              path.hasPrefix("/") else { return nil }
+        return URL(fileURLWithPath: path)
+    }
+
+    // A separate local preference is required. A manual indexing tool is never
+    // implicitly authorized to run on every visited folder.
+    nonisolated static let passiveClassifier: PreviewClassifier? = {
+        guard let path = UserDefaults.standard.string(forKey: "LibraryPreviewExecutable"),
+              path.hasPrefix("/") else { return nil }
+        let tool = URL(fileURLWithPath: path)
+        return { batch in try await classifyPreviews(batch, with: tool) }
+    }()
+
+    nonisolated static let usesPreviewWorker = passiveClassifier != nil &&
+        !UserDefaults.standard.bool(forKey: "DisablePassiveLibrary")
+
+    @concurrent private static func classifyPreviews(_ batch: [PassivePreview], with tool: URL) async throws -> [LibraryScores] {
+        let work = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: work) }
+        var manifest = Data()
+        for row in batch {
+            try Task.checkCancellation()
+            let preview = work.appendingPathComponent("\(row.file).jpg")
+            try row.jpeg.write(to: preview)
+            let hits: [[String: Any]] = row.boxes?.detections.map {
+                ["kind": $0.kind.rawValue, "score": $0.score, "rect": [$0.rect.midX, $0.rect.midY, $0.rect.width, $0.rect.height]]
+            } ?? []
+            manifest.append(try JSONSerialization.data(withJSONObject: [
+                "people": row.boxes?.people.count ?? 0, "faces": row.boxes?.faces.count ?? 0,
+                "detections": hits, "file": row.file, "position": row.position, "catalog": row.catalog,
+                "size": row.size, "modified": row.modified, "preview": true, "path": preview.path
+            ]))
+            manifest.append(10)
+        }
+        try manifest.write(to: work.appendingPathComponent("input.jsonl"))
+        let result = try await analyze(tool, work: work)
+        var scores = [LibraryScores]()
+        for try await line in result.lines where !line.isEmpty {
+            try Task.checkCancellation()
+            guard scores.count < batch.count * 8 else { throw CocoaError(.fileReadCorruptFile) }
+            scores.append(try JSONDecoder().decode(LibraryScores.self, from: Data(line.utf8)))
+        }
+        return scores
+    }
+
+    @concurrent private static func analyze(_ tool: URL, work: URL) async throws -> URL {
+        try Task.checkCancellation()
+        let process = Process()
+        let output = work.appendingPathComponent("result.jsonl")
+        process.executableURL = tool
+        process.arguments = [work.appendingPathComponent("input.jsonl").path, output.path]
+        process.qualityOfService = .utility
+        process.standardOutput = FileHandle.nullDevice
+        let token = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
+                                                            object: nil, queue: nil) { _ in
+            if process.isRunning { process.terminate() }
+        }
+        defer { NotificationCenter.default.removeObserver(token) }
+        try Task.checkCancellation()
+        try process.run()
+        do {
+            while process.isRunning { try await Task.sleep(for: .milliseconds(200)) }
+        } catch {
+            if process.isRunning { process.terminate() }
+            throw error
+        }
+        try Task.checkCancellation()
+        guard process.terminationStatus == 0 else {
+            throw NSError(domain: "LibraryAnalyzer", code: Int(process.terminationStatus),
+                          userInfo: [NSLocalizedDescriptionKey: "The local analyzer stopped before completing this folder."])
+        }
+        return output
+    }
+
+    @concurrent static func run(_ urls: [URL], importing: Bool, store: ThumbnailStore, setup: DetectorSetup, analyzer: URL? = nil,
+                                progress: @MainActor @Sendable (Int) -> Void) async throws -> String {
+        var total = 0, changed = 0, failed = 0
+        var classified = 0
+        for url in urls {
+            try Task.checkCancellation()
+            if importing {
+                var batch: [LibraryScores] = []
+                for try await line in url.lines where !line.isEmpty {
+                    try Task.checkCancellation()
+                    total += 1
+                    batch.append(try JSONDecoder().decode(LibraryScores.self, from: Data(line.utf8)))
+                    if batch.count == SubjectIndex.batchSize {
+                        changed += try await store.libraryScores(batch)
+                        batch.removeAll(keepingCapacity: true)
+                        await progress(total)
+                    }
+                }
+                changed += try await store.libraryScores(batch)
+                return "Imported \(changed) of \(total) results. Unmatched or outdated records were skipped."
+            }
+            let files = try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles])
+            let work = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            var input: FileHandle?
+            defer {
+                try? input?.close()
+                if analyzer != nil { try? FileManager.default.removeItem(at: work) }
+            }
+            if analyzer != nil {
+                try FileManager.default.createDirectory(at: work, withIntermediateDirectories: false,
+                                                        attributes: [.posixPermissions: 0o700])
+                let manifest = work.appendingPathComponent("input.jsonl")
+                try Data().write(to: manifest)
+                input = try FileHandle(forWritingTo: manifest)
+            }
+            for file in files.sorted(by: { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending })
+                where Playlist.imageExtensions.contains(file.pathExtension.lowercased()) {
+                try Task.checkCancellation()
+                let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                guard values?.isRegularFile == true, values?.isSymbolicLink != true else { continue }
+                total += 1
+                do {
+                    if try await store.indexLibraryFile(file, setup: setup) { changed += 1 }
+                    if let input, let data = try await store.classifierInput(file) {
+                        try input.write(contentsOf: data + Data([10]))
+                    }
+                } catch is CancellationError { throw CancellationError() }
+                catch { failed += 1 }
+                if total % SubjectIndex.batchSize == 0 || total == 1 { await progress(total) }
+            }
+            if let analyzer, let input {
+                try input.close()
+                await progress(total)
+                let result = try await analyze(analyzer, work: work)
+                var batch: [LibraryScores] = []
+                for try await line in result.lines where !line.isEmpty {
+                    try Task.checkCancellation()
+                    batch.append(try JSONDecoder().decode(LibraryScores.self, from: Data(line.utf8)))
+                    if batch.count == SubjectIndex.batchSize {
+                        classified += try await store.libraryScores(batch)
+                        batch.removeAll(keepingCapacity: true)
+                    }
+                }
+                classified += try await store.libraryScores(batch)
+            }
+        }
+        if analyzer != nil { return "Imported \(classified) classifier records for \(total) photos · \(failed) unavailable. Choose File › People & Categories…" }
+        return "\(changed) indexed · \(total - changed - failed) already current · \(failed) unavailable. Choose File › Search Objects… to browse."
+    }
+
+    private func message(_ text: String, _ window: NSWindow) {
+        let alert = NSAlert()
+        alert.messageText = "Photo Library"
+        alert.informativeText = text
+        alert.beginSheetModal(for: window)
+    }
+
+    func searchSheet(counts: [SubjectKind: Int], labels: [String: Int], store: ThumbnailStore,
+                             viewer: ViewerWindowController, window: NSWindow) {
+        let alert = NSAlert()
+        alert.messageText = "Search Objects"
+        alert.informativeText = "Choose a category or type several separated by commas. All objects must occur in the same photo. Object counts use 50% confidence. Label counts use 10%."
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 374, height: 176))
+        let query = NSComboBox(frame: NSRect(x: 0, y: 143, width: 374, height: 27))
+        query.placeholderString = "Objects or recent search"
+        query.setAccessibilityLabel("Object names")
+        query.addItems(withObjectValues: recent)
+        let kinds = NSPopUpButton(frame: NSRect(x: 0, y: 107, width: 374, height: 28))
+        kinds.addItem(withTitle: "Add an object…")
+        for (kind, count) in counts.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
+            kinds.addItem(withTitle: "\(kind.rawValue)  ·  \(count)")
+            kinds.lastItem?.representedObject = kind.rawValue
+        }
+        kinds.target = self
+        kinds.action = #selector(addKind(_:))
+        let tags = NSPopUpButton(frame: NSRect(x: 0, y: 73, width: 374, height: 28))
+        tags.addItem(withTitle: "Any classifier label")
+        for key in labels.keys.sorted() {
+            tags.addItem(withTitle: "\(key)  ·  \(labels[key]!)")
+            tags.lastItem?.representedObject = key
+        }
+        tags.isEnabled = !labels.isEmpty
+        let threshold = NSPopUpButton(frame: NSRect(x: 0, y: 39, width: 374, height: 28))
+        threshold.addItems(withTitles: ["Confidence ≥ 10%", "Confidence ≥ 50%", "Confidence ≥ 80%"])
+        threshold.selectItem(at: 1)
+        let mode = NSSegmentedControl(labels: ["Photos", "Sets", "Episodes"], trackingMode: .selectOne, target: nil, action: nil)
+        mode.frame = NSRect(x: 0, y: 3, width: 374, height: 28)
+        mode.selectedSegment = 0
+        for control in [query, kinds, tags, threshold, mode] as [NSView] { box.addSubview(control) }
+        alert.accessoryView = box
+        alert.addButton(withTitle: "Search")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = query
+        alert.beginSheetModal(for: window) { [weak self, weak viewer] result in
+            guard let self, result == .alertFirstButtonReturn, let viewer,
+                  let view = LibraryView(rawValue: mode.selectedSegment) else { return }
+            let text = query.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let words = text.split(whereSeparator: { $0 == "," || $0 == "+" || $0.isWhitespace })
+            let objects = words.compactMap { SubjectKind(rawValue: String($0)) }
+            let label = tags.selectedItem?.representedObject as? String
+            guard objects.count == words.count, !objects.isEmpty || label != nil else {
+                message("Choose an object or label. To add photos, choose File › Index Photo Folders…", window)
+                return
+            }
+            if !text.isEmpty {
+                UserDefaults.standard.set(Array(([text] + recent.filter { $0 != text }).prefix(12)), forKey: recentKey)
+            }
+            let minimum = [0.1, 0.5, 0.8][threshold.indexOfSelectedItem]
+            let title = [text, label ?? ""].filter { !$0.isEmpty }.joined(separator: " + ")
+            lookup?.cancel()
+            lookup = Task { [weak viewer] in
+                do {
+                    let results = try await store.librarySearch(kinds: objects, label: label, minimum: minimum, view: view)
+                    guard !Task.isCancelled, let viewer, window.isVisible else { return }
+                    if results.groups.isEmpty {
+                        message("No matches on mounted volumes. \(results.offline) offline.", window)
+                        return
+                    }
+                    let section = ["Photos", "Sets", "Episodes"][view.rawValue]
+                    let suffix = results.offline > 0 ? " · \(results.offline) offline" : ""
+                    viewer.showLibrary(results.groups, view: view, title: section + " · " + title + suffix)
+                } catch { if !Task.isCancelled { message(error.localizedDescription, window) } }
+            }
+        }
+    }
+
+    @objc private func addKind(_ sender: NSPopUpButton) {
+        guard let kind = sender.selectedItem?.representedObject as? String,
+              let field = sender.superview?.subviews.compactMap({ $0 as? NSComboBox }).first else { return }
+        field.stringValue += (field.stringValue.isEmpty ? "" : ", ") + kind
+        sender.selectItem(at: 0)
+    }
+}

@@ -21,9 +21,21 @@ import LoupeCore
     var onWebImagesSettings: (() -> Void)?
     var onFileListingComplete: (() -> Void)?
     private(set) var completedFileListing: BrowserLocation?
+    var makeLibraryPage: (() -> LibraryPage?)?
+    private var mountedCategories: LibraryPage?
+    var categories: LibraryPage? {
+        if mountedCategories == nil {
+            mountedCategories = makeLibraryPage?()
+            mountedCategories?.tabVisible = webImagesTabVisible
+        }
+        return mountedCategories
+    }
     private var webImagesPage: WebImagesPage?
     var webImagesTabVisible = true {
-        didSet { webImagesPage?.tabVisible = webImagesTabVisible }
+        didSet {
+            webImagesPage?.tabVisible = webImagesTabVisible
+            mountedCategories?.tabVisible = webImagesTabVisible
+        }
     }
     func webImagesPreferencesChanged() { webImagesPage?.preferencesChanged() }
 
@@ -267,6 +279,7 @@ import LoupeCore
 
     func info(for source: String) -> HomeSourceInfo {
         if source == MissionStartPage.sourceID { return HomeSourceInfo(title: "New Tab", page: startPage) }
+        if source == LibraryPage.sourceID { return HomeSourceInfo(title: "Collections", page: categories) }
         if source == HomeCollections.webImages { return HomeSourceInfo(title: "Web Images", page: webPage()) }
         if source == HomeCollections.everything { return HomeSourceInfo(title: "Everything", page: everythingPage) }
         if source == HomeFavorites.sourceID {
@@ -292,6 +305,8 @@ import LoupeCore
                                location: .source(PhotosLocation.root)),
             ]),
         ]
+        sections[0].rows.append(HomeSidebarRow(id: LibraryPage.sourceID, title: "Collections",
+                                              symbol: "person.2", location: LibraryPage.location))
         sections[0].rows.append(HomeSidebarRow(id: HomeCollections.webImages, title: "Web Images",
                                               symbol: "photo.badge.magnifyingglass", location: .source(HomeCollections.webImages)))
         if !favorites.isEmpty { sections.append(.favorites(favorites)) }

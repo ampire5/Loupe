@@ -16,8 +16,8 @@ import HomeScreenKit
     private let slider = NSSlider(value: 150, minValue: 110, maxValue: 280, target: nil, action: nil)
     private let scroll = NSScrollView()
     private let canvas = Canvas()
-    private let names = ["Continue", "Files", "Recent", "Favorites", "Tools"]
-    private let icons = ["plus.rectangle", "folder", "clock", "star", "square.grid.2x2"]
+    private let names = ["Continue", "Files", "Recent", "Favorites", "Tools", "Collections"]
+    private let icons = ["plus.rectangle", "folder", "clock", "star", "square.grid.2x2", "rectangle.stack.person.crop"]
     private var tabs = [NSButton]()
     private var entries = [RecentEntry]()
     private var places = [HomeSidebarRow]()
@@ -113,6 +113,7 @@ import HomeScreenKit
             tabs.append(tab)
             addSubview(tab)
         }
+        tabs.swapAt(4, 5)
         updateHeading()
     }
     required init?(coder: NSCoder) { nil }
@@ -145,15 +146,19 @@ import HomeScreenKit
         slider.isHidden = !recent
         hint.isHidden = count > 0
         hint.stringValue = categoryIndex == 3 ? "No favorites yet." : "Open a folder to start browsing."
-        for (i, button) in tabs.enumerated() {
-            let current = i == categoryIndex
+        for button in tabs {
+            let current = button.tag == categoryIndex
             button.state = current ? .on : .off
             button.contentTintColor = current ? .controlAccentColor : .labelColor
             button.setAccessibilitySelected(current)
         }
     }
 
-    @objc private func changeCategory(_ sender: NSButton) { selectCategory(sender.tag); sender.state = .on }
+    @objc private func changeCategory(_ sender: NSButton) {
+        if sender.tag == 5 { sender.state = .off; action?("categories", -1, sender); return }
+        selectCategory(sender.tag)
+        sender.state = .on
+    }
     @objc private func openFolder() { action?("chooseFolder", -1, choose) }
     @objc private func openGroup() {
         if categoryIndex == 0 { selectCategory(2) }
@@ -161,7 +166,7 @@ import HomeScreenKit
     }
     @objc private func resizeCards() { resized?(slider.integerValue); needsLayout = true }
     func selectCategory(_ index: Int) {
-        guard names.indices.contains(index), categoryIndex != index else { return }
+        guard index != 5, names.indices.contains(index), categoryIndex != index else { return }
         offsets[categoryIndex] = scroll.contentView.bounds.minY
         categoryIndex = index
         restoreOffset = true

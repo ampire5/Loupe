@@ -89,7 +89,7 @@ import StashKitUI
 
     static func supports(_ location: BrowserLocation) -> Bool {
         guard case .source(let id) = location else { return false }
-        return id == HomeCollections.everything || id == HomeCollections.webImages || id == HomeCollections.stash
+        return id == LibraryPage.sourceID || id == HomeCollections.everything || id == HomeCollections.webImages || id == HomeCollections.stash
     }
 
     @discardableResult

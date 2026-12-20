@@ -272,7 +272,7 @@ import LoupeCore
             // The Folders tab: its Back and Forward on a click (`BrowserButtons`), nothing else of the photo's layout.
             if let controller = NSApp.keyWindow?.windowController as? ViewerWindowController,
                controller.isShowingHome, !controller.isTabOverviewVisible,
-               let host = controller.directFolder, host.page.running {
+               let host = controller.directFolder, host.page.running || host.location == LibraryPage.location {
                 switch BrowserButtons.action(fire.button, fire.kind) {
                 case .back: host.performFolderCommand(.history(back: true))
                 case .forward: host.performFolderCommand(.history(back: false))

@@ -589,6 +589,7 @@ public struct Config: Equatable, Sendable {
     public var playbackAutoplay = false
     /// `home-tab`: the source Home opens on (`HomeTab`).
     public var homeTab = HomeTab.recent
+    public var categoryLanguage = "en"
     /// `home-start`: Home's start page, where the toolbar's house and ⇧⌘H on Home go (`HomeTab`; `folders`: Places).
     public var homeStart = HomeTab.recent
     /// `home-sidebar`: Home's sidebar shown (⌃⌘S hides it and writes it back).
@@ -784,7 +785,7 @@ public struct Config: Equatable, Sendable {
                               "haptic-long-armed", "haptic-detent",
                               "slot-left", "slot-right", "slot-bottom",
                               "stash-url", "stash-api-key", "stash-path-map", "stash-title",
-                              "appearance", "home-tab", "home-start", "home-sidebar", "home-path-bar", "home-sidebar-width", "home-sidebar-compact", "home-sidebar-indent", "home-sidebar-folders-first", "home-sidebar-reroot", "browser-card-size", "grid-style", "grid-names", "folder-cover", "folder-cards", "grid-style-memory", "thumbs-ahead", "thumbs-depth", "thumbs-pill-delay", "recent-count", "session-restore",
+                              "appearance", "home-tab", "home-start", "category-language", "home-sidebar", "home-path-bar", "home-sidebar-width", "home-sidebar-compact", "home-sidebar-indent", "home-sidebar-folders-first", "home-sidebar-reroot", "browser-card-size", "grid-style", "grid-names", "folder-cover", "folder-cards", "grid-style-memory", "thumbs-ahead", "thumbs-depth", "thumbs-pill-delay", "recent-count", "session-restore",
                               "info-panel-font-size", "config-warnings", "toast-duration",
                               "stats-progress", "stats-progress-opacity", "stats-bar-opacity", "stats-bar-rows", "stats-folder-name", "toast-position", "stats-bar-with-toolbar", "stats-icons", "stats-monochrome", "icon-set",
                               "fullscreen-toolbar", "fullscreen-tabs", "stats-modified", "stats-bar-autohide", "stats-bar-hide-delay",
@@ -985,6 +986,7 @@ public struct Config: Equatable, Sendable {
         case "open-in": return openIn.rawValue
         case "new-window-fullscreen": return newWindowFullScreen.rawValue
         case "playback-autoplay": return playbackAutoplay ? "yes" : "no"
+        case "category-language": return categoryLanguage
         case "home-tab": return homeTab.rawValue
         case "home-start": return homeStart.rawValue
         case "home-sidebar": return homeSidebar ? "yes" : "no"
@@ -1430,6 +1432,9 @@ public struct Config: Equatable, Sendable {
             if let v = NewWindowFullScreen(rawValue: value.lowercased()) { newWindowFullScreen = v } else { return .badValue }
         case "playback-autoplay":
             if let v = Self.bool(value) { playbackAutoplay = v } else { return .badValue }
+        case "category-language":
+            guard ["en", "ru"].contains(value.lowercased()) else { return .badValue }
+            categoryLanguage = value.lowercased()
         case "home-tab":
             if let v = HomeTab(rawValue: value.lowercased()) { homeTab = v } else { return .badValue }
         case "home-start":
