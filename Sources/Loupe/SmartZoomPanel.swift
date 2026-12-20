@@ -36,6 +36,12 @@ import LoupeCore
     private let mode = NSSegmentedControl(labels: ["Auto framing", "Pan only"], trackingMode: .selectOne, target: nil, action: nil)
     private let overflow = NSSegmentedControl(labels: ["Zoom out to fit group", "Keep zoom"], trackingMode: .selectOne, target: nil, action: nil)
     private let profile = SmartZoomPopUp()
+    private let compare = NSButton(title: "Compare director styles", target: nil, action: nil)
+    private let comparisons = NSStackView()
+    private var comparisonRows = [DirectorRow]()
+    private var comparisonTask: Task<Void, Never>?
+    private var lastComparison: DirectorComparison?
+    var directorInput: (() -> DirectorComparison?)?
     private let model = SmartZoomPopUp()
     private let browseModel = NSButton(title: "Choose model…", target: nil, action: nil)
     private let editProfileButton = NSButton(title: "Edit profile…", target: nil, action: nil)
@@ -51,7 +57,7 @@ import LoupeCore
     private let cameraPage = NSStackView()
     private let framingPage = NSStackView()
     private let toolsPage = NSStackView()
-    private let style = NSSegmentedControl(labels: ["Subtle", "Cinematic", "Explore"], trackingMode: .selectOne, target: nil, action: nil)
+    private let style = NSSegmentedControl(labels: ["Subtle", "Cinema", "Explore", "Director"], trackingMode: .selectOne, target: nil, action: nil)
     private let ending = SmartZoomPopUp()
     private let attention = NSButton(checkboxWithTitle: "Skip repeated views", target: nil, action: nil)
     private let sceneContext = NSButton(checkboxWithTitle: "Adapt framing to the scene", target: nil, action: nil)
@@ -89,6 +95,7 @@ import LoupeCore
     var source: (() -> Snapshot)?
     var chooseMode: ((SmartZoomMode) -> Void)?
     var chooseProfile: ((String) -> Void)?
+    var chooseDirector: ((String) -> Void)?
     var newProfile: (() -> Void)?
     var editProfile: (() -> Void)?
     var modelsRequested: (() -> Void)?
@@ -149,6 +156,24 @@ import LoupeCore
         editProfileButton.identifier = .init("smartzoom.edit-profile")
         newButton.identifier = .init("smartzoom.new-profile")
         wide(row("Profile", profile, actions: [editProfileButton, newButton]), in: body)
+        compare.identifier = .init("smartzoom.compare")
+        compare.target = self; compare.action = #selector(toggleComparison)
+        compare.isBordered = false
+        compare.font = .systemFont(ofSize: 12, weight: .medium)
+        compare.contentTintColor = .systemTeal
+        compare.image = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)
+        compare.imagePosition = .imageLeading
+        compare.setAccessibilityExpanded(false)
+        body.addArrangedSubview(compare)
+        comparisons.orientation = .vertical
+        comparisons.alignment = .leading
+        comparisons.spacing = 4
+        comparisons.isHidden = true
+        wide(comparisons, in: body)
+        let legend = NSTextField(wrappingLabelWithString: "Left · Typical reference framing, face frequency and edge gaps. Right · Auto crop on this photo, relative to Fit.")
+        legend.font = .systemFont(ofSize: 11)
+        legend.textColor = .secondaryLabelColor
+        wide(legend, in: comparisons)
         groups.identifier = .init("smartzoom.group")
         groups.target = self; groups.action = #selector(groupChanged)
         groups.menu?.delegate = self
@@ -409,8 +434,9 @@ import LoupeCore
         cameraRevert.isEnabled = next.cameraEdited && !next.savingProfile
         motionValue.stringValue = String(format: "%g s move  ·  %g s pause", Double(c.movementMS) / 1000, Double(c.pauseMS) / 1000)
         cameraScope.textColor = next.cameraEdited ? .systemOrange : .secondaryLabelColor
+        let cameraName = next.directorProfiles.contains(next.profile) ? Self.directorTitle(next.profile) : next.profile
         cameraScope.stringValue = next.canEditProfile
-            ? (next.cameraEdited ? "Unsaved camera changes for " : "Camera settings · ") + next.profile
+            ? (next.cameraEdited ? "Unsaved camera changes for " : "Camera settings · ") + cameraName
             : "Vision uses the global camera settings."
         attention.state = c.attention ? .on : .off
         closeUps.state = c.closeUps ? .on : .off
@@ -424,6 +450,9 @@ import LoupeCore
         case .subtle: "A gentle move to the main subject."
         case .cinematic: "Up to three shots, from overview to detail."
         case .explore: "Explore up to four different views."
+        case .director: c.ending == .automatic
+            ? "Vary the route and finish when you revisit a photo."
+            : "Vary the route while keeping your chosen finish."
         }
         if ending.titleOfSelectedItem != c.ending.title {
             ending.removeAllItems(); ending.addItem(withTitle: c.ending.title)
@@ -461,9 +490,51 @@ import LoupeCore
         row.identifier = .init("smartzoom." + key)
         row.widthAnchor.constraint(equalTo: body.widthAnchor, constant: -28).isActive = true
     }
+    @objc private func toggleComparison() {
+        comparisons.isHidden.toggle()
+        compare.setAccessibilityExpanded(!comparisons.isHidden)
+        compare.image = NSImage(systemSymbolName: comparisons.isHidden ? "chevron.right" : "chevron.down", accessibilityDescription: nil)
+        refreshComparison()
+    }
+
+    private func refreshComparison() {
+        guard let snapshot else { return }
+        compare.isHidden = snapshot.directorProfiles.isEmpty
+        if compare.isHidden {
+            comparisons.isHidden = true
+            compare.setAccessibilityExpanded(false)
+            compare.image = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)
+        }
+        guard visible, !comparisons.isHidden, let input = directorInput?() else {
+            comparisonTask?.cancel()
+            comparisonTask = nil
+            lastComparison = nil
+            return
+        }
+        if let old = lastComparison, old == input { return }
+        lastComparison = input
+        comparisonTask?.cancel()
+        comparisonTask = Task { [weak self] in
+            let rows = await input.results()
+            guard !Task.isCancelled, let self, let current = self.snapshot?.profile else { return }
+            for (i, item) in rows.enumerated() {
+                if i == comparisonRows.count {
+                    let row = DirectorRow()
+                    row.select = { [weak self] name in self?.chooseDirector?(name) }
+                    comparisonRows.append(row)
+                    wide(row, in: comparisons)
+                }
+                comparisonRows[i].isHidden = false
+                comparisonRows[i].update(item, current: current)
+            }
+            for row in comparisonRows.dropFirst(rows.count) { row.isHidden = true }
+        }
+    }
+
     func setProfileEditing(_ editing: Bool) { editingProfile = editing; interactionChanged?() }
     func setVisible(_ shown: Bool) {
         visible = shown
+        if !shown { refreshComparison() }
         if shown {
             refresh()
             if section.selectedSegment == 2 { refreshObjectFeedbackBinding(); modelsRequested?() }
@@ -478,6 +549,7 @@ import LoupeCore
     func refresh() {
         guard visible, let next = source?() else { return }
         snapshot = next
+        refreshComparison()
         refreshCamera(next)
         boxesButton.state = next.showsBoxes ? .on : .off
         boxesButton.contentTintColor = next.showsBoxes ? .systemTeal : .labelColor
@@ -629,9 +701,12 @@ import LoupeCore
         }
         profile.selectItem(at: profile.indexOfItem(withRepresentedObject: snapshot.profile))
     }
-    private func addProfile(_ name: String, director: Bool) {
-        let pretty = director && name.hasPrefix("director-")
+    static func directorTitle(_ name: String) -> String {
+        name.hasPrefix("director-")
             ? name.dropFirst(9).replacingOccurrences(of: "-", with: " ").capitalized : name
+    }
+    private func addProfile(_ name: String, director: Bool) {
+        let pretty = director ? Self.directorTitle(name) : name
         let item = NSMenuItem(title: pretty, action: nil, keyEquivalent: "")
         item.representedObject = name
         if director { item.image = NSImage(systemSymbolName: "movieclapper", accessibilityDescription: "Director style") }

@@ -1092,7 +1092,8 @@ import UniformTypeIdentifiers
                                          options: rules.composition, size: rules.subjectSize,
                                          maximumFitScale: cinematicConfiguration.maximumFitScale,
                                          intensity: cinematicConfiguration.intensity, mode: session.smartZoom.mode,
-                                         closeUps: cinematicConfiguration.closeUps, attention: cinematicConfiguration.attention)
+                                         closeUps: cinematicConfiguration.closeUps, attention: cinematicConfiguration.attention,
+                                         director: cinematicConfiguration.style == .director)
         } ?? CinematicPlan(views: [])
         cinematic.setTargets(plan, for: visit, at: CACurrentMediaTime())
     }

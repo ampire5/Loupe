@@ -86,3 +86,26 @@ struct DirectorScene: Equatable, Sendable {
         return similarity
     }
 }
+
+/// Weighted reference geometry. The training set folded left and right together,
+/// so diagrams represent the nearest side, never a preferred direction.
+package struct DirectorSummary: Equatable, Sendable {
+    package let subject: CGRect
+    package let faceShare: Double
+    package let nearestSide: Double
+    package let samples: Int
+}
+
+extension CompositionOptions {
+    package var directorSummary: DirectorSummary? {
+        guard let rows = directorStyle?.rows else { return nil }
+        let total = rows.reduce(0.0) { $0 + $1[0] }
+        func mean(_ index: Int) -> Double {
+            min(1, rows.reduce(0.0) { $0 + $1[0] * $1[index] } / total)
+        }
+        let side = mean(4), top = mean(6)
+        return DirectorSummary(subject: CGRect(x: side, y: top, width: max(0, 1 - side - mean(5)),
+                                                height: max(0, 1 - top - mean(7))),
+                               faceShare: mean(10), nearestSide: side, samples: rows.count)
+    }
+}

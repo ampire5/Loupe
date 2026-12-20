@@ -90,8 +90,8 @@ extension SettingsPanel {
                     description: "These defaults apply to Vision and profiles without saved camera settings. Manual input stops the camera.", nested: [
                 .choice("cinematic-style", "Camera style", [
                     (word: "subtle", title: "Subtle"), (word: "cinematic", title: "Cinematic"),
-                    (word: "explore", title: "Explore"),
-                ], description: "Subtle moves directly to the subject or through a group view. Cinematic uses up to three shots. Explore visits up to four."),
+                    (word: "explore", title: "Explore"), (word: "director", title: "Director"),
+                ], description: "Subtle moves directly to the subject or through a group view. Cinematic uses up to three shots. Explore visits up to four. Director varies the route and automatic ending on repeat visits."),
                 .toggle("cinematic-attention", "Skip repeated views",
                         description: "Track which subjects are already clear. Keep the selected ending and skip stops that reveal little."),
                 .toggle("cinematic-close-ups", "Favor close-ups",

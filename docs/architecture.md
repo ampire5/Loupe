@@ -732,7 +732,15 @@ in the detector profile and is retained in learned profile snapshots.
 `cinematic-attention` enables `CameraAttention` on the existing plan. It checks
 per-subject visibility and detail, including partial crops during interpolated moves,
 before reordering or dropping stops. The chosen ending and required group opening stay fixed.
-See `DirectorStyleTests` and the [SmartZoom panel measurements](bench/director-framing.md).
+In Director mode, `CinematicPath` also proposes up to two wider protected variants.
+`CinemaDirector` ranks ordered paths of at most three stops using a frozen linear
+model. Only Automatic can switch endpoints. The viewer's `CinematicController`
+counts actual play starts per URL for the latest 64 photos and cycles through up to
+five near-scoring distinct routes. It retains no pixels and does not persist history.
+The expandable comparison in `SmartZoomPanel` computes weighted reference summaries
+and Auto crop estimates using a copy of the tab's browse state and available boxes.
+It cancels outstanding work on collapse, replacement or hide.
+See `CinemaDirectorTests`, `DirectorStyleTests` and the [SmartZoom panel measurements](bench/director-framing.md).
 The Interface settings control movement independently of the photo-transition style. View › Preview
 Cinematic Motion runs one route for the current photo. See `CinematicPathTests` and `--cinematic-bench`.
 

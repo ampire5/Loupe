@@ -34,3 +34,26 @@ to 16 ordered subsets and at most 16 distinct directed transitions from the star
 between views. Both the route and framing scorers fall back on the original policy
 for more than 64 relevant objects. This is a safety cutoff rather than an optimal
 performance threshold.
+
+## Director routing and visual comparison
+
+On the same M4 Max, a debug replay across 783 photo/profile combinations produced
+612 plans with multiple target views. The first two rotation positions gave 393
+different paths, including 359 different final transforms. The first target view
+was the endpoint in 635 Cinematic and 469 Director cases. The first target can
+itself be a detail. Nine Director cases had no move. Median plan and first choice
+time was 2.14 ms, p95 5.15 ms. Detector time is excluded.
+
+Use the optional replay fixture above with the CinemaDirectorTests filter.
+The new selector is limited to three moves and two extra protected proposals.
+It prefers the baseline by 0.015, considers alternatives within 0.12 of the
+best rating, and permits up to 0.15 extra distance and peak movement only for a
+different Automatic ending. These exploratory tolerances were exercised on the
+replay set. The scoring path uses box clipping as a proxy for joint risk and
+omits unavailable skeleton graph terms. No additional inference is started.
+
+Five fresh windows in the SmartZoom panel bench measured at most 93.7 ms for
+first show, 7.9 ms for panel return, 10.7 ms to request the comparison and
+8.0 ms to request it again (main-thread CPU). The asynchronous estimates and
+subsequent layout are outside those request timings. The bench separately
+checks that nine rows appear and are reused on reopening.

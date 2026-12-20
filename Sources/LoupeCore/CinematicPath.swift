@@ -26,7 +26,7 @@ package enum CinematicPath {
     package static func plan(from start: ViewTransform, boxes: SubjectBoxes, chain: [SubjectKind],
                                 options: CompositionOptions, size: Double,
                                 maximumFitScale: Double, intensity: Double, mode: SmartZoomMode = .frame,
-                                closeUps: Bool = false, attention: Bool = false, framing: DetectorFraming = SubjectFraming.detector) -> CinematicPlan {
+                                closeUps: Bool = false, attention: Bool = false, director: Bool = false, framing: DetectorFraming = SubjectFraming.detector) -> CinematicPlan {
         guard mode != .off, intensity > 0, maximumFitScale > 0, !boxes.isEmpty else { return .init(views: []) }
         // The live transform starts playback. Always derive the destination from a
         // stable reference so replaying a partial-strength move cannot compound it.
@@ -34,7 +34,8 @@ package enum CinematicPath {
         fit.center = CGPoint(x: 0.5, y: 0.5)
         let emphasize = closeUps && mode == .frame
         var plan = CinematicPlan(views: [])
-        if attention { plan.attention = CameraAttention(boxes: boxes, framing: framing, chain: chain) }
+        plan.skipRepeats = attention
+        if attention || director { plan.attention = CameraAttention(boxes: boxes, framing: framing, chain: chain) }
         var favorite: SubjectKind?
         var visitedRegions: [CGRect] = []
         var detailRegions: [CGRect] = []
@@ -121,6 +122,14 @@ package enum CinematicPath {
                     }
                 }
                 // Keep an already framed overview as a possible endpoint.
+                if director, mode == .frame, plan.alternatives.count < 2, target.scale > fit.scale * 1.15 {
+                    // A second crop of this group, still subject to the same protection
+                    // and camera limits, can bridge the overview and the closest shot.
+                    let scale = max(fit.scale, target.scale * 0.82)
+                    let wider = composition.resolve(fit.withMode(.actual(scale)), autoZoom: false,
+                        size: framingSize, preferredCenter: target.center).transform
+                    if CinematicPlan.distance(wider, fit) >= 0.10 { plan.alternatives.append(wider) }
+                }
                 plan.views.append(changed ? target : fit)
                 if plan.views.count == 4 { return plan }
                 if isDetail { detailRegions.append(contentsOf: composition.objects) }
