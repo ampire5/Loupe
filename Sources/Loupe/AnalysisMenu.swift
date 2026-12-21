@@ -34,7 +34,7 @@ struct AnalysisMenu: View {
     }
 
     var body: some View {
-        if let commands = app?.library, LibraryCommands.analyzer != nil {
+        if let commands = app?.library, LibraryCommands.analyzer != nil || Settings.shared.config.detectorSetup.detects || LibraryCommands.passiveClassifier != nil {
             Menu {
                 if commands.job != nil {
                     Button(tr("Stop", "Остановить") + " · " + commands.progress) { commands.stop() }
@@ -71,13 +71,13 @@ struct AnalysisMenu: View {
                         Text("GPU").tag("gpu")
                     }
                 }
-                if LibraryCommands.passiveClassifier != nil {
+                if LibraryCommands.passiveClassifier != nil || Settings.shared.config.detectorSetup.detects {
                     Toggle(tr("Background analysis", "Фоновая разметка"), isOn: Binding(
                         get: { !disabled }, set: { enabled in
                             disabled = !enabled
                             Task {
                                 if enabled {
-                                    await store.enablePassiveLibrary(LibraryCommands.passiveClassifier, providers: LibraryCommands.providers)
+                                    await store.enablePassiveLibrary(LibraryCommands.passiveClassifier, providers: LibraryCommands.providers, detector: Settings.shared.config.detectorSetup)
                                 } else { await store.disablePassiveLibrary() }
                             }
                         }))

@@ -7,12 +7,15 @@ public struct LibraryTerm: Codable, Sendable {
     public let ru: String
     public let group: String
     public let aliases: [String]
+    /// Optional editorial priority for the Collections directory.
+    public let attention: Double?
 
-    public init(en: String, ru: String, group: String, aliases: [String] = []) {
+    public init(en: String, ru: String, group: String, aliases: [String] = [], attention: Double? = nil) {
         self.en = en
         self.ru = ru
         self.group = group
         self.aliases = aliases
+        self.attention = attention
     }
 
     private static func fold(_ value: String) -> [Substring] {

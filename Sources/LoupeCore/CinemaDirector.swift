@@ -8,12 +8,19 @@ struct CinemaDirector {
     let views: [ViewTransform]
     let frames: [CameraAttention.Sample]
     let pair: (Int, Int, Double, CGRect)?
+    let zoomValues: [Double]
     var transitions: [Int: Double] = [:]
 
     init(attention: CameraAttention, views: [ViewTransform]) {
         self.attention = attention
         self.views = views
-        frames = views.map(attention.sample)
+        let samples = views.map(attention.sample)
+        frames = samples
+        let baseline = attention.targets.map { CameraAttention.fitDetail($0.rect, in: views[0]) }
+        zoomValues = zip(views, samples).map { view, sample in
+            let gain = baseline.indices.reduce(0.0) { max($0, sample.detail[$1] - baseline[$1]) }
+            return CameraAttention.zoomValue(gain: gain, ratio: view.scale / view.fitScale)
+        }
         let image = views[0].imageSize
         let targets = attention.targets
         let boxes = targets.map {
@@ -76,7 +83,7 @@ struct CinemaDirector {
             let delta = log(b.scale / a.scale)
             if delta * lastZoom < -0.015 { turn = 1 }
             lastZoom = delta
-            zoom = max(zoom, b.scale)
+            zoom += zoomValues[id] / count
             similarity = max(similarity, Self.overlap(a.visibleRect, b.visibleRect))
             var gain = 0.0
             for j in targets.indices {
@@ -103,6 +110,7 @@ struct CinemaDirector {
         r.value += 0.049610 * face - 0.033160 * turn - 0.060097 * count
         r.value -= 0.063261 * r.length + 0.220204 * r.jump + 0.122779 * r.risk
         r.value += 0.221978 * coverage - 0.024497 * r.transition - 0.015556 * together
+        // Replace the original absolute-scale feature with bounded Fit-relative utility.
         r.value += 0.034259 * zoom - 0.038741 * match - 0.006249 * similarity
         return r
     }

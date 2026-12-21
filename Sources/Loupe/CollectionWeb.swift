@@ -59,6 +59,7 @@ struct CollectionWeb: NSViewRepresentable {
         let group: String
         let aliases: [String]
         let family: String?
+        let attention: Double?
     }
     private struct Overview: Encodable {
         let cards: [Card]
@@ -200,7 +201,8 @@ struct CollectionWeb: NSViewRepresentable {
                     let term = p.terms[facet.id]
                     return Tag(key: facet.id, name: title(facet.id), count: facet.count, offline: facet.offline, group: section,
                                aliases: term.map { [$0.en, $0.ru] + $0.aliases } ?? [facet.id],
-                               family: LibraryObjects.family(facet.id))
+                               family: LibraryObjects.family(facet.id),
+                               attention: LibraryObjects.attention(facet.id, terms: p.terms))
                 }
                 send = Task { [weak self] in
                     do {

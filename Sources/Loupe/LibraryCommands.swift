@@ -158,14 +158,19 @@ import LoupeCore
             try Task.checkCancellation()
             let preview = work.appendingPathComponent("\(row.file).jpg")
             try row.jpeg.write(to: preview)
-            let hits: [[String: Any]] = row.boxes?.detections.map {
-                ["kind": $0.kind.rawValue, "score": $0.score, "rect": [$0.rect.midX, $0.rect.midY, $0.rect.width, $0.rect.height]]
-            } ?? []
-            manifest.append(try JSONSerialization.data(withJSONObject: [
+            func hit(_ d: SubjectBoxes.Detection) -> [String: Any] {
+                ["kind": d.kind.rawValue, "score": d.score, "rect": [d.rect.midX, d.rect.midY, d.rect.width, d.rect.height]]
+            }
+            let hits = row.boxes?.detections.map(hit) ?? []
+            let record: [String: Any] = [
+                "primaryModel": row.primaryModel, "primaryComplete": row.primaryHits != nil,
+                "primaryHits": row.primaryHits?.map(hit) ?? [],
+                "missingProviders": row.missingProviders.sorted(), "existingScores": row.existingScores,
                 "people": row.boxes?.people.count ?? 0, "faces": row.boxes?.faces.count ?? 0,
                 "detections": hits, "file": row.file, "position": row.position, "catalog": row.catalog,
                 "size": row.size, "modified": row.modified, "preview": true, "path": preview.path
-            ]))
+            ]
+            manifest.append(try JSONSerialization.data(withJSONObject: record))
             manifest.append(10)
         }
         try manifest.write(to: work.appendingPathComponent("input.jsonl"))

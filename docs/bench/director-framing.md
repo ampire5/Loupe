@@ -86,3 +86,33 @@ route changes and invariants; visual acceptance of every crop requires inspectio
 `CinematicSubjectSelectionTests` covers hand-only targets, hand-and-object context,
 border fragments, anonymous foreground patches, weighted primary subjects and the
 four-view budget when anonymous targets precede a recognized subject.
+
+## Automatic ending magnification
+
+Replay of cached detections for 120 images across ten profiles, 6144 × 3456 viewport,
+full intensity, close-ups enabled, automatic ending, first variation. Each case
+represents one image and profile. All magnifications below are relative to Fit.
+
+| Orientation | Cases | Original endings at 1.9× limit | Original mean | Mean with early easing at 1.5× | Revised mean at 1.9× limit | Revised mean at 3× limit |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Portrait | 780 | 576 | 1.73 | 1.62 | 1.73 | 2.40 |
+| Landscape | 420 | 305 | 1.74 | 1.58 | 1.74 | 2.07 |
+
+On the original planner, raising the limit alone to 3× increased final magnification
+by over 5% in 643 portrait and 337 landscape cases. Disabling adaptive context alone
+did so in 10 and zero cases respectively. Required group protection stayed enabled.
+The revised planner preserves the 1.9× range and defers easing toward 3× when the
+subject gains readable detail. At the higher limit 34 of 1,200 endings became
+over 5% wider as the route changed. These measurements describe framing geometry.
+They do not establish a preferred crop or assess source sharpness.
+
+### Final crop check
+
+A second pass used the same 120 images with ten profile limits ranging from
+2.6× to 3× Fit. The extra range ends at native resolution. Candidate enlargements
+of 5%, 10%, 15% and 25% use a short-side threshold of 35% of viewport height
+for the resting view. Requiring unchanged visibility of even an already clipped
+person surrounding a detail blocked every refinement. Allowing that specific
+case while keeping explicit protections produced 94 tighter automatic endings
+in 1,200 routes. Only one occurred in the profile without reference geometry.
+The result measures selection frequency, not subjective preference.

@@ -1,7 +1,7 @@
 <script>
  import {tick,onDestroy} from 'svelte'
  import {studiosFor,topicPage} from './topics.mjs'
- import {category,directoryTags,matchLabel,variants} from './categories.mjs'
+ import {category,directoryTags,directoryOrder,matchLabel,variants} from './categories.mjs'
  import Filters from './Filters.svelte'
  import SetMap from './Map.svelte'
  let cards=$state.raw([]), labels=$state.raw([]), route=$state.raw({}), pick=$state(0), q=$state('')
@@ -37,12 +37,12 @@
  let quantities=$derived(variants(labels,route.value))
  const limit=48
  let selectedStudio=$state(null), order=$state('mix')
- let photos=$state(false),online=$state(false),alphabetical=$state(false),offset=$state(0)
+ let photos=$state(false),online=$state(false),directorySort=$state('count'),offset=$state(0)
  const jump=n=>{offset=n;window.scrollTo(0,0)}
  const openMatch=(id,index)=>window.webkit.messageHandlers.collection.postMessage({action:'match',id,index,key:route.value})
  let directoryRows=$derived(featuredTags.filter(t=>(route.name==='people'?t.group==='people':t.group!=='people'&&
    (genre==='all'||(genre==='events'?t.group==='events':category(t)===genre)))&&matchLabel(t,q))
-   .sort((a,b)=>alphabetical?a.name.localeCompare(b.name):b.count-a.count))
+   .sort(directoryOrder(directorySort)))
  let membership=$derived(new globalThis.Map((route.albums??[]).map(a=>[a.id,a])))
  let candidates=$derived(matches.filter(s=>membership.has(s.id)&&(!online||!membership.get(s.id).offline)).map(s=>({...s,hits:membership.get(s.id).count,offline:membership.get(s.id).offline})))
  let byStudio=$derived(studiosFor(candidates))
@@ -81,9 +81,9 @@
  window.resizeTiles=n=>document.documentElement.style.setProperty('--size',n+'px')
  window.route=async r=>{
   const change=key(route)!==key(r)
-  if(change&&route.name)anchors.set(key(route),[window.scrollY,q,photos,online,alphabetical,offset,selectedStudio,order])
-  const [y,query,frames,live,alpha,start,chosen=null,sorting='mix']=anchors.get(key(r))||[0,'',false,false,false,0]
-  if(change){q=query;photos=frames;online=live;alphabetical=alpha;offset=start;selectedStudio=chosen;order=sorting}
+  if(change&&route.name)anchors.set(key(route),[window.scrollY,q,photos,online,directorySort,offset,selectedStudio,order])
+  const [y,query,frames,live,sortMode,start,chosen=null,sorting='mix']=anchors.get(key(r))||[0,'',false,false,'count',0]
+  if(change){q=query;photos=frames;online=live;directorySort=sortMode;offset=start;selectedStudio=chosen;order=sorting}
   crop=r.crop
   if(r.name==='search')results=null
   route=r;window.resizeTiles(r.size)
@@ -160,7 +160,11 @@
     {/each}
    </div>
   {/if}
-  <button class="switch" onclick={()=>{alphabetical=!alphabetical;jump(0)}}>{alphabetical?'A–Z':tr('Most photos','По числу фото')} ⇄</button>
+  <select class="switch" aria-label={tr('Sort categories','Сортировка категорий')} bind:value={directorySort} onchange={()=>jump(0)}>
+   <option value="count">{tr('Most photos','По числу фото')}</option>
+   {#if !people}<option value="attention">Attention</option>{/if}
+   <option value="name">A–Z</option>
+  </select>
   <input type="search" bind:value={q} oninput={()=>offset=0} placeholder={people?tr('Find a person','Найти человека'):tr('Find a genre, event or object','Найти жанр, событие или объект')}/>
  </header>
  {#each (people?['people']:['stories','objects']) as group}

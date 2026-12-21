@@ -24,6 +24,12 @@ public struct DetectorSetup: Equatable, Sendable {
     public var on = false
     /// `model`: the compiled model's path (`~` for home; relative: to detector.conf's folder); empty: none.
     public var model = ""
+    var supplementalModel = ""
+    var supplementalLabels = Set<String>()
+
+    var usesSupplement: Bool {
+        !supplementalModel.isEmpty && supplementalModel != model && !supplementalLabels.isEmpty
+    }
     /// `look`: where the model looks: the photo whole, and on each person Vision found (a small part of a person seen
     /// at the model's input size). At least one.
     public var lookWhole = true, lookPeople = true
@@ -49,7 +55,9 @@ public struct DetectorSetup: Equatable, Sendable {
     public init() {}
 
     public static func == (a: DetectorSetup, b: DetectorSetup) -> Bool {
-        a.on == b.on && a.model == b.model && a.lookWhole == b.lookWhole && a.lookPeople == b.lookPeople
+        a.on == b.on && a.model == b.model
+            && a.supplementalModel == b.supplementalModel && a.supplementalLabels == b.supplementalLabels
+            && a.lookWhole == b.lookWhole && a.lookPeople == b.lookPeople
             && a.mode == b.mode && a.score == b.score && a.reach == b.reach && a.minFrame == b.minFrame
             && a.margin == b.margin && a.composition == b.composition && a.heads == b.heads && a.classes.map(\.label) == b.classes.map(\.label)
             && a.classes.map(\.kind) == b.classes.map(\.kind) && a.modes == b.modes && a.installed == b.installed
@@ -64,9 +72,11 @@ public struct DetectorSetup: Equatable, Sendable {
     /// Detection identity excludes framing/profile choices, which do not change inference.
     public var analysisID: String {
         guard detects else { return "vision" }
+        let supplement = usesSupplement
+            ? "|supplement=\(supplementalModel)|labels=" + supplementalLabels.sorted().joined(separator: ",") : ""
         return "model:" + URL(fileURLWithPath: model).standardizedFileURL.path
             + "|" + classes.map { $0.label + "=" + $0.kind.rawValue }.joined(separator: ",")
-            + "|whole=\(lookWhole)|people=\(lookPeople)"
+            + "|whole=\(lookWhole)|people=\(lookPeople)" + supplement
     }
 
     /// The kinds the model gives, each once, in `[classes]`' order.
@@ -78,6 +88,10 @@ public struct DetectorSetup: Equatable, Sendable {
 
     /// The model's file: `model` with `~` expanded, relative to `folder`.
     public func modelURL(relativeTo folder: URL = Config.directory) -> URL? {
+        Self.resolve(model, relativeTo: folder)
+    }
+
+    private static func resolve(_ model: String, relativeTo folder: URL) -> URL? {
         guard !model.isEmpty else { return nil }
         let path = (model as NSString).expandingTildeInPath
         return path.hasPrefix("/") ? URL(fileURLWithPath: path) : folder.appendingPathComponent(path)
@@ -102,6 +116,14 @@ public struct DetectorSetup: Equatable, Sendable {
                 setup.model = model.path
                 setup.installed = FileManager.default.fileExists(atPath: model.appendingPathComponent("coremldata.bin").path)
                 if !setup.installed { warnings.append("detector.conf: no compiled model at \(model.path)") }
+            }
+            if let extra = resolve(setup.supplementalModel, relativeTo: url.deletingLastPathComponent()) {
+                if DetectorModelCatalog.installed(extra) {
+                    setup.supplementalModel = extra.standardizedFileURL.path
+                } else {
+                    warnings.append("detector.conf: no supplemental model at \(extra.path)")
+                    setup.supplementalModel = ""
+                }
             }
             return (setup, warnings)
         } catch {
@@ -181,6 +203,10 @@ public struct DetectorSetup: Equatable, Sendable {
                     if let v = onOff(value) { setup.on = v } else { ok = false }
                 case "model":
                     setup.model = value
+                case "supplemental-model":
+                    setup.supplementalModel = value
+                case "supplemental-labels":
+                    setup.supplementalLabels = Set(value.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) })
                 case "look":
                     let places = Set(value.lowercased().split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) })
                     if places.isEmpty || !places.isSubset(of: ["whole", "people"]) { ok = false } else {
@@ -205,6 +231,11 @@ public struct DetectorSetup: Equatable, Sendable {
                 }
             }
             if !ok { warnings.append("\(at): bad value for \(rawKey): \(value)") }
+        }
+        let unknown = setup.supplementalLabels.subtracting(setup.classes.map(\.label))
+        if !unknown.isEmpty {
+            warnings.append("detector.conf: unmapped supplemental labels: " + unknown.sorted().joined(separator: ", "))
+            setup.supplementalLabels.subtract(unknown)
         }
         // The chains name the classes declared (anywhere in the file) or Vision's kinds.
         let known = Set(setup.kinds)

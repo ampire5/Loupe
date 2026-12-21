@@ -4,6 +4,7 @@ import Foundation
 struct CameraAttention: Sendable {
     struct Target: Sendable {
         let rect: CGRect
+        let kind: SubjectKind
         let face: Bool
     }
     let targets: [Target]
@@ -16,13 +17,27 @@ struct CameraAttention: Sendable {
         var result = [Target]()
         for kind in subjects.kinds {
             for rect in subjects.independentRegions(kind) {
-                result.append(Target(rect: rect, face: kind == .face || subjects.framing.heads.contains(kind)))
+                result.append(Target(rect: rect, kind: kind, face: kind == .face || subjects.framing.heads.contains(kind)))
                 // For crowded scenes retain the complete original plan.
                 if result.count > 64 { return nil }
             }
         }
         guard !result.isEmpty else { return nil }
         targets = result
+    }
+
+    // Use the same legibility threshold as sample(). The short side at Fit
+    // estimates how much of the subject can become newly readable.
+    static func fitDetail(_ rect: CGRect, in view: ViewTransform, threshold: Double = 0.2) -> Double {
+        let side = min(rect.width * view.imageSize.width, rect.height * view.imageSize.height)
+        return min(1, side * view.fitScale / max(1, view.viewSize.height) / threshold)
+    }
+
+    static func zoomValue(gain: Double, ratio: Double) -> Double {
+        // A modest crop can unlock detail. Discount gains beyond 1.5× Fit
+        // and charge for magnification even when detail has saturated.
+        let excess = max(0, log2(ratio / 1.5))
+        return min(1, max(0, gain) * 3) / (1 + 2 * excess) - min(1, excess)
     }
 
     struct Sample {

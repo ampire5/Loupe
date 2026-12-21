@@ -43,8 +43,27 @@ public enum ModelDetector {
     /// Vision's; nil when the model cannot be loaded or Vision fails. Blocks: call it off the main thread.
     public static func detections(in image: CGImage, people: [CGRect], setup: DetectorSetup,
                                   shouldContinue: () -> Bool = { true }) -> [SubjectBoxes.Detection]? {
-        models.withModel(setup.model, shouldContinue: shouldContinue) { model -> [SubjectBoxes.Detection]? in
-            let names = Dictionary(setup.classes.map { ($0.label, $0.kind) }, uniquingKeysWith: { a, _ in a })
+        detect(setup: setup, shouldContinue: shouldContinue) { path, names in
+            run(path: path, names: names, image: image, people: people, setup: setup, shouldContinue: shouldContinue)
+        }
+    }
+
+    // Release the serial model owner between passes. Never cache a partially completed analysis.
+    static func detect(setup: DetectorSetup, shouldContinue: () -> Bool,
+                       pass: (String, [String: SubjectKind]) -> [SubjectBoxes.Detection]?) -> [SubjectBoxes.Detection]? {
+        let names = Dictionary(setup.classes.map { ($0.label, $0.kind) }, uniquingKeysWith: { a, _ in a })
+        guard shouldContinue(), var found = pass(setup.model, names) else { return nil }
+        if setup.usesSupplement {
+            let extra = names.filter { setup.supplementalLabels.contains($0.key) }
+            guard shouldContinue(), let more = pass(setup.supplementalModel, extra) else { return nil }
+            found += more
+        }
+        return shouldContinue() ? merged(found) : nil
+    }
+
+    private static func run(path: String, names: [String: SubjectKind], image: CGImage, people: [CGRect],
+                            setup: DetectorSetup, shouldContinue: () -> Bool) -> [SubjectBoxes.Detection]? {
+        models.withModel(path, shouldContinue: shouldContinue) { model -> [SubjectBoxes.Detection]? in
             let handler = VNImageRequestHandler(cgImage: image, options: [:])
             var found: [SubjectBoxes.Detection] = []
             // Each person with a little room round them, as Vision's bottom-left region.
@@ -69,7 +88,7 @@ public enum ModelDetector {
                     found.append(.init(kind: kind, rect: SubjectDetector.normalised(whole), score: Double(top.confidence)))
                 }
             }
-            return merged(found)
+            return found
         } ?? nil
     }
 

@@ -15,6 +15,9 @@ struct DirectorStyleTests {
         var options = CompositionOptions()
         options.maxCrop = [cat: 0]
         #expect(options.set("director-style", data) == true)
+        let scene = try #require(options.directorStyle?.prepare(boxes, framing: .init(), adapt: true))
+        #expect(scene.frequency(of: [cat]) == 1)
+        #expect(scene.frequency(of: [.person]) == nil)
         #expect(options.set("director-style", "{}") == false)
         #expect(options.set("scene-context", "perhaps") == false)
         let profile = FramingProfile(name: "test", chain: [cat], size: 0.6, composition: options)

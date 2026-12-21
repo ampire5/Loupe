@@ -3,6 +3,14 @@ import Testing
 @testable import LoupeCore
 
 @Suite struct LibraryCollectionTests {
+    @Test func directoryAttentionUsesFamilyAndSupportsOlderTerms() throws {
+        let json = #"{"garden":{"en":"Garden","ru":"Сад","group":"stories","aliases":[]},"count:cat:1":{"en":"Cat","ru":"Кот","group":"counts","aliases":[],"attention":80}}"#
+        let terms = try JSONDecoder().decode([String: LibraryTerm].self, from: Data(json.utf8))
+        #expect(LibraryObjects.attention("object:cat", terms: terms) == 80)
+        #expect(LibraryObjects.attention("count:cat:3", terms: terms) == 80)
+        #expect(LibraryObjects.attention("garden", terms: terms) == nil)
+    }
+
     private func item(_ id: Int64, _ path: String) -> LibrarySet {
         LibrarySet(id: id, volume: "sample", path: path, ids: [1,2,3,4,5,6],
                    modified: Date(timeIntervalSince1970: 1_740_000_000))

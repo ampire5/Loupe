@@ -25,7 +25,11 @@ package struct CinematicPlan: Sendable {
     var ambiguous: Bool
     var attention: CameraAttention?
     var alternatives: [ViewTransform] = []
+    var closerEndings: [(ViewTransform, ViewTransform)] = []
     var preferredEndings: [ViewTransform] = []
+    var weights: [SubjectKind: Double] = [:]
+    var referenceScene: DirectorScene?
+    var subjectsByView: [(ViewTransform, SubjectKind)] = []
     var skipRepeats = true
 
     package init(views: [ViewTransform], opensWithGroup: Bool = false,
@@ -93,6 +97,13 @@ package struct CinematicPlan: Sendable {
             visit(opening, used: 0, travel: 0, reward: 0)
         }
         if !Self.same(best.last ?? start, final) { best.append(final) }
+        func finish(_ path: [ViewTransform]) -> [ViewTransform] {
+            guard ending == .automatic, style != .subtle, maximumStops > 2,
+                  let last = path.last, let closer = closerEndings.first(where: { $0.0 == last })?.1,
+                  Self.distance(path.dropLast().last ?? start, closer) >= 0.10,
+                  !path.dropLast().contains(where: { Self.distance($0, closer) < 0.08 }) else { return path }
+            return path.dropLast() + [closer]
+        }
         if style == .director, let attention, !best.isEmpty,
            start.viewSize.width > 0, start.viewSize.height > 0 {
             var candidates = [start] + best
@@ -107,12 +118,12 @@ package struct CinematicPlan: Sendable {
                 preferredEndings.isEmpty || preferredEndings.contains(candidates[$0])
             })
             var director = CinemaDirector(attention: attention, views: candidates)
-            return director.choose(original: Array(1...best.count), limit: limit,
+            return finish(director.choose(original: Array(1...best.count), limit: limit,
                                    automaticEndings: ending == .automatic ? endings : nil,
                                    group: group == best.count && ending != .automatic ? nil : group,
-                                   variation: variation, skipRepeats: skipRepeats)
+                                   variation: variation, skipRepeats: skipRepeats))
         }
-        return attention?.refine(start: start, stops: best, keepOpening: !opening.isEmpty) ?? best
+        return finish(attention?.refine(start: start, stops: best, keepOpening: !opening.isEmpty) ?? best)
     }
 
     private static func same(_ a: ViewTransform, _ b: ViewTransform) -> Bool {
@@ -136,7 +147,7 @@ package struct CinematicMove {
     let pullback: Double
 
     package init(from: ViewTransform, to: ViewTransform, style: CinematicStyle,
-                 baseMS: Int, final: Bool, intensity: Double, maximumFitScale: Double) {
+                 baseMS: Int, final: Bool, intensity: Double, maximumFitScale: Double, travel: Double = 1) {
         let distance = CinematicPlan.distance(from, to)
         let pace: Double
         switch style {
@@ -145,7 +156,7 @@ package struct CinematicMove {
         case .explore: pace = 1.25
         }
         let factor = (0.65 + min(0.7, distance)) * pace * (final ? 1.15 : 1)
-        duration = min(6, Double(baseMS) / 1000 * factor)
+        duration = min(6, Double(baseMS) / 1000 * factor * travel)
         // Ease out for a long crossing at high magnification. Respect a carried
         // zoom above the profile's camera limit and never widen beyond Fit.
         let pan = CinematicPlan.pan(from, to)

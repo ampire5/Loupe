@@ -26,7 +26,8 @@ the photo in its folder. Use File › Indexing if the catalog has no labels yet.
 ## Cast, genres and objects
 
 Open Cast or Genres & Objects from the Collections navigation bar. Search by name or
-sort by name or photo count. Select a card to see matching sets or switch to Photos.
+sort by name or photo count. Genres & Objects also offers Attention, which ranks
+categories by their local priority and breaks ties by photo count. Select a card to see matching sets or switch to Photos.
 Mix studios shows one result from each studio per round, starting with the most recent sets.
 Choose a studio from the list or use the arrows beside it. The list counts all matching sets or
 photos before pagination. Results can also be grouped by studio or sorted by set date, name or
@@ -49,12 +50,22 @@ can appear in Collections as soon as the thumbnail store knows its files and rev
 The count refers to known images. The set map can still be incomplete. Return to Collections
 or use Refresh to pick up changes. A virtual playlist does not register a new folder.
 
-After four quiet seconds and once cache work drains, the store reuses saved detection boxes
+After four quiet seconds and once cache work drains, Loupe checks previously visited
+or analyzed sets for missing results. This pass runs on launch, when background analysis
+is enabled and when the detector configuration changes. It uses cached thumbnails only.
+Recent visits take priority. A completed detector pass with no matches counts as complete.
+Preview detections feed object search and leave full-resolution framing data intact.
+
+The store reuses saved detection boxes
 for object labels. With a separately configured local preview classifier, it also
 completes unclassified images in a visited set. Even after leaving the folder, the worker
 can read originals to fill missing previews, including on a mounted share or in an archive.
 Without a preview classifier, the passive worker never reads originals.
-It receives temporary cached previews, positions, detection data and revision identifiers.
+The preview classifier receives temporary cached previews, positions, detection data and revision identifiers.
+Each manifest row includes `missingProviders` and `existingScores` for configured providers.
+An empty request list uses the default classifier set. Workers can reuse `primaryHits`
+when `primaryComplete` is true and `primaryModel` matches their detector.
+Older workers can return all providers. The importer preserves existing scores.
 It gets no source paths. Only install a trusted program of your choice. The manual analyzer
 is never selected automatically. No remote service is required.
 
@@ -62,7 +73,7 @@ Input cancels classification. The store retries pending sets when idle, subject 
 queue of 32 recent sets. Subsequent visits pick up missing results. A disconnected
 volume, changed files, incomplete listings and quitting the app can leave gaps.
 Pause Ahead suspends passive work. Cache eviction can remove previews while retaining labels.
-The advanced preference DisablePassiveLibrary stops new passive work after relaunch.
+Switch off Background analysis in the Analysis menu to stop passive work.
 
 ## Maintenance
 
@@ -79,9 +90,20 @@ an offline resource. This command does not discover new images.
 
 ## Explicit indexing
 
-File › Index Photo Folders… runs a single background worker on the selected folders. It uses Vision and your configured object detector. Each folder represents a set. Select subfolders separately. A file must be readable, and the thumbnail disk cache must be enabled. Stop Indexing cancels the current job. Selecting the folders again reuses completed work for unchanged files with the same analysis and an existing thumbnail.
+To add detections from a second compiled model, set both keys before the first
+section in `detector.conf`. Use the exact model labels mapped in `[classes]`.
 
-File › Search Objects… also picks up detections from previously viewed photos. Choose categories or type names separated by commas. Each selected object must occur in a single scan of the same photo. The last twelve object queries are available in the text field. The confidence selector applies to object scores and the optional classifier label. Counts next to the choices indicate their own fixed thresholds.
+    supplemental-model = models/extra.mlmodelc
+    supplemental-labels = DOG, BALL
+
+Both models use the same regions. The second pass keeps only the listed labels.
+Overlapping boxes of the same kind keep the higher score. Selecting the same
+model for both passes runs it once. Remove the two keys to disable the second
+pass. Reindex the folders you want to update after a change.
+
+File › Indexing › Index Folders or Archives… runs a single background worker on the selected folders. It uses Vision and your configured object detector. Each folder represents a set. Select subfolders separately. A file must be readable, and the thumbnail disk cache must be enabled. Stop Indexing cancels the current job. Selecting the folders again reuses completed work for unchanged files with the same analysis and an existing thumbnail.
+
+File › Indexing › Search Objects… also picks up detections from previously viewed photos. Choose categories or type names separated by commas. Each selected object must occur in a single scan of the same photo. The last twelve object queries are available in the text field. The confidence selector applies to object scores and the optional classifier label. Counts next to the choices indicate their own fixed thresholds.
 
 - Photos opens the results as an ordered playlist.
 - Sets groups matching photos by folder. The count is relative to the image files known to the catalog.
@@ -142,9 +164,11 @@ across the entire library. Choose Unsave to remove a combination.
 
 Settings › General › Home › Category language selects English or Russian. Search always checks both.
 A private UTF-8 dictionary at ~/.config/loupe/library-terms.json maps an imported label to a title pair,
-a section and search synonyms. For example
+a section and search synonyms. The optional numerical attention field defaults to zero.
+Higher values appear first. Objects inherit the priority of the family or its first
+quantity entry. For example
 
-    {"walk":{"en":"Walk","ru":"Прогулка","group":"stories","aliases":["walking","прогулки"]}}
+    {"walk":{"en":"Walk","ru":"Прогулка","group":"stories","attention":80,"aliases":["walking","прогулки"]}}
 
 Supported sections are people, stories, episodes, poses, counts, cast, camera, events, objects, themes,
 other and lab. A person label starts with the exact prefix `person:` followed by a stable unique name.

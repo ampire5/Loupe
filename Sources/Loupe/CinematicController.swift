@@ -96,6 +96,10 @@ final class CinematicFlight: ViewerMotion {
         var targets: [ViewTransform]?
         var leg: CinematicFlight?
         var targetIndex = 0
+        var timing: [CinematicPlan.Timing] = []
+        var beat: CinematicPlan.Timing {
+            timing.indices.contains(targetIndex) ? timing[targetIndex] : .init()
+        }
     }
 
     private var sequence: UInt64 = 0
@@ -162,6 +166,9 @@ final class CinematicFlight: ViewerMotion {
                 stops = [wide, current.fit]
             }
             route?.targets = stops
+            if config.maximumStops != 2, config.movementMS > 0 {
+                route?.timing = plan.timing(for: stops, from: current.fit, style: config.style)
+            }
         }
         startWhenReady()
     }
@@ -182,7 +189,7 @@ final class CinematicFlight: ViewerMotion {
             finish(.settled)
             return
         }
-        let pause = Double(current.configuration.pauseMS) / 1_000
+        let pause = Double(current.configuration.pauseMS) / 1_000 * current.beat.hold
         if pause == 0 { advance(after: leg.to) }
         else { schedule(after: pause, id: current.id) { $0.advance(after: leg.to) } }
     }
@@ -192,6 +199,7 @@ final class CinematicFlight: ViewerMotion {
     func limitToSlideshow() {
         guard let current = route else { return }
         route?.configuration.maximumStops = 2
+        route?.timing = []
         if let targets = current.targets, targets.count > 2 {
             // Preserve an in-flight leg. Use the remaining slot for the planned ending.
             if current.targetIndex == 0 {
@@ -293,7 +301,8 @@ final class CinematicFlight: ViewerMotion {
     private func startLeg(from: ViewTransform, to: ViewTransform, final: Bool, config: Configuration) {
         guard let owner = route?.visit.url else { return }
         let move = CinematicMove(from: from, to: to, style: config.style, baseMS: config.movementMS,
-                                 final: final, intensity: config.panOnly ? 0 : config.intensity, maximumFitScale: config.maximumFitScale)
+                                 final: final, intensity: config.panOnly ? 0 : config.intensity, maximumFitScale: config.maximumFitScale,
+                                 travel: route?.beat.travel ?? 1)
         let leg = CinematicFlight(owner: owner, from: from, to: to, started: CACurrentMediaTime(), move: move)
         route?.leg = leg
         onFrames?(leg, true)

@@ -12,6 +12,13 @@ public enum LibraryObjects {
         return nil
     }
 
+    public static func attention(_ key: String, terms: [String: LibraryTerm]) -> Double? {
+        guard let family = family(key) else { return terms[key]?.attention }
+        let kind = family.dropFirst(7)
+        let first = kind == "person" ? "visible:1" : "count:\(kind):1"
+        return terms[family]?.attention ?? terms[first]?.attention ?? terms[key]?.attention
+    }
+
     public static func title(_ key: String, terms: [String: LibraryTerm], russian: Bool) -> String {
         if let term = terms[key] { return russian ? term.ru : term.en }
         if key.hasPrefix("person:") { return String(key.dropFirst(7)) }

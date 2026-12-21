@@ -127,3 +127,71 @@ extension PassiveLibraryTests {
         #expect(try await store.libraryScores([record("two", 0.9)]) == 0)
     }
 }
+
+extension PassiveLibraryTests {
+    @Test func backfillUsesCachedPreviewsWithoutAVisitAndRequestsOnlyMissingProviders() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let db = try ThumbnailDatabase(directory: dir, thumbSize: 320)
+        let stamp = FileStamp(modified: Date(timeIntervalSinceReferenceDate: 100), size: 100)
+        let id = try db.addFile(.init(volume: "test", folder: "/Set", name: "1.jpg"), stamp: stamp)
+        let info = ImageInfo(pixelSize: PixelSize(width: 800, height: 600), typeIdentifier: "public.jpeg",
+                             isProgressive: false, fileSize: 100, colorSpaceName: nil)
+        try db.put([(id, stamp, Data([1]), info)])
+        let path = db.subjectIndex.db.path
+        let rows = try await ThumbnailStore.missingPreviews(path, seed: id, providers: ["one"])
+        let file = try #require(rows.first)
+        let first = LibraryScores(catalog: file.catalog, file: id, size: 100, modified: 100,
+                                  provider: "one", scores: ["dog": 0.7])
+        #expect(try db.subjectIndex.importScores([first]) == 1)
+        let store = ThumbnailStore(directory: dir, reader: FileReader(threads: 1), thumbSize: 320, limitBytes: 8_000_000)
+        await store.enablePassiveLibrary({ batch in
+            let source = try #require(batch.first)
+            #expect(source.missingProviders == ["two"])
+            #expect(source.existingScores["one"] == ["dog": 0.7])
+            return [LibraryScores(catalog: source.catalog, file: id, size: 100, modified: 100,
+                                  provider: "two", scores: ["cat": 0.9])]
+        }, providers: ["one", "two"])
+        let end = ContinuousClock.now + .seconds(8)
+        while try await store.libraryLabels(minimum: 0.5)["cat"] == nil, ContinuousClock.now < end {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(try await store.libraryLabels(minimum: 0.5) == ["dog": 1, "cat": 1])
+        await store.disablePassiveLibrary()
+    }
+
+    @Test func previewSupplementPreservesPrimaryAndRemembersEmptyScans() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let db = try ThumbnailDatabase(directory: dir, thumbSize: 320)
+        let stamp = FileStamp(modified: Date(timeIntervalSinceReferenceDate: 100), size: 100)
+        let location = ThumbnailLocation(volume: "test", folder: "/Set", name: "1.jpg")
+        let id = try db.addFile(location, stamp: stamp)
+        var setup = DetectorSetup.parse("""
+        model = /pets.mlmodelc
+        supplemental-model = /extra.mlmodelc
+        supplemental-labels = DOG
+        [classes]
+        CAT = cat
+        DOG = dog
+        """).0
+        setup.installed = true
+        let passes = setup.passes.map { PassiveDetection($0, combined: setup.analysisID) }
+        let hit = SubjectBoxes.Detection(kind: setup.kinds[0], rect: .zero, score: 0.8)
+        var boxes = SubjectBoxes(faces: [], people: [], objects: [], saliency: [], detections: [hit])
+        boxes.analysisID = passes[0].full
+        try db.putSubjects([(id, boxes)])
+        let path = db.subjectIndex.db.path
+        let rows = try await ThumbnailStore.missingPreviews(path, seed: id, providers: [], passes: passes, classify: false)
+        let file = try #require(rows.first)
+        #expect(file.passes.map(\.key) == [passes[1].key])
+        try db.subjectIndex.savePreview(file, results: [(passes[1], [])])
+        #expect(try db.subjectIndex.primaryHits(id, pass: passes[0]) == [hit])
+        #expect(try db.subjectIndex.primaryHits(id, pass: passes[1]) == [])
+        #expect(try db.subjects([id])[id] == boxes)
+        #expect(try await ThumbnailStore.missingPreviews(path, seed: id, providers: [], passes: passes, classify: false).isEmpty)
+        _ = try db.addFile(location, stamp: FileStamp(modified: stamp.modified, size: 101))
+        try db.subjectIndex.savePreview(file, results: [(passes[1], [hit])])
+        #expect(try db.subjectIndex.primaryHits(id, pass: passes[1]) == nil)
+    }
+}

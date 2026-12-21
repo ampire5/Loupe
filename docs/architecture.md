@@ -303,8 +303,17 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
    matching file once per kind. LibraryCollection uses the same projection for set maps, topic
    membership, offline counts and fallback artwork. The unfiltered directory uses the label
    index for counts and cover candidates. Scoped queries start from eligible files.
+   LibraryTerm.attention supplies optional local directory priorities. CollectionWeb
+   sends the family priority with each tag. The Attention order in categories.mjs
+   uses photo counts for ties and leaves the topic playlist and cast order alone.
    Web/Collections/categories.mjs groups events with genres and quantity refinements with
    their parent objects. LibraryBrowser keeps one active quantity per object in a combination.
+   On enable or a detector/provider change, PassiveLibrary walks previously visited or
+   analyzed folders by ID, yielding to recent visits. The sweep uses cached previews only.
+   PassiveDetection checks each pass against subject_scans, including successful empty scans,
+   and writes revision-checked preview hits without replacing file_subjects. Preview keys
+   hash the single pass identity. The external manifest includes missingProviders, existingScores
+   from required providers and available primary hits. Reset, pause and input cancel inference.
    With LibraryPreviewExecutable configured it retains
    a bounded queue of folder identities after navigation, resolves missing unclassified
    previews one at a time through ThumbnailStore.generate at cover priority, and checks
@@ -338,7 +347,10 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
    `LibraryCommands` owns one cancellable indexing job for explicitly selected folders, skips
    subfolders and symlinks, and hands one file at a time to `LibraryIndexer` on `ThumbnailStore`.
    The reader and detector use a background task and yield to foreground loads between stages.
-   Indexing uses local Vision and the configured detector. Optional classifier imports use
+   Indexing and viewer framing share Vision and ModelDetector. An optional second model
+   runs serially for an explicit label list, releasing the model lock between passes.
+   DetectorSetup.analysisID includes the active supplement and labels. Cancellation or
+   inference failure discards both passes before persistence. Optional classifier imports use
    `library_scores` with independent provider identity and revision checks. No network service
    is needed. `LibrarySearch` resolves mounted volumes and groups matches in natural filename order
    against catalogued images. `CollectionSource` supplies result covers and the existing browser grid.
@@ -938,6 +950,19 @@ members, or distinct instances of a leading kind. Secondary targets can still co
 the route. The viewer's `CinematicController`
 counts actual play starts per URL for the latest 64 photos and cycles through up to
 five near-scoring distinct routes. It retains no pixels and does not persist history.
+For Director and attention-enabled playback, CinematicPath associates protected views
+with their subject kinds. CinematicTiming scores the selected route once, including
+its endpoint, using profile weights, centrality, detail gains and a second readable
+subject. CameraAttention estimates readable detail from the projected short side
+relative to viewport height. CinematicPath softens Auto magnification above a detail-dependent threshold (1.9–3× Fit)
+before applying intensity and rechecking protection. CinemaDirector and CinematicTiming
+discount excess magnification against the centered Fit baseline, independent of
+the live starting zoom. DirectorScene supplies reference geometry and weighted category co-occurrence.
+CinematicPlan also checks up to four tighter protected crops per eligible ending.
+Automatic playback can use a closer crop if the detail or style gain outweighs
+the extra zoom. It preserves target visibility except for an already clipped
+person surrounding the selected detail. Explicit protection always applies. CinematicController stores the resulting pause and travel multipliers and clears
+them on slideshow adoption. No scoring occurs during animation.
 The expandable comparison in `SmartZoomPanel` computes weighted reference summaries
 and Auto crop estimates using a copy of the tab's browse state and available boxes.
 It cancels outstanding work on collapse, replacement or hide.

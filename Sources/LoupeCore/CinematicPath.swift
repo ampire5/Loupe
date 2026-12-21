@@ -36,12 +36,19 @@ package enum CinematicPath {
         let subjects = CinematicSubjects(boxes: boxes, chain: chain, framing: framing)
         var plan = CinematicPlan(views: [])
         plan.skipRepeats = attention
-        if attention || director { plan.attention = CameraAttention(subjects: subjects) }
+        if attention || director {
+            plan.attention = CameraAttention(subjects: subjects)
+            plan.weights = options.weights
+            plan.referenceScene = options.directorStyle?.prepare(boxes, framing: framing, adapt: options.sceneContext)
+        }
         var favorite: SubjectKind?
         var endingKinds = Set<SubjectKind>()
         var visitedRegions: [CGRect] = []
         var detailRegions: [CGRect] = []
         let cameraLimit = max(fit.scale, fit.fitScale * maximumFitScale)
+        // Keep the Fit-relative proposal independent of resolution. Spend
+        // the extra range above 1.9× only while source pixels are available.
+        let reserveLimit = max(1, 1.9 * fit.fitScale)
         let adaptive = options.adaptiveContext > 0 && options.protectionScope == .selected && mode == .frame
         // Context belongs to the establishing shot. Carrying it into a close-up can
         // force every individual stop back out to the same group framing.
@@ -71,7 +78,11 @@ package enum CinematicPath {
             for var composition in compositions {
                 let visited = isDetail ? detailRegions : visitedRegions
                 if composition.objects.contains(where: { rect in visited.contains { $0.intersects(rect) } }) { continue }
-                composition.maxZoom = min(composition.maxZoom, cameraLimit)
+                // Apply the profile's native-pixel ceiling only after estimating
+                // useful zoom. Otherwise it changes the curve even below the ceiling.
+                let adaptiveZoom = mode == .frame && (attention || director)
+                let ceiling = max(fit.fitScale, composition.maxZoom)
+                composition.maxZoom = adaptiveZoom ? cameraLimit : min(composition.maxZoom, cameraLimit)
                 let multiple = opening && !kind.isCombination && composition.objects.count > 1
                 let detail = emphasize && !kind.isCombination && !multiple
                 let framingSize = detail ? 1 : size
@@ -79,9 +90,23 @@ package enum CinematicPath {
                 if mode == .frame { composition.panOverflow = .fit }
                 let suggested = composition.resolve(fit, autoZoom: mode == .frame, size: framingSize).transform
                 let target: ViewTransform
-                if intensity < 1 {
+                var scaleGoal = suggested.scale
+                if adaptiveZoom, suggested.scale > 1.9 * fit.fitScale {
+                    // Keep ordinary zoom intact. When a small subject is still
+                    // gaining readable detail, defer compression up to 3× Fit.
+                    let ratio = suggested.scale / fit.fitScale
+                    let gain = composition.objects.reduce(0.0) { best, rect in
+                        let base = CameraAttention.fitDetail(rect, in: fit)
+                        return max(best, min(1, base * min(3, ratio)) - min(1, base * 1.9))
+                    }
+                    let knee = 1.9 + 1.1 * min(1, gain / 0.3)
+                    let excess = max(0, ratio - knee)
+                    scaleGoal = fit.fitScale * (ratio - excess + excess / (1 + excess))
+                }
+                if adaptiveZoom { scaleGoal = min(scaleGoal, ceiling, reserveLimit) }
+                if intensity < 1 || scaleGoal < suggested.scale {
                     let strength = detail ? 1 - (1 - intensity) * (1 - intensity) : intensity
-                    let blendedScale = scale(from: fit.scale, to: suggested.scale, fraction: strength)
+                    let blendedScale = scale(from: fit.scale, to: scaleGoal, fraction: strength)
                     let center = CGPoint(x: fit.center.x + (suggested.center.x - fit.center.x) * strength,
                                          y: fit.center.y + (suggested.center.y - fit.center.y) * strength)
                     target = composition.resolve(fit.withMode(.actual(blendedScale)), autoZoom: false,
@@ -139,6 +164,16 @@ package enum CinematicPath {
                     }
                 }
                 let preferred = endingKinds.contains(kind)
+                func registerEnding(_ view: ViewTransform, limit: Double) {
+                    guard preferred else { return }
+                    plan.preferredEndings.append(view)
+                    if adaptiveZoom, intensity == 1, emphasize, let attention = plan.attention,
+                       let closer = plan.closerEnding(view, composition: composition, attention: attention,
+                                                      limit: min(1, ceiling, limit)) {
+                        plan.closerEndings.append((view, closer))
+                        plan.subjectsByView.append((closer, kind))
+                    }
+                }
                 // Keep an already framed overview as a possible endpoint.
                 if director, mode == .frame, plan.alternatives.count < 2, target.scale > fit.scale * 1.15 {
                     // A second crop of this group, still subject to the same protection
@@ -148,12 +183,14 @@ package enum CinematicPath {
                         size: framingSize, preferredCenter: target.center).transform
                     if CinematicPlan.distance(wider, fit) >= 0.10 {
                         plan.alternatives.append(wider)
-                        if preferred { plan.preferredEndings.append(wider) }
+                        plan.subjectsByView.append((wider, kind))
+                        registerEnding(wider, limit: target.scale)
                     }
                 }
                 let view = changed ? target : fit
                 plan.views.append(view)
-                if preferred { plan.preferredEndings.append(view) }
+                if plan.attention != nil { plan.subjectsByView.append((view, kind)) }
+                registerEnding(view, limit: cameraLimit)
                 if plan.views.count == 4 { return plan }
                 if isDetail { detailRegions.append(contentsOf: composition.objects) }
                 else { visitedRegions.append(contentsOf: composition.objects) }

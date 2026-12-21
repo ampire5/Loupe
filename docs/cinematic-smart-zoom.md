@@ -23,7 +23,20 @@ when active. In **Camera**, choose a style (Subtle, Cinematic or Explore). Chang
 does not switch workflows. **Preview** plays once from the visible view, even in SmartZoom.
 **Stop** or manual input takes over at the displayed frame and leaves the workflow selected.
 Adjust the zoom ceiling and strength inline.
-Expand **Timing** to set the movement and pause durations. The View menu offers the same one-shot preview.
+Expand **Timing** to set the movement and pause durations. Director and routes with cinematic attention use these as base durations.
+On multi-stop routes the pause ranges from 40% to 160% of the setting, so zero stays off.
+Travel time varies by up to 10% around the usual distance-based duration, capped at six seconds.
+Auto zoom keeps the full range through 1.9× Fit. With a higher camera limit,
+it eases off later (up to 3× Fit) if the extra zoom still reveals detail.
+Above 1.9× Fit the camera spends only the available source resolution.
+At full intensity with close-ups enabled, Automatic can tighten the last shot
+by up to 25% within the camera limit. It checks visibility and protected context
+and scores detail gain and the profile's reference geometry.
+The profile's native scale limit and crop protection still apply. The camera compares the projected short side with 20% of
+the viewport height. A modest zoom that reveals detail earns more time than
+a much tighter crop showing the same detail. This estimate uses box geometry
+and does not measure pixel sharpness. These are playback heuristics. Reference images describe composition and subject frequency,
+without recording elapsed time. Slideshows keep their usual timing. The View menu offers the same one-shot preview.
 
 ### Saving a camera setup
 
@@ -102,7 +115,7 @@ cinematic-max-zoom=2
 cinematic-intensity=0.8
 ```
 
-Style values are `subtle`, `cinematic`, `explore`. Ending values are `automatic`, `subject`,
+Style values are `subtle`, `cinematic`, `explore` and `director`. Ending values are `automatic`, `subject`,
 `group`, `overview`, `original`.
 
 ## How a route is built

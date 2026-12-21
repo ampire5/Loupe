@@ -30,3 +30,14 @@ export function variants(labels,key) {
  const rows=labels.filter(t=>t.family===family)
  return rows.sort((a,b)=>a.key===family?-1:b.key===family?1:a.key.localeCompare(b.key,undefined,{numeric:true}))
 }
+
+export function directoryOrder(mode) {
+ return (a,b)=>{
+  if(mode==='name')return a.name.localeCompare(b.name)
+  if(mode==='attention'){
+   const priority=(b.attention??0)-(a.attention??0)
+   if(priority)return priority
+  }
+  return b.count-a.count
+ }
+}

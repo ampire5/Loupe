@@ -157,7 +157,7 @@ import UniformTypeIdentifiers
         self.thumbnails = thumbnails
         registry.pathStores.append(thumbnails)   // a folder renamed in the browser keeps its card's summary
         Settings.shared.thumbnails = thumbnails
-        thumbnailsReady = Self.connect(cache, to: thumbnails, framingGate: framingLibrary.gate, detects: config.detectorSetup.detects)
+        thumbnailsReady = Self.connect(cache, to: thumbnails, framingGate: framingLibrary.gate, detector: config.detectorSetup)
         registry.makeController = { [unowned self] in self.makeController() }
         registry.tabOverviewSources = { $0.tabOverviewSources(rank: $1) }
         registry.tabOverviewThumbnailInvalidations = { await $0.tabOverviewInvalidations(epoch: $1) }
@@ -261,11 +261,11 @@ import UniformTypeIdentifiers
     /// status changes to every strip. The task returned finishes once the first activity reached the store: the
     /// store starts out `.idle`, so the sessions hold their first request until then. Nonisolated: the forwarding
     /// never waits for the main thread.
-    nonisolated private static func connect(_ cache: ImageCache<MetalPyramidLoader>, to store: ThumbnailStore, framingGate: FramingWorkGate, detects: Bool) -> Task<Void, Never> {
+    nonisolated private static func connect(_ cache: ImageCache<MetalPyramidLoader>, to store: ThumbnailStore, framingGate: FramingWorkGate, detector: DetectorSetup) -> Task<Void, Never> {
         let (activities, sink) = AsyncStream.makeStream(of: CacheActivity.self)
         return Task {
-            if LibraryCommands.usesPreviewWorker || (detects && !UserDefaults.standard.bool(forKey: "DisablePassiveLibrary")) {
-                await store.enablePassiveLibrary(LibraryCommands.passiveClassifier, providers: LibraryCommands.providers)
+            if LibraryCommands.usesPreviewWorker || (detector.detects && !UserDefaults.standard.bool(forKey: "DisablePassiveLibrary")) {
+                await store.enablePassiveLibrary(LibraryCommands.passiveClassifier, providers: LibraryCommands.providers, detector: detector)
             }
             await store.setOnThumbnail { url in
                 Task { @MainActor in NotificationCenter.default.post(name: .thumbnailChanged, object: url) }
@@ -927,6 +927,15 @@ import UniformTypeIdentifiers
         settingsObserver = center.addObserver(forName: .settingsChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
+                if let store = self.thumbnails, !UserDefaults.standard.bool(forKey: "DisablePassiveLibrary") {
+                    let detector = Settings.shared.config.detectorSetup
+                    Task {
+                        if detector.detects || LibraryCommands.usesPreviewWorker {
+                            await store.enablePassiveLibrary(LibraryCommands.passiveClassifier,
+                                providers: LibraryCommands.providers, detector: detector)
+                        } else { await store.disablePassiveLibrary() }
+                    }
+                }
                 let updatedShowBlurry = Settings.shared.config.showBlurry
                 if updatedShowBlurry != self.observedShowBlurry {
                     self.observedShowBlurry = updatedShowBlurry
