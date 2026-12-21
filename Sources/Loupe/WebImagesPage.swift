@@ -387,7 +387,7 @@ private extension WebImageMinimumResolution {
 }
 
 enum WebImageThumbnailSize: String, CaseIterable {
-    case small, medium, large, huge
+    case small, medium, large, huge, extraLarge
 
     var width: CGFloat {
         switch self {
@@ -395,8 +395,9 @@ enum WebImageThumbnailSize: String, CaseIterable {
         case .medium: 155
         case .large: 240
         case .huge: 360
+        case .extraLarge: 640
         }
     }
 
-    var title: String { rawValue.capitalized }
+    var title: String { self == .extraLarge ? "XXL" : rawValue.capitalized }
 }

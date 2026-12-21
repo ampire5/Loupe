@@ -3,7 +3,7 @@
  let data=$state.raw(null), items=$state.raw([]), shape=$state('All'), source=$state(''), offset=$state(0)
  const post=(action,value)=>window.webkit.messageHandlers.collection.postMessage({action,value})
  const limit=120
- const sizes=[100,155,240,360]
+ const sizes=[100,155,240,360,640]
  const shapes=['All','Landscape','Portrait','Square']
  let hosts=$derived([...new Set(items.map(r=>r.host).filter(Boolean))].sort())
  let visible=$derived(items.filter(r=>(!source||r.host===source)&&(shape==='All'||r.shape===shape)))
@@ -39,7 +39,7 @@
   </select>
   <div class="group sizes">
    {#each sizes as size,i}
-    <button aria-label={['Small','Medium','Large','Huge'][i]} aria-pressed={data.size===size} onclick={()=>post('size',size)}>{['S','M','L','XL'][i]}</button>
+    <button aria-label={['Small','Medium','Large','Huge','Extra large'][i]} aria-pressed={data.size===size} onclick={()=>post('size',size)}>{['S','M','L','XL','XXL'][i]}</button>
    {/each}
   </div>
   <button aria-pressed={data.crop} onclick={()=>post('crop')}>Crop</button>

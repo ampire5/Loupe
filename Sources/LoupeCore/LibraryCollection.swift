@@ -14,6 +14,15 @@ public struct LibrarySet: Identifiable, Sendable, Hashable {
     public let studio: String
     public let title: String
 
+    static func studio(in path: String) -> String {
+        let parent = path.split(separator: "/").dropLast()
+        guard let name = parent.last else { return "" }
+        if name.count == 4, let year = Int(name), (1000...9999).contains(year) {
+            return String(parent.dropLast().last ?? "")
+        }
+        return String(name)
+    }
+
     init(id: Int64, volume: String, path: String, ids: [Int64], modified: Date) {
         self.id = id
         self.volume = volume
@@ -26,7 +35,7 @@ public struct LibrarySet: Identifiable, Sendable, Hashable {
         let parent = parts.dropLast().last ?? ""
         let parentYear = parent.count == 4 ? Int(parent) : nil
         let datedParent = (1000...9999).contains(parentYear ?? 0)
-        studio = datedParent ? (parts.dropLast(2).last ?? "") : parent
+        studio = Self.studio(in: path)
         let prefix = String(name.prefix(10))
         let fields = prefix.split(separator: "-").compactMap { Int($0) }
         var calendar = Calendar(identifier: .gregorian)

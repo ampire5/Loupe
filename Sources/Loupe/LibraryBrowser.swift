@@ -147,7 +147,7 @@ struct LibraryBrowser: View {
     let show: ([LibraryGroup], LibraryView, String) -> Void
 
     @AppStorage("CollectionCrop") private var crop = false
-    @AppStorage("CollectionTileSize") private var tileSize = 195.0
+    @AppStorage("CollectionTileSize") private var tileSize = 250.0
     @AppStorage("CollectionModificationDates") private var byModification = false
     @AppStorage("CollectionFavoriteSets") private var favoriteData = Data()
     @State private var context: ThumbnailLocation?
@@ -235,7 +235,7 @@ struct LibraryBrowser: View {
                          contextFolder: folder, russian: russian) { revision += 1; webReload += 1 }
             Toggle(isOn: $crop) { Image(systemName: "crop") }
                 .toggleStyle(.button).help(tr("Crop to fill", "Обрезать по размеру плитки"))
-            Slider(value: $tileSize, in: 128...300) { Text(tr("Tile size", "Размер плиток")) }
+            Slider(value: $tileSize, in: 128...640) { Text(tr("Tile size", "Размер плиток")) }
                 .labelsHidden().frame(width: 100)
             Button {
                 page.openError = ""

@@ -398,9 +398,73 @@ import HomeScreenModel
         try await waitFor("any object count with genre") { page.state.filters.labels == ["object:cat", "play"] }
         try await waitWeb("document.querySelectorAll('.hits button').length===3 && document.querySelectorAll('.condition').length===2")
         print("Filtered results and adding a condition passed")
+        try await checkStudios(web)
         try await checkWebResults(window)
+        // A collection playlist can cross folders that no viewer has listed.
+        let mixed = try await Task.detached(priority: .utility) {
+            var files = [URL]()
+            for i in 1...3 {
+                let dir = root.appendingPathComponent("Studio-\(i)", isDirectory: true)
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+                let file = dir.appendingPathComponent("example.jpg")
+                try FileManager.default.copyItem(at: folder.appendingPathComponent("1.jpg"), to: file)
+                if i != 3 { _ = try await store.indexLibraryFile(file, setup: DetectorSetup()) }
+                files.append(file)
+            }
+            return files
+        }.value
+        page.state.openFrame?(mixed, mixed[1])
+        viewer.photosVisibilityChanged(true)
+        viewer.session.setActivity(active: true, visible: true, lastActive: 1)
+        viewer.configureBenchStrip(mode: .over, coverage: false)
+        viewer.showBenchStrip()
+        try await waitFor("collection strip across folders") {
+            let strip = viewer.benchStripThumbnails
+            return strip.visible == mixed.count && strip.ready == strip.visible
+        }
+        print("Collection filmstrip", viewer.benchStripThumbnails)
+        guard viewer.session.go(by: 1), viewer.session.playlist?.current == mixed[2],
+              viewer.benchStripThumbnails.ready == mixed.count else { throw Failure.opening }
         print("Library bench passed")
     }
+    private static func checkStudios(_ web: WKWebView) async throws {
+        let ok = try await web.callAsyncJavaScript("""
+            const cards=['North','South','West'].map((studio,i)=>({
+                id:i+1,name:'Set '+i,year:2025-i,month:1,day:2,count:256,studio
+            }))
+            window.catalog({cards,labels:[]})
+            const topic={name:'topic',title:'Garden',value:'garden',group:'stories',size:640,
+                albums:cards.map(s=>({id:s.id,count:s.id===1?230:60,offline:false}))}
+            const get=s=>document.querySelector(s)
+            const studios=()=>Array.from(document.querySelectorAll('.results .origin'),n=>n.textContent)
+            const change=(s,value)=>{
+                const el=get(s)
+                el.value=value
+                el.dispatchEvent(new Event('change',{bubbles:true}))
+            }
+            await window.route(topic)
+            get('.controls .toggle button:last-child').click()
+            await Promise.resolve()
+            if(studios().slice(0,3).join()!=='North,South,West'||get('.results .art').offsetWidth<600)return false
+            change('.order','oldest')
+            await Promise.resolve()
+            if(studios()[0]!=='West')return false
+            change('.studio-picker select','1')
+            await Promise.resolve()
+            if(!studios().every(s=>s==='South'))return false
+            get('.studio-picker button:last-child').click()
+            await Promise.resolve()
+            change('.page-index input','2')
+            await Promise.resolve()
+            await window.route({name:'genres',size:640})
+            await window.route(topic)
+            return studios().length===12&&studios().every(s=>s==='West')&&get('.order').value==='oldest'
+                &&get('.studio-picker select').value==='2'&&get('.page-index input').value==='2'
+            """, arguments: [:], in: nil, contentWorld: .page)
+        guard ok as? Bool == true else { print("Studio controls failed"); throw Failure.form }
+        print("Mixed studios, direct page and return passed")
+    }
+
     private final class Fixture: GalleryDriver {
         override var images: Bool { true }
         override var active: Bool { true }

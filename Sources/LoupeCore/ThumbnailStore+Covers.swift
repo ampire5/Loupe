@@ -1227,12 +1227,39 @@ extension ThumbnailStore {
         return await Self.offActor(qos: Self.coverQoS) { ThumbnailMaker.decodeFillCell(stored.jpeg, side: maxPixel) }
     }
 
+    /// Ordered file results have no folder listing (and therefore no listing IDs).
+    /// Read only the requested catalog row. Serialize missing previews on the
+    /// existing cover lane so foreground reads can interrupt them.
+    package func sourceCell(_ url: URL, maxPixel: Int, applyingOrientation: Bool) async -> CGImage? {
+        guard url.isFileURL, !Task.isCancelled else { return nil }
+        let resolve = locate
+        let location = await Self.offActor(qos: Self.coverQoS) { resolve(url) }
+        guard !Task.isCancelled else { return nil }
+        if let location, let row = perform("source", { try $0.file(at: location) }) ?? nil,
+           let stored = perform("source", { try $0.thumbnail(row.id) }) ?? nil {
+            return await Self.sourceImage(stored.jpeg, info: stored.info, maxPixel: maxPixel, applyingOrientation: applyingOrientation)
+        }
+        do { try await coverLimit.acquireSlot(forCurrent: false, rank: Self.coverReadPriority) }
+        catch { return nil }
+        defer { coverLimit.releaseSlot(forCurrent: false) }
+        return await coverCell(url, at: location, maxPixel: maxPixel, sourceOrientation: applyingOrientation)
+    }
+
+    private static func sourceImage(_ jpeg: Data, info: ImageInfo, maxPixel: Int, applyingOrientation: Bool) async -> CGImage? {
+        await offActor(qos: coverQoS) {
+            guard let image = ThumbnailMaker.decodeCell(jpeg, maxPixel: maxPixel) else { return nil }
+            return applyingOrientation ? image : ThumbnailMaker.unturned(image, from: info.orientation) ?? image
+        }
+    }
+
     /// One photo of a cover: the strip's thumbnail when a window lists its folder, else the catalog's, else one made
     /// now, behind the open folders' thumbnails, and kept in the catalog.
     private func coverCell(_ url: URL, at location: ThumbnailLocation?, maxPixel: Int,
-                           requiredStamp: FileStamp? = nil) async -> CGImage? {
-        if ids[url] != nil || made[url] != nil, let cell = await stripCell(url, side: maxPixel) { return cell }
-        if let location, let stored = await storedCell(at: location, maxPixel: maxPixel) { return stored }
+                           requiredStamp: FileStamp? = nil, sourceOrientation: Bool? = nil) async -> CGImage? {
+        if sourceOrientation == nil {
+            if ids[url] != nil || made[url] != nil, let cell = await stripCell(url, side: maxPixel) { return cell }
+            if let location, let stored = await storedCell(at: location, maxPixel: maxPixel) { return stored }
+        }
         // Folder mosaics get the stamp from the read. A preflighted restore can also use matching viewer bytes.
         let listedStamp = requiredStamp ?? FileStamp(modified: .distantPast, size: 0)
         let recipe = Recipe(url: url, listedStamp: listedStamp, maxSide: thumbSize,
@@ -1267,6 +1294,9 @@ extension ThumbnailStore {
         }) == true {
             storedBytes += jpeg.count
             if storedBytes > limitBytes { enforceLimit() }
+        }
+        if let sourceOrientation {
+            return await Self.sourceImage(jpeg, info: info, maxPixel: maxPixel, applyingOrientation: sourceOrientation)
         }
         return await Self.offActor(qos: Self.coverQoS) { ThumbnailMaker.decodeFillCell(jpeg, side: maxPixel) }
     }

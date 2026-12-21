@@ -26,10 +26,14 @@ the photo in its folder. Use File › Indexing if the catalog has no labels yet.
 ## Cast, genres and objects
 
 Open Cast or Genres & Objects from the Collections navigation bar. Search by name or
-sort by name or photo count. Select a card to browse matching sets grouped
-by studio. Each set shows its matching and total photo counts. Choose Photos
-to see only tagged images. Opening a photo lets you step through the matching
-images in that set. Back returns to the same view, search and page.
+sort by name or photo count. Select a card to see matching sets or switch to Photos.
+Mix studios shows one result from each studio per round, starting with the most recent sets.
+Choose a studio from the list or use the arrows beside it. The list counts all matching sets or
+photos before pagination. Results can also be grouped by studio or sorted by set date, name or
+number of matches. Enter a page number to jump directly to it. The size slider reaches 640 points.
+Opening a photo lets you step through the matching images in that set. Back retains the studio,
+sorting, search, mode and page. Multi-label Filters also offers studio selection and sorting.
+Open grid uses the selected studio and order. The viewer filmstrip works across folders.
 
 Collections keeps records and cached previews when a drive disconnects.
 Offline counts include network shares mounted under a different server address.

@@ -207,6 +207,7 @@ extension Notification.Name {
     private var unreadableObservation: UnreadableFiles.Observation?
     private var indices: [URL: Int] = [:]
     private var containsFileURLs = false
+    private var sourceOrdered = false
     /// The picture each file's cell holds for good, with the pixel size it was asked for at: asked for again while
     /// the file differs or the size is off. Pictures in flight, and when each visible file came into view.
     private var given: [Int: (url: URL, maxPixel: Int)] = [:]
@@ -218,8 +219,7 @@ extension Notification.Name {
         photosWorkVisible = visible
         if !visible { cancelUnseenNavigation() }
         updateCoverageVisibility()
-        if !visible, let first = files.first,
-           PhotosLocation.asset(in: first) != nil || WebImageLocation.owns(first) {
+        if !visible, sourceOrdered {
             loads.values.forEach { $0.cancel() }
             loads = [:]
         } else if visible { loadVisible() }
@@ -831,7 +831,7 @@ extension Notification.Name {
             view.isHidden = true
         }
         guard isShown else { return }
-        if files.first.flatMap(PhotosLocation.asset(in:)) != nil {
+        if sourceOrdered {
             loads.values.forEach { $0.cancel() }
             loads = [:]
         }
@@ -1132,6 +1132,11 @@ extension Notification.Name {
             updateCoverageVisibility()
             return
         }
+        if sourceOrdered != list.isSourceOrdered {
+            sourceOrdered = list.isSourceOrdered
+            given.removeAll()
+            if list.files == files { reloadAll() }
+        }
         if list.files != files {
             cancelUnseenNavigation()
             positionPopover?.close()
@@ -1334,7 +1339,7 @@ extension Notification.Name {
         guard settle == nil else { return }   // the final window is requested once, after the snap
         let visible = view.visibleItems, now = ContinuousClock.now
         let set = Set(visible)
-        if files.first.flatMap(PhotosLocation.asset(in:)) != nil {
+        if sourceOrdered {
             for (file, task) in loads where !set.contains(file) { task.cancel(); loads[file] = nil }
         }
         inViewSince = inViewSince.filter { set.contains($0.key) }
@@ -1367,8 +1372,7 @@ extension Notification.Name {
     /// asks once, for the final pixel size). Pictures far from the window are dropped.
     private func loadVisible() {
         guard isShown, !resizing, !closed else { return }
-        if !photosWorkVisible, let first = files.first,
-           PhotosLocation.asset(in: first) != nil || WebImageLocation.owns(first) { return }
+        if sourceOrdered && !photosWorkVisible { return }
         let moving = isMoving, now = ContinuousClock.now
         for file in view.visibleItems where files.indices.contains(file) && loads[file] == nil && !isSettled(file) {
             if moving, let since = inViewSince[file], now - since < ViewerSession.dwellDelay { continue }
@@ -1392,7 +1396,7 @@ extension Notification.Name {
 
     private func load(_ file: Int) {
         let url = files[file], store = self.store, maxPixel = maxPixel(forFile: file)
-        let applies = appliesOrientation
+        let applies = appliesOrientation, collection = sourceOrdered && url.isFileURL
         loads[file] = Task { [weak self] in
             let photo = PhotosLocation.asset(in: url) != nil
             let web = WebImageLocation.owns(url)
@@ -1401,6 +1405,8 @@ extension Notification.Name {
             else if web {
                 if let thumbnail = WebImageLocation.thumbnail(in: url) { image = try? await WebImageFiles.preview(thumbnail) }
                 else { image = nil }
+            } else if collection {
+                image = await store.sourceCell(url, maxPixel: maxPixel, applyingOrientation: applies)
             } else { image = await store.cell(url, maxPixel: maxPixel, applyingOrientation: applies) }
             let status = image == nil ? ((photo || web) ? .unavailable : await store.status(url)) : .ready
             guard let self, !Task.isCancelled else { return }

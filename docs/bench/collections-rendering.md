@@ -243,3 +243,18 @@ one result, then restores Any count and verifies three results with both
 conditions retained. A separate read-only replay found identical distinct
 file counts in the directory, topic and scoped projection across all 18
 object families in the snapshot.
+
+## Studio results and collection filmstrip
+
+The debug library bench on Apple Silicon uses a retained WKWebView with
+three studios and 350 matches. At a 640-point tile setting the first three
+photo tiles come from different studios. The check changes date order,
+selects a studio, advances one studio and jumps to page two. Returning to
+the topic restores the last 12 matches and all three controls.
+
+An ordered playlist fixture uses three folders with no active listing,
+two indexed previews and one missing thumbnail. The original strip failed
+to populate all visible cells within four seconds. With the selected viewer
+visible, all three cells filled and stayed ready on stepping to the last
+image. The fixture uses local JPEGs. Remote share latency and Intel
+performance were not measured.

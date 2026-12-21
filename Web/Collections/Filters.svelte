@@ -3,7 +3,7 @@
  let {route,labels,results,tr}=$props()
  let query=$state(''), category=$state(''), limit=$state(48)
  function edit(key,value){
-  if(key==='page'||key==='mode'||key==='label')window.scrollTo(0,0)
+  if(['page','mode','label','studio','order'].includes(key))window.scrollTo(0,0)
   window.webkit.messageHandlers.collection.postMessage({action:'edit',key,value,generation:route.generation})
  }
  const modes=$derived([tr('Photos','Фото'),tr('Sets','Сеты'),tr('Episodes','Эпизоды')])
@@ -96,6 +96,29 @@
    <p>{route.scope===2?tr('Pick a label from this photo to explore the set.','Выберите метку фото для поиска по сету.'):tr('Choose a label to see matches. Add more to narrow the results.','Выберите метку, чтобы увидеть совпадения. Добавьте ещё, чтобы сузить поиск.')}</p>
   {:else if !results}<p role="status">{tr('Searching…','Поиск…')}</p>
   {:else}
+   {#if results.studios?.length||results.studio!=null}
+    {@const chosen=results.studios.findIndex(s=>s.name===results.studio)}
+    <div class="line results-controls">
+     <select aria-label={tr('Studio','Студия')} value={chosen<0&&results.studio!=null?-2:chosen} onchange={e=>edit('studio',+e.currentTarget.value)}>
+      <option value={-1}>{tr('All studios','Все студии')} · {results.studios.length}</option>
+      {#if chosen<0&&results.studio!=null}<option value={-2} disabled>{results.studio||tr('Other','Другие')} · 0</option>{/if}
+      {#each results.studios as s,i}<option value={i}>{s.name||tr('Other','Другие')} · {s.count}</option>{/each}
+     </select>
+     <select aria-label={tr('Sort results','Сортировка результатов')} value={results.order} onchange={e=>edit('order',e.currentTarget.value)}>
+      <option value="mix">{tr('Mix studios','Вперемешку')}</option>
+      <option value="studio">{tr('By studio','По студиям')}</option>
+      <option value="title">{tr('Name A–Z','По названию')}</option>
+      {#if route.mode}<option value="hits">{tr('Most matches','Больше совпадений')}</option>{/if}
+     </select>
+     {#if results.total>48}
+      <label>{tr('Page','Страница')}
+       <input type="number" min="1" max={Math.ceil(results.total/48)} value={results.start/48+1}
+        onchange={e=>edit('page',48*(Math.min(Math.ceil(results.total/48),Math.max(1,Math.floor(+e.currentTarget.value)))-1))}/>
+       / {Math.ceil(results.total/48)}
+      </label>
+     {/if}
+    </div>
+   {/if}
    {#if results.offline}<p class="offline">{tr('Photos on disconnected volumes','Фото на отключённых дисках')} · {results.offline}</p>{/if}
    {#if !results.total&&!results.offline}<p>{tr('No matches. Try removing a filter.','Совпадений нет. Попробуйте убрать одно из условий.')}</p>{/if}
    <div class="hits">
@@ -107,6 +130,7 @@
        <span>{tr('Preview unavailable','Нет эскиза')}</span>
       </div>
       <b>{r.title}</b>
+      {#if r.studio}<small class="origin">{r.studio}</small>{/if}
       {#if route.mode}<small>{tr('Photos','Фото')} · {r.count}{route.mode===2&&r.count>1?' → '+r.last:''}</small>{/if}
      </button>
     {/each}
@@ -140,7 +164,7 @@
  .show:hover{color:#102228;background:#affaee}
  .hits{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,var(--size)),1fr));gap:18px 12px;margin-bottom:18px}
  .hits button{background:none;padding:0;min-width:0;align-self:start}
- .preview{aspect-ratio:1.35;position:relative;display:grid;place-items:center;background:#222630;border-radius:10px;margin-bottom:6px;overflow:hidden;color:var(--sub)}
+ .preview{aspect-ratio:1.1;position:relative;display:grid;place-items:center;background:#222630;border-radius:10px;margin-bottom:6px;overflow:hidden;color:var(--sub)}
  .preview img{position:absolute;inset:0}
  .preview img[hidden],.preview img:not([hidden])+span{display:none}
  .hits button:hover .preview{outline:2px solid var(--mint)}
@@ -150,4 +174,8 @@
  .condition,.tabs{display:flex;align-items:center;gap:3px}
  .tabs{flex-wrap:wrap}.tabs button{flex:auto;text-align:center;padding:5px 7px;font-size:12px}
  .condition select{max-width:140px}
+ .results-controls{position:sticky;top:0;background:var(--ink);z-index:1;padding:8px 0}
+ .results-controls select{max-width:min(100%,240px)}
+ .results-controls input{width:62px;border-radius:5px;border:none;padding:5px}
+ .origin{color:var(--mint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 </style>

@@ -75,6 +75,45 @@ struct CollectionWeb: NSViewRepresentable {
         }
         return String(decoding: try JSONEncoder().encode(Overview(cards: cards, labels: tags)), as: UTF8.self)
     }
+    /// Apply the studio and order before paging. The viewer and Open Grid
+    /// consume the same ordered rows, including matches beyond the first page.
+    enum Order: String, Sendable {
+        case mix, studio, title, hits
+
+        @concurrent func arrange(_ rows: [LibraryGroup], studio: String?) async throws
+            -> (rows: [LibraryGroup], studios: [(String, Int)]) {
+            var buckets = [String: [Int]]()
+            for i in rows.indices {
+                try Task.checkCancellation()
+                buckets[rows[i].studio, default: []].append(i)
+            }
+            let names = buckets.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+            let studios = names.map { ($0, buckets[$0]?.count ?? 0) }
+            var indices = (studio.map { [$0] } ?? names).compactMap { buckets[$0] }
+            var ordered = [LibraryGroup]()
+            if self == .mix && indices.count > 1 {
+                ordered.reserveCapacity(rows.count)
+                var round = 0
+                while !indices.isEmpty {
+                    try Task.checkCancellation()
+                    for bucket in indices { ordered.append(rows[bucket[round]]) }
+                    round += 1
+                    indices.removeAll { $0.count == round }
+                }
+            } else {
+                ordered = indices.flatMap { $0.map { rows[$0] } }
+                if self == .title || self == .hits {
+                    try ordered.sort {
+                        try Task.checkCancellation()
+                        if self == .hits { return $0.files.count > $1.files.count }
+                        return $0.title.localizedStandardCompare($1.title) == .orderedAscending
+                    }
+                }
+            }
+            return (ordered, studios)
+        }
+    }
+
     @MainActor final class Driver: GalleryDriver {
         override var active: Bool { parent?.active == true }
         private var parent: CollectionWeb?
@@ -82,6 +121,11 @@ struct CollectionWeb: NSViewRepresentable {
         private var facets = [String: LibraryFacet]()
         private var lastCounts: (filter: LibraryFilter, counts: [String: Int])?
         private var matches = [LibraryGroup]()
+        private var raw: (filter: LibraryFilter, mode: LibraryView, rows: [LibraryGroup], offline: Int)?
+        private var resultOrder: Order = .mix
+        private var resultStudio: String?
+        private var resultStudios = [(String, Int)]()
+        private var resultStart = 0
         private var generation = 0
         private let defaultsKey = "LibrarySavedCombinations"
         private var bookmarks: [SavedCombination] {
@@ -118,7 +162,13 @@ struct CollectionWeb: NSViewRepresentable {
             let changes = saved != value.favorites
             saved = value.favorites
             loadedModified = value.modified
-            if dataChanged { needsData = true; lastCounts = nil }
+            if dataChanged { needsData = true; lastCounts = nil; raw = nil }
+            if value.route != .search { raw = nil }
+            if old?.filters != value.filters || old?.scope != value.scope {
+                resultStart = 0
+                if value.filters.labels.isEmpty { resultStudio = nil }
+                if value.filters.mode == 0 && resultOrder == .hits { resultOrder = .mix }
+            }
             if !value.active { render?.cancel(); return }
             pump()
             if ready, value.route == .search, old?.focus != value.focus {
@@ -324,20 +374,34 @@ struct CollectionWeb: NSViewRepresentable {
                 data["counts"] = lastCounts?.counts
             }
             if !f.labels.isEmpty, let mode = LibraryView(rawValue:p.filters.mode) {
-                let result = try await p.store.librarySearch(kinds: [], label: nil, minimum: 0.5, view: mode, filter: f)
+                if raw?.filter != f || raw?.mode != mode {
+                    let result = try await p.store.librarySearch(kinds: [], label: nil, minimum: 0.5, view: mode, filter: f)
+                    try Task.checkCancellation()
+                    raw = (f, mode, result.groups, result.offline)
+                }
+                guard let raw else { return }
+                let result = try await resultOrder.arrange(raw.rows, studio: resultStudio)
                 try Task.checkCancellation()
-                matches = result.groups
-                data["offline"] = result.offline
+                matches = result.rows
+                resultStudios = result.studios
+                data["offline"] = raw.offline
+                data["studios"] = result.studios.map { ["name": $0.0, "count": $0.1] as [String:Any] }
+                data["studio"] = resultStudio
+                data["order"] = resultOrder.rawValue
+            } else {
+                raw = nil
+                resultStudios = []
             }
-            try await sendPage(0, web, data: data)
+            try await sendPage(matches.indices.contains(resultStart) ? resultStart : 0, web, data: data)
         }
 
         private func sendPage(_ start: Int, _ web: WKWebView, data: [String:Any]) async throws {
+            resultStart = start
             var payload = data
             payload["total"] = matches.count
             payload["start"] = start
             payload["rows"] = matches.dropFirst(start).prefix(48).map { group in
-                ["title":group.title, "count":group.files.count, "last":group.files.last?.lastPathComponent ?? ""] as [String:Any]
+                ["studio":group.studio, "title":group.title, "count":group.files.count, "last":group.files.last?.lastPathComponent ?? ""] as [String:Any]
             }
             _ = try await web.callAsyncJavaScript("window.filtered(data)", arguments:["data":payload], in:nil, contentWorld:.page)
         }
@@ -355,7 +419,7 @@ struct CollectionWeb: NSViewRepresentable {
             case "whole": f.wholeSet.toggle()
             case "scope":
                 if i == 0 || (i == 1 && p.folder != nil) || (i == 2 && p.photo != nil) { p.page.scope = i }
-            case "clear": f.labels = []; p.page.scope = 0
+            case "clear": f.labels = []; p.page.scope = 0; resultStudio = nil
             case "save":
                 guard !f.labels.isEmpty else { return }
                 bookmarks = bookmarks.contains(f) ? bookmarks.filter { $0 != f } : [f] + bookmarks
@@ -363,7 +427,19 @@ struct CollectionWeb: NSViewRepresentable {
             case "restore":
                 let saved = bookmarks
                 guard saved.indices.contains(i), LibraryView(rawValue:saved[i].mode) != nil else { return }
-                f = saved[i]; p.page.scope = 0
+                f = saved[i]; p.page.scope = 0; resultStudio = nil
+            case "order", "studio":
+                guard data["generation"] as? Int == generation else { return }
+                if key == "order" {
+                    guard let name = data["value"] as? String, let order = Order(rawValue: name) else { return }
+                    resultOrder = order
+                } else {
+                    guard i == -1 || resultStudios.indices.contains(i) else { return }
+                    resultStudio = i == -1 ? nil : resultStudios[i].0
+                }
+                resultStart = 0
+                refresh()
+                return
             case "page", "open", "show":
                 guard data["generation"] as? Int == generation, f == p.filters, p.page.scope == p.scope,
                       let mode = LibraryView(rawValue:f.mode), !matches.isEmpty else { return }
@@ -392,7 +468,7 @@ struct CollectionWeb: NSViewRepresentable {
             let image: CGImage?
             switch url.host {
             case "card": image = if let set { await p.store.collectionCover(set) } else { nil }
-            case "art": image = if let set { await p.store.facetCover(set.covers) } else { nil }
+            case "art": image = if let set { await p.store.facetCover(set.covers, side: 640) } else { nil }
             case "frame":
                 if let (key,m) = track, key == set?.id, parts.count == 2, let index = Int(parts[1]), m.ids.indices.contains(index) {
                     image = await p.store.facetCover([m.ids[index]])
@@ -400,12 +476,12 @@ struct CollectionWeb: NSViewRepresentable {
             case "result":
                 guard parts.count == 2, Int(parts[0]) == generation, let i = Int(parts[1]),
                       matches.indices.contains(i), let file = matches[i].files.first else { return nil }
-                image = await p.store.cover(file, maxPixel: 320)
+                image = await p.store.cover(file, maxPixel: 640)
             case "tag", "tagfit":
                 image = if let tag { await p.store.labelCover(tag, portrait: url.host == "tag") } else { nil }
             case "match":
                 if let album, parts.count == 2, let index = Int(parts[1]), album.ids.indices.contains(index) {
-                    image = await p.store.facetCover([album.ids[index]], cachedOnly: album.offline)
+                    image = await p.store.facetCover([album.ids[index]], cachedOnly: album.offline, side: 640)
                 } else { image = nil }
             default: image = nil
             }

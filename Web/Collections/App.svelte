@@ -1,6 +1,6 @@
 <script>
  import {tick,onDestroy} from 'svelte'
- import {pageOfStudios} from './topics.mjs'
+ import {studiosFor,topicPage} from './topics.mjs'
  import {category,directoryTags,matchLabel,variants} from './categories.mjs'
  import Filters from './Filters.svelte'
  import SetMap from './Map.svelte'
@@ -36,6 +36,7 @@
  let featuredTags=$derived(directoryTags(labels))
  let quantities=$derived(variants(labels,route.value))
  const limit=48
+ let selectedStudio=$state(null), order=$state('mix')
  let photos=$state(false),online=$state(false),alphabetical=$state(false),offset=$state(0)
  const jump=n=>{offset=n;window.scrollTo(0,0)}
  const openMatch=(id,index)=>window.webkit.messageHandlers.collection.postMessage({action:'match',id,index,key:route.value})
@@ -43,9 +44,26 @@
    (genre==='all'||(genre==='events'?t.group==='events':category(t)===genre)))&&matchLabel(t,q))
    .sort((a,b)=>alphabetical?a.name.localeCompare(b.name):b.count-a.count))
  let membership=$derived(new globalThis.Map((route.albums??[]).map(a=>[a.id,a])))
- let albums=$derived(matches.filter(s=>membership.has(s.id)&&(!online||!membership.get(s.id).offline)).map(s=>({...s,hits:membership.get(s.id).count,offline:membership.get(s.id).offline})))
- let albumGroups=$derived(groups(albums,s=>s.studio).sort((a,b)=>b.items.length-a.items.length||a.name.localeCompare(b.name)))
- let frameCount=$derived(albums.reduce((n,s)=>n+s.hits,0))
+ let candidates=$derived(matches.filter(s=>membership.has(s.id)&&(!online||!membership.get(s.id).offline)).map(s=>({...s,hits:membership.get(s.id).count,offline:membership.get(s.id).offline})))
+ let byStudio=$derived(studiosFor(candidates))
+ let studioIndex=$derived(byStudio.findIndex(g=>g.name===selectedStudio))
+ let albumGroups=$derived(selectedStudio===null?byStudio:studioIndex<0?[]:[byStudio[studioIndex]])
+ let setCount=$derived(albumGroups.reduce((n,g)=>n+g.items.length,0))
+ let frameCount=$derived(albumGroups.reduce((n,g)=>n+g.frames,0))
+ let total=$derived(photos?frameCount:setCount)
+ let pageStart=$derived(Math.min(offset,Math.max(0,Math.ceil(total/limit)-1)*limit))
+ let topicRows=$derived(topicPage(albumGroups,order,pageStart,limit,photos))
+ function chooseStudio(i){
+  selectedStudio=byStudio[i]?.name??null
+  jump(0)
+ }
+ function stepStudio(delta){
+  chooseStudio(studioIndex<0?(delta>0?0:byStudio.length-1):(studioIndex+delta+byStudio.length)%byStudio.length)
+ }
+ function changePage(value){
+  if(!Number.isInteger(value))return
+  jump(Math.max(0,Math.min(Math.ceil(total/limit),value)-1)*limit)
+ }
  let offlineCount=$derived((route.albums??[]).reduce((n,s)=>n+(s.offline?s.count:0),0))
  let anchors=new globalThis.Map()
  const visible=new IntersectionObserver(entries=>{
@@ -63,9 +81,9 @@
  window.resizeTiles=n=>document.documentElement.style.setProperty('--size',n+'px')
  window.route=async r=>{
   const change=key(route)!==key(r)
-  if(change&&route.name)anchors.set(key(route),[window.scrollY,q,photos,online,alphabetical,offset])
-  const [y,query,frames,live,alpha,start]=anchors.get(key(r))||[0,'',false,false,false,0]
-  if(change){q=query;photos=frames;online=live;alphabetical=alpha;offset=start}
+  if(change&&route.name)anchors.set(key(route),[window.scrollY,q,photos,online,alphabetical,offset,selectedStudio,order])
+  const [y,query,frames,live,alpha,start,chosen=null,sorting='mix']=anchors.get(key(r))||[0,'',false,false,false,0]
+  if(change){q=query;photos=frames;online=live;alphabetical=alpha;offset=start;selectedStudio=chosen;order=sorting}
   crop=r.crop
   if(r.name==='search')results=null
   route=r;window.resizeTiles(r.size)
@@ -174,13 +192,12 @@
 {#snippet profile()}
  {@const person=route.group==='people'}
  {@const object=['counts','objects'].includes(route.group)}
- {@const total=photos?frameCount:albums.length}
  <div class="profile" class:people={person}>
   <div class="face"><span class="initial">{route.title.slice(0,1)}</span>{@render picture(url(route.value))}</div>
   <div>
    <button class="crumb" onclick={()=>{if(!person){genre=object?'objects':'stories';anchors.delete(key({name:'genres'}))}post(person?'people':'genres')}}>{person?tr('Cast','Актёры'):object?tr('Objects','Объекты'):tr('Genres','Жанры')} ›</button>
    <h1>{route.title}</h1>
-   <small>{summary(albums.length)} · {photo(frameCount)} · {tr('Studios','Студии')} {albumGroups.length}</small>
+   <small>{summary(setCount)} · {photo(frameCount)} · {tr('Studios','Студии')} {albumGroups.length}</small>
   </div>
   <button class="switch" onclick={()=>post('add',null,route.value)}>+ {tr('Filter','В фильтр')}</button>
  </div>
@@ -202,13 +219,41 @@
    <button aria-pressed={!photos} onclick={()=>{photos=false;jump(0)}}>{tr('Sets','Сеты')}</button>
    <button aria-pressed={photos} onclick={()=>{photos=true;jump(0)}}>{tr('Photos','Фото')}</button>
   </div>
+  <div class="studio-picker">
+   <button disabled={byStudio.length<2} aria-label={tr('Previous studio','Предыдущая студия')} onclick={()=>stepStudio(-1)}>‹</button>
+   <select aria-label={tr('Studio','Студия')} value={studioIndex<0&&selectedStudio!==null?-2:studioIndex} onchange={e=>chooseStudio(+e.currentTarget.value)}>
+    <option value={-1}>{tr('All studios','Все студии')} · {byStudio.length}</option>
+    {#if studioIndex<0&&selectedStudio!==null}<option value={-2} disabled>{selectedStudio||tr('Other','Другие')} · 0</option>{/if}
+    {#each byStudio as group,i}
+     <option value={i}>{group.name||tr('Other','Другие')} · {photos?group.frames:group.items.length}</option>
+    {/each}
+   </select>
+   <button disabled={byStudio.length<2} aria-label={tr('Next studio','Следующая студия')} onclick={()=>stepStudio(1)}>›</button>
+  </div>
+  <select class="order" aria-label={tr('Sort results','Сортировка результатов')} bind:value={order} onchange={()=>jump(0)}>
+   <option value="mix">{tr('Mix studios','Вперемешку')}</option>
+   <option value="newest">{tr('Newest sets first','Сначала новые сеты')}</option>
+   <option value="oldest">{tr('Oldest sets first','Сначала старые сеты')}</option>
+   <option value="hits">{tr('Most matches','Больше совпадений')}</option>
+   <option value="title">{tr('Set name A–Z','По названию сета')}</option>
+   <option value="studio">{tr('Group by studio','По студиям')}</option>
+  </select>
   {#if offlineCount}<button class="switch" aria-pressed={online} onclick={()=>{online=!online;jump(0)}}>{tr('Available only','Только доступные')}</button>{/if}
   <input type="search" bind:value={q} oninput={()=>offset=0} placeholder={tr('Set, studio or year','Сет, студия или год')}/>
+  {#if total>limit}
+   <div class="page-index">
+    <button disabled={!pageStart} aria-label={tr('Previous page','Предыдущая страница')} onclick={()=>jump(pageStart-limit)}>‹</button>
+    <input type="number" min="1" max={Math.ceil(total/limit)} aria-label={tr('Page','Страница')}
+     value={pageStart/limit+1} onchange={e=>{changePage(e.currentTarget.valueAsNumber);e.currentTarget.value=String(pageStart/limit+1)}}/>
+    <small>/ {Math.ceil(total/limit)}</small>
+    <button disabled={pageStart+limit>=total} aria-label={tr('Next page','Следующая страница')} onclick={()=>jump(pageStart+limit)}>›</button>
+   </div>
+  {/if}
  </header>
- {#each pageOfStudios(albumGroups,offset,limit,photos) as g (g.name)}
+ {#each topicRows as g (g.name)}
   <section>
-   <h3><button onclick={()=>post('studio',g.items[0].set.id)}>{studio(g.items[0].set)} ›</button></h3>
-   <div class="grid" class:photos>
+   {#if g.name!==null}<h3><button onclick={()=>post('studio',g.items[0].set.id)}>{studio(g.items[0].set)} ›</button></h3>{/if}
+   <div class="grid results" class:photos>
     {#each g.items as entry (entry.set.id+'-'+entry.index)}
      {@const s=entry.set}
      <button class="poster" style:--tone={tint(s)} disabled={photos&&s.offline}
@@ -220,7 +265,7 @@
        {#if !photos}<span class="number">{s.hits} / {s.count}</span>{/if}
       </div>
       <strong>{s.name}</strong>
-      {#if !photos}<small>{date(s)}</small>{/if}
+      <small><span class="origin">{studio(s)}</span> · {date(s)}{photos?' · '+(entry.index+1)+' / '+s.hits:''}</small>
      </button>
     {/each}
    </div>
@@ -343,7 +388,7 @@
  .add{top:4px;right:3px;border-radius:50%;width:26px;height:26px;display:grid;place-items:center;background:#141822e8;font-size:21px}
  @media(max-width:680px){.copy{max-width:95%}.stage:after{background:linear-gradient(90deg,#0f1623 26%,#0f162360),linear-gradient(transparent,#080c14cd)}.facts{font-size:12px}header h2{font-size:19px}}
  .missing{display:block;margin-top:3px;color:#ffcb93}
- .catalog.people{grid-template-columns:repeat(auto-fill,minmax(calc(var(--size)*.65),1fr))}
+ .catalog.people{grid-template-columns:repeat(auto-fill,minmax(min(100%,calc(var(--size)*.65)),1fr))}
  .catalog .tag{min-width:0}
  .initial{position:absolute;inset:0;display:grid;place-items:center;font-size:32px;color:#92bcc4;z-index:-1}
  .art .initial{font-size:13px}
@@ -354,13 +399,22 @@
  .profile h1{font-size:clamp(22px,2.5vw,30px);margin:6px 0 10px}
  .profile>div:nth-child(2){flex:1;min-width:140px}
  .crumb{color:var(--mint);font-weight:600}
- .controls{position:sticky;top:0;background:var(--ink);z-index:4;padding:10px 0}
+ .controls{position:sticky;top:0;background:var(--ink);z-index:4;padding:10px 0;border-block:1px solid #ffffff12;gap:8px}
+ .controls input[type=search]{width:auto;flex:1 1 160px;min-width:140px;max-width:330px}
+ .controls select{font:inherit;background:#24262e;color:inherit;border:0;border-radius:8px;padding:7px 9px;max-width:100%;height:32px;cursor:pointer}
+ .studio-picker,.page-index{display:flex;align-items:center;background:#24262e;border-radius:9px}
+ .studio-picker select{max-width:clamp(135px,20vw,280px);min-width:0}
+ .studio-picker button,.page-index button{width:27px;height:32px;text-align:center;font-size:19px}
+ .page-index input{width:60px;margin:0 5px 0 0;padding:4px 6px;border-radius:5px;text-align:center;background:#14171e;font-variant-numeric:tabular-nums}
+ .results .art{aspect-ratio:1.16;max-height:max(320px,calc(100vh - 144px))}
+ .results small{max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+ .origin{color:var(--tone);font-weight:550}
  .toggle{gap:2px;background:#24262e;border-radius:10px;padding:3px}
  .toggle button{border-radius:8px;padding:6px 15px}
  .toggle button[aria-pressed=true],.switch[aria-pressed=true]{background:var(--mint);color:#122127;font-weight:600}
  .notice,.offline{color:#ffcb93;background:#36291f;padding:8px 12px;border-radius:8px}
  .offline{position:absolute;top:7px;left:7px;font-size:12px;padding:4px 7px}
- .photos .art{aspect-ratio:1}.photos strong{font-size:12px;-webkit-line-clamp:1}
+ .photos .art{aspect-ratio:1}.photos strong{font-size:13px;-webkit-line-clamp:1}
  .pager{justify-content:center;margin:26px 0}
  .fit :global(img){object-fit:contain}
  .fit .people .face{border-radius:12px}

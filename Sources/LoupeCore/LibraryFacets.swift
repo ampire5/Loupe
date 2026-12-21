@@ -172,10 +172,10 @@ extension ThumbnailStore {
         return hits
     }
 
-    public func facetCover(_ ids: [Int64], cachedOnly: Bool = false) async -> CGImage? {
+    public func facetCover(_ ids: [Int64], cachedOnly: Bool = false, side: Int = 320) async -> CGImage? {
         guard !Task.isCancelled, let db = database(), let available = try? db.hasThumbnail(ids) else { return nil }
         if let id = ids.first(where: { available.contains($0) }), let image = try? db.thumbnail(id) {
-            return await Self.offActor(qos: .utility) { ThumbnailMaker.decodeFillCell(image.jpeg, side: 320) }
+            return await Self.offActor(qos: .utility) { ThumbnailMaker.decodeFillCell(image.jpeg, side: side) }
         }
         guard !cachedOnly, let id = ids.first else { return nil }
         var location: ThumbnailLocation?
@@ -200,7 +200,7 @@ extension ThumbnailStore {
             return nil
         }
         guard let target, !Task.isCancelled else { return nil }
-        return await cover(target, maxPixel: 320)
+        return await cover(target, maxPixel: side)
     }
 }
 

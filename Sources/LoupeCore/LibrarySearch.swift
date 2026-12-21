@@ -79,9 +79,10 @@ public struct LibraryGroup: Sendable {
     public let files: [URL]
     public let title: String
     public let total: Int
+    public internal(set) var studio: String = ""
 
     /// The source order determines adjacency. An unanalysed photo is a real gap.
-    static func groups(folder: URL, names: [String], matches: Set<String>, view: LibraryView) -> [Self] {
+    static func groups(folder: URL, names: [String], matches: Set<String>, view: LibraryView, studio: String = "") -> [Self] {
         let sorted = names.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
         var result: [Self] = [], current: [URL] = []
         func finish() {
@@ -91,7 +92,7 @@ public struct LibraryGroup: Sendable {
             case .photos: first.lastPathComponent
             case .episodes: folder.lastPathComponent + " · " + first.lastPathComponent
             }
-            result.append(Self(files: current, title: name, total: sorted.count))
+            result.append(Self(files: current, title: name, total: sorted.count, studio: studio))
             current = []
         }
         for name in sorted {
@@ -165,7 +166,8 @@ extension ThumbnailStore {
             guard let root = roots[location.volume] else { offline += matches.count; continue }
             let dir = root.appendingPathComponent(location.folder, isDirectory: true)
             let names = view == .photos ? Array(matches) : try await libraryNames(location)
-            groups += LibraryGroup.groups(folder: dir, names: names, matches: matches, view: view)
+            groups += LibraryGroup.groups(folder: dir, names: names, matches: matches, view: view,
+                                          studio: LibrarySet.studio(in: location.folder))
         }
         groups.sort { $0.files[0].path.localizedStandardCompare($1.files[0].path) == .orderedAscending }
         return (groups, offline)

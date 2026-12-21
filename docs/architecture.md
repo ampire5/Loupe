@@ -237,7 +237,12 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
    The host handles local Back and Forward before leaving Collections. ViewerWindow sends
    side-button events through MouseButtons also when the folder grid is parked. Opening a
    frame keeps the collection route below the ordered viewer playlist. The track count opens
-   a filtered grid instead. Exercise with LibraryCollectionTests and debug --library-bench.
+   a filtered grid instead. topics.mjs chooses studios and order before paginating sets or frames,
+   preserving the per-set match index. App.svelte retains each topic's controls and page on Back.
+   For compound queries, LibrarySearch attaches the catalog studio to each group. CollectionWeb
+   keeps the current query rows, applies studio selection and order off the main actor and shares
+   that order between previews, Open Grid and the viewer. Changing the presentation reuses the query.
+   Exercise with LibraryCollectionTests, LibraryResultOrderTests and debug --library-bench.
    ViewerWindowController.showLibraryMatches captures the viewer photo, File View selection or
    context-clicked entry before presenting LibraryMatches. Its SwiftUI tasks read scoped facets
    and submit a single-label LibraryFilter independently of the retained Collections filters.
@@ -269,11 +274,14 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
    LibraryCollection.readMap keeps the highest above-threshold score for each label and frame.
    CollectionWeb supplies ordered hits and parallel scores to Map.svelte. timeline.mjs draws
    short gaps in genre tracks without changing the hit lists or search. The filmstrip requests
-   up to nine neighboring previews. Frame actions validate the active set and index and request
+   up to nine neighboring previews. In the photo viewer, StripController handles ordered
+   file playlists without registering a folder listing. ThumbnailStore.sourceCell reads the
+   individual catalog thumbnail or uses the cancellable cover lane on a miss. Hiding the
+   strip or switching tabs cancels these source loads. Frame actions validate the active set and index and request
    immediate cinematic arrival through ViewerSession.openSource, subject to viewer settings.
    The web page receives display metadata and opaque IDs. Only the native bridge resolves a URL,
    fetches a thumbnail, opens a file, or submits a query. Scheme tasks cancel on stop, queued
-   work pauses while hidden and the search builder remains native. A failed web document can
+   work pauses while hidden. Filters.svelte owns the search controls. A failed web document can
    be reloaded through Refresh Index. See [the measurements](bench/collections-rendering.md)
    and debug --collection-web-bench.
    File › Catalog Maintenance opens CatalogMaintenanceWindow. CatalogMaintenance reads
