@@ -10,8 +10,8 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/ampire5/EverythingMac.git", from: "0.1.0"),
-        // GridMetal and tab caption controls require HomeScreenKit 0.21.
-        .package(url: "https://github.com/ampire5/HomeScreenKit.git", exact: "0.21.0"),
+        // Presentation-clock grid motion requires HomeScreenKit 0.22.
+        .package(url: "https://github.com/ampire5/HomeScreenKit.git", exact: "0.22.0"),
         .package(url: "https://github.com/ampire5/InfoPanelKit.git", from: "0.2.0"),
         .package(url: "https://github.com/ampire5/LogiHIDPP.git", from: "0.1.0"),
         .package(url: "https://github.com/ampire5/SettingsKit.git", from: "0.9.0"),
