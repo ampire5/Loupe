@@ -150,3 +150,28 @@ busy. Cancellation occurred before the hold was released. After idle the
 worker completed all five files with one concurrent read at most. A missing
 preview for an unclassified file uses the ordinary generator at background
 cover priority. A completed classification survives thumbnail eviction.
+
+## Genre filters and count filters
+
+On M4 Max during a background catalog import, the debug web bench returned to
+the collections page in 38 ms on its third pass. WebKit reported a hidden page
+and suspended animation frames. In that state the bench checks a direct scroll
+to 6,000 px and skips the frame timing measurement. It waits up to four seconds
+for the tooltip image to decode before checking the selected frame and subset.
+The scroll, preview, frame selection and subset checks passed. A visible window
+is required for the frame interval distribution.
+
+## Set timeline and frame strip
+
+The M4 Max debug web bench used a live catalog of 966 sets during background
+classification. First image took 493 ms wall time. Three returns to the home
+page took 53, 52 and 33 ms. WebKit reported the window hidden, so this run
+has no frame pacing measurement. The strip showed nine neighboring images
+and opened the fourth frame after a range input. A 985-frame map at 577 px
+track width exposed a one-frame hover/click mismatch because WebKit supplied
+fractional pointer coordinates and integer mouse coordinates. Both now land
+on frame 591 at 60%, and the subset action returns the 369 matching frames.
+
+Run `node Web/Collections/timeline.test.mjs` for exact hit selection, gap
+rendering, score appearance and count aggregation. Use `--collection-web-bench`
+for navigation and `LibraryCollectionTests` for frame order and duplicate scores.

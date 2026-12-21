@@ -219,7 +219,7 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
    index without opening photos. App callers request one cancellable batch at a time, pausing on an
    unchanged cursor during foreground loads. See `ThumbnailDatabaseTests`.
    File › Search Objects imports historical detections before presenting the query.
-   Start › Collections and File › People & Categories navigate to `LibraryPage.location`. The viewer captures
+   Start › Collections and File › Collections navigate to `LibraryPage.location`. The viewer captures
    the folder and photo before leaving the viewer. `LoupeHomeSource` creates one retained `LibraryPage`
    per host. `DirectToolPage` parks it during grid navigation and restores it on Back. Hidden pages
    cancel searches and suspend thumbnail tasks. Its SwiftUI `LibraryBrowser` uses `LibraryFacets` through the shared
@@ -239,6 +239,11 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
    card's first file. It skips the intervening results history entry when returning to
    the retained catalog. DirectFolderHost resolves the selection against the live listing.
    `CategoryPageState` owns history, current folder and frame navigation for the page.
+   LibraryCollection.readMap keeps the highest above-threshold score for each label and frame.
+   CollectionWeb supplies ordered hits and parallel scores to Map.svelte. timeline.mjs draws
+   short gaps in genre tracks without changing the hit lists or search. The filmstrip requests
+   up to nine neighboring previews. Frame actions validate the active set and index and request
+   immediate cinematic arrival through ViewerSession.openSource, subject to viewer settings.
    The web page receives display metadata and opaque IDs. Only the native bridge resolves a URL,
    fetches a thumbnail, opens a file, or submits a query. Scheme tasks cancel on stop, queued
    work pauses while hidden and the search builder remains native. A failed web document can
@@ -256,13 +261,35 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
    thumbnail requests have file IDs. The subtree walk does not register visits. CollectionSets
    includes visited folders and previously scored folders. LibraryBrowser checks a revision on
    activation. Passive work is off by default without a configured detector or preview worker.
-   The store projects saved detections. With LibraryPreviewExecutable configured it retains
+   Only the default catalog projects saved detections. With explicit required providers,
+   detections stay in the subject index for framing and object search. The external classifier
+   supplies genre labels and separate count filters. CollectionWeb omits counts from genre rails. With LibraryPreviewExecutable configured it retains
    a bounded queue of folder identities after navigation, resolves missing unclassified
    previews one at a time through ThumbnailStore.generate at cover priority, and checks
    volume, file ID and stamp before caching. The child only receives staged previews.
    It yields to viewer input,
    cache activity, manual indexing and pause. Resetting the store cancels queued work.
    See PassiveLibraryTests and the debug --passive-bench.
+   AnalysisMenu in LibraryBrowser controls the same LibraryCommands job as the File menu and can
+   rerun the selected set. LibraryRequiredProviders lists the local classifier revisions expected
+   for passive coverage. When set, it also limits classifier and JSON imports to these providers. Existing scores of another provider no longer exclude a file when this
+   list is configured. LibraryCommands writes a device hint beside the temporary manifest while
+   the child runs. Auto requests NE in the foreground and GPU in the background. Visible camera
+   motion requests pause even with a manual device preference. The external worker owns model
+   selection and must honor hints between predictions. See [analysis timing](bench/library-analysis.md).
+   PredictionReview reads all scores, including subthreshold ones, for LibraryReviewProvider on
+   a separate connection. LibraryReview writes manual judgments to library_review, isolated from
+   search and classifier imports. File deletion or revision invalidates them. Clearing the catalog
+   also clears reviews. Test with PassiveLibraryTests and --passive-bench MANIFEST --review.
+   File > Indexing > Index Folders or Archives can rerun the configured classifier even for already indexed photos.
+   Its separate archive option expands only direct archive children of the chosen folders off the
+   main actor. File > Indexing > Reanalyze uses the visible folder or current photo’s parent without expansion.
+   Manual analysis accepts folders and archives. LibraryCommands lists ZIP, CBZ and CBR through
+   ArchiveReader and checks the archive stamp before analysis and before importing results.
+   LibraryIndexer keeps each member’s existing virtual URL. For archives, classifierInput stages
+   JPEG previews under catalog IDs in the private job directory. The review sheet reads the selected
+   original through ArchiveReader and checks the member stamp. Run --passive-bench MANIFEST
+   --review --archive to exercise both passes and the review window with a temporary ZIP.
    The full-resolution local analyzer runs only on explicit user request via LibraryCommands.
    The command writes revision-bound records in a temporary directory, waits off the main actor,
    terminates the child on cancellation and imports the completed output in checked batches.
@@ -1369,11 +1396,15 @@ and page again after preparation, then accepts the texture map on presentation.
 The header metadata menu persists Always and Hidden as the existing Boolean and Hover as a string.
 New profiles use Hover. GridMetadataMode notifies mounted pages. Automatic Square names follow the
 pointer and selection in Hover mode. Facts follow only the pointer. Explicit label placement remains
-independent. GridHover publishes a crop target with its start time. GridMetal samples the crop
-and selection cue on the Metal presentation clock using the immutable prepared
-card. Intermediate frames reuse the cells and textures. Scroll, navigation,
+independent. The same menu stores Square Photos on Hover independently in MissionSquareHover.
+Native55 cancels a 200 ms dwell on card change and samples SquareHover on its display link.
+The presented texture supplies the aspect ratio. Expand paints the card last inside the viewport,
+Fit shrinks its media within the original square, and Auto Pan sweeps the crop once.
+All three retain the original tile hit map and reserve no layout space. One departing
+card can return over 180 ms while the next card shows metadata. Native55 passes the hit point
+in grid coordinates to the card menu. Scroll, navigation,
 pause and focus loss discard hover. Reduce Motion retains contextual text.
-See GridCaptionTests and [scroll and hover measurements](bench/2026-12-20-native-grid.md).
+See SquareHoverTests, GridCaptionTests and [scroll and hover measurements](bench/2026-12-20-native-grid.md).
 
 Timed native grid reveals use a GridScrollMotion owned by Native55. The grid
 prepares the viewport and one viewport of travel, including placeholder geometry

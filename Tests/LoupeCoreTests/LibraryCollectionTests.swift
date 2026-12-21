@@ -40,3 +40,29 @@ import Testing
         #expect(map.photos([-1, 3]).isEmpty)
     }
 }
+
+extension LibraryCollectionTests {
+    @Test func mapScoresFollowNaturalOrderAndUseHighestProviderScore() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let db = try ThumbnailDatabase(directory: directory, thumbSize: 512)
+        let index = db.subjectIndex
+        var catalog = ""
+        try index.db.query("SELECT value FROM meta WHERE key='catalog_id'", []) { catalog = $0.text(0) }
+        for (name, score) in [("10.jpg", 0.9), ("2.jpg", 0.2), ("1.jpg", 0.5)] {
+            let loc = ThumbnailLocation(volume: "test", folder: "/Album", name: name)
+            let id = try db.addFile(loc, stamp: .init(modified: Date(timeIntervalSinceReferenceDate: 1), size: 10))
+            for (provider, value) in [("first", score), ("second", score == 0.5 ? 0.65 : 0.1)] {
+                _ = try index.importScores([.init(catalog: catalog, file: id, size: 10, modified: 1,
+                                                 provider: provider, scores: ["garden": value])])
+            }
+        }
+        let path = index.db.path
+        let sets = try await LibraryCollection.readSets(path)
+        let item = try #require(sets.first)
+        let map = try await LibraryCollection.readMap(path, set: item)
+        #expect(map.names == ["1.jpg", "2.jpg", "10.jpg"])
+        #expect(map.hits["garden"] == [0, 2])
+        #expect(map.scores["garden"] == [0.65, 0.9])
+    }
+}

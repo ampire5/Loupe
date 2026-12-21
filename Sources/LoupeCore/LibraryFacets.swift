@@ -191,7 +191,7 @@ extension ThumbnailStore {
 
 extension ThumbnailStore {
     /// Only export the revision just indexed. Providers receive no database handle.
-    public func classifierInput(_ url: URL) async throws -> Data? {
+    public func classifierInput(_ url: URL, includePreview: Bool = false, archiveWork: URL? = nil) async throws -> Data? {
         let resolve = locate
         guard let location = await Self.offActor(qos: .utility, { resolve(url) }),
               let db = database(), let row = try db.file(at: location) else { return nil }
@@ -201,10 +201,26 @@ extension ThumbnailStore {
         let detections: [[String: Any]] = boxes?.detections.map {
             ["kind": $0.kind.rawValue, "score": $0.score, "rect": [$0.rect.midX, $0.rect.midY, $0.rect.width, $0.rect.height]]
         } ?? []
-        return try JSONSerialization.data(withJSONObject: [
+        var record: [String: Any] = [
             "people": boxes?.people.count ?? 0, "faces": boxes?.faces.count ?? 0, "detections": detections,
             "catalog": catalog, "file": row.id, "size": row.stamp.size,
             "modified": row.stamp.modified.timeIntervalSinceReferenceDate, "path": url.path
-        ])
+        ]
+        if let archiveWork {
+            // The classifier needs a real path. Keep the catalog identity and stamp of the member.
+            guard let jpeg = try db.thumbnail(row.id)?.jpeg else { throw CocoaError(.fileReadUnknown) }
+            let preview = archiveWork.appendingPathComponent("\(row.id).jpg", isDirectory: false)
+            try await Self.writePreview(jpeg, to: preview)
+            record["path"] = preview.path
+            record["preview"] = true
+        } else if includePreview, let jpeg = try db.thumbnail(row.id)?.jpeg {
+            record["previewJPEG"] = jpeg.base64EncodedString()
+        }
+        return try JSONSerialization.data(withJSONObject: record)
+    }
+
+    @concurrent private static func writePreview(_ jpeg: Data, to url: URL) async throws {
+        try Task.checkCancellation()
+        try jpeg.write(to: url)
     }
 }

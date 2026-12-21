@@ -2562,7 +2562,7 @@ import UniformTypeIdentifiers
                 stashPicks.cancel()
                 hideHome()
                 returnsTo = .folders
-                session.openSource(files, current: current)
+                session.openSource(files, current: current, cinematic: .immediate)
             }
             page.state.openFolder = { [weak self] folder in
                 if let host = self?.directFolder { host.load(.folder(folder)) }

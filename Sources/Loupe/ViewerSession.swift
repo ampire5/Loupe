@@ -946,7 +946,8 @@ import UniformTypeIdentifiers
         openSource(files, current: current, refreshing: refreshing, restoring: restoring, view: view)
     }
 
-    func openSource(_ files: [URL], current: URL, refreshing: Bool = false, restoring: Bool = false, view: SavedView? = nil) {
+    func openSource(_ files: [URL], current: URL, refreshing: Bool = false, restoring: Bool = false,
+                    view: SavedView? = nil, cinematic: CameraArrival? = nil) {
         guard let list = Playlist(ordered: files, current: current) else { return }
         stashNavigator = nil
         cancelOpenFolder()
@@ -957,7 +958,7 @@ import UniformTypeIdentifiers
             return
         }
         installFolderPlaylist(list)
-        navigated(direction: 1, from: nil, fresh: true, opened: true,
+        navigated(direction: 1, from: nil, fresh: true, opened: true, cinematic: cinematic,
                   logicalTab: restoring ? LogicalTabArrival(view: view) : nil)
     }
 

@@ -204,7 +204,8 @@ import HomeScreenModel
             captionPlacement: zen ? .off : collectionCards ? .below : (.init(rawValue: style?.names.rawValue ?? "") ?? .below),
             metadata: !zen && (style?.metadata ?? false), namesBelowFrom: GridMetrics().namesBelowFrom)
         let input = FolderGridPresentation(bounds: shell.viewport.bounds, preferences: preferences, generation: generation,
-            count: total55, folders: count55, folded: first55 > 0, referenceWidth: shell.bounds.width, hoverMetadata: !zen && GridMetadataMode.read() == .hover, zen: zen)
+            count: total55, folders: count55, folded: first55 > 0, referenceWidth: shell.bounds.width, hoverMetadata: !zen && GridMetadataMode.read() == .hover,
+            squareHover: SquareHoverMode.read(), zen: zen)
         guard owner.scene55.present(self, input, shell.viewport) else { return false }
         if focusOnMount, let window = shell.window {
             focusOnMount = false
@@ -1157,11 +1158,11 @@ extension NativeFolderPresentation {
         home.performFolderCommand(.card(BrowserCardCommand(multiple:home.allowsMultipleSelection,middle:false,command:false,shift:extending,double:false),collection.entries[i].id))
     }
 
-    func pick55(_ i:Int,_ frame:CGRect,cover:Bool,double:Bool,flags:NSEvent.ModifierFlags,menu:Bool,middle:Bool, expectedID: String? = nil) {
+    func pick55(_ i:Int,_ frame:CGRect,cover:Bool,double:Bool,flags:NSEvent.ModifierFlags,menuPoint:CGPoint?,middle:Bool, expectedID: String? = nil) {
         guard let grid = native55, let home, running, !resetQueued, lastGrid == collection.location,
               i >= first55, let id = expectedID ?? ids[i], collection.index(of:id) == i else { return }
-        if menu {
-            home.folderMenu(id: id)?.popUp(positioning: nil, at: NSPoint(x: frame.midX, y: frame.midY), in: grid)
+        if let menuPoint {
+            home.folderMenu(id: id)?.popUp(positioning: nil, at: menuPoint, in: grid)
             return
         }
         guard isAvailable(i) else { return }

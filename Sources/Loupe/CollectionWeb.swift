@@ -61,7 +61,7 @@ struct CollectionWeb: NSViewRepresentable {
     private struct Tag: Encodable {
         let key, name: String
         let count: Int
-        let person: Bool
+        let group: String
     }
     private struct Overview: Encodable {
         let cards: [Card]
@@ -178,13 +178,23 @@ struct CollectionWeb: NSViewRepresentable {
             if let term = parent?.terms[key] { return parent?.russian == true ? term.ru : term.en }
             return key.hasPrefix("person:") ? String(key.dropFirst(7)) : key
         }
+        private func group(_ key: String) -> String {
+            if key.hasPrefix("person:") { return "people" }
+            if key.hasPrefix("visible:") || key.hasPrefix("count:") { return "counts" }
+            if key.hasPrefix("event:") { return "events" }
+            return parent?.terms[key]?.group ?? "stories"
+        }
         private func refresh() {
             guard let p = parent, ready, p.active else { return }
             if needsData {
                 send?.cancel()
                 sets = Dictionary(uniqueKeysWithValues: p.sets.map { ($0.id, $0) })
                 facets = Dictionary(uniqueKeysWithValues: p.facets.map { ($0.id, $0) })
-                let tags = p.facets.map { Tag(key: $0.id, name: title($0.id), count: $0.count, person: $0.id.hasPrefix("person:")) }
+                let tags = p.facets.compactMap { facet -> Tag? in
+                    let section = group(facet.id)
+                    guard !["counts", "cast", "lab"].contains(section) else { return nil }
+                    return Tag(key: facet.id, name: title(facet.id), count: facet.count, group: section)
+                }
                 send = Task { [weak self] in
                     do {
                         let json = try await CollectionWeb.overview(p.sets, tags, p.modified)
@@ -219,7 +229,11 @@ struct CollectionWeb: NSViewRepresentable {
                         try Task.checkCancellation()
                         detail = (item.id, m)
                         args["offline"] = m.folder == nil
-                        args["tracks"] = m.hits.map { ["key":$0.key, "name":title($0.key), "hits":$0.value] as [String:Any] }
+                        args["length"] = m.ids.count
+                        args["tracks"] = m.hits.map {
+                            ["key": $0.key, "name": title($0.key), "group": group($0.key),
+                             "hits": $0.value, "scores": m.scores[$0.key] ?? []] as [String: Any]
+                        }
                     case .search: return
                     }
                     args["name"] = name
@@ -255,6 +269,10 @@ struct CollectionWeb: NSViewRepresentable {
             case "search": p.page.push(.search)
             case "filter", "add":
                 if facets[key] != nil || detail?.1.hits[key] != nil { p.select(key, action == "add") }
+            case "frame":
+                guard let item, p.route == .set(item), let (current, m) = detail, current == id,
+                      let index = data["index"] as? Int, m.ids.indices.contains(index) else { return }
+                p.page.viewFrame(m, index: index)
             case "photo", "subset":
                 guard let item, p.route == .set(item), let (current,m) = detail, current == id, let indices = m.hits[key] else { return }
                 if action == "photo", let index = data["index"] as? Int, indices.contains(index) {

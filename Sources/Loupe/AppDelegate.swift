@@ -16,7 +16,7 @@ import UniformTypeIdentifiers
     /// The process-wide photo cache (M2): every viewer reads from it. Made after the first config read.
     private var cache: ImageCache<MetalPyramidLoader>?
     /// The app's one thumbnail store (one per cache directory): every window's strip asks it.
-    private let library = LibraryCommands()
+    let library = LibraryCommands()
     private let catalogMaintenance = CatalogMaintenanceWindow()
     private var thumbnails: ThumbnailStore?
     /// Finishes once the store knows the cache's activity (`connect`); every session waits for it.
@@ -265,7 +265,7 @@ import UniformTypeIdentifiers
         let (activities, sink) = AsyncStream.makeStream(of: CacheActivity.self)
         return Task {
             if LibraryCommands.usesPreviewWorker || (detects && !UserDefaults.standard.bool(forKey: "DisablePassiveLibrary")) {
-                await store.enablePassiveLibrary(LibraryCommands.passiveClassifier)
+                await store.enablePassiveLibrary(LibraryCommands.passiveClassifier, providers: LibraryCommands.providers)
             }
             await store.setOnThumbnail { url in
                 Task { @MainActor in NotificationCenter.default.post(name: .thumbnailChanged, object: url) }
@@ -611,9 +611,19 @@ import UniformTypeIdentifiers
         viewer.goToSetOnDisk(file)
     }
 
+    func analyzeCollection(_ folder: URL? = nil) {
+        guard let thumbnails, let viewer = registry.current else { return }
+        library.handle(folder == nil ? 1 : 5, viewer: viewer, store: thumbnails, folder: folder)
+    }
+
     @objc func libraryCommand(_ sender: NSMenuItem) {
         guard let thumbnails, let viewer = registry.current else { return }
-        library.handle(sender.tag, viewer: viewer, store: thumbnails)
+        if sender.tag == 6 {
+            guard let folder = viewer.libraryFolder, folder.isFileURL else { return }
+            library.handle(5, viewer: viewer, store: thumbnails, folder: folder)
+        } else {
+            library.handle(sender.tag, viewer: viewer, store: thumbnails)
+        }
     }
 
     @objc func openDocument(_ sender: Any?) {
@@ -850,6 +860,12 @@ import UniformTypeIdentifiers
         }
         if item.action == #selector(goToSetOnDisk(_:)) { return registry.current?.libraryFileOnDisk != nil }
         if item.action == #selector(libraryCommand(_:)) {
+            if item.tag == 6 {
+                let folder = registry.current?.libraryFolder
+                item.title = folder?.isFileURL == true
+                    ? "Reanalyze “" + (folder?.lastPathComponent ?? "") + "”" : "Reanalyze Current Folder"
+                return folder?.isFileURL == true && library.validate(item)
+            }
             return registry.current != nil && library.validate(item)
         }
         if item.action == #selector(showInFinder(_:)) || item.action == #selector(copyPath(_:)) {
@@ -1033,19 +1049,22 @@ import UniformTypeIdentifiers
         // The standard selector: the tab bar's + sends it too.
         file.addItem(withTitle: "New Tab", action: #selector(newWindowForTab(_:)), keyEquivalent: "t")
         file.addItem(withTitle: "Open…", action: #selector(openDocument(_:)), keyEquivalent: "o")
-        let people = file.addItem(withTitle: "People & Categories…", action: #selector(libraryCommand(_:)), keyEquivalent: "k")
+        let people = file.addItem(withTitle: "Collections…", action: #selector(libraryCommand(_:)), keyEquivalent: "k")
         people.keyEquivalentModifierMask = [.command, .option]
         people.tag = 4
         file.addItem(withTitle: "Go to Set on Disk", action: #selector(goToSetOnDisk(_:)), keyEquivalent: "r")
             .keyEquivalentModifierMask = [.option, .command]
-        if LibraryCommands.analyzer != nil {
-            let analyze = file.addItem(withTitle: "Analyze People & Categories…", action: #selector(libraryCommand(_:)), keyEquivalent: "")
-            analyze.tag = 5
+        let indexing = NSMenu(title: "Indexing")
+        file.addItem(submenu: indexing, title: indexing.title)
+        func indexCommand(_ title: String, tag: Int) {
+            indexing.addItem(withTitle: title, action: #selector(libraryCommand(_:)), keyEquivalent: "").tag = tag
         }
-        for (tag, title) in ["Search Objects…", "Index Photo Folders…", "Import Classifier Results…", "Stop Indexing"].enumerated() {
-            let item = file.addItem(withTitle: title, action: #selector(libraryCommand(_:)), keyEquivalent: "")
-            item.tag = tag
-        }
+        indexCommand("Index Folders or Archives…", tag: 1)
+        if LibraryCommands.analyzer != nil { indexCommand("Reanalyze Current Folder", tag: 6) }
+        indexCommand("Stop Indexing", tag: 3)
+        indexing.addItem(.separator())
+        indexCommand("Search Objects…", tag: 0)
+        indexCommand("Import Classifier Results…", tag: 2)
         file.addItem(withTitle: "Open in New Tab…", action: #selector(openInNewTab(_:)), keyEquivalent: "o")
             .keyEquivalentModifierMask = [.command, .option]
         file.addItem(withTitle: "Open in New Window…", action: #selector(openInNewWindow(_:)), keyEquivalent: "o")

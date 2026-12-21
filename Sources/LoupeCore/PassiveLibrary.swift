@@ -15,6 +15,7 @@ package typealias PreviewClassifier = @Sendable ([PassivePreview]) async throws 
 
 struct PassiveLibrary {
     var enabled = false
+    var requiredProviders = Set<String>()
     var classifier: PreviewClassifier?
     struct Visit: Sendable {
         let seed: Int64
@@ -35,7 +36,14 @@ struct PassiveLibrary {
 }
 
 extension ThumbnailStore {
-    package func enablePassiveLibrary(_ classifier: PreviewClassifier?) {
+    package func disablePassiveLibrary() {
+        passive.enabled = false
+        resetPassiveJobs()
+    }
+
+    package func enablePassiveLibrary(_ classifier: PreviewClassifier?, providers: Set<String> = []) {
+        if !providers.isEmpty { passive.light.removeAll() }
+        passive.requiredProviders = providers
         passive.enabled = true
         passive.classifier = classifier
     }
@@ -84,6 +92,7 @@ extension ThumbnailStore {
     }
 
     func queueObjects(_ id: Int64) {
+        guard passive.requiredProviders.isEmpty else { return }
         passive.light.removeAll { $0 == id }
         if passive.light.count == PassiveLibrary.batch { passive.light.removeFirst() }
         passive.light.append(id)
@@ -133,7 +142,7 @@ extension ThumbnailStore {
             guard let visit = passive.pending.last, let classifier = passive.classifier else { return }
             passive.processing = true
             do {
-                let files = try await Self.missingPreviews(db.subjectIndex.db.path, seed: visit.seed)
+                let files = try await Self.missingPreviews(db.subjectIndex.db.path, seed: visit.seed, providers: passive.requiredProviders)
                 var batch = [PassivePreview]()
                 for (position, file) in files.enumerated() {
                     await Task.yield()
@@ -216,21 +225,26 @@ extension ThumbnailStore {
         passive.revision &+= 1
     }
 
-    private struct File: Sendable {
+    struct File: Sendable {
         let id, size: Int64
         let modified: Double
         let catalog, name: String
         let missing: Bool
     }
 
-    @concurrent private static func missingPreviews(_ path: String, seed: Int64) async throws -> [File] {
+    @concurrent static func missingPreviews(_ path: String, seed: Int64, providers: Set<String>) async throws -> [File] {
         let db = try SQLiteConnection(path: path, pragmas: [], readOnly: true)
         var files = [File]()
+        let required = providers.sorted()
+        let placeholders = required.map { _ in "?" }.joined(separator: ",")
+        let missing = required.isEmpty
+            ? "NOT EXISTS (SELECT 1 FROM library_scores WHERE file_id=f.id AND provider<>'objects-v1')"
+            : "(SELECT COUNT(DISTINCT provider) FROM library_scores WHERE file_id=f.id AND provider IN (\(placeholders))) < \(required.count)"
         try db.query("""
             SELECT id,size,mtime,name,(SELECT value FROM meta WHERE key='catalog_id'),
-              NOT EXISTS (SELECT 1 FROM library_scores WHERE file_id=f.id AND provider<>'objects-v1')
+              \(missing)
             FROM files f WHERE folder=(SELECT folder FROM files WHERE id=?)
-            """, [.int(seed)]) { row in
+            """, required.map { .text($0) } + [.int(seed)]) { row in
             try Task.checkCancellation()
             let name = row.text(3)
             guard Playlist.imageExtensions.contains((name as NSString).pathExtension.lowercased()) else { return }
@@ -244,7 +258,9 @@ extension ThumbnailStore {
     private func importPreviews(_ batch: [PassivePreview], _ classify: PreviewClassifier,
                                 _ db: ThumbnailDatabase) async throws {
         let results = try await classify(batch)
-        let grouped = Dictionary(grouping: results, by: \.file)
+        let allowed = passive.requiredProviders
+        let accepted = allowed.isEmpty ? results : results.filter { allowed.contains($0.provider) }
+        let grouped = Dictionary(grouping: accepted, by: \.file)
         for source in batch {
             try Task.checkCancellation()
             guard database() === db, let rows = grouped[source.file], rows.allSatisfy({

@@ -1,19 +1,34 @@
 <script>
  import {onDestroy} from 'svelte'
  let {set,route,tr,post}=$props()
- const person=k=>k.startsWith('person:')
- const rows=$derived([...route.tracks].sort((a,b)=>Number(person(b.key))-Number(person(a.key))||a.name.localeCompare(b.name)))
+ import {nearest,spans,peopleCounts} from './timeline.mjs'
+ let length=$derived(route.length??set.count)
+ let cursor=$state(0)
+ let center=$derived(Math.min(cursor,Math.max(0,length-1)))
+ let frames=$derived(Array.from({length:Math.min(9,length)},(_,j)=>Math.max(0,Math.min(length-9,center-4))+j))
+ let rows=$derived([...route.tracks].sort((a,b)=>b.hits.length-a.hits.length||a.name.localeCompare(b.name)))
+ const detail=r=>['counts','cast','lab'].includes(r.group)
+ let genres=$derived(rows.filter(r=>!detail(r)&&!['events','people'].includes(r.group)))
+ let cast=$derived(rows.filter(r=>r.group==='people'))
+ let events=$derived(rows.filter(r=>r.group==='events'))
+ let details=$derived(rows.filter(detail))
+ let population=$derived(peopleCounts(details))
  let hover=$state(null), image=$state(null), timer
- function nearest(e,a){
-  if(e.detail===0&&e.type==='click')return a[0]
+ function target(e,a){
+  if(e.detail===0&&e.type==='click')return nearest(a,center)
   const rect=e.currentTarget.getBoundingClientRect()
-  const pos=Math.floor((e.clientX-rect.left)*set.count/rect.width)
-  let lo=0,hi=a.length
-  while(lo<hi){let mid=(lo+hi)>>1;if(a[mid]<pos)lo=mid+1;else hi=mid}
-  return lo===0?a[0]:lo===a.length||pos-a[lo-1]<=a[lo]-pos?a[lo-1]:a[lo]
+  // WebKit truncates MouseEvent.clientX but can preserve fractions on pointermove.
+  return nearest(a,Math.floor((Math.floor(e.clientX)-rect.left)*length/rect.width))
+ }
+ function open(i,key){
+  window.webkit.messageHandlers.collection.postMessage({action:key?'photo':'frame',id:set.id,key:key??'',index:i})
+ }
+ function selectFrame(i){
+  cursor=i
+  if(!route.offline)open(i)
  }
  function move(e,r){
-  const i=nearest(e,r.hits)
+  const i=target(e,r.hits)
   if(i!==hover?.i||hover?.key!==r.key){
    clearTimeout(timer)
    image=null
@@ -22,61 +37,115 @@
   hover={i,key:r.key,x:Math.max(112,Math.min(innerWidth-112,e.clientX)),y:e.clientY>174?e.clientY-164:e.clientY+18}
  }
  function clear(){clearTimeout(timer);image=null;hover=null}
- function runs(list){
-  let out=[]
-  for(let i of list){
-   const last=out.at(-1)
-   if(last&&last.end===i)last.end++
-   else out.push({start:i,end:i+1})
-  }
-  return out
- }
  onDestroy(clear)
 </script>
 <svelte:window onscroll={clear} onblur={clear}/>
-<nav>
- {#each rows as r (r.key)}
-  <div class:who={person(r.key)}><button onclick={e=>post(e.shiftKey?'add':'filter',null,r.key)}>{r.name}</button><button class="plus" title={tr('Add filter','Добавить условие')} onclick={()=>post('add',null,r.key)}>+</button></div>
- {/each}
-</nav>
-<section>
- <h2>{tr('Set map','Карта сета')}</h2>
- <p>{tr('Click a track to open a photo. Use the count for all matches.','Нажмите на дорожку, чтобы открыть кадр. Число справа откроет все совпадения.')}</p>
- {#each rows as r (r.key)}
-  <div class="row" class:who={person(r.key)}>
-   <span>{r.name}</span>
-   <button class="track" disabled={route.offline} aria-label={tr('Open matching photo · ','Открыть кадр · ')+r.name}
-    onpointermove={e=>move(e,r)} onpointerleave={clear}
-    onclick={e=>{let index=nearest(e,r.hits);clear();window.webkit.messageHandlers.collection.postMessage({action:'photo',id:set.id,key:r.key,index})}}>
-    {#each runs(r.hits) as run}
-     <i style:left={run.start/set.count*100+'%'} style:width={(run.end-run.start)/set.count*100+'%'}></i>
+{#snippet track(r,isPopulation=false)}
+ <div class="row" class:who={r.group==='people'} class:event={r.group==='events'} class:population={isPopulation}>
+  {#if isPopulation}
+   <span>{tr('People in frame','Людей в кадре')}</span>
+  {:else}
+   <div class="label">
+    <button title={r.name} onclick={e=>post(e.shiftKey?'add':'filter',null,r.key)}>{r.name}</button>
+    <button class="plus" aria-label={tr('Add filter ','Добавить условие ')+r.name} onclick={()=>post('add',null,r.key)}>+</button>
+   </div>
+  {/if}
+  <button class="track" disabled={route.offline} aria-label={tr('Open matching photo · ','Открыть кадр · ')+(r.name??tr('People','Люди'))}
+   onpointermove={e=>move(e,r)} onpointerleave={clear}
+   onclick={e=>{const index=target(e,r.hits);clear();cursor=index;open(index,isPopulation?null:r.key)}}>
+   {#if isPopulation}
+    {#each r.runs as run}
+     <i style:left={run.start/length*100+'%'} style:width={(run.end-run.start)/length*100+'%'} style:height={Math.min(100,18+run.count*14)+'%'}></i>
     {/each}
-    {#if hover?.key===r.key}<b style:left={100*(hover.i+.5)/set.count+'%'}></b>{/if}
-   </button>
+   {:else}
+    {#each spans(r) as run}
+     <i class:weak={run.weak} class:bridge={run.bridge} class:point={r.group==='events'&&run.end-run.start===1}
+      style:left={run.start/length*100+'%'} style:width={(run.end-run.start)/length*100+'%'}></i>
+    {/each}
+   {/if}
+   <b style:left={100*((hover?.i??center)+.5)/length+'%'}></b>
+  </button>
+  {#if isPopulation}
+   {@const n=population.values.get(hover?.i??center)}
+   <span class="number">{n===6?'6+':n??'—'}</span>
+  {:else}
    <button class="count" disabled={route.offline} title={tr('Show matches in grid','Показать совпадения в сетке')} onclick={()=>post('subset',set.id,r.key)}>
     {r.hits.length} <svg viewBox="0 0 16 16"><path d="M1 1h6v6H1zm8 0h6v6H9zm-8 8h6v6H1zm8 0h6v6H9z"/></svg>
    </button>
+  {/if}
+ </div>
+{/snippet}
+{#snippet group(title,items)}
+ {#if items.length}
+  <h3>{title}</h3>
+  {#each items as r (r.key)}{@render track(r)}{/each}
+ {/if}
+{/snippet}
+<section>
+ <h2>{tr('Set map','Карта сета')}</h2>
+ {#if length}
+  <div class="strip">
+   {#each frames as i (i)}
+    <button class:chosen={center===i} aria-label={tr('Open frame ','Открыть кадр ')+(i+1)} onclick={()=>selectFrame(i)}>
+     <img alt="" draggable="false" src={'loupe-art://frame/'+set.id+'/'+i} />
+     <span>{i+1}</span>
+    </button>
+   {/each}
   </div>
- {/each}
+  <div class="seek">
+   <button aria-label={tr('Previous','Назад')} disabled={!center} onclick={()=>cursor=center-1}>‹</button>
+   <input type="range" aria-label={tr('Frame','Кадр')} min="0" max={length-1} value={center} oninput={e=>cursor=+e.currentTarget.value}/>
+   <button aria-label={tr('Next','Вперёд')} disabled={center===length-1} onclick={()=>cursor=center+1}>›</button>
+   <button class="open" disabled={route.offline} onclick={()=>open(center)}>{tr('Open','Открыть')} #{center+1}</button>
+  </div>
+ {/if}
+ <p>{tr('Click a track to open a frame. The number opens all matches. Fainter marks indicate lower scores.','Дорожка откроет кадр, число справа — все совпадения. Бледные метки означают более низкую оценку.')}</p>
+ {@render group(tr('Genres','Жанры'),genres)}
+ {@render group(tr('Cast','Актёры'),cast)}
+ {@render group(tr('Events','События'),events)}
+ {#if population.hits.length}{@render track(population,true)}{/if}
+ {#if details.length}
+  <details>
+   <summary>{tr('Details and counts','Детали и количество')} · {details.length}</summary>
+   {#each details as r (r.key)}{@render track(r)}{/each}
+  </details>
+ {/if}
 </section>
-{#if hover&&image===hover.i}
+{#if hover}
  <aside style:left={hover.x+'px'} style:top={hover.y+'px'}>
-  {#key image}<img src={'loupe-art://frame/'+set.id+'/'+image} alt="" onerror={clear}/>{/key}
-  <span>#{image+1}</span>
+  {#if image===hover.i}
+   {#key image}<img src={'loupe-art://frame/'+set.id+'/'+image} alt="" onerror={e=>e.currentTarget.style.visibility='hidden'}/>{/key}
+  {/if}
+  <span>#{hover.i+1}</span>
  </aside>
 {/if}
 <style>
- nav,nav div,.count{display:flex;align-items:center}
- nav{gap:7px;flex-wrap:wrap;margin:16px 0 22px}
- nav div{background:#ffffff0e;border-radius:20px;border:1px solid #ffffff13;color:#e1e3e9}
- nav button{padding:6px 0 6px 10px;font-weight:500;font-size:13px}
- nav .plus{padding:3px 10px 4px 9px;font-size:16px;color:var(--sub)}
- nav .who{background:#ffcf9514;color:#ffcf95}
+ .strip,.seek,.label,.count{display:flex;align-items:center;gap:6px}
+ .strip{margin:14px 0 8px}
+ .strip button{flex:1;min-width:0;max-width:110px;position:relative;aspect-ratio:1.22;background:#252a34;border-radius:7px;overflow:hidden}
+ .strip span{position:absolute;bottom:0;right:0;padding:2px 5px;background:#090d15de;color:white;font-size:11px;border-radius:5px 0 0}
+ .strip .chosen{outline:2px solid var(--mint);outline-offset:1px}
+ .seek{gap:10px;margin:10px 0}
+ .seek input{flex:1;min-width:50px;accent-color:var(--mint)}
+ .seek button{font-size:21px;text-align:center;min-width:26px}
+ .seek .open{font-size:13px;color:var(--mint);font-weight:600}
+ .label button:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}
+ .plus{font-size:16px;color:var(--sub);padding:2px 4px}
+ h3,summary{font-weight:600;font-size:14px;margin:16px 0 6px}
+ summary{cursor:pointer;color:var(--sub)}
+ details{border-top:1px solid #fff2;margin-top:16px}
+ .number{text-align:right;font-variant-numeric:tabular-nums}
+ .row.event{--tone:#ffa9bd}
+ .row.population{--tone:#98bfff;margin-top:12px}
+ .population i{top:auto}
+ i.weak{opacity:.58}
+ i.bridge{opacity:.3;top:44%;bottom:44%}
+ i.point{min-width:4px;border-radius:4px}
  section{margin:auto;max-width:850px}
  h2{font-size:22px;margin:0}
  p{color:var(--sub);font-size:13px;margin:6px 0 14px}
  .row{--tone:var(--mint);display:grid;align-items:center;grid-template-columns:min(29%,185px) minmax(0,1fr) 68px;gap:10px;padding:4px 6px;margin:0 -6px;border-radius:9px}
- .row:nth-child(3n){--tone:#c7abfd}.row.who{--tone:#ffcf95}
+ .row.who{--tone:#ffcf95}
  .row:hover{background:#ffffff0a}
  .row>span{font-size:13px;overflow-wrap:anywhere}
  .track{height:23px;position:relative;isolation:isolate;background:#262932;overflow:hidden;border-radius:5px;cursor:crosshair}

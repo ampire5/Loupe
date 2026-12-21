@@ -370,6 +370,15 @@ final class FolderChrome67: NSObject {
                 item.representedObject = mode.rawValue
                 item.state = mode == GridMetadataMode.read() ? .on : .off
             }
+            menu.addItem(.separator())
+            menu.addItem(.sectionHeader(title: "Square Photos on Hover"))
+            let selected = SquareHoverMode.read()
+            for mode in SquareHoverMode.allCases {
+                let item = menu.addItem(withTitle: mode.title, action: #selector(selectSquareHover(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = mode.rawValue
+                item.state = mode == selected ? .on : .off
+            }
             menu.popUp(positioning: nil, at: NSPoint(x: 0, y: metadata.bounds.maxY + 3), in: metadata)
         case captions:
             emit("gridOption", ["field": "names", "value": captions.state == .on ? enabledNames : "off"])
@@ -392,9 +401,15 @@ final class FolderChrome67: NSObject {
         metadata.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 14, weight: .regular))
         metadata.contentTintColor = mode == .hidden ? .secondaryLabelColor : .controlAccentColor
-        metadata.toolTip = mode.title
-        metadata.setAccessibilityLabel("Metadata")
+        metadata.toolTip = mode.title + " · Square Photos on Hover"
+        metadata.setAccessibilityLabel("Metadata and Square Photos on Hover")
         metadata.setAccessibilityValue(mode.title)
+    }
+
+    @objc private func selectSquareHover(_ item: NSMenuItem) {
+        guard let raw = item.representedObject as? String, let mode = SquareHoverMode(rawValue: raw) else { return }
+        mode.save()
+        NotificationCenter.default.post(name: GridMetadataMode.changed, object: nil)
     }
 
     @objc private func selectMetadata(_ item: NSMenuItem) {

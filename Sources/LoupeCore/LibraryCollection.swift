@@ -59,6 +59,7 @@ public struct LibraryMap: Sendable {
     public let names: [String]
     public let hits: [String: [Int]]
     public let folder: URL?
+    public internal(set) var scores: [String: [Double]] = [:]
 
     public func photos(_ indices: [Int]) -> [LibraryGroup] {
         guard let folder else { return [] }
@@ -128,9 +129,9 @@ public enum LibraryCollection {
 
     @concurrent static func readMap(_ path: String, set: LibrarySet) async throws -> LibraryMap {
         let db = try open(path)
-        var files = [Int64: String](), labels = [String: Set<Int64>]()
+        var files = [Int64: String](), labels = [String: [Int64: Double]]()
         try db.query("""
-            SELECT f.id,f.name,s.label FROM files f JOIN folders d ON d.id=f.folder JOIN volumes v ON v.id=d.volume
+            SELECT f.id,f.name,s.label,s.score FROM files f JOIN folders d ON d.id=f.folder JOIN volumes v ON v.id=d.volume
             LEFT JOIN library_scores s ON s.file_id=f.id AND s.score>=0.5
             WHERE f.folder=? AND d.path=? AND v.key=?
             """, [.int(set.id), .text(set.path), .text(set.volume)]) { row in
@@ -138,11 +139,21 @@ public enum LibraryCollection {
             let name = row.text(1)
             guard Playlist.imageExtensions.contains((name as NSString).pathExtension.lowercased()) else { return }
             files[row.int(0)] = name
-            if !row.isNull(2) { labels[row.text(2), default: []].insert(row.int(0)) }
+            if !row.isNull(2) {
+                let key = row.text(2), file = row.int(0)
+                let best = max(labels[key]?[file] ?? 0, row.double(3))
+                labels[key, default: [:]][file] = best
+            }
         }
         let ordered = files.sorted { $0.value.localizedStandardCompare($1.value) == .orderedAscending }
         let positions = Dictionary(uniqueKeysWithValues: ordered.enumerated().map { ($1.key, $0) })
-        let hits = labels.mapValues { $0.compactMap { positions[$0] }.sorted() }
+        var hits = [String: [Int]](), scores = [String: [Double]]()
+        for (key, matches) in labels {
+            try Task.checkCancellation()
+            let indices = matches.keys.compactMap { positions[$0] }.sorted()
+            hits[key] = indices
+            scores[key] = indices.map { matches[ordered[$0].key] ?? 0 }
+        }
         var folder: URL?
         for m in ThumbnailStore.mounts() where set.volume.hasPrefix("net:") != m.local {
             let root = URL(fileURLWithPath: m.point, isDirectory: true)
@@ -152,7 +163,7 @@ public enum LibraryCollection {
                 break
             }
         }
-        return LibraryMap(ids: ordered.map(\.key), names: ordered.map(\.value), hits: hits, folder: folder)
+        return LibraryMap(ids: ordered.map(\.key), names: ordered.map(\.value), hits: hits, folder: folder, scores: scores)
     }
 }
 

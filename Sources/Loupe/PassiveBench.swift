@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import SwiftUI
 import LoupeCore
 import LoupeRender
 
@@ -18,6 +19,68 @@ import LoupeRender
             }
         }.value
         defer { try? FileManager.default.removeItem(at: root) }
+        if CommandLine.arguments.contains("--review") {
+            guard let tool = LibraryCommands.analyzer,
+                  let provider = UserDefaults.standard.string(forKey: "LibraryReviewProvider") else { throw Failure.coverage }
+            let store = ThumbnailStore(directory: root, reader: FileReader(threads: 1), thumbSize: 512, limitBytes: 200 << 20)
+            let panel = NSOpenPanel()
+            LibraryCommands.configureSetPicker(panel)
+            let options = LibraryCommands.indexingOptions(panel, analyzer: tool)
+            guard panel.canChooseDirectories, panel.canChooseFiles, panel.accessoryView != nil, options.archives.state == .off,
+                  options.analysis.state == .on else { throw Failure.coverage }
+            options.analysis.performClick(nil)
+            guard options.analysis.state == .off else { throw Failure.coverage }
+            let source: URL
+            if CommandLine.arguments.contains("--archive") {
+                source = try await Task.detached(priority: .utility) {
+                    let archive = root.appendingPathComponent("Review.zip", isDirectory: false)
+                    let zip = Process()
+                    zip.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+                    zip.currentDirectoryURL = root
+                    zip.arguments = ["-qr", archive.path, "Set"]
+                    try zip.run()
+                    zip.waitUntilExit()
+                    guard zip.terminationStatus == 0 else { throw Failure.coverage }
+                    return archive
+                }.value
+                let expanded = try await LibraryCommands.includingArchives([root, source])
+                guard expanded.map(\.path) == [root.path, source.path] else { throw Failure.coverage }
+            } else { source = folder }
+            var target = source
+            for mode in ["ne", "gpu"] {
+                var arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+                arguments["LibraryComputeMode"] = mode
+                UserDefaults.standard.removeVolatileDomain(forName: UserDefaults.argumentDomain)
+                UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
+                print(try await LibraryCommands.run([target], importing: false, store: store, setup: DetectorSetup(),
+                                                    analyzer: tool) { _ in })
+                guard let set = try await store.collectionSets().first,
+                      let mapped = try await store.collectionMap(set).folder else { throw Failure.coverage }
+                target = mapped
+                let rows = try await store.reviewPhotos(target, provider: provider)
+                guard rows.count == files.count, rows.allSatisfy({ !$0.scores.isEmpty }),
+                      let first = rows.first, let key = first.scores.keys.sorted().first else { throw Failure.coverage }
+                guard await PredictionReview.image(first) != nil else { throw Failure.coverage }
+                if mode == "ne" {
+                    try await store.markReview(first, provider: provider, label: key, present: true)
+                } else {
+                    guard first.marks[key] == true else { throw Failure.coverage }
+                }
+                print("REVIEW", mode, rows.count, first.scores.count)
+            }
+            for _ in 0..<3 {
+                let start = ThreadCPU.milliseconds()
+                let page = PredictionReview(store: store, folder: target, provider: provider, russian: true)
+                let window = NSWindow(contentViewController: NSHostingController(rootView: page))
+                window.isReleasedWhenClosed = false
+                window.makeKeyAndOrderFront(nil)
+                window.contentView?.layoutSubtreeIfNeeded()
+                print("REVIEW window CPU ms", ThreadCPU.milliseconds()-start)
+                try await Task.sleep(for: .milliseconds(500))
+                window.close()
+            }
+            return
+        }
         if CommandLine.arguments.contains("--two-only") {
             guard let classifier = LibraryCommands.passiveClassifier else { throw Failure.coverage }
             let reader = FileReader(threads: 1)

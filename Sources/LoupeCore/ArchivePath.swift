@@ -50,6 +50,18 @@ public enum ArchivePath {
         return isArchive
     }
 
+    /// Explicit selections can be directories named like archives. Resolve on the indexing worker.
+    package static func libraryArchiveStamp(_ url: URL) throws -> FileStamp? {
+        var info = stat()
+        guard lstat(url.path, &info) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        let directory = info.st_mode & S_IFMT == S_IFDIR
+        guard directory || (info.st_mode & S_IFMT == S_IFREG && hasArchiveExtension(url)) else {
+            throw CocoaError(.fileReadUnsupportedScheme)
+        }
+        noteDirectoryType(url, isDirectory: directory)
+        return directory ? nil : FileStamp(info)
+    }
+
     /// Resolve an entry whose parent's type hasn't been seen yet. Blocking on a cache miss for parents with archive extensions.
     public static func isArchiveEntryOnDisk(_ url: URL) -> Bool {
         guard !url.hasDirectoryPath else { return false }

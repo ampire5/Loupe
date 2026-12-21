@@ -1,11 +1,14 @@
 import AppKit
+import UniformTypeIdentifiers
 import LoupeCore
 
 /// Application-wide so that closing a grid never starts another indexing worker.
-@MainActor final class LibraryCommands: NSObject {
-    private var job: Task<Void, Never>?
+@MainActor @Observable final class LibraryCommands {
+    private(set) var job: Task<Void, Never>?
     private var lookup: Task<Void, Never>?
-    private var progress = ""
+    private(set) var progress = ""
+    private(set) var finished = 0
+    func stop() { job?.cancel() }
     private let recentKey = "LibraryObjectQueries"
     private var recent: [String] { UserDefaults.standard.stringArray(forKey: recentKey) ?? [] }
 
@@ -17,7 +20,28 @@ import LoupeCore
         return item.tag == 0 || item.tag == 4 || job == nil
     }
 
-    func handle(_ tag: Int, viewer: ViewerWindowController, store: ThumbnailStore) {
+    static func configureSetPicker(_ panel: NSOpenPanel) {
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = true
+        panel.allowedContentTypes = [.folder] + ArchivePath.supportedExtensions.compactMap { UTType(filenameExtension: $0) }
+    }
+
+    static func indexingOptions(_ panel: NSOpenPanel, analyzer: URL) -> (analysis: NSButton, archives: NSButton) {
+        let option = NSButton(checkboxWithTitle: "Update genre tags and counts", target: nil, action: nil)
+        option.state = .on
+        option.toolTip = "Run the local analyzer on every photo, including previously indexed ones. " + analyzer.path
+        let archives = NSButton(checkboxWithTitle: "Include archives directly inside selected folders", target: nil, action: nil)
+        archives.state = .off
+        let stack = NSStackView(views: [option, archives])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.setFrameSize(stack.fittingSize)
+        panel.accessoryView = stack
+        panel.isAccessoryViewDisclosed = true
+        return (option, archives)
+    }
+
+    func handle(_ tag: Int, viewer: ViewerWindowController, store: ThumbnailStore, folder: URL? = nil) {
         guard let window = viewer.window else { return }
         if tag == 4 {
             viewer.showCategories()
@@ -43,21 +67,23 @@ import LoupeCore
         }
         guard job == nil else { return }
         let panel = NSOpenPanel()
-        panel.canChooseDirectories = tag != 2
-        panel.canChooseFiles = tag == 2
+        if tag != 2 { Self.configureSetPicker(panel) }
         panel.allowsMultipleSelection = tag != 2
-        panel.prompt = tag == 1 ? "Index Folders" : "Import"
-        panel.message = tag == 1 ? "Analyze photos in each selected folder on this Mac. Subfolders are separate sets."
+        panel.prompt = tag == 1 ? "Index Sets" : "Import"
+        panel.message = tag == 1 ? "Analyze photos in selected folders or archives on this Mac. Subfolders are separate sets."
             : "Choose a JSON Lines file of scores for this catalog."
+        let tool = Self.analyzer
+        let options = tag == 1 ? tool.map { Self.indexingOptions(panel, analyzer: $0) } : nil
         if tag == 5 {
-            guard let analyzer = Self.analyzer else { return }
+            guard let analyzer = tool else { return }
             panel.prompt = "Analyze"
-            panel.message = "Index selected folders and send their file paths to the local analyzer at " + analyzer.path
+            panel.message = "Analyze selected folders or archives using the local analyzer at " + analyzer.path
         }
         let setup = viewer.effectiveConfig.detectorSetup
-        panel.beginSheetModal(for: window) { [weak self, weak window] result in
-            guard let self, result == .OK, job == nil else { return }
-            let urls = panel.urls
+        func start(_ urls: [URL]) {
+            guard job == nil else { return }
+            let analyzer = tag == 5 || options?.analysis.state == .on ? tool : nil
+            let includeArchives = options?.archives.state == .on
             progress = "Starting…"
             job = Task(priority: .utility) { [weak window] in
                 await store.pausePassiveLibrary(true)
@@ -66,13 +92,21 @@ import LoupeCore
                     Task { await store.pausePassiveLibrary(false) }
                 }
                 do {
-                    let summary = try await Self.run(urls, importing: tag == 2, store: store, setup: setup, analyzer: tag == 5 ? Self.analyzer : nil) { count in
+                    let targets = includeArchives ? try await Self.includingArchives(urls) : urls
+                    let summary = try await Self.run(targets, importing: tag == 2, store: store, setup: setup, analyzer: analyzer) { count in
                         self.progress = "\(count) processed"
                     }
+                    self.finished += 1
                     if let window, window.isVisible { self.message(summary, window) }
                 } catch {
                     if let window, window.isVisible, !Task.isCancelled { self.message(error.localizedDescription, window) }
                 }
+            }
+        }
+        if let folder, tag == 5 { start([folder]) }
+        else {
+            panel.beginSheetModal(for: window) { result in
+                if result == .OK { start(panel.urls) }
             }
         }
     }
@@ -94,8 +128,25 @@ import LoupeCore
         return { batch in try await classifyPreviews(batch, with: tool) }
     }()
 
-    nonisolated static let usesPreviewWorker = passiveClassifier != nil &&
-        !UserDefaults.standard.bool(forKey: "DisablePassiveLibrary")
+    nonisolated static var providers: Set<String> {
+        Set(UserDefaults.standard.stringArray(forKey: "LibraryRequiredProviders") ?? [])
+    }
+
+    nonisolated static var usesPreviewWorker: Bool {
+        passiveClassifier != nil && !UserDefaults.standard.bool(forKey: "DisablePassiveLibrary")
+    }
+
+    private static func device() -> String {
+        if NSApp.windows.contains(where: { window in
+            window.occlusionState.contains(.visible) &&
+                (window.windowController as? ViewerWindowController)?.viewerView.isCinematicRouteInProgress == true
+        }) { return "pause" }
+        switch UserDefaults.standard.string(forKey: "LibraryComputeMode") {
+        case "ne": return "ne"
+        case "gpu": return "gpu"
+        default: return NSApp.isActive ? "ne" : "gpu"
+        }
+    }
 
     @concurrent private static func classifyPreviews(_ batch: [PassivePreview], with tool: URL) async throws -> [LibraryScores] {
         let work = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -142,9 +193,20 @@ import LoupeCore
         }
         defer { NotificationCenter.default.removeObserver(token) }
         try Task.checkCancellation()
+        let signal = work.appendingPathComponent("device")
+        var mode = await device()
+        try Data(mode.utf8).write(to: signal, options: .atomic)
+        try Task.checkCancellation()
         try process.run()
         do {
-            while process.isRunning { try await Task.sleep(for: .milliseconds(200)) }
+            while process.isRunning {
+                try await Task.sleep(for: .milliseconds(200))
+                let next = await device()
+                if mode != next && process.isRunning {
+                    try Data(next.utf8).write(to: signal, options: .atomic)
+                    mode = next
+                }
+            }
         } catch {
             if process.isRunning { process.terminate() }
             throw error
@@ -157,10 +219,35 @@ import LoupeCore
         return output
     }
 
+    @concurrent static func includingArchives(_ urls: [URL]) async throws -> [URL] {
+        var seen = Set<String>(), targets = [URL]()
+        for url in urls {
+            try Task.checkCancellation()
+            guard seen.insert(url.path).inserted else { continue }
+            targets.append(url)
+            guard try ArchivePath.libraryArchiveStamp(url) == nil else { continue }
+            let children = try FileManager.default.contentsOfDirectory(at: url,
+                includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles])
+            for child in children where ArchivePath.supportedExtensions.contains(child.pathExtension.lowercased()) {
+                try Task.checkCancellation()
+                let values = try child.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                // Listings can expand /var into /private/var. Preserve the selected root's spelling.
+                let target = url.appendingPathComponent(child.lastPathComponent, isDirectory: false)
+                if values.isRegularFile == true, values.isSymbolicLink != true, seen.insert(target.path).inserted {
+                    targets.append(target)
+                }
+            }
+        }
+        return targets
+    }
+
     @concurrent static func run(_ urls: [URL], importing: Bool, store: ThumbnailStore, setup: DetectorSetup, analyzer: URL? = nil,
                                 progress: @MainActor @Sendable (Int) -> Void) async throws -> String {
         var total = 0, changed = 0, failed = 0
         var classified = 0
+        var reviewed = 0
+        let allowed = providers
+        let reviewProvider = UserDefaults.standard.string(forKey: "LibraryReviewProvider")
         for url in urls {
             try Task.checkCancellation()
             if importing {
@@ -168,7 +255,9 @@ import LoupeCore
                 for try await line in url.lines where !line.isEmpty {
                     try Task.checkCancellation()
                     total += 1
-                    batch.append(try JSONDecoder().decode(LibraryScores.self, from: Data(line.utf8)))
+                    let record = try JSONDecoder().decode(LibraryScores.self, from: Data(line.utf8))
+                    if !allowed.isEmpty && !allowed.contains(record.provider) { continue }
+                    batch.append(record)
                     if batch.count == SubjectIndex.batchSize {
                         changed += try await store.libraryScores(batch)
                         batch.removeAll(keepingCapacity: true)
@@ -176,9 +265,14 @@ import LoupeCore
                     }
                 }
                 changed += try await store.libraryScores(batch)
-                return "Imported \(changed) of \(total) results. Unmatched or outdated records were skipped."
+                return "Imported \(changed) of \(total) results. Unmatched, excluded or outdated records were skipped."
             }
-            let files = try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles])
+            // Collection maps represent both folders and archives with a trailing slash.
+            let source = URL(fileURLWithPath: url.path, isDirectory: false)
+            let archive = try ArchivePath.libraryArchiveStamp(source) != nil
+            let listing = archive ? try ArchiveReader.shared.listing(of: source) : nil
+            let files = try listing?.entries.map(\.url) ?? FileManager.default.contentsOfDirectory(
+                at: url, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles])
             let work = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             var input: FileHandle?
             defer {
@@ -195,12 +289,19 @@ import LoupeCore
             for file in files.sorted(by: { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending })
                 where Playlist.imageExtensions.contains(file.pathExtension.lowercased()) {
                 try Task.checkCancellation()
-                let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-                guard values?.isRegularFile == true, values?.isSymbolicLink != true else { continue }
+                if !archive {
+                    let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                    guard values?.isRegularFile == true, values?.isSymbolicLink != true else { continue }
+                }
                 total += 1
                 do {
                     if try await store.indexLibraryFile(file, setup: setup) { changed += 1 }
-                    if let input, let data = try await store.classifierInput(file) {
+                    let fallback = UserDefaults.standard.bool(forKey: "LibraryAnalyzerPreviewFallback")
+                        && !["jpg", "jpeg", "png", "webp"].contains(file.pathExtension.lowercased())
+                    if let input {
+                        guard let data = try await store.classifierInput(file, includePreview: fallback && !archive,
+                                                                         archiveWork: archive ? work : nil)
+                        else { failed += 1; continue }
                         try input.write(contentsOf: data + Data([10]))
                     }
                 } catch is CancellationError { throw CancellationError() }
@@ -208,13 +309,25 @@ import LoupeCore
                 if total % SubjectIndex.batchSize == 0 || total == 1 { await progress(total) }
             }
             if let analyzer, let input {
+                let bytes = try input.offset()
                 try input.close()
+                guard bytes > 0 else { continue }
                 await progress(total)
+                func checkRevision() throws {
+                    if let listing, try ArchivePath.libraryArchiveStamp(source) != listing.stamp {
+                        throw CocoaError(.fileReadUnknown)
+                    }
+                }
+                try checkRevision()
                 let result = try await analyze(analyzer, work: work)
+                try checkRevision()
                 var batch: [LibraryScores] = []
                 for try await line in result.lines where !line.isEmpty {
                     try Task.checkCancellation()
-                    batch.append(try JSONDecoder().decode(LibraryScores.self, from: Data(line.utf8)))
+                    let record = try JSONDecoder().decode(LibraryScores.self, from: Data(line.utf8))
+                    if !allowed.isEmpty && !allowed.contains(record.provider) { continue }
+                    if record.provider == reviewProvider { reviewed += 1 }
+                    batch.append(record)
                     if batch.count == SubjectIndex.batchSize {
                         classified += try await store.libraryScores(batch)
                         batch.removeAll(keepingCapacity: true)
@@ -223,8 +336,11 @@ import LoupeCore
                 classified += try await store.libraryScores(batch)
             }
         }
-        if analyzer != nil { return "Imported \(classified) classifier records for \(total) photos · \(failed) unavailable. Choose File › People & Categories…" }
-        return "\(changed) indexed · \(total - changed - failed) already current · \(failed) unavailable. Choose File › Search Objects… to browse."
+        if analyzer != nil, let reviewProvider {
+            return "\(reviewProvider) · \(reviewed)/\(total) photos scored. Imported \(classified) records across all models. Open Collections › Analysis to review."
+        }
+        if analyzer != nil { return "Imported \(classified) classifier records for \(total) photos · \(failed) unavailable. Choose File › Collections…" }
+        return "\(changed) indexed · \(total - changed - failed) already current · \(failed) unavailable. Choose File › Indexing › Search Objects… to browse."
     }
 
     private func message(_ text: String, _ window: NSWindow) {

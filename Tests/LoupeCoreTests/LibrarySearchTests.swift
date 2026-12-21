@@ -116,3 +116,36 @@ import Testing
         #expect(try index.facets(query, location: nil).isEmpty)
     }
 }
+
+extension LibrarySearchTests {
+    @Test func archiveClassifierUsesRealPreviewsAndPreservesMemberKeys() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let archive = root.appendingPathComponent("photos.ZIP", isDirectory: false)
+        let jpeg = try TestJPEGs.gradient(width: 640, height: 480)
+        try ZipFixture.make([.init(name: "A/1.jpg", data: jpeg), .init(name: "B/1.jpg", data: jpeg, method: 0),
+                             .init(name: "note.txt", data: Data([7]))]).write(to: archive)
+        #expect(try ArchivePath.libraryArchiveStamp(archive) != nil)
+        let folder = root.appendingPathComponent("folder.zip", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        #expect(try ArchivePath.libraryArchiveStamp(folder) == nil)
+        let store = ThumbnailStore(directory: root, reader: FileReader(threads: 1), thumbSize: 320, limitBytes: 8_000_000)
+        let entries = try ArchiveReader.shared.entries(of: archive)
+        #expect(entries.count == 2)
+        var paths = Set<String>()
+        for entry in entries {
+            _ = try await store.indexLibraryFile(entry.url, setup: DetectorSetup())
+            let input = try #require(try await store.classifierInput(entry.url, archiveWork: root))
+            let row = try #require(try JSONSerialization.jsonObject(with: input) as? [String: Any])
+            let path = try #require(row["path"] as? String)
+            paths.insert(path)
+            #expect(row["preview"] as? Bool == true)
+            #expect(row["size"] as? Int == jpeg.count)
+            #expect(try ThumbnailMaker.decodeImage(Data(contentsOf: URL(fileURLWithPath: path))) != nil)
+        }
+        #expect(paths.count == 2)
+        let photos = try await store.reviewPhotos(archive, provider: "test")
+        #expect(photos.map(\.url.lastPathComponent) == ["A∕1.jpg", "B∕1.jpg"])
+    }
+}

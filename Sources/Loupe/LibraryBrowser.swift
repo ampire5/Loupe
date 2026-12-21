@@ -252,9 +252,9 @@ struct LibraryBrowser: View {
     private func tr(_ en: String, _ ru: String) -> String { russian ? ru : en }
 
     private var sections: [(String, String)] {
-        [("people", tr("People", "Люди")), ("stories", tr("Actions", "Действия")),
+        [("people", tr("People", "Люди")), ("stories", tr("Genres", "Жанры")),
          ("episodes", tr("Scene context", "Контекст эпизода")), ("poses", tr("Poses", "Позы")),
-         ("counts", tr("Visible people", "Фигуры в кадре")), ("cast", tr("Set participants", "Участники сета")),
+         ("counts", tr("Counts", "Количество в кадре")), ("cast", tr("Set participants", "Участники сета")),
          ("camera", tr("Camera", "Ракурс и план")), ("events", tr("Events", "События")), ("objects", tr("Objects", "Объекты")),
          ("themes", tr("Genres & themes", "Жанры и темы")), ("other", tr("Other", "Другие")),
          ("lab", tr("Experiments", "Эксперименты"))]
@@ -267,6 +267,7 @@ struct LibraryBrowser: View {
         return LibraryTerm(en: name, ru: name, group: person ? "people" : "other")
     }
     private func title(_ key: String) -> String { let t = term(key); return russian ? t.ru : t.en }
+    private var showsPeople: Bool { hasPerson || section == 1 || facets.contains { $0.id.hasPrefix("person:") } }
     private var hasPerson: Bool { chosen.contains { $0.hasPrefix("person:") } }
     private var filter: LibraryFilter {
         var f = LibraryFilter()
@@ -320,24 +321,25 @@ struct LibraryBrowser: View {
     }
 
     private var searchField: some View {
-        TextField(tr("Search names, terms or aliases in English or Russian",
-                             "Имя, категория или синоним на русском или английском"), text: $query)
+        TextField(tr("Search tags or aliases in English or Russian",
+                             "Метка или синоним на русском или английском"), text: $query)
                     .textFieldStyle(.roundedBorder).focused($focused)
     }
 
     private var sectionPicker: some View {
         Picker("", selection: $section) {
                     Text(tr("All", "Все")).tag(0)
-                    Text(tr("People", "Люди")).tag(1)
-                    Text(tr("Categories", "Категории")).tag(2)
-                    Text(tr("Participants", "Участники")).tag(3)
+                    if showsPeople { Text(tr("People", "Люди")).tag(1) }
+                    Text(tr("Genres", "Жанры")).tag(2)
+                    Text(tr("Events", "События")).tag(4)
+                    Text(tr("Counts", "Количество")).tag(3)
                 }.labelsHidden().pickerStyle(.segmented).fixedSize()
     }
 
     private var toolbar: some View {
         VStack(spacing: 11) {
             HStack {
-                Text(tr("People & Categories", "Люди и категории")).font(.title.bold()).lineLimit(1).minimumScaleFactor(0.7)
+                Text(tr("Filters", "Фильтры")).font(.title.bold()).lineLimit(1).minimumScaleFactor(0.7)
                 Spacer()
                 Picker("", selection: $page.scope) {
                     Text(tr("Library", "Библиотека")).tag(0)
@@ -368,17 +370,17 @@ struct LibraryBrowser: View {
             Text(tr("Click to open results · + or Shift-click to combine",
                     "Клик — открыть результаты · + или Shift-клик — добавить условие"))
                 .foregroundStyle(.secondary).font(.callout).frame(maxWidth: .infinity, alignment: .leading)
-            if scope != 2 {
+            if scope != 2 && showsPeople {
                 Picker("", selection: $wholeSet) {
                     Text(tr("Face in photo", "Лицо на фото")).tag(false)
                     Text(tr("Person in set", "Человек в сете")).tag(true)
                 }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 390)
             }
             Text(scope == 2 ? tr("Pick a tag from this photo to explore its set.", "Выберите метку фото, чтобы найти её в сете.") :
-                filter.wholeSet ? tr("People may appear elsewhere in the set. Other tags must match the same photo.",
+                hasPerson && filter.wholeSet ? tr("People may appear elsewhere in the set. Other tags must match the same photo.",
                                       "Люди могут быть на других снимках сета. Остальные метки совпадают на одном фото.") :
-                tr("All filters apply to one photo. Names are suggestions. Counts reflect the current filters.",
-                   "Все условия на одном фото. Имена предположительные. Счётчики учитывают выбранные фильтры."))
+                tr("All filters apply to one photo. Counts reflect the current filters.",
+                   "Все условия на одном фото. Счётчики учитывают выбранные фильтры."))
                 .foregroundStyle(.secondary).font(.callout).frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -401,7 +403,8 @@ struct LibraryBrowser: View {
         }
         let available = sections.filter { key, _ in
             grouped[key] != nil && (section == 0 || (section == 1 && key == "people") ||
-                (section == 2 && key != "people") || (section == 3 && ["counts", "cast"].contains(key)))
+                (section == 2 && !["people", "counts", "cast", "lab", "events"].contains(key)) || (section == 3 && ["counts", "cast"].contains(key)) ||
+                (section == 4 && key == "events"))
         }
         let highlights = available.filter { !["people", "counts", "cast", "lab"].contains($0.0) }
             .compactMap { grouped[$0.0]?.max { $0.count < $1.count } }.prefix(2)
@@ -515,7 +518,7 @@ struct LibraryBrowser: View {
             case .years: tr("Years", "Годы")
             case .studios: tr("Studios", "Студии")
             case .sets: tr("Sets", "Сеты")
-            case .search: tr("People & Categories", "Люди и категории")
+            case .search: tr("Filters", "Фильтры")
             default: tr("Collections", "Коллекции")
             }
             Button(name) {
@@ -544,6 +547,8 @@ struct LibraryBrowser: View {
                 Button { page.push(.set(set)) } label: { Image(systemName: "timeline.selection") }
                     .help(tr("Map of the current set", "Карта текущего сета"))
             }
+            AnalysisMenu(store: store, set: { if case .set(let item) = page.route { return item }; return nil }(),
+                         contextFolder: folder, russian: russian) { revision += 1; webReload += 1 }
             Slider(value: $tileSize, in: 128...300) { Text(tr("Tile size", "Размер плиток")) }
                 .labelsHidden().frame(width: 100)
             Button {
@@ -583,8 +588,8 @@ struct LibraryBrowser: View {
                 Spacer()
                 if !error.isEmpty { Text(error).foregroundStyle(.orange) }
                 else if loadedRevision != revision { ProgressView() }
-                else { Text(tr("No indexed sets yet. Import labels from the File menu.",
-                               "Нет размеченных сетов. Импортируйте разметку через меню File.")) }
+                else { Text(tr("Choose File › Indexing to add folders or archives.",
+                               "Добавьте папки или архивы через File › Indexing.")) }
                 Spacer()
             }
         }

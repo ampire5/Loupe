@@ -34,6 +34,7 @@ public final class SubjectIndex {
     }
 
     static let reset = """
+        DROP TABLE IF EXISTS library_review;
         DROP TABLE IF EXISTS library_visits;
         DROP TABLE IF EXISTS library_scores;
         DROP TABLE IF EXISTS subject_hits;
@@ -46,6 +47,16 @@ public final class SubjectIndex {
             return "SELECT NEW.id, '\(kind.rawValue)', 1.0, value FROM source, json_each(payload,'$.\(key)')"
         }.joined(separator: " UNION ALL ")
         return """
+        CREATE TABLE IF NOT EXISTS library_review(
+            file_id INTEGER NOT NULL, provider TEXT NOT NULL, label TEXT NOT NULL, present INTEGER NOT NULL,
+            PRIMARY KEY(file_id,provider,label));
+        CREATE TRIGGER IF NOT EXISTS review_forget AFTER DELETE ON files BEGIN
+            DELETE FROM library_review WHERE file_id=OLD.id;
+        END;
+        CREATE TRIGGER IF NOT EXISTS review_change AFTER UPDATE OF size,mtime ON files
+        WHEN NEW.size != OLD.size OR NEW.mtime != OLD.mtime BEGIN
+            DELETE FROM library_review WHERE file_id=OLD.id;
+        END;
         CREATE TABLE IF NOT EXISTS library_visits(folder INTEGER PRIMARY KEY);
         CREATE TRIGGER IF NOT EXISTS library_visit_forget AFTER DELETE ON folders BEGIN
             DELETE FROM library_visits WHERE folder=OLD.id;

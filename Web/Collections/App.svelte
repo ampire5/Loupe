@@ -27,7 +27,7 @@
  let favorites=$derived(sorted.filter(s=>route.saved?.includes(s.id)))
  let other=$derived(sorted.filter(s=>favorites.some(f=>s.studio===f.studio)&&!route.saved.includes(s.id)).slice(0,6))
  let matches=$derived(selection.filter(s=>q.toLowerCase().trim().split(/\s+/).every(w=>(s.name+' '+s.studio+' '+s.year).toLowerCase().includes(w))))
- let featuredTags=$derived([...labels].sort((a,b)=>b.count-a.count))
+ let featuredTags=$derived(labels.map(t=>({...t,group:['events','people'].includes(t.group)?t.group:'stories'})).sort((a,b)=>b.count-a.count))
  let anchors=new globalThis.Map()
  const visible=new IntersectionObserver(entries=>{
   for(const {target,isIntersecting} of entries){
@@ -91,10 +91,11 @@
   </div>
  </div>
 {/snippet}
-{#snippet rail(person)}
- <h2><button onclick={()=>post('search')}>{person?tr('People','Люди'):tr('Categories','Категории')} ›</button></h2>
+{#snippet rail(group,title)}
+ {@const person=group==='people'}
+ <h2><button onclick={()=>post('search')}>{title} ›</button></h2>
  <div class="rail" class:people={person}>
- {#each featuredTags.filter(t=>t.person===person).slice(0,16) as t (t.key)}
+ {#each featuredTags.filter(t=>t.group===group).slice(0,16) as t (t.key)}
   <div class="tag">
    <button class="sample" onclick={e=>post(e.shiftKey?'add':'filter',null,t.key)}>
     <div class="face">{@render picture(url(t.key))}</div>
@@ -131,7 +132,9 @@
    </div>
    {#if favorites.length}<h2>{tr('Saved sets','Избранные сеты')}</h2>{@render grid(favorites)}{/if}
    {#if other.length}<h2>{tr('More from saved studios','Ещё от студий из избранного')}</h2>{@render grid(other)}{/if}
-   {@render rail(true)}{@render rail(false)}
+   {#if featuredTags.some(t=>t.group==='stories')}{@render rail('stories',tr('Genres','Жанры'))}{/if}
+   {#if featuredTags.some(t=>t.group==='people')}{@render rail('people',tr('Cast','Актёры'))}{/if}
+   {#if featuredTags.some(t=>t.group==='events')}{@render rail('events',tr('Events','События'))}{/if}
    <h2><button onclick={()=>post('studios')}>{tr('Studios','Студии')} ›</button></h2>{@render grid(studios.slice(0,8),'studio')}
    <h2><button onclick={()=>post('years')}>{tr('By year','По годам')} ›</button></h2>{@render grid(years,'year')}
   {:else if route.name==='years'}

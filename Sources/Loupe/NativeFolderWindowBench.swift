@@ -554,14 +554,25 @@ import os
                 let before = grid.frames
                 grid.mouseMoved(with: event)
                 try check(grid.hoveredCardForBench == id, "Hover did not target the presented photo")
+                // The host link can idle during the initial dwell.
+                try await Task.sleep(for: .milliseconds(300))
                 try await wait("hover settled") { grid.frames > before && grid.report["link"] as? Bool == false }
                 let after = grid.frames
                 grid.mouseMoved(with: event)
                 try await Task.sleep(for: .milliseconds(100))
                 try check(grid.frames == after, "Stationary hover kept drawing")
+                grid.mouseExited(with: event)
+                try await wait("hover returned") {
+                    grid.hoveredCardForBench == nil && grid.frames > after && grid.report["link"] as? Bool == false
+                }
+                let returned = grid.frames
+                try await Task.sleep(for: .milliseconds(100))
+                try check(grid.frames == returned, "Hover exit kept drawing")
+                grid.mouseMoved(with: event)
+                try check(grid.hoveredCardForBench == id, "Reentry lost the photo")
                 grid.seek(0.5)
                 try check(grid.hoveredCardForBench == nil, "Scroll kept stale hover")
-                print("Hover PASS frames", after - before, "idle and scroll cancellation")
+                print("Hover PASS frames", after - before, "return", returned - after, "idle and scroll cancellation")
             }
             return
         }
