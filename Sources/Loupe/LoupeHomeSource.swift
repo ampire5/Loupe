@@ -11,6 +11,7 @@ import LoupeCore
     var fileViewPluginActions: (() -> [HomeMenuItem])?
     var onFileViewPluginAction: ((String) -> Void)?
     var canCompareFileViewSelection: ((URL) -> Bool)?
+    var onLibraryMatches: ((BrowserEntry) -> Void)?
     var onCompareFileViewSelection: (() -> Void)?
     private lazy var everythingPage = EverythingSearchPage(loadConnection: SavedEverythingConnection.load) { [weak self] url, isFolder in
         if isFolder { self?.sourceTarget?.navigate(.folder(url), selecting: nil) }
@@ -26,6 +27,19 @@ import LoupeCore
     var categories: LibraryPage? {
         if mountedCategories == nil {
             mountedCategories = makeLibraryPage?()
+            mountedCategories?.state.providers = [
+                CollectionProvider(id: HomeCollections.webImages, name: "Web Images", search: { [weak self] topic in
+                    guard let self else { return }
+                    if let topic { webPage().suggest(topic) }
+                    sourceTarget?.navigate(.source(HomeCollections.webImages), selecting: nil)
+                }, browseSaved: { [weak self] in
+                    guard let folder = WebImagesPreferences.saveFolder else {
+                        self?.onWebImagesSettings?()
+                        return
+                    }
+                    self?.sourceTarget?.navigate(.folder(folder), selecting: nil)
+                })
+            ]
             mountedCategories?.tabVisible = webImagesTabVisible
         }
         return mountedCategories
@@ -43,6 +57,9 @@ import LoupeCore
         if let webImagesPage { return webImagesPage }
         let page = WebImagesPage(openSettings: { [weak self] in self?.onWebImagesSettings?() }) {
             [weak self] result, search in self?.onWebImageOpen?(result, search)
+        }
+        page.configureFolderNavigation { [weak self] folder in
+            self?.sourceTarget?.navigate(.folder(folder), selecting: nil)
         }
         page.tabVisible = webImagesTabVisible
         webImagesPage = page
@@ -201,6 +218,9 @@ import LoupeCore
         guard entry.kind == .collection else {
             var items = folders.menu(for: entry, in: location)
             if Self.isLocalFileView(location), entry.url.isFileURL {
+                if onLibraryMatches != nil, entry.isContainer || Playlist.imageExtensions.contains(entry.url.pathExtension.lowercased()) {
+                    items.append(HomeMenuItem(id: "library-labels", title: entry.isContainer ? "Set Labels…" : "Photo & Set Labels…"))
+                }
                 if canCompareFileViewSelection?(entry.url) == true {
                     items.append(HomeMenuItem(id: "compare-photos", title: "Compare Selected Photos"))
                 }
@@ -214,6 +234,10 @@ import LoupeCore
     }
 
     func perform(_ item: String, on entry: BrowserEntry, in location: BrowserLocation) {
+        if item == "library-labels", Self.isLocalFileView(location), entry.url.isFileURL {
+            onLibraryMatches?(entry)
+            return
+        }
         if item == "compare-photos", Self.isLocalFileView(location) {
             onCompareFileViewSelection?()
             return

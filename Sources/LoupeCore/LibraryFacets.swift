@@ -43,10 +43,11 @@ public struct LibraryFilter: Equatable, Sendable {
     public init() {}
 }
 
-public struct LibraryFacet: Identifiable, Sendable {
+public struct LibraryFacet: Identifiable, Sendable, Equatable {
     public let id: String
     public let count: Int
     public let covers: [Int64]
+    public internal(set) var offline = 0
 }
 
 extension SubjectIndex {
@@ -61,8 +62,14 @@ extension SubjectIndex {
             args += [.text(loc.volume), .text(loc.folder)]
             if filter.photo != nil { tests.append("f.name=?"); args.append(.text(loc.name)) }
         }
+        let objects = filter.labels.filter { $0.hasPrefix("object:") }
+        for key in objects.sorted() {
+            let source = LibraryObjects.source(key)
+            tests.append("f.id IN (SELECT file_id FROM (\(source.sql)))")
+            args += source.args
+        }
         let people = filter.labels.filter { filter.wholeSet && $0.hasPrefix("person:") }
-        for (folder, keys) in [(false, filter.labels.subtracting(people)), (true, people)] where !keys.isEmpty {
+        for (folder, keys) in [(false, filter.labels.subtracting(people).subtracting(objects)), (true, people)] where !keys.isEmpty {
             let json = String(decoding: try JSONEncoder().encode(keys), as: UTF8.self)
             let key = folder ? "p.folder" : "s.file_id"
             let join = folder ? "JOIN files p ON p.id=s.file_id" : ""
@@ -78,6 +85,7 @@ extension SubjectIndex {
     }
 
     func facets(_ filter: LibraryFilter, location: ThumbnailLocation?) throws -> [LibraryFacet] {
+        if filter == LibraryFilter() { return try catalogFacets() }
         let (test, args) = try facetWhere(filter, location: location)
         var rows: [LibraryFacet] = []
         let bySet = filter.wholeSet && filter.photo == nil
@@ -98,12 +106,14 @@ extension SubjectIndex {
             ), grouped AS (
                 SELECT s.label, f.id, MAX(s.score) AS score FROM library_scores s
                 JOIN eligible f ON f.id=s.file_id
-                WHERE s.score>=0.5 \(bySet ? "AND s.label NOT GLOB 'person:*'" : "")
+                WHERE s.score>=0.5 AND s.label NOT GLOB 'object:?*' \(bySet ? "AND s.label NOT GLOB 'person:*'" : "")
                 GROUP BY s.label,f.id
             ), rated AS (
                 SELECT label,id,row_number() OVER (PARTITION BY label ORDER BY score DESC,id) AS rank FROM grouped
             )
             SELECT label,count(*),group_concat(CASE WHEN rank<=12 THEN id END) FROM rated GROUP BY label
+            UNION ALL
+            SELECT label,COUNT(DISTINCT file_id),MIN(file_id) FROM (\(LibraryObjects.scores)) GROUP BY label
             \(perSet)
             """, args) { row in
             try Task.checkCancellation()
@@ -113,17 +123,19 @@ extension SubjectIndex {
         return rows
     }
 
-    func facetPage(_ filter: LibraryFilter, location: ThumbnailLocation?, after: Int64) throws -> [Match] {
-        guard !filter.labels.isEmpty else { return [] }
+    /// Stream each match once. Repeating the grouped label subquery for every
+    /// page of a broad filter makes the cost grow with the number of pages.
+    func forEachMatch(_ filter: LibraryFilter, location: ThumbnailLocation?,
+                      visit: (ThumbnailLocation) -> Void) throws {
+        guard !filter.labels.isEmpty else { return }
         let (test, args) = try facetWhere(filter, location: location)
-        var rows: [Match] = []
         try db.query("""
-            SELECT f.id,v.key,d.path,f.name FROM files f JOIN folders d ON d.id=f.folder
-            JOIN volumes v ON v.id=d.volume WHERE f.id>? AND \(test) ORDER BY f.id LIMIT 256
-            """, [.int(after)] + args) { r in
-            rows.append(.init(id: r.int(0), location: .init(volume: r.text(1), folder: r.text(2), name: r.text(3))))
+            SELECT v.key,d.path,f.name FROM files f JOIN folders d ON d.id=f.folder
+            JOIN volumes v ON v.id=d.volume WHERE \(test) ORDER BY f.id
+            """, args) { r in
+            try Task.checkCancellation()
+            visit(.init(volume: r.text(0), folder: r.text(1), name: r.text(2)))
         }
-        return rows
     }
 }
 
@@ -148,13 +160,16 @@ extension ThumbnailStore {
             let cached = try db.hasThumbnail(facet.covers)
             let ids = facet.covers.filter(cached.contains)
             return LibraryFacet(id: facet.id, count: facet.count,
-                                covers: ids.isEmpty ? Array(facet.covers.prefix(1)) : ids)
+                                covers: ids.isEmpty ? Array(facet.covers.prefix(1)) : ids, offline: facet.offline)
         }
     }
 
-    func facetPage(_ filter: LibraryFilter, location: ThumbnailLocation?, after: Int64) throws -> [SubjectIndex.Match] {
-        try Task.checkCancellation()
-        return try database()?.subjectIndex.facetPage(filter, location: location, after: after) ?? []
+    func filterHits(_ filter: LibraryFilter) async throws -> [ThumbnailLocation: Set<String>] {
+        let loc = await facetLocation(filter)
+        guard let db = database() else { return [:] }
+        let hits = try await LibraryCollection.readHits(db.subjectIndex.db.path, filter, loc)
+        guard database() === db else { throw CancellationError() }
+        return hits
     }
 
     public func facetCover(_ ids: [Int64], cachedOnly: Bool = false) async -> CGImage? {

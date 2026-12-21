@@ -1,3 +1,4 @@
 import {mount} from 'svelte'
 import App from './App.svelte'
-mount(App,{target:document.body})
+import WebResults from './WebResults.svelte'
+mount(document.body.dataset.page==='images'?WebResults:App,{target:document.body})

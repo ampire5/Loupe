@@ -61,8 +61,80 @@ extension LibraryCollectionTests {
         let sets = try await LibraryCollection.readSets(path)
         let item = try #require(sets.first)
         let map = try await LibraryCollection.readMap(path, set: item)
+        let topic = try await LibraryCollection.readTopic(path, label: "garden", sets: sets)
+        let album = try #require(topic.albums[item.id])
+        #expect(album.offline)
+        #expect(album.ids == [map.ids[0], map.ids[2]])
         #expect(map.names == ["1.jpg", "2.jpg", "10.jpg"])
         #expect(map.hits["garden"] == [0, 2])
         #expect(map.scores["garden"] == [0.65, 0.9])
+    }
+
+    @Test func findsCachedPortraitBeyondFirstTwelveOnDisconnectedVolume() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let db = try ThumbnailDatabase(directory: dir, thumbSize: 512)
+        let index = db.subjectIndex
+        var catalog = ""
+        try index.db.query("SELECT value FROM meta WHERE key='catalog_id'", []) { catalog = $0.text(0) }
+        let stamp = FileStamp(modified: Date(timeIntervalSinceReferenceDate: 1), size: 10)
+        let label = "person:Example"
+        var last: Int64 = 0
+        for n in 1...13 {
+            last = try db.addFile(.init(volume: "missing", folder: "/Set", name: "\(n).jpg"), stamp: stamp)
+            _ = try index.importScores([.init(catalog: catalog, file: last, size: 10, modified: 1,
+                provider: "example", scores: [label: 1 - Double(n) / 100])])
+        }
+        let info = ImageInfo(pixelSize: PixelSize(width: 20, height: 10), typeIdentifier: "public.jpeg",
+                             isProgressive: false, fileSize: 10, colorSpaceName: nil)
+        try db.put([(last, stamp, Data([1,2,3]), info)])
+        let facets = try await LibraryCollection.readFacets(index.db.path, LibraryFilter(), nil)
+        #expect(facets.first?.offline == 13)
+        let options = try await LibraryCollection.alternatives(index.db.path, label: label)
+        #expect(options.cached == [last])
+        #expect(options.mounted.isEmpty)
+    }
+}
+
+extension LibraryCollectionTests {
+    @Test func objectFamiliesIntersectGenresAndCountEachPhotoOnce() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let db = try ThumbnailDatabase(directory: dir, thumbSize: 512)
+        let index = db.subjectIndex
+        var ids = [Int64]()
+        let rect = CGRect(x: 0, y: 0, width: 1, height: 1)
+        for n in 1...4 {
+            let loc = ThumbnailLocation(volume: "missing", folder: n == 4 ? "/Other" : "/Album", name: "\(n).jpg")
+            let id = try db.addFile(loc, stamp: .init(modified: Date(), size: 10))
+            ids.append(id)
+            if n == 1 || n == 4 {
+                try db.putSubjects([(id, SubjectBoxes(faces: [rect,rect], people: [], objects: [], saliency: [rect]))])
+            }
+            for key in [["garden", "count:face:2", "object:face"], ["count:face:1"], ["garden"], []][n-1] {
+                try index.db.run("INSERT INTO library_scores VALUES(?,'demo',?,0.8)", [.int(id), .text(key)])
+            }
+        }
+        let path = index.db.path
+        let sets = try await LibraryCollection.readSets(path)
+        #expect(sets.count == 2)
+        let tags = try await LibraryCollection.readFacets(path, LibraryFilter(), nil)
+        #expect(!tags.contains { $0.id == "object:saliency" })
+        let face = try #require(tags.first { $0.id == "object:face" })
+        #expect(face.count == 3 && face.offline == 3)
+        let topic = try await LibraryCollection.readTopic(path, label: face.id, sets: sets)
+        let set = try #require(sets.first { $0.path == "/Album" })
+        #expect(topic.albums[set.id]?.ids == Array(ids.prefix(2)))
+        let map = try await LibraryCollection.readMap(path, set: set)
+        #expect(map.hits[face.id] == [0,1])
+        #expect(map.scores[face.id] == [1,0.8])
+        var f = LibraryFilter()
+        f.labels = ["garden"]
+        #expect(try index.facets(f, location: nil).first { $0.id == face.id }?.count == 1)
+        f.labels.insert(face.id)
+        let hits = try await LibraryCollection.readHits(path, f, nil)
+        #expect(hits.values.flatMap { $0 } == ["1.jpg"])
+        f.labels = ["garden", "count:face:1"]
+        #expect(try await LibraryCollection.readHits(path, f, nil).isEmpty)
     }
 }

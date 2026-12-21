@@ -222,10 +222,13 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
    Start › Collections and File › Collections navigate to `LibraryPage.location`. The viewer captures
    the folder and photo before leaving the viewer. `LoupeHomeSource` creates one retained `LibraryPage`
    per host. `DirectToolPage` parks it during grid navigation and restores it on Back. Hidden pages
-   cancel searches and suspend thumbnail tasks. Its SwiftUI `LibraryBrowser` uses `LibraryFacets` through the shared
-   ThumbnailStore for label counts, covers and the same paged filter as `LibrarySearch`. Person
-   membership can widen to a folder independently of photo-level predicates. The browser cancels
-   obsolete facet and cover tasks and hands off ordered results to the existing viewer grid.
+   cancel searches and suspend thumbnail tasks. `LibraryBrowser` owns the native navigation row.
+   `CollectionWeb` keeps one Svelte page for the catalog and Filters. CategoryPageState retains the
+   combination and scope. Filters.svelte sends label edits and grouping changes to the driver.
+   It cancels superseded searches and checks the generation on result requests. LibraryFacets
+   streams the matching rows once on a separate read-only connection. LibrarySearch resolves
+   volumes and groups those hits. Only display strings and page indices cross to WebKit.
+   A person can match elsewhere in the set independently of the photo-level predicates.
    `LibraryCollection` opens short-lived read-only catalog connections off the store actor for the
    set list, facet ranking and the detailed frame map. Cached artwork stays with ThumbnailStore.
    `CollectionWeb` hosts the year feed, studios, cards and set map in a bundled Svelte page
@@ -235,6 +238,30 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
    side-button events through MouseButtons also when the folder grid is parked. Opening a
    frame keeps the collection route below the ordered viewer playlist. The track count opens
    a filtered grid instead. Exercise with LibraryCollectionTests and debug --library-bench.
+   ViewerWindowController.showLibraryMatches captures the viewer photo, File View selection or
+   context-clicked entry before presenting LibraryMatches. Its SwiftUI tasks read scoped facets
+   and submit a single-label LibraryFilter independently of the retained Collections filters.
+   The draggable overlay stays within the window and retains its top-left position across photos.
+   Closing removes the host and transient event monitor. Pinning reuses the host.
+   A map request resolves the
+   folder by volume and path on page activation and expires on hide. CollectionWeb passes
+   the selected photo's natural-order index to Map.svelte for the matching folder only.
+   Pinning in the viewer retains a window-local LibraryMatches host next to the
+   photo. updatePinnedLabels follows infoPhoto and releases the host on hide.
+   Scope changes cancel outstanding reads. Previous rows remain visible without hit testing or
+   accessibility until the next result replaces them, including an empty result. Set scope stays
+   stable across siblings. Both File View inspectors use BrowserInspectorController.installSupplement
+   to host the same LibraryMatches card after the summary. Inactive inspectors clear the card and
+   cancel its tasks. The inspector target has no dependency on application navigation.
+   Cast and genre directories share CollectionRoute.topic. LibraryCollection.readTopic
+   deduplicates providers, orders matching IDs within sets and checks the mount
+   snapshot without probing each file. Only counts and availability cross to the web
+   view. The native driver validates the topic, set and index and checks the map again
+   before opening a filtered playlist. topics.mjs pages the grouped results without
+   materializing every photo in the DOM. On a label artwork miss, labelCover checks
+   lower-ranked cached examples before attempting mounted originals. Global facets
+   count missing mounts separately. Exercise LibraryCollectionTests, topics.test.mjs
+   and --library-bench --history-only.
    ViewerWindowController.goToSetOnDisk takes the current playlist photo or the result
    card's first file. It skips the intervening results history entry when returning to
    the retained catalog. DirectFolderHost resolves the selection against the live listing.
@@ -259,11 +286,18 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
    and [maintenance measurements](bench/catalog-maintenance.md).
    PassiveLibrary on ThumbnailStore records real window visits in library_visits when stamped
    thumbnail requests have file IDs. The subtree walk does not register visits. CollectionSets
-   includes visited folders and previously scored folders. LibraryBrowser checks a revision on
+   includes visited folders, previously scored folders and folders with current object hits. LibraryBrowser checks a revision on
    activation. Passive work is off by default without a configured detector or preview worker.
    Only the default catalog projects saved detections. With explicit required providers,
-   detections stay in the subject index for framing and object search. The external classifier
-   supplies genre labels and separate count filters. CollectionWeb omits counts from genre rails. With LibraryPreviewExecutable configured it retains
+   detections stay in the subject index for framing and object search. LibraryObjects combines
+   current subject hits, object scores and positive count labels at read time.
+   Attention saliency stays in the framing index because it does not identify an object. It counts each
+   matching file once per kind. LibraryCollection uses the same projection for set maps, topic
+   membership, offline counts and fallback artwork. The unfiltered directory uses the label
+   index for counts and cover candidates. Scoped queries start from eligible files.
+   Web/Collections/categories.mjs groups events with genres and quantity refinements with
+   their parent objects. LibraryBrowser keeps one active quantity per object in a combination.
+   With LibraryPreviewExecutable configured it retains
    a bounded queue of folder identities after navigation, resolves missing unclassified
    previews one at a time through ThumbnailStore.generate at cover priority, and checks
    volume, file ID and stamp before caching. The child only receives staged previews.
@@ -559,6 +593,20 @@ go to File View. The page owns its search session and suspends requests off-scre
 latest search and library in the host app’s preferences. The sidebar shows Everything when Network Everything has
 a saved connection. Back from an opened photo returns to the same search page.
 
+`LoupeHomeSource` registers built-in `CollectionProvider` actions for live search and local browsing.
+The Collections Sources menu passes the displayed actor or topic as an editable draft. Only Search
+submits it to the configured server. The local action opens the save root in the folder browser
+even without a server. Providers own their destinations and do not expose paths to the web bridge.
+
+`WebImagesPageState` collects the first N filtered results in order, sharing the submitted sequence
+and requesting at most five extra pages per action. This bounds searches where sizes are missing.
+Settings selects the result limit. Stop, hiding the page, replacing the search or changing the root
+cancels remaining work. Published files stay in place. `WebImageAlbum` uses the original cache,
+checks ImageIO dimensions and format, and saves serially with exclusive publication. The folder
+has a readable query prefix and stable query digest. Files use the URL digest and detected extension.
+These are ordinary local folders, independent of the analysis catalog and slot plugins.
+Exercise with WebImageAlbumTests and WebImageViewerTests.
+
 Web Images also uses a retained Home page. Settings hold a SearXNG address and a destination folder. Loupe
 remembers the last query and each server’s engine selection in preferences. `SearXNGClient` discovers image
 engines and fetches results with optional original pixel dimensions. `WebImageSearch` appends unique originals
@@ -567,7 +615,11 @@ sequence using only the dimensions supplied by SearXNG. An unfiltered page deter
 continue. Editing the query preserves the submitted sequence and scroll position until submission. Changing the engine selection discards the sequence. Changing the resolution starts a
 new sequence for the submitted query. An open viewer keeps its original query, filter and order. Back and
 double-clicking an image reuse the Home page and its scroll position. Thumbnail size and captions are saved
-display options.
+display options along with the crop toggle. `WebResults` appends metadata to WebResults.svelte,
+which filters loaded rows by site and orientation and returns the original sequence index on click.
+`GalleryDriver` shares a bounded, cancellable thumbnail queue implementation between Web Images
+and Collections. Each view has its own instance. Only the native resolver can read thumbnail URLs.
+The debug library bench checks mode changes, literal result titles and filtered index mapping.
 
 `WebImageViewer` supplies session-scoped URLs to the source-ordered playlist. At a page boundary it can resume
 an advance while that result still has focus. `WebImageReader` resolves those URLs at the existing image-cache

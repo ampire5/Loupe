@@ -96,7 +96,9 @@ import Testing
         var query = LibraryFilter()
         query.labels = ["person:Robin", "play"]
         func files() throws -> [String] {
-            try index.facetPage(query, location: loc, after: 0).map(\.location.name)
+            var names: [String] = []
+            try index.forEachMatch(query, location: loc) { names.append($0.name) }
+            return names
         }
         #expect(try files() == ["3.jpg"])
         query.wholeSet = true

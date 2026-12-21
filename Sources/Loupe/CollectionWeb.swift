@@ -1,6 +1,5 @@
 import SwiftUI
 import WebKit
-import ImageIO
 import LoupeCore
 
 private extension LibrarySet {
@@ -31,19 +30,15 @@ struct CollectionWeb: NSViewRepresentable {
     @Binding var modified: Bool
     @Binding var favorites: [String]
     let show: ([LibraryGroup], LibraryView, String) -> Void
-    let select: (String, Bool) -> Void
+    let crop: Bool
+    let filters: SavedCombination
+    let scope: Int
+    let folder, photo: URL?
+    let focus: Int
 
     func makeCoordinator() -> Driver { Driver() }
     func makeNSView(context: Context) -> WKWebView {
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = .nonPersistent()
-        config.userContentController.add(context.coordinator, name: "collection")
-        config.setURLSchemeHandler(context.coordinator, forURLScheme: "loupe-art")
-        let view = WKWebView(frame: .zero, configuration: config)
-        view.underPageBackgroundColor = .init(srgbRed: 0.075, green: 0.08, blue: 0.095, alpha: 1)
-        view.navigationDelegate = context.coordinator
-        context.coordinator.start(view)
-        return view
+        context.coordinator.makeView()
     }
     func updateNSView(_ view: WKWebView, context: Context) { context.coordinator.update(self) }
     static func dismantleNSView(_ view: WKWebView, coordinator: Driver) {
@@ -60,8 +55,10 @@ struct CollectionWeb: NSViewRepresentable {
     }
     private struct Tag: Encodable {
         let key, name: String
-        let count: Int
+        let count, offline: Int
         let group: String
+        let aliases: [String]
+        let family: String?
     }
     private struct Overview: Encodable {
         let cards: [Card]
@@ -78,113 +75,71 @@ struct CollectionWeb: NSViewRepresentable {
         }
         return String(decoding: try JSONEncoder().encode(Overview(cards: cards, labels: tags)), as: UTF8.self)
     }
-    @concurrent private static func html() async throws -> String {
-        var file = Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/Collections/app.js")
-        #if DEBUG
-        if !FileManager.default.fileExists(atPath: file.path) {
-            file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-                .deletingLastPathComponent().appendingPathComponent("Web/Collections/dist/app.js")
-        }
-        #endif
-        let script = try String(contentsOf: file, encoding: .utf8)
-        return """
-        <!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy"
-        content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src loupe-art:; base-uri 'none'; form-action 'none'">
-        <style>body{margin:0;background:#131418;color:white}</style><body><script>\(script)</script>
-        """
-    }
-    @concurrent private static func jpeg(_ image: CGImage) async -> Data? {
-        guard !Task.isCancelled else { return nil }
-        let data = NSMutableData()
-        guard let out = CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil) else { return nil }
-        CGImageDestinationAddImage(out, image, [kCGImageDestinationLossyCompressionQuality: 0.87] as CFDictionary)
-        return CGImageDestinationFinalize(out) ? data as Data : nil
-    }
-
-    @MainActor final class Driver: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKURLSchemeHandler {
-        private weak var view: WKWebView?
+    @MainActor final class Driver: GalleryDriver {
+        override var active: Bool { parent?.active == true }
         private var parent: CollectionWeb?
         private var sets = [Int64: LibrarySet]()
         private var facets = [String: LibraryFacet]()
+        private var lastCounts: (filter: LibraryFilter, counts: [String: Int])?
+        private var matches = [LibraryGroup]()
+        private var generation = 0
+        private let defaultsKey = "LibrarySavedCombinations"
+        private var bookmarks: [SavedCombination] {
+            get { (try? JSONDecoder().decode([SavedCombination].self, from: UserDefaults.standard.data(forKey: defaultsKey) ?? Data())) ?? [] }
+            set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: defaultsKey) }
+        }
+        private var topic: (String, LibraryTopic)?
         private var detail: (Int64, LibraryMap)?
-        private var ready = false
         private var needsData = true
         private var loadedModified: Bool?
         private var saved = [String]()
-        private var load: Task<Void,Never>?
         private var send: Task<Void,Never>?
         private var render: Task<Void,Never>?
-        private var pending = [(ObjectIdentifier, WKURLSchemeTask)]()
-        private var running = [ObjectIdentifier: Task<Void,Never>]()
-        private var restarted = false
-
-        func start(_ web: WKWebView) {
-            view = web
-            load = Task { [weak self] in
-                do {
-                    let html = try await CollectionWeb.html()
-                    try Task.checkCancellation()
-                    self?.view?.loadHTMLString(html, baseURL: nil)
-                } catch { if !Task.isCancelled { self?.reportFailure() } }
-            }
-        }
-        private func reportFailure() {
+        override func reportFailure() {
             ready = false
             guard let page = parent?.page else { return }
             page.openError = page.russian ? "Коллекции недоступны. Обновите каталог." : "Collections unavailable. Refresh the catalog."
         }
-        func stop() {
-            ready = false
-            load?.cancel(); render?.cancel(); send?.cancel()
-            pending.removeAll()
-            for task in running.values { task.cancel() }
-            running.removeAll()
+        override func stop() {
+            super.stop()
+            render?.cancel()
+            send?.cancel()
             parent = nil
         }
-        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-            guard !restarted else { reportFailure(); return }
-            restarted = true; ready = false; needsData = true
-            start(webView)
-        }
-        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
-                     decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
-            decisionHandler(action.request.url?.absoluteString == "about:blank" ? .allow : .cancel)
-        }
-        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            ready = true
-            refresh()
-        }
-        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-            if (error as? URLError)?.code != .cancelled { reportFailure() }
-        }
-        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-            if (error as? URLError)?.code != .cancelled { reportFailure() }
+        override func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            needsData = true
+            super.webViewWebContentProcessDidTerminate(webView)
         }
         func update(_ value: CollectionWeb) {
             let old = parent
             parent = value
-            let dataChanged = old?.sets != value.sets || old?.facets.count != value.facets.count ||
+            let dataChanged = old?.sets != value.sets || old?.facets != value.facets ||
                 old?.terms.count != value.terms.count || old?.russian != value.russian || loadedModified != value.modified
             let changes = saved != value.favorites
             saved = value.favorites
             loadedModified = value.modified
-            if dataChanged { needsData = true }
+            if dataChanged { needsData = true; lastCounts = nil }
             if !value.active { render?.cancel(); return }
             pump()
-            if dataChanged || old?.route != value.route || old?.active != true || changes { refresh() }
+            if ready, value.route == .search, old?.focus != value.focus {
+                view?.evaluateJavaScript("document.querySelector('.filters input')?.focus()")
+            }
+            if ready, old?.crop != value.crop { view?.evaluateJavaScript("window.cropTiles?.(\(value.crop))") }
+            if dataChanged || old?.filters != value.filters || old?.scope != value.scope ||
+                old?.folder != value.folder || old?.photo != value.photo || old?.route != value.route || old?.active != true || changes { refresh() }
             else if ready, old?.size != value.size { view?.evaluateJavaScript("window.resizeTiles?.(\(value.size))") }
         }
         private func title(_ key: String) -> String {
-            if let term = parent?.terms[key] { return parent?.russian == true ? term.ru : term.en }
-            return key.hasPrefix("person:") ? String(key.dropFirst(7)) : key
+            LibraryObjects.title(key, terms: parent?.terms ?? [:], russian: parent?.russian == true)
         }
         private func group(_ key: String) -> String {
             if key.hasPrefix("person:") { return "people" }
+            if key.hasPrefix("object:") { return "objects" }
             if key.hasPrefix("visible:") || key.hasPrefix("count:") { return "counts" }
             if key.hasPrefix("event:") { return "events" }
             return parent?.terms[key]?.group ?? "stories"
         }
-        private func refresh() {
+        override func refresh() {
             guard let p = parent, ready, p.active else { return }
             if needsData {
                 send?.cancel()
@@ -192,8 +147,10 @@ struct CollectionWeb: NSViewRepresentable {
                 facets = Dictionary(uniqueKeysWithValues: p.facets.map { ($0.id, $0) })
                 let tags = p.facets.compactMap { facet -> Tag? in
                     let section = group(facet.id)
-                    guard !["counts", "cast", "lab"].contains(section) else { return nil }
-                    return Tag(key: facet.id, name: title(facet.id), count: facet.count, group: section)
+                    let term = p.terms[facet.id]
+                    return Tag(key: facet.id, name: title(facet.id), count: facet.count, offline: facet.offline, group: section,
+                               aliases: term.map { [$0.en, $0.ru] + $0.aliases } ?? [facet.id],
+                               family: LibraryObjects.family(facet.id))
                 }
                 send = Task { [weak self] in
                     do {
@@ -209,13 +166,29 @@ struct CollectionWeb: NSViewRepresentable {
                 return
             }
             render?.cancel()
+            generation += 1
+            matches = []
             render = Task { [weak self] in
-                guard let self, let view else { return }
+                guard let self, let view, !Task.isCancelled else { return }
                 let name: String
-                var args: [String:Any] = ["ru":p.russian, "size":p.size, "modified":p.modified,
+                var args: [String:Any] = ["ru":p.russian, "crop":p.crop, "size":p.size, "modified":p.modified,
                     "saved":p.sets.filter { saved.contains($0.favoriteKey) }.map(\.id)]
                 do {
+                    if let current = topic?.0, p.route != .topic(current) { topic = nil }
                     switch p.route {
+                    case .people: name = "people"
+                    case .genres: name = "genres"
+                    case .topic(let key):
+                        name = "topic"
+                        let results = try await p.store.collectionTopic(key, sets: p.sets)
+                        try Task.checkCancellation()
+                        topic = (key, results)
+                        args["value"] = key
+                        args["title"] = title(key)
+                        args["group"] = group(key)
+                        args["albums"] = results.albums.map { id, album in
+                            ["id": id, "count": album.ids.count, "offline": album.offline] as [String: Any]
+                        }
                     case .home: name = "home"
                     case .sets: name = "sets"
                     case .studios: name = "studios"
@@ -230,20 +203,39 @@ struct CollectionWeb: NSViewRepresentable {
                         detail = (item.id, m)
                         args["offline"] = m.folder == nil
                         args["length"] = m.ids.count
+                        if let photo = p.page.photo, let folder = m.folder,
+                           photo.deletingLastPathComponent().quicklyStandardized.path == folder.quicklyStandardized.path,
+                           let index = m.names.firstIndex(of: photo.lastPathComponent) {
+                            args["frame"] = index
+                        }
                         args["tracks"] = m.hits.map {
                             ["key": $0.key, "name": title($0.key), "group": group($0.key),
                              "hits": $0.value, "scores": m.scores[$0.key] ?? []] as [String: Any]
                         }
-                    case .search: return
+                    case .search:
+                        name = "search"
+                        args["labels"] = p.filters.labels
+                        args["names"] = p.filters.labels.map(title)
+                        args["mode"] = p.filters.mode
+                        args["whole"] = p.filters.wholeSet
+                        args["scope"] = p.scope
+                        args["folder"] = p.folder != nil
+                        args["photo"] = p.photo != nil
+                        args["generation"] = generation
+                        let saved = bookmarks
+                        args["pinned"] = saved.contains(p.filters)
+                        args["bookmarks"] = saved.map { ["name": $0.labels.map(title).joined(separator: " + "), "mode": $0.mode, "whole": $0.wholeSet] as [String:Any] }
                     }
                     args["name"] = name
                     try Task.checkCancellation()
                     _ = try await view.callAsyncJavaScript("window.route(data)", arguments:["data":args], in:nil, contentWorld:.page)
+                    try Task.checkCancellation()
+                    if p.route == .search { try await runFilter(p, view) }
                 } catch { if !Task.isCancelled { p.page.openError = error.localizedDescription } }
             }
         }
 
-        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        override func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
             guard message.frameInfo.isMainFrame, let p = parent, p.active,
                   let data = message.body as? [String:Any], let action = data["action"] as? String else { return }
             let key = data["key"] as? String ?? ""
@@ -253,6 +245,31 @@ struct CollectionWeb: NSViewRepresentable {
             case "year": if let item { p.page.push(.year(p.modified ? Calendar.current.component(.year, from: item.modified) : item.year)) }
             case "studio": if let item { p.page.push(.studio(item.studio)) }
             case "set": if let item { p.page.push(.set(item)) }
+            case "people": p.page.push(.people)
+            case "genres": p.page.push(.genres)
+            case "topic":
+                if facets[key] != nil || detail?.1.hits[key] != nil { p.page.push(.topic(key)) }
+            case "match":
+                guard let item, p.route == .topic(key), topic?.0 == key,
+                      let album = topic?.1.albums[id], !album.offline,
+                      let index = data["index"] as? Int, album.ids.indices.contains(index) else { return }
+                let file = album.ids[index]
+                p.page.search?.cancel()
+                p.page.search = Task {
+                    do {
+                        let map = try await p.store.collectionMap(item)
+                        try Task.checkCancellation()
+                        guard p.page.active, p.page.route == .topic(key) else { return }
+                        guard let frame = map.ids.firstIndex(of: file), map.folder != nil else {
+                            p.page.openError = p.russian ? "Фото недоступно. Обновите каталог." : "Photo unavailable. Refresh the index."
+                            return
+                        }
+                        let matches = map.photos(map.hits[key] ?? []).compactMap { $0.files.first }
+                        let selected = map.photos([frame]).first?.files.first
+                        guard let selected, matches.contains(selected) else { return }
+                        p.page.openFrame?(matches, selected)
+                    } catch { if !Task.isCancelled { p.page.openError = error.localizedDescription } }
+                }
             case "years": p.page.push(.years)
             case "studios": p.page.push(.studios)
             case "sets": p.page.push(.sets)
@@ -268,7 +285,13 @@ struct CollectionWeb: NSViewRepresentable {
                 }
             case "search": p.page.push(.search)
             case "filter", "add":
-                if facets[key] != nil || detail?.1.hits[key] != nil { p.select(key, action == "add") }
+                guard facets[key] != nil || detail?.1.hits[key] != nil else { return }
+                p.page.scope = 0
+                p.page.filters.add(key)
+                p.page.push(.search)
+            case "edit":
+                guard p.route == .search, p.page.route == .search else { return }
+                edit(p, key, data)
             case "frame":
                 guard let item, p.route == .set(item), let (current, m) = detail, current == id,
                       let index = data["index"] as? Int, m.ids.indices.contains(index) else { return }
@@ -284,60 +307,109 @@ struct CollectionWeb: NSViewRepresentable {
             }
         }
 
-        func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
-            let id = ObjectIdentifier(urlSchemeTask)
-            if pending.count >= 96 {
-                let dropped = pending.removeFirst()
-                dropped.1.didFailWithError(URLError(.cancelled))
-            }
-            pending.append((id,urlSchemeTask))
-            pump()
-        }
-        func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {
-            let id = ObjectIdentifier(urlSchemeTask)
-            pending.removeAll { $0.0 == id }
-            running.removeValue(forKey:id)?.cancel()
-            pump()
-        }
-        private func pump() {
-            guard let p = parent, p.active else { return }
-            // Keep the thumbnail pipeline bounded even on a fast scroll.
-            while running.count < 3, !pending.isEmpty {
-                let (id,job) = pending.removeFirst()
-                guard let url = job.request.url else { job.didFailWithError(URLError(.badURL)); continue }
-                let parts = url.pathComponents.dropFirst().map { $0 }
-                let set = Int64(parts.first ?? "").flatMap { sets[$0] }
-                let track = detail
-                let label = url.query.flatMap { $0.removingPercentEncoding }
-                let tag = label.flatMap { facets[$0] }
-                running[id] = Task { [weak self] in
-                    defer { self?.running[id] = nil; self?.pump() }
-                    let image: CGImage?
-                    switch url.host {
-                    case "card": image = if let set { await p.store.collectionCover(set) } else { nil }
-                    case "art": image = if let set { await p.store.facetCover(set.covers) } else { nil }
-                    case "frame":
-                        if let (key,m) = track, key == set?.id, parts.count == 2, let index = Int(parts[1]), m.ids.indices.contains(index) {
-                            image = await p.store.facetCover([m.ids[index]])
-                        } else { image = nil }
-                    case "tag":
-                        if let tag {
-                            if tag.id.hasPrefix("person:"), let face = await p.store.portraitCover(tag.covers) { image = face }
-                            else { image = await p.store.facetCover(tag.covers) }
-                        } else { image = nil }
-                    default: image = nil
-                    }
-                    guard !Task.isCancelled else { return }
-                    guard let image, let data = await CollectionWeb.jpeg(image) else {
-                        if !Task.isCancelled { job.didFailWithError(URLError(.resourceUnavailable)) }
-                        return
-                    }
-                    guard !Task.isCancelled else { return }
-                    job.didReceive(URLResponse(url:url,mimeType:"image/jpeg",expectedContentLength:data.count,textEncodingName:nil))
-                    job.didReceive(data)
-                    job.didFinish()
+
+        private func runFilter(_ p: CollectionWeb, _ web: WKWebView) async throws {
+            var f = LibraryFilter()
+            f.labels = Set(p.filters.labels)
+            f.wholeSet = p.filters.wholeSet && p.scope != 2
+            if p.scope == 1 { f.folder = p.folder }
+            if p.scope == 2 { f.photo = p.photo }
+            var data: [String:Any] = ["generation":generation]
+            if f != LibraryFilter() {
+                if lastCounts?.filter != f {
+                    let options = try await p.store.libraryFacets(f)
+                    try Task.checkCancellation()
+                    lastCounts = (f, Dictionary(uniqueKeysWithValues: options.map { ($0.id, $0.count) }))
                 }
+                data["counts"] = lastCounts?.counts
             }
+            if !f.labels.isEmpty, let mode = LibraryView(rawValue:p.filters.mode) {
+                let result = try await p.store.librarySearch(kinds: [], label: nil, minimum: 0.5, view: mode, filter: f)
+                try Task.checkCancellation()
+                matches = result.groups
+                data["offline"] = result.offline
+            }
+            try await sendPage(0, web, data: data)
+        }
+
+        private func sendPage(_ start: Int, _ web: WKWebView, data: [String:Any]) async throws {
+            var payload = data
+            payload["total"] = matches.count
+            payload["start"] = start
+            payload["rows"] = matches.dropFirst(start).prefix(48).map { group in
+                ["title":group.title, "count":group.files.count, "last":group.files.last?.lastPathComponent ?? ""] as [String:Any]
+            }
+            _ = try await web.callAsyncJavaScript("window.filtered(data)", arguments:["data":payload], in:nil, contentWorld:.page)
+        }
+
+        private func edit(_ p: CollectionWeb, _ key: String, _ data: [String:Any]) {
+            let i = data["value"] as? Int ?? -1
+            var f = p.page.filters
+            switch key {
+            case "label":
+                guard let label = data["value"] as? String else { return }
+                if f.labels.contains(label) { f.labels.removeAll { $0 == label } }
+                else if facets[label] != nil { f.add(label) }
+                if p.page.scope == 2 { p.page.scope = 1 }
+            case "mode": if LibraryView(rawValue:i) != nil { f.mode = i }
+            case "whole": f.wholeSet.toggle()
+            case "scope":
+                if i == 0 || (i == 1 && p.folder != nil) || (i == 2 && p.photo != nil) { p.page.scope = i }
+            case "clear": f.labels = []; p.page.scope = 0
+            case "save":
+                guard !f.labels.isEmpty else { return }
+                bookmarks = bookmarks.contains(f) ? bookmarks.filter { $0 != f } : [f] + bookmarks
+                refresh()
+            case "restore":
+                let saved = bookmarks
+                guard saved.indices.contains(i), LibraryView(rawValue:saved[i].mode) != nil else { return }
+                f = saved[i]; p.page.scope = 0
+            case "page", "open", "show":
+                guard data["generation"] as? Int == generation, f == p.filters, p.page.scope == p.scope,
+                      let mode = LibraryView(rawValue:f.mode), !matches.isEmpty else { return }
+                if key == "show" { p.show(matches, mode, f.labels.map(title).joined(separator: " + ")); return }
+                guard matches.indices.contains(i) else { return }
+                if key == "page", let view {
+                    render?.cancel()
+                    render = Task { try? await sendPage(i, view, data:["generation":generation]) }
+                } else if let first = matches[i].files.first {
+                    p.page.openFrame?(mode == .photos ? matches.compactMap { $0.files.first } : matches[i].files, first)
+                }
+            default: return
+            }
+            if !f.labels.contains(where: { $0.hasPrefix("person:") }) { f.wholeSet = false }
+            p.page.filters = f
+        }
+
+        override func image(for url: URL) async -> CGImage? {
+            guard let p = parent else { return nil }
+            let parts = url.pathComponents.dropFirst().map { $0 }
+            let set = Int64(parts.first ?? "").flatMap { sets[$0] }
+            let track = detail
+            let label = url.query.flatMap { $0.removingPercentEncoding }
+            let tag = label.flatMap { facets[$0] }
+            let album = label == topic?.0 ? set.flatMap { topic?.1.albums[$0.id] } : nil
+            let image: CGImage?
+            switch url.host {
+            case "card": image = if let set { await p.store.collectionCover(set) } else { nil }
+            case "art": image = if let set { await p.store.facetCover(set.covers) } else { nil }
+            case "frame":
+                if let (key,m) = track, key == set?.id, parts.count == 2, let index = Int(parts[1]), m.ids.indices.contains(index) {
+                    image = await p.store.facetCover([m.ids[index]])
+                } else { image = nil }
+            case "result":
+                guard parts.count == 2, Int(parts[0]) == generation, let i = Int(parts[1]),
+                      matches.indices.contains(i), let file = matches[i].files.first else { return nil }
+                image = await p.store.cover(file, maxPixel: 320)
+            case "tag", "tagfit":
+                image = if let tag { await p.store.labelCover(tag, portrait: url.host == "tag") } else { nil }
+            case "match":
+                if let album, parts.count == 2, let index = Int(parts[1]), album.ids.indices.contains(index) {
+                    image = await p.store.facetCover([album.ids[index]], cachedOnly: album.offline)
+                } else { image = nil }
+            default: image = nil
+            }
+            return image
         }
     }
 }

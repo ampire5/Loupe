@@ -12,6 +12,7 @@ extension SettingsPanel {
         ]),
         SettingsSection("Saved originals", rows: [
             .custom("Save originals to") { WebImagesFolder() },
+            .custom("Images per collection") { WebImageBatchSize() },
         ]),
         SettingsSection("Background downloads", rows: [
             .custom("Preload neighboring originals", searchTexts: { ["Original prefetch depth", "Concurrent original downloads"] }) {
@@ -144,5 +145,19 @@ private struct WebImagesPreload: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
+    }
+}
+
+private struct WebImageBatchSize: View {
+    @AppStorage(WebImagesPreferences.batchSizeKey) private var count = WebImagesPreferences.defaultBatchSize
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            Picker("Images per collection", selection: $count) {
+                ForEach(WebImagesPreferences.batchSizes, id: \.self) { Text(String($0)) }
+            }.fixedSize()
+            Text("Save up to this many search results in a subfolder named after the query. Choose the minimum resolution in Web Images.")
+                .foregroundStyle(.secondary)
+        }.padding(12)
     }
 }

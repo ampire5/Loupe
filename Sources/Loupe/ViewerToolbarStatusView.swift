@@ -17,7 +17,7 @@ enum ZoomWorkflow: Int, CaseIterable {
 
 enum ViewerStatusAction: Equatable {
     case workflow(ZoomWorkflow)
-    case info, advanced
+    case info, advanced, labels
     case position(Int), key(KeyAction), zoomPercent(Double)
     case mode(SmartZoomMode), profile(String), group(SubjectKind?)
 }
@@ -40,6 +40,7 @@ struct ViewerStatusChoices {
     private let titleLabel = NSTextField(labelWithString: "Loupe")
     private let folderLabel = NSTextField(labelWithString: "")
     let positionButton = NSButton(title: "—", target: nil, action: nil)
+    private let labelsButton = NSButton(title: "", target: nil, action: nil)
     private let compactInfo = NSButton(title: "", target: nil, action: nil)
     let metadataButton = NSButton(title: "", target: nil, action: nil)
     private let exposureLabels = (0..<5).map { _ in NSTextField(labelWithString: "") }
@@ -80,6 +81,7 @@ struct ViewerStatusChoices {
         titleLabel.font = .systemFont(ofSize: 12, weight: .medium)
         for label in [folderLabel, noExposure, profileLabel, groupLabel] { label.textColor = ProCameraStyle.secondary }
         configure(positionButton, "Go to Photo", #selector(positionClicked))
+        configure(labelsButton, "Photo & Set Labels (⌘K)", #selector(labelsClicked), symbol: "tag")
         configure(compactInfo, "Photo information", #selector(infoClicked), symbol: "info.circle")
         configure(metadataButton, "Photo information", #selector(infoClicked))
         configure(zoomButton, "Zoom", #selector(zoomClicked))
@@ -212,6 +214,7 @@ struct ViewerStatusChoices {
         zoomButton.setAccessibilityValue(zoomDetails == nil ? nil : zoomButton.title)
         zoomButton.contentTintColor = ProCameraStyle.color(new.facts.first { $0.kind == .zoom }?.tone ?? .normal,
                                                           monochrome: false)
+        labelsButton.isEnabled = new.photo.map { $0.isFileURL && Playlist.imageExtensions.contains($0.pathExtension.lowercased()) } ?? false
         let hasPhoto = new.photo != nil
         for button in [positionButton, compactInfo, metadataButton] {
             button.isEnabled = hasPhoto
@@ -244,7 +247,7 @@ struct ViewerStatusChoices {
         let capture: CGFloat = 320
         let zoom = min(500, max(280, ceil(groupButton.cell!.cellSize.width) + 70,
             ceil(profileButton.cell!.cellSize.width) + 176))
-        let file = min(600, max(280, titleLabel.cell!.cellSize.width + 18,
+        let file = min(600, max(280, titleLabel.cell!.cellSize.width + (labelsButton.isEnabled ? 38 : 18),
             folderLabel.cell!.cellSize.width + positionWidth + 24))
         let measured = (ceil(file), ceil(capture), ceil(zoom), positionWidth)
         measuredSections = measured
@@ -287,7 +290,9 @@ struct ViewerStatusChoices {
         compactInfo.isHidden = true
         folderLabel.isHidden = false
         let positionWidth = positionWidth
-        titleLabel.frame = NSRect(x: 9, y: top, width: fileWidth - 18, height: row)
+        labelsButton.isHidden = !labelsButton.isEnabled
+        labelsButton.frame = NSRect(x: fileWidth - 25, y: top, width: 18, height: row)
+        titleLabel.frame = NSRect(x: 9, y: top, width: fileWidth - (labelsButton.isHidden ? 18 : 38), height: row)
         positionButton.isHidden = status.index == nil
         positionButton.frame = NSRect(x: fileWidth - positionWidth - 6, y: bottom, width: positionWidth, height: row)
         folderLabel.frame = NSRect(x: 9, y: bottom, width: max(0, fileWidth - (positionButton.isHidden ? 18 : positionWidth + 24)), height: row)
@@ -321,7 +326,9 @@ struct ViewerStatusChoices {
         let right = width - inset
         compactInfo.isHidden = false
         compactInfo.frame = NSRect(x: inset, y: top, width: 17, height: row)
-        let titleX = compactInfo.frame.maxX + 3
+        labelsButton.isHidden = !labelsButton.isEnabled || width < 180
+        labelsButton.frame = NSRect(x: compactInfo.frame.maxX + 3, y: top, width: 18, height: row)
+        let titleX = (labelsButton.isHidden ? compactInfo : labelsButton).frame.maxX + 3
         let zoomWidth = min(preferredZoomWidth, width * 0.42)
         set(zoomButton, zoomWidth < preferredZoomWidth ? percentTitle : zoomTitle)
         zoomButton.frame = NSRect(x: right - zoomWidth, y: top, width: zoomWidth, height: row)
@@ -412,6 +419,7 @@ struct ViewerStatusChoices {
     @objc private func menuChosen(_ item: NSMenuItem) {
         if let action = item.representedObject as? ViewerStatusAction { onAction?(action) }
     }
+    @objc private func labelsClicked() { onAction?(.labels) }
     @objc private func infoClicked() { onAction?(.info) }
     @objc private func profileClicked() { showMenu("profile", from: profileButton) }
     @objc private func groupClicked() { showMenu("group", from: groupButton) }

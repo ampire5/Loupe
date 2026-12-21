@@ -4,6 +4,65 @@ import SwiftUI
 
 @MainActor @Observable final class WebImagesPageState {
     var active = false
+    var saveRoot = WebImagesPreferences.saveFolder
+    var openFolder: ((URL) -> Void)?
+    var album: URL?
+    var report = ""
+    var batch: Task<Void, Never>?
+
+    typealias SaveOriginal = @MainActor (URL, WebImageMinimumResolution, URL) async throws -> WebImageAlbum.Outcome
+
+    func collect(_ sequence: WebImageSearch, count: Int, save: @escaping SaveOriginal = { url, minimum, folder in
+        try await WebImageAlbum.shared.collect(url, minimum: minimum, in: folder)
+    }) {
+        guard let saveRoot, batch == nil, WebImagesPreferences.batchSizes.contains(count) else { return }
+        report = "Preparing…"
+        batch = Task { [weak self] in
+            defer { if !Task.isCancelled { self?.batch = nil } }
+            do {
+                let folder = try await WebImageAlbum.shared.prepare(root: saveRoot, query: sequence.query)
+                try Task.checkCancellation()
+                self?.album = folder
+                var saved = 0, existing = 0, skipped = 0, pages = 0
+                var failure: String?
+                for index in 0..<count {
+                    try Task.checkCancellation()
+                    // Bound automatic pagination even for engines that never report dimensions.
+                    while index >= sequence.results.count, pages < 5, let page = sequence.loadNext() {
+                        pages += 1
+                        await page.value
+                        try Task.checkCancellation()
+                    }
+                    guard index < sequence.results.count else { break }
+                    self?.report = "Checking \(index + 1) of \(count) · \(saved) saved"
+                    let url = sequence.results[index].originalURL
+                    do {
+                        switch try await save(url, sequence.minimumResolution, folder) {
+                        case .saved: saved += 1
+                        case .existing: existing += 1
+                        case .rejected: skipped += 1
+                        }
+                    } catch {
+                        try Task.checkCancellation()
+                        skipped += 1
+                        failure = error.localizedDescription
+                    }
+                }
+                try Task.checkCancellation()
+                self?.report = "\(saved) saved · \(existing) existing · \(skipped) skipped" + (failure.map { " · " + $0 } ?? "")
+            } catch {
+                if !Task.isCancelled { self?.report = error.localizedDescription }
+            }
+        }
+    }
+
+    func stopBatch() {
+        guard let batch else { return }
+        batch.cancel()
+        self.batch = nil
+        report = "Stopped · saved files kept"
+    }
+
     var searchFocus = 0
     var server = WebImagesPreferences.server
     var draftQuery = WebImagesPreferences.query
@@ -20,6 +79,12 @@ import SwiftUI
     }
 
     func refreshServer() {
+        if saveRoot != WebImagesPreferences.saveFolder {
+            stopBatch()
+            saveRoot = WebImagesPreferences.saveFolder
+            album = nil
+            report = ""
+        }
         let current = WebImagesPreferences.server
         guard current != server else { return }
         invalidateSearch()
@@ -83,6 +148,9 @@ import SwiftUI
     }
 
     func invalidateSearch() {
+        stopBatch()
+        album = nil
+        report = ""
         search?.cancel()
         search = nil
     }
@@ -123,12 +191,19 @@ import SwiftUI
     override func viewDidHide() { super.viewDidHide(); updateActivity() }
     override func viewDidUnhide() { super.viewDidUnhide(); updateActivity() }
 
+    func configureFolderNavigation(_ open: @escaping (URL) -> Void) { state.openFolder = open }
+
+    func suggest(_ query: String) {
+        state.invalidateSearch()
+        state.draftQuery = query
+    }
+
     func preferencesChanged() { state.refreshServer() }
 
     private func updateActivity() {
         let active = window != nil && tabVisible && !isHiddenOrHasHiddenAncestor
         guard active != state.active else { return }
-        if !active { state.search?.cancel() }
+        if !active { state.stopBatch(); state.search?.cancel() }
         state.active = active
     }
 }
@@ -137,6 +212,8 @@ private struct WebImagesContent: View {
     let state: WebImagesPageState
     let openSettings: () -> Void
     @FocusState private var searchFocused: Bool
+    @AppStorage(WebImagesPreferences.batchSizeKey) private var batchSize = WebImagesPreferences.defaultBatchSize
+    @AppStorage("webImages.crop") private var crop = false
     @State private var discoveryRetry = 0
     @AppStorage("webImages.thumbnailSize") private var thumbnailSize = WebImageThumbnailSize.medium
     @AppStorage("webImages.showCaptions") private var showCaptions = true
@@ -197,6 +274,7 @@ private struct WebImagesContent: View {
             }
             Divider()
             if let search = state.search {
+                collectionBar(search)
                 results(search).id(search.id)
             } else {
                 ContentUnavailableView("Search for images", systemImage: "photo")
@@ -206,6 +284,28 @@ private struct WebImagesContent: View {
             guard state.active, state.engines == nil else { return }
             await state.discoverEngines()
         }
+    }
+
+    private func collectionBar(_ search: WebImageSearch) -> some View {
+        HStack {
+            if state.saveRoot == nil {
+                Button("Choose Collection Folder…", action: openSettings)
+            } else if state.batch != nil {
+                Button("Stop") { state.stopBatch() }
+            } else {
+                Button("Save up to \(batchSize)") { state.collect(search, count: batchSize) }
+                    .disabled(search.results.isEmpty)
+                    .help("Save the first matching results for “\(search.query)”")
+            }
+            if !state.report.isEmpty {
+                Text(state.report).lineLimit(1).foregroundStyle(.secondary).help(state.report)
+            }
+            Spacer()
+            if let folder = state.album {
+                Button("Open Collection") { state.openFolder?(folder) }
+            }
+            Button(action: openSettings) { Image(systemName: "gearshape") }.help("Web Images Settings")
+        }.padding(.horizontal, 12).padding(.top, 8)
     }
 
     private struct Discovery: Equatable {
@@ -256,6 +356,7 @@ private struct WebImagesContent: View {
                     Text(size.title).tag(size)
                 }
             }
+            Toggle("Crop to Fill", isOn: $crop)
             Toggle("Show Captions", isOn: $showCaptions)
         }
         .fixedSize()
@@ -263,47 +364,11 @@ private struct WebImagesContent: View {
     }
 
     private func results(_ search: WebImageSearch) -> some View {
-        ScrollView {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: thumbnailSize.width), spacing: 10)], spacing: 12) {
-                ForEach(search.results) { result in
-                    Button { state.open(result, search) } label: {
-                        WebImageCard(result: result, active: state.active,
-                                     thumbnailHeight: thumbnailSize.height, showCaptions: showCaptions)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(result.displayTitle)
-                    .accessibilityValue(result.displayResolution ?? "")
-                    .onAppear {
-                        if state.active, search.results.suffix(3).contains(where: { $0.id == result.id }) {
-                            search.loadNext()
-                        }
-                    }
-                }
-            }
-            if search.loading {
-                ProgressView().controlSize(.small).padding()
-            } else if let error = search.error {
-                Text(error).foregroundStyle(.secondary).textSelection(.enabled)
-                Button("Retry") { search.loadNext(retry: true) }.padding(.bottom, 10)
-            } else {
-                if search.results.isEmpty {
-                    if search.minimumResolution == .any {
-                        ContentUnavailableView("No images found", systemImage: "photo")
-                    } else {
-                        ContentUnavailableView("No images at this resolution", systemImage: "photo",
-                                               description: Text("Results without a reported resolution are hidden."))
-                    }
-                }
-                if search.hasMore {
-                    Button("Load More") { search.loadNext() }.padding(.vertical, 10)
-                }
-            }
-            if search.error == nil, !search.engineErrors.isEmpty {
-                Text(search.engineErrors.joined(separator: "\n"))
-                    .foregroundStyle(.secondary).textSelection(.enabled)
-            }
-        }
-        .padding(12)
+        WebResults(search: search, count: search.results.count, loading: search.loading,
+                   more: search.hasMore, error: search.error, warnings: search.engineErrors,
+                   active: state.active, size: $thumbnailSize, captions: $showCaptions,
+                   crop: $crop, open: state.open)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onChange(of: state.active) { _, active in
             if active, !search.hasLoadedPage { search.loadNext() }
         }
@@ -321,7 +386,7 @@ private extension WebImageMinimumResolution {
     }
 }
 
-private enum WebImageThumbnailSize: String, CaseIterable {
+enum WebImageThumbnailSize: String, CaseIterable {
     case small, medium, large, huge
 
     var width: CGFloat {
@@ -333,52 +398,5 @@ private enum WebImageThumbnailSize: String, CaseIterable {
         }
     }
 
-    var height: CGFloat { (width * 125 / 155).rounded() }
-
     var title: String { rawValue.capitalized }
-}
-
-private struct WebImageCard: View {
-    let result: WebImageResult
-    let active: Bool
-    let thumbnailHeight: CGFloat
-    let showCaptions: Bool
-    @State private var preview: CGImage?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 5).fill(.quaternary)
-                if let preview {
-                    Image(decorative: preview, scale: 1).resizable().scaledToFit()
-                } else {
-                    Image(systemName: "photo").foregroundStyle(.secondary)
-                }
-            }
-            .frame(height: thumbnailHeight)
-            .clipShape(.rect(cornerRadius: 5))
-            if showCaptions {
-                Text(result.displayTitle).lineLimit(1)
-                if let resolution = result.displayResolution {
-                    Text(verbatim: resolution).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
-            }
-        }
-        .task(id: active, priority: .utility) {
-            guard active, preview == nil, let url = result.thumbnailURL else { return }
-            let loaded = try? await WebImageFiles.preview(url)
-            if !Task.isCancelled { preview = loaded }
-        }
-        .onDisappear { preview = nil }
-    }
-}
-
-private extension WebImageResult {
-    var displayTitle: String {
-        title.isEmpty ? (sourceURL?.host ?? originalURL.lastPathComponent) : title
-    }
-
-    var displayResolution: String? {
-        resolution.map { "\($0.width) × \($0.height)" }
-    }
 }

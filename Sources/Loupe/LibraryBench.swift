@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import SwiftUI
 import WebKit
 import LoupeCore
 import LoupeRender
@@ -35,10 +36,11 @@ import HomeScreenModel
             let url = root.appendingPathComponent("results.jsonl")
             var output = ""
             try db.query("""
-                SELECT id,size,mtime,(SELECT value FROM meta WHERE key='catalog_id') FROM files WHERE name!='3.jpg'
+                SELECT id,size,mtime,(SELECT value FROM meta WHERE key='catalog_id'),name FROM files WHERE name!='3.jpg'
                 """, []) { r in
+                let quantity = r.text(4) == "4.jpg" ? "count:cat:2" : "count:cat:1"
                 let score: [String: Any] = ["file": r.int(0), "size": r.int(1), "modified": r.double(2),
-                    "catalog": r.text(3), "provider": "example", "scores": ["play": 0.8]]
+                    "catalog": r.text(3), "provider": "example", "scores": ["play": 0.8, "person:Alex": 0.9, "event:sample": 0.7, quantity: 0.9]]
                 output += String(decoding: try JSONSerialization.data(withJSONObject: score), as: UTF8.self) + "\n"
             }
             try output.write(to: url, atomically: true, encoding: .utf8)
@@ -64,7 +66,7 @@ import HomeScreenModel
         func waitFor(_ name: String, _ ready: () -> Bool) async throws {
             let until = ContinuousClock.now + .seconds(4)
             repeat {
-                if host.browserTab.phase == .parked && !window.occlusionState.contains(.visible) {
+                if (host.browserTab.phase == .parked || !viewer.isShowingHome) && !window.occlusionState.contains(.visible) {
                     viewer.browserVisibilityChanged(true)
                 }
                 if ready() { return }
@@ -83,7 +85,7 @@ import HomeScreenModel
             try await Task.sleep(for: .milliseconds(400))
         }
         viewer.browserVisibilityChanged(true)
-        func sampleLayout(_ page: LibraryPage, _ name: String) throws {
+        func sampleLayout(_ page: NSView, _ name: String) throws {
             guard let out = ProcessInfo.processInfo.environment["LOUPE_COLLECTION_PREVIEW"],
                   let rep = page.bitmapImageRepForCachingDisplay(in: page.bounds) else { return }
             page.cacheDisplay(in: page.bounds, to: rep)
@@ -196,7 +198,55 @@ import HomeScreenModel
         page.state.viewFrame(map, index: 1)
         guard viewer.session.playlist?.current.lastPathComponent == "2.jpg",
               viewer.session.playlist?.files.count == 4 else { throw Failure.opening }
+        func checkDrag(_ host: NSHostingView<LibraryMatches>, dx: CGFloat) throws {
+            let initial = host.frame
+            func handle(_ view: NSView) -> LabelDragView? {
+                if let drag = view as? LabelDragView { return drag }
+                for child in view.subviews {
+                    if let drag = handle(child) { return drag }
+                }
+                return nil
+            }
+            guard let grip = handle(host), !grip.bounds.isEmpty else { throw Failure.form }
+            let mouse = grip.convert(CGPoint(x: grip.bounds.midX, y: grip.bounds.midY), to: nil)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseDragged, .leftMouseUp] {
+                let point = type == .leftMouseDown ? mouse : CGPoint(x: mouse.x + dx, y: mouse.y - 18)
+                guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { throw Failure.form }
+                window.sendEvent(event)
+            }
+            guard abs(host.frame.minX - initial.minX - dx) < 1, host.frame.minY < initial.minY else {
+                print("Drag failed", initial, host.frame, mouse, grip.bounds, window.contentView?.safeAreaRect as Any,
+                      window.contentView?.hitTest(mouse) as Any)
+                throw Failure.form
+            }
+        }
+        var labelsVisible = false
+        var blankFrames = 0
+        viewer.observePinnedLabels = { visible in
+            if labelsVisible && !visible { blankFrames += 1 }
+            labelsVisible = visible
+        }
+        let pinStart = ThreadCPU.milliseconds()
+        viewer.pinLabels(true)
+        print("Pin CPU ms", ThreadCPU.milliseconds() - pinStart)
+        try await waitFor("pin on second photo") { viewer.labelsPhoto?.lastPathComponent == "2.jpg" && labelsVisible }
+        guard let pinned = viewer.labelsHost else { throw Failure.form }
+        try checkDrag(pinned, dx: 35)
+        let moved = pinned.frame
+        guard viewer.session.go(by: -1) else { throw Failure.opening }
+        try await waitFor("first tagged photo") { viewer.labelsPhoto?.lastPathComponent == "1.jpg" }
+        try await Task.sleep(for: .milliseconds(250))
+        guard viewer.labelsHost === pinned, pinned.frame == moved, labelsVisible, blankFrames == 0 else { print("Labels disappeared between tagged frames", blankFrames); throw Failure.grid }
+        guard viewer.session.go(by: 1) else { throw Failure.opening }
+        try await waitFor("second tagged photo") { viewer.labelsPhoto?.lastPathComponent == "2.jpg" }
+        guard viewer.session.go(by: 1) else { throw Failure.opening }
+        try await waitFor("follow third photo") { viewer.labelsPhoto?.lastPathComponent == "3.jpg" }
+        try await waitFor("untagged photo clears labels") { !labelsVisible }
         viewer.showHome(tab: .folders)
+        try await waitFor("hide pinned labels") { viewer.labelsPhoto == nil }
+        viewer.pinLabels(false)
         try await waitFor("return to map") { host.location == LibraryPage.location && page.state.route == .set(item) }
         print(historyOnly ? "History and direct frame passed (mouse skipped)" : "Side buttons and direct frame passed")
         page.state.push(.home)
@@ -209,12 +259,33 @@ import HomeScreenModel
         }
         try await waitFor("web view") { webView(page) != nil }
         guard let web = webView(page) else { throw Failure.form }
-        let deadline = ContinuousClock.now + .seconds(8)
-        while (try? await web.evaluateJavaScript("!!document.querySelector('.sample')")) as? Bool != true {
-            guard ContinuousClock.now < deadline else { throw Failure.form }
-            try await Task.sleep(for: .milliseconds(80))
+        func waitWeb(_ expression: String) async throws {
+            let deadline = ContinuousClock.now + .seconds(8)
+            while (try? await web.evaluateJavaScript(expression)) as? Bool != true {
+                guard ContinuousClock.now < deadline else { print("Web timeout", expression); throw Failure.form }
+                try await Task.sleep(for: .milliseconds(80))
+            }
         }
-        _ = try await web.evaluateJavaScript("document.querySelector('.sample').click()")
+        page.state.push(.people)
+        try await waitWeb("document.querySelector('.catalog.people .sample img')?.naturalWidth > 0")
+        _ = try await web.evaluateJavaScript("document.querySelector('.catalog.people .sample').click()")
+        try await waitWeb("!!document.querySelector('.profile.people') && document.querySelectorAll('.poster').length===1")
+        page.state.push(.genres)
+        try await waitWeb("!!document.querySelector('.catalog:not(.people) .sample')")
+        _ = try await web.evaluateJavaScript("document.querySelector('.catalog .sample:not(:has(em))').click()")
+        try await waitWeb("!!document.querySelector('.profile') && document.querySelectorAll('.poster').length===1")
+        _ = try await web.evaluateJavaScript("document.querySelector('.toggle button:last-child').click()")
+        try await waitWeb("document.querySelectorAll('.photos .poster').length===3")
+        _ = try await web.evaluateJavaScript("document.querySelectorAll('.photos .poster')[2].click()")
+        try await waitFor("matching frame after gap") { !viewer.isShowingHome && viewer.session.playlist?.current.lastPathComponent == "4.jpg" }
+        viewer.showHome(tab: .folders)
+        try await waitFor("return to genre") { page.active && page.state.route == .topic("play") }
+        try await waitWeb("document.querySelectorAll('.photos .poster').length===3")
+        print("Pinned labels, genre sets, photos and return passed")
+        page.state.push(.home)
+        try await waitWeb("!!document.querySelector('.rail .sample')")
+        let filtered = map.photos(map.hits["play"] ?? [])
+        viewer.showLibrary(filtered, view: .photos, title: "Match")
         try await waitFor("one click") {
             host.location == .source(CollectionSource.libraryID) && host.browserTab.collection.entries.count == 3
         }
@@ -238,7 +309,7 @@ import HomeScreenModel
         try await verifySelection(selected.url)
         host.header.onCommand?(.back)
         try await waitFor("web return") { page.active && page.state.route == .home }
-        _ = try await web.evaluateJavaScript("document.querySelector('.sample').click()")
+        viewer.showLibrary(filtered, view: .photos, title: "Match")
         try await waitFor("filtered grid again") { host.browserTab.collection.entries.count == 3 }
         host.collections.open(host.browserTab.collection.entries[1], how: .open)
         guard let current = viewer.libraryFileOnDisk else { throw Failure.opening }
@@ -248,13 +319,134 @@ import HomeScreenModel
             host.browserTab.collection.entries.count == 4 && host.target.selectedEntry?.url.lastPathComponent == current.lastPathComponent
         }
         try await verifySelection(current)
+        func embeddedCard(_ view: NSView) -> NSHostingView<LibraryMatches?>? {
+            if let card = view as? NSHostingView<LibraryMatches?> { return card }
+            for child in view.subviews {
+                if let card = embeddedCard(child) { return card }
+            }
+            return nil
+        }
+        for round in 0..<3 {
+            let start = ThreadCPU.milliseconds()
+            host.toggleInspector()
+            window.contentView?.layoutSubtreeIfNeeded()
+            print("Grid Info CPU ms", round, ThreadCPU.milliseconds() - start)
+            try await waitFor("grid labels") {
+                guard let card = embeddedCard(host.inspector.view) else { return false }
+                return card.frame.height > 0 && card.rootView?.photo == host.target.selectedEntry?.url
+            }
+            guard let card = embeddedCard(host.inspector.view) else { throw Failure.form }
+            if round == 0 { try sampleLayout(card, "labels-info") }
+            let untagged = host.browserTab.collection.entries.first { $0.url.lastPathComponent == "3.jpg" }
+            guard let untagged else { throw Failure.grid }
+            host.inspector.loader.select(untagged)
+            try await waitFor("no grid labels") { card.rootView?.photo == untagged.url && card.frame.height == 0 }
+            host.toggleInspector()
+            guard card.rootView == nil else { throw Failure.form }
+        }
+        guard let context = viewer.matchContext, context.photo?.lastPathComponent == current.lastPathComponent else { throw Failure.grid }
+        for round in 0..<3 {
+            let t = ThreadCPU.milliseconds()
+            viewer.showLibraryMatches()
+            print("Photo labels", round, ThreadCPU.milliseconds() - t)
+            try await waitFor("labels shown") { viewer.labelsHost?.superview != nil }
+            try await Task.sleep(for: .milliseconds(250))
+            guard let host = viewer.labelsHost else { throw Failure.form }
+            if round == 0 { try sampleLayout(host, "labels-floating") }
+            try checkDrag(host, dx: host.frame.minX > 60 ? -35 : 35)
+            viewer.pinLabels(false)
+            try await waitFor("labels closed") { viewer.labelsHost == nil }
+        }
+        viewer.showCategories(map: context)
+        try await waitFor("map from disk") { page.active && page.state.route == .set(item) }
+        let end = ContinuousClock.now + .seconds(6)
+        while (try? await web.evaluateJavaScript("document.querySelector('.matches strong')?.textContent")) as? String != "#2" {
+            guard ContinuousClock.now < end else { throw Failure.form }
+            try await Task.sleep(for: .milliseconds(80))
+        }
+        print("Disk selection to map passed")
         host.header.onCommand?(.back)
         try await waitFor("catalog after disk") { page.active && page.state.route == .home }
         print("Disk from result grid and viewer passed")
+        let homeDeadline = ContinuousClock.now + .seconds(6)
+        while (try? await web.evaluateJavaScript("!!document.querySelector('.tag .add')")) as? Bool != true {
+            guard ContinuousClock.now < homeDeadline else { throw Failure.form }
+            try await Task.sleep(for: .milliseconds(80))
+        }
         _ = try await web.evaluateJavaScript("document.querySelector('.tag .add').click()")
         try await waitFor("combine") { page.state.route == .search && host.location == LibraryPage.location }
-        print("One-click results and adding a condition passed")
+        try await waitWeb("document.querySelectorAll('.hits button').length===3 && document.querySelector('.hits img')?.naturalWidth>0")
+        for round in 0..<3 {
+            for (mode, count) in [(1,1), (2,2), (0,3)] {
+                let start = ThreadCPU.milliseconds()
+                _ = try await web.evaluateJavaScript("document.querySelectorAll('.modes button')[\(mode)].click()")
+                try await waitWeb("document.querySelectorAll('.hits button').length===\(count)")
+                print("Filter mode CPU ms", round, mode, ThreadCPU.milliseconds() - start)
+            }
+        }
+        page.state.push(.genres)
+        try await waitWeb("!!document.querySelector('.catalog .sample em')")
+        try await waitWeb("!!document.querySelector('.objects .sample img[data-image*=\"object%3Acat\"]')")
+        _ = try await web.evaluateJavaScript("document.querySelector('.objects .sample img[data-image*=\"object%3Acat\"]').click()")
+        try await waitWeb("document.querySelectorAll('.quantity button').length===3")
+        _ = try await web.evaluateJavaScript("document.querySelector('.quantity button:last-child').click()")
+        try await waitFor("two objects") { page.state.route == .topic("count:cat:2") }
+        try await waitWeb("document.querySelector('.quantity button:last-child')?.ariaPressed==='true'")
+        _ = try await web.evaluateJavaScript("document.querySelector('.profile .switch').click()")
+        try await waitWeb("document.querySelectorAll('.hits button').length===1 && document.querySelectorAll('.condition').length===2")
+        _ = try await web.evaluateJavaScript("const el=document.querySelector('.condition select');el.selectedIndex=0;el.dispatchEvent(new Event('change',{bubbles:true}));void 0")
+        try await waitFor("any object count with genre") { page.state.filters.labels == ["object:cat", "play"] }
+        try await waitWeb("document.querySelectorAll('.hits button').length===3 && document.querySelectorAll('.condition').length===2")
+        print("Filtered results and adding a condition passed")
+        try await checkWebResults(window)
         print("Library bench passed")
+    }
+    private final class Fixture: GalleryDriver {
+        override var images: Bool { true }
+        override var active: Bool { true }
+        var opened: Int?
+        override func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            if let body = message.body as? [String:Any], body["action"] as? String == "open" { opened = body["value"] as? Int }
+        }
+    }
+
+    private static func checkWebResults(_ window: NSWindow) async throws {
+        let driver = Fixture()
+        let web = driver.makeView()
+        web.frame = NSRect(x: 0, y: 0, width: 820, height: 520)
+        window.contentView?.addSubview(web)
+        defer {
+            driver.stop()
+            web.configuration.userContentController.removeScriptMessageHandler(forName: "collection")
+            web.removeFromSuperview()
+        }
+        let deadline = ContinuousClock.now + .seconds(8)
+        while !driver.ready {
+            guard ContinuousClock.now < deadline else { throw Failure.form }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        for round in 0..<3 {
+            let start = ThreadCPU.milliseconds()
+            let ok = try await web.callAsyncJavaScript("""
+                const row={host:'sample.test',title:'<b>Example</b>',engines:['Example'],preview:false,w:480,h:320}
+                const data={query:'Test',captions:true,crop:false,size:155,warnings:[],more:false}
+                window.results({...data,rows:[row],start:0})
+                await Promise.resolve()
+                window.results({...data,rows:[{...row,w:240}],start:1})
+                await Promise.resolve()
+                const cards=()=>document.querySelectorAll('.card')
+                if(cards().length!==2||cards()[0].querySelector('b').textContent!==row.title)return false
+                document.querySelectorAll('header button')[2].click()
+                await Promise.resolve()
+                if(cards().length!==1)return false
+                cards()[0].click()
+                document.querySelector('header button').click()
+                return true
+                """, arguments: [:], in: nil, contentWorld: .page)
+            guard ok as? Bool == true else { throw Failure.form }
+            print("Web results CPU ms", round, ThreadCPU.milliseconds() - start)
+        }
+        guard driver.opened == 1 else { throw Failure.opening }
     }
 }
 #endif

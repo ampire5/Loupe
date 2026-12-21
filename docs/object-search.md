@@ -1,5 +1,42 @@
 # Object search
 
+## From a photo or folder
+
+Press ⌘K in the viewer or File View, click the tag next to the photo name, or
+choose Photo & Set Labels from a file’s context menu. Right-click a folder
+and choose Set Labels to inspect it directly.
+
+Drag the Collections heading to move the panel within the window. In the grid,
+open Info with ⌘I to see the same controls below the summary when the selected
+photo or folder has labels.
+
+Photo shows labels for the current image. Set shows how many indexed images
+carry each label. In the viewer, use the pin to keep labels visible while
+stepping through photos. The panel follows the active image in a spread and
+hides while File View covers the viewer. Unpin it with the pin or ⌘K.
+Select a label to open its page in Collections. The
+ellipsis offers matching photos in this set or across the catalog. These
+lookups use saved scores of 0.5 or higher and leave your Collections filters intact.
+
+Set Map opens Collections at the selected frame when it is indexed.
+Moving the slider updates the labels below the filmstrip. Click a track’s
+count to see matching photos in that set. Use ⌥⌘R from a result to locate
+the photo in its folder. Use File › Indexing if the catalog has no labels yet.
+
+## Cast, genres and objects
+
+Open Cast or Genres & Objects from the Collections navigation bar. Search by name or
+sort by name or photo count. Select a card to browse matching sets grouped
+by studio. Each set shows its matching and total photo counts. Choose Photos
+to see only tagged images. Opening a photo lets you step through the matching
+images in that set. Back returns to the same view, search and page.
+
+Collections keeps records and cached previews when a drive disconnects.
+Offline counts include network shares mounted under a different server address.
+Check the original connection and refresh the index after reconnecting.
+Available only hides sets without a matching mount. Mount status cannot confirm
+whether individual files still exist. A letter stands in for missing artwork.
+
 ## Passive collection
 
 With the disk cache enabled and a custom detector or local preview classifier configured,
@@ -79,20 +116,25 @@ with unknown month. Other sets are undated. Modified uses the latest catalogued 
 which can be the archive modification time for every member. Switching date source leaves the
 original metadata untouched.
 
-The catalog fills the current tab. Back from results returns to the same browser. In the
-People & Categories search editor, move horizontally
-over a tile with a segmented strip to preview up to seven cached examples. Each segment corresponds
-to a thumbnail. The main cover can also come from a mounted volume. Type part of a
-name, category or alias. Click a tile to open its results. Use + or Shift-click to toggle a
-condition without submitting. Filters are intersected. An actor may be matched on the same
-photo or anywhere within the same folder. Other labels must still match the same photo. Selecting a tag
-on the current photo expands the search to its folder. Select Library to remove the folder restriction.
-The grid offers photos, sets and episodes using the same ordering rules as object search.
+The catalog shows full previews by default. Toggle Crop beside the size slider to fill the tiles.
+Genres & Objects has one search field and two sections. Genres includes an Events only switch.
+Objects combines recognition results with imported object and count labels. A photo with several
+detections of the same kind counts once. Open an object to browse all matching sets or photos.
+When the catalog includes counts, choose a quantity in the object header or beside its filter chip.
+A quantity uses explicit count labels, so a detection alone only qualifies for Any count.
+For example, add a garden label, choose Objects, add a cat, then select two in the count menu.
+Changing the quantity preserves the garden condition. The same photo must match both conditions.
+Click a card to explore it. Use + or Shift-click to add a condition and open Filters.
+Type part of a name or alias, or choose a category. Counts narrow as you add conditions.
+A person may match anywhere within the same set. Other labels must match the same photo.
+Picking a label from Current photo expands the search to its set. All collections removes the restriction.
+Photos, Sets and Episodes immediately regroup the previews. A gap starts a new episode.
+Click a preview to view its photos or choose Open grid for the full result.
 Use File › Go to Set on Disk (⌥⌘R) on a result or while viewing a photo to browse the
 full set with the source photo selected. The same command is in the result card menu.
 Back from the set returns directly to the catalog with its filters intact.
-Bookmark a combination to save its labels, person matching rule and result mode locally. The book menu
-restores it across the entire library. Click the filled bookmark to remove it.
+Save keeps the labels, person matching rule and result mode locally. The Saved menu restores them
+across the entire library. Choose Unsave to remove a combination.
 
 Settings › General › Home › Category language selects English or Russian. Search always checks both.
 A private UTF-8 dictionary at ~/.config/loupe/library-terms.json maps an imported label to a title pair,

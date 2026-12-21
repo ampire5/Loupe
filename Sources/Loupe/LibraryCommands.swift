@@ -408,7 +408,9 @@ import LoupeCore
                     let results = try await store.librarySearch(kinds: objects, label: label, minimum: minimum, view: view)
                     guard !Task.isCancelled, let viewer, window.isVisible else { return }
                     if results.groups.isEmpty {
-                        message("No matches on mounted volumes. \(results.offline) offline.", window)
+                        message(results.offline > 0
+                            ? "No matching mount for \(results.offline) photos. Check the drive or network share address."
+                            : "No photos match these filters.", window)
                         return
                     }
                     let section = ["Photos", "Sets", "Episodes"][view.rawValue]

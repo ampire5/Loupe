@@ -76,9 +76,45 @@ public enum LibraryCollection {
         try SQLiteConnection(path: path, pragmas: ["busy_timeout=1000"], readOnly: true)
     }
 
+    @concurrent static func readHits(_ path: String, _ filter: LibraryFilter, _ loc: ThumbnailLocation?) async throws -> [ThumbnailLocation: Set<String>] {
+        try Task.checkCancellation()
+        var hits = [ThumbnailLocation: Set<String>]()
+        try SubjectIndex(open(path)).forEachMatch(filter, location: loc) { file in
+            guard Playlist.imageExtensions.contains((file.name as NSString).pathExtension.lowercased()) else { return }
+            hits[file.sibling(""), default: []].insert(file.name)
+        }
+        return hits
+    }
+
     @concurrent static func readFacets(_ path: String, _ filter: LibraryFilter, _ loc: ThumbnailLocation?) async throws -> [LibraryFacet] {
         try Task.checkCancellation()
-        return try SubjectIndex(open(path)).facets(filter, location: loc)
+        let db = try open(path)
+        var facets = try SubjectIndex(db).facets(filter, location: loc)
+        guard filter == LibraryFilter(), !facets.isEmpty else { return facets }
+        // Count only absent volumes. Do not probe individual network files.
+        let mounts = MountedFiles()
+        var missing = [Int64]()
+        try db.query("SELECT id,key FROM volumes", []) { row in
+            if !mounts.mounted(row.text(1)) { missing.append(row.int(0)) }
+        }
+        guard !missing.isEmpty else { return facets }
+        var offline = [String: Int]()
+        let volumes = String(decoding: try JSONEncoder().encode(missing), as: UTF8.self)
+        try db.query("""
+            WITH eligible AS (
+                SELECT f.id FROM folders d JOIN files f ON f.folder=d.id
+                WHERE d.volume IN (SELECT value FROM json_each(?))
+            )
+            SELECT s.label,COUNT(DISTINCT s.file_id) FROM eligible e JOIN library_scores s ON s.file_id=e.id
+            WHERE s.score>=0.5 AND s.label NOT GLOB 'object:?*' GROUP BY s.label
+            UNION ALL
+            SELECT label,COUNT(DISTINCT file_id) FROM (\(LibraryObjects.scores)) GROUP BY label
+            """, [.text(volumes)]) { row in
+            try Task.checkCancellation()
+            offline[row.text(0)] = Int(row.int(1))
+        }
+        for i in facets.indices { facets[i].offline = offline[facets[i].id] ?? 0 }
+        return facets
     }
 
     @concurrent static func readSets(_ path: String) async throws -> [LibrarySet] {
@@ -95,6 +131,9 @@ public enum LibraryCollection {
             JOIN files f ON f.folder=d.id
             WHERE d.id IN (SELECT folder FROM library_visits)
                OR EXISTS (SELECT 1 FROM files x JOIN library_scores s ON s.file_id=x.id WHERE x.folder=d.id)
+               OR EXISTS (SELECT 1 FROM files x JOIN subject_scans a ON a.file_id=x.id
+                          JOIN subject_hits h ON h.scan=a.id
+                          WHERE x.folder=d.id AND a.version=\(SubjectBoxes.version) AND h.score>=0.5 AND h.kind<>'saliency')
             ORDER BY d.id,f.name
             """, []) { row in
             try Task.checkCancellation()
@@ -131,9 +170,14 @@ public enum LibraryCollection {
         let db = try open(path)
         var files = [Int64: String](), labels = [String: [Int64: Double]]()
         try db.query("""
-            SELECT f.id,f.name,s.label,s.score FROM files f JOIN folders d ON d.id=f.folder JOIN volumes v ON v.id=d.volume
-            LEFT JOIN library_scores s ON s.file_id=f.id AND s.score>=0.5
-            WHERE f.folder=? AND d.path=? AND v.key=?
+            WITH eligible AS (
+                SELECT f.id,f.name FROM files f JOIN folders d ON d.id=f.folder JOIN volumes v ON v.id=d.volume
+                WHERE f.folder=? AND d.path=? AND v.key=?
+            )
+            SELECT e.id,e.name,s.label,s.score FROM eligible e
+            LEFT JOIN library_scores s ON s.file_id=e.id AND s.score>=0.5
+            UNION ALL
+            SELECT o.file_id,e.name,o.label,o.score FROM (\(LibraryObjects.scores)) o JOIN eligible e ON e.id=o.file_id
             """, [.int(set.id), .text(set.path), .text(set.volume)]) { row in
             try Task.checkCancellation()
             let name = row.text(1)
@@ -207,5 +251,89 @@ extension ThumbnailStore {
         return await Self.offActor(qos: .utility) {
             AdaptiveFolderCover.make(data.compactMap(ThumbnailMaker.decodeImage), size: CGSize(width: 460, height: 315))
         }
+    }
+}
+
+/// A label can outlive a mount. Keep offline membership and cached artwork
+/// browsable, resolving a live path only when the viewer opens a frame.
+public struct LibraryTopic: Sendable {
+    public struct Album: Sendable {
+        public let ids: [Int64]
+        public let offline: Bool
+    }
+    public let albums: [Int64: Album]
+}
+
+extension LibraryCollection {
+    @concurrent static func readTopic(_ path: String, label: String, sets: [LibrarySet]) async throws -> LibraryTopic {
+        let db = try open(path)
+        let mounted = MountedFiles()
+        let known = Dictionary(uniqueKeysWithValues: sets.map { ($0.id, $0) })
+        let source = LibraryObjects.source(label)
+        var files = [Int64: [(Int64, String)]]()
+        try db.query("""
+            SELECT f.folder,f.id,f.name,d.path,v.key FROM files f
+            JOIN folders d ON d.id=f.folder JOIN volumes v ON v.id=d.volume
+            WHERE f.id IN (SELECT file_id FROM (\(source.sql)))
+            """, source.args) { row in
+            try Task.checkCancellation()
+            guard let set = known[row.int(0)], set.path == row.text(3), set.volume == row.text(4) else { return }
+            let name = row.text(2)
+            guard Playlist.imageExtensions.contains((name as NSString).pathExtension.lowercased()) else { return }
+            files[set.id, default: []].append((row.int(1), name))
+        }
+        var albums = [Int64: LibraryTopic.Album]()
+        for (id, rows) in files {
+            try Task.checkCancellation()
+            guard let set = known[id] else { continue }
+            let ids = rows.sorted { $0.1.localizedStandardCompare($1.1) == .orderedAscending }.map(\.0)
+            albums[id] = .init(ids: ids, offline: !mounted.mounted(set.volume))
+        }
+        return LibraryTopic(albums: albums)
+    }
+
+    /// Only called on a cache miss among the highest-scoring candidates.
+    @concurrent static func alternatives(_ path: String, label: String) async throws -> (cached: [Int64], mounted: [Int64]) {
+        let db = try open(path)
+        let cache = (path as NSString).deletingLastPathComponent + "/Thumbs.db"
+        try db.run("ATTACH DATABASE ? AS artwork", [.text(cache)])
+        let mounts = MountedFiles()
+        let source = LibraryObjects.source(label)
+        var cached = [Int64](), live = [Int64]()
+        try db.query("""
+            SELECT f.id,v.key,t.file_id FROM (\(source.sql)) s JOIN files f ON f.id=s.file_id
+            JOIN folders d ON d.id=f.folder JOIN volumes v ON v.id=d.volume
+            LEFT JOIN artwork.thumbs t ON t.file_id=f.id
+            ORDER BY s.score DESC
+            """, source.args) { row in
+            try Task.checkCancellation()
+            let id = row.int(0)
+            if !row.isNull(2), cached.count < 12, !cached.contains(id) { cached.append(id) }
+            if live.count < 3, mounts.mounted(row.text(1)), !live.contains(id) { live.append(id) }
+        }
+        return (cached, live)
+    }
+}
+
+extension ThumbnailStore {
+    public func collectionTopic(_ label: String, sets: [LibrarySet]) async throws -> LibraryTopic {
+        guard let db = database() else { throw CocoaError(.fileReadUnknown) }
+        return try await LibraryCollection.readTopic(db.subjectIndex.db.path, label: label, sets: sets)
+    }
+
+    public func labelCover(_ facet: LibraryFacet, portrait: Bool = true) async -> CGImage? {
+        let person = portrait && facet.id.hasPrefix("person:")
+        if person, let face = await portraitCover(facet.covers) { return face }
+        if let image = await facetCover(facet.covers, cachedOnly: true) { return image }
+        guard !Task.isCancelled, let db = database(),
+              let options = try? await LibraryCollection.alternatives(db.subjectIndex.db.path, label: facet.id),
+              database() === db else { return nil }
+        if person, let face = await portraitCover(options.cached) { return face }
+        if let image = await facetCover(options.cached, cachedOnly: true) { return image }
+        for id in options.mounted {
+            guard !Task.isCancelled else { return nil }
+            if let image = await facetCover([id]) { return image }
+        }
+        return nil
     }
 }

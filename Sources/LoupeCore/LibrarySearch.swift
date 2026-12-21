@@ -134,24 +134,21 @@ extension ThumbnailStore {
     @concurrent public func librarySearch(kinds: [SubjectKind], label: String?, minimum: Double,
                                          view: LibraryView, filter: LibraryFilter? = nil) async throws -> (groups: [LibraryGroup], offline: Int) {
         var hits: [ThumbnailLocation: Set<String>] = [:], cursor: Int64 = 0
-        let scope: ThumbnailLocation?
-        if let filter { scope = await facetLocation(filter) } else { scope = nil }
-        while true {
-            let page: [SubjectIndex.Match]
-            if let filter {
-                page = try await facetPage(filter, location: scope, after: cursor)
-            } else {
-                page = try await libraryPage(kinds: kinds, label: label, minimum: minimum, after: cursor)
+        if let filter {
+            hits = try await filterHits(filter)
+        } else {
+            while true {
+                let page = try await libraryPage(kinds: kinds, label: label, minimum: minimum, after: cursor)
+                guard let last = page.last else { break }
+                for hit in page {
+                    let loc = hit.location
+                    hits[loc.sibling(""), default: []].insert(loc.name)
+                }
+                cursor = last.id
+                await Task.yield()
             }
-            guard let last = page.last else { break }
-            for hit in page {
-                let loc = hit.location
-                if filter != nil && !Playlist.imageExtensions.contains((loc.name as NSString).pathExtension.lowercased()) { continue }
-                hits[loc.sibling(""), default: []].insert(loc.name)
-            }
-            cursor = last.id
-            await Task.yield()
         }
+        try Task.checkCancellation()
         let needed = Set(hits.keys.map(\.volume))
         var roots: [String: URL] = [:]
         for m in Self.mounts() {

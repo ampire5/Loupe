@@ -1,3 +1,4 @@
+import SwiftUI
 import AppKit
 import EverythingSearchUI
 import PDFKit
@@ -603,13 +604,14 @@ import UniformTypeIdentifiers
         })
         strip.onShownChange = { [weak self] in
             self?.infoPanel.place()
+            self?.updatePinnedLabels()
             self?.layoutFolderSlots()
         }
         strip.onSessionScrubEnd = { [weak self] in self?.updatePlaybackStripLayout() }
         // A resize, full screen, the strip's height: the panel keeps to its corner of the new area.
         container.onLayout = { [weak self] in
             guard let self else { return }
-            self.infoPanel.place(); self.layoutFolderSlots()
+            self.infoPanel.place(); self.layoutFolderSlots(); self.updatePinnedLabels()
             self.scheduleToolbarLayoutReconciliation()
         }
         window.tabOverview = { [weak self, weak window] in
@@ -1869,6 +1871,7 @@ import UniformTypeIdentifiers
     /// Home over the viewer on `tab` (nil: `home-tab`); Stash only with `stash-url` set, else Recent. Recent and the
     /// sessions are read afresh each time they are shown; Folders keeps its location or reveals the current photo.
     func showHome(tab: HomeTab? = nil, revealCurrentPhoto: Bool = false, startPage: Bool = false) {
+        if !labelsPinned { removeLabels() }
         replacingViewerContentForHistory = true
         defer { replacingViewerContentForHistory = false }
         surfaceColour.cancel()
@@ -2007,6 +2010,7 @@ import UniformTypeIdentifiers
     }
 
     func hideHome() {
+        if !labelsPinned { removeLabels() }
         recentOpen.cancel()
         folderSlots?.setActive(session.playlist?.current.isFileURL == true)
         guard isShowingHome else { return }
@@ -2107,6 +2111,7 @@ import UniformTypeIdentifiers
 
     private func performStatusAction(_ action: ViewerStatusAction) {
         switch action {
+        case .labels: showLibraryMatches()
         case .position(let index):
             guard let count = session.playlist?.files.count, (0..<count).contains(index) else { return }
             session.scrub(to: index)
@@ -2537,6 +2542,7 @@ import UniformTypeIdentifiers
             self?.folderSlots?.pluginActions(for: .fileView).map { HomeMenuItem(id: $0.id, title: $0.label) } ?? []
         }
         source.onFileViewPluginAction = { [weak self] in self?.invokeSlotPluginAction($0) }
+        source.onLibraryMatches = { [weak self] entry in self?.showLibraryMatches(entry: entry) }
         source.canCompareFileViewSelection = { [weak self] url in self?.comparisonSelection?.contains(url) == true }
         source.onCompareFileViewSelection = { [weak self] in self?.compareSelectedPhotos(nil) }
         folders.onBatchUpscale = { [weak self] in self?.startBatchUpscale($0) }
@@ -2627,6 +2633,7 @@ import UniformTypeIdentifiers
             }
         }
         host.onDrop = { [weak self] in self?.openDroppedBrowserURL($0) }
+        installLabels(in: host.inspector)
         directFolder = host
         folderPresentation = host.page
         host.page.labOwner = self
@@ -2882,12 +2889,218 @@ import UniformTypeIdentifiers
         }
     }
 
-    func showCategories() {
-        let folder = libraryFolder
-        let photo = isShowingHome ? nil : session.playlist?.current
+    var matchContext: (folder: URL, photo: URL?)? {
+        guard !isTabOverviewVisible, let folder = libraryFolder, folder.isFileURL else { return nil }
+        if isShowingHome {
+            if let entry = directFolder?.target.selectedEntry ?? homeView?.browser.selectedEntry {
+                if entry.isContainer { return (entry.url, nil) }
+                if Playlist.imageExtensions.contains(entry.url.pathExtension.lowercased()) {
+                    return (entry.url.deletingLastPathComponent(), entry.url)
+                }
+            }
+            return (folder, nil)
+        }
+        guard let photo = infoPhoto, photo.isFileURL, Playlist.imageExtensions.contains(photo.pathExtension.lowercased()) else { return nil }
+        return (photo.deletingLastPathComponent(), photo)
+    }
+
+    #if DEBUG
+    var observePinnedLabels: ((Bool) -> Void)?
+    #endif
+    private var labelsPinned = false
+    private(set) var labelsHost: NSHostingView<LibraryMatches>?
+    private(set) var labelsPhoto: URL?
+    private var labelsOrigin: CGPoint?
+    private var dragOffset: CGPoint?
+    private var dismissLabels: Any?
+
+    private func removeLabels() {
+        if let dismissLabels { NSEvent.removeMonitor(dismissLabels) }
+        dismissLabels = nil
+        dragOffset = nil
+        labelsHost?.removeFromSuperview()
+        labelsHost = nil
+        labelsPhoto = nil
+    }
+
+    func pinLabels(_ value: Bool) {
+        labelsPinned = value
+        if value {
+            if let dismissLabels { NSEvent.removeMonitor(dismissLabels) }
+            dismissLabels = nil
+            if let host = labelsHost, let content = host.superview {
+                labelsOrigin = CGPoint(x: host.frame.minX, y: content.bounds.maxY - host.frame.maxY)
+            }
+            labelsPhoto = nil
+            updatePinnedLabels()
+            window?.makeFirstResponder(viewerView)
+        } else { removeLabels() }
+    }
+
+    private func updatePinnedLabels() {
+        guard labelsPinned else {
+            if isClosed || !browserWindowIsVisible { removeLabels() }
+            else { placeLabels() }
+            return
+        }
+        guard !isClosed, browserWindowIsVisible, !isShowingHome, !hasCustomViewer,
+              let context = matchContext, let photo = context.photo else {
+            removeLabels()
+            return
+        }
+        if labelsPhoto != photo { presentLabels(context) }
+        else { placeLabels() }
+    }
+
+    fileprivate enum LabelInput { case drag, controls, other }
+
+    fileprivate func routeLabelsInput(_ event: NSEvent) -> LabelInput {
+        guard let host = labelsHost, let content = host.superview else { return .other }
+        switch event.type {
+        case .leftMouseDragged, .leftMouseUp:
+            guard dragOffset != nil else { return .other }
+            dragLabels(event.type == .leftMouseUp ? nil : event.locationInWindow)
+            return .drag
+        case .leftMouseDown, .rightMouseDown, .scrollWheel:
+            guard host.bounds.contains(host.convert(event.locationInWindow, from: nil)) else { return .other }
+            if event.type == .leftMouseDown,
+               host.hitTest(content.convert(event.locationInWindow, from: nil)) is LabelDragView {
+                dragLabels(event.locationInWindow)
+                return .drag
+            }
+            return .controls
+        default: return .other
+        }
+    }
+
+    private func dragLabels(_ point: CGPoint?) {
+        guard let point, let host = labelsHost, let content = host.superview else {
+            dragOffset = nil
+            return
+        }
+        let local = content.convert(point, from: nil)
+        let offset = dragOffset ?? CGPoint(x: local.x - host.frame.minX, y: local.y - host.frame.maxY)
+        dragOffset = offset
+        labelsOrigin = CGPoint(x: local.x - offset.x, y: content.bounds.maxY - local.y + offset.y)
+        placeLabels()
+    }
+
+    private func placeLabels() {
+        guard let host = labelsHost, let content = host.superview else { return }
+        let safe = content.safeAreaRect
+        let area = isShowingHome
+            ? CGRect(x: safe.minX, y: content.bounds.maxY - safe.maxY, width: safe.width, height: safe.height)
+            : infoPanelArea(in: content)
+        let width = min(350, max(0, area.width - 24))
+        let height = min(420, max(0, area.height - 24))
+        let position = labelsOrigin ?? CGPoint(x: labelsPinned ? area.minX + 12 : area.maxX - width - 12, y: area.minY + 12)
+        let x = max(area.minX + 12, min(position.x, area.maxX - width - 12))
+        let top = max(area.minY + 12, min(position.y, area.maxY - height - 12))
+        host.frame = NSRect(x: x.rounded(), y: (content.bounds.maxY - top - height).rounded(), width: width, height: height)
+    }
+
+    private func labelsView(_ context: (folder: URL, photo: URL?), embedded: Bool) -> LibraryMatches {
+        let overlay = !embedded
+        let transient = overlay && !labelsPinned
+        let dismiss = { [weak self] in if transient { self?.pinLabels(false) } }
+        return LibraryMatches(store: thumbnails, folder: context.folder, photo: context.photo,
+            russian: effectiveConfig.categoryLanguage == "ru", pinned: overlay && labelsPinned,
+            close: overlay ? { [weak self] in self?.pinLabels(false) } : nil,
+            pin: overlay && !isShowingHome ? { [weak self] in
+                guard let self else { return }
+                pinLabels(!labelsPinned)
+            } : nil,
+            explore: { [weak self] key in dismiss(); self?.showCategories(topic: key) },
+            map: { [weak self] in dismiss(); self?.showCategories(map: context) },
+            show: { [weak self] groups, view, title in dismiss(); self?.showLibrary(groups, view: view, title: title) })
+    }
+
+    private func presentLabels(_ context: (folder: URL, photo: URL?)) {
+        guard let content = window?.contentView else { return }
+        labelsPhoto = context.photo
+        var panel = labelsView(context, embedded: false)
+        #if DEBUG
+        panel.observeLabels = observePinnedLabels
+        #endif
+        if let labelsHost { labelsHost.rootView = panel }
+        else {
+            let host = NSHostingView(rootView: panel)
+            host.safeAreaRegions = []
+            host.sizingOptions = []
+            host.appearance = NSAppearance(named: .darkAqua)
+            host.wantsLayer = true
+            let shadow = NSShadow()
+            shadow.shadowColor = NSColor.black.withAlphaComponent(0.32)
+            shadow.shadowBlurRadius = 14
+            shadow.shadowOffset = NSSize(width: 0, height: -4)
+            host.shadow = shadow
+            labelsHost = host
+            content.addSubview(host)
+            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                let slide = CASpringAnimation(keyPath: "transform.translation.x")
+                slide.mass = 1
+                slide.stiffness = 300
+                slide.damping = 28.4
+                slide.fromValue = labelsPinned ? -32 : 32
+                slide.toValue = 0
+                slide.duration = 0.28
+                host.layer?.add(slide, forKey: "reveal")
+            }
+        }
+        placeLabels()
+    }
+
+    func showLibraryMatches(entry: BrowserEntry? = nil) {
+        if labelsHost != nil { pinLabels(false); return }
+        let target: (folder: URL, photo: URL?)? = entry.map {
+            $0.isContainer ? ($0.url, nil) : ($0.url.deletingLastPathComponent(), $0.url)
+        } ?? matchContext
+        guard let context = target else { return }
+        pausePhotoShowForInput()
+        labelsPinned = false
+        presentLabels(context)
+        dismissLabels = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
+            guard let self, let host = self.labelsHost, event.window === host.window else { return event }
+            if event.type == .keyDown {
+                if event.keyCode == 53 { self.pinLabels(false); return nil }
+            } else if !host.bounds.contains(host.convert(event.locationInWindow, from: nil)) {
+                self.pinLabels(false)
+            }
+            return event
+        }
+    }
+
+    private func installLabels(in inspector: BrowserInspectorController) {
+        let host = NSHostingView<LibraryMatches?>(rootView: nil)
+        host.sizingOptions = []
+        host.clipsToBounds = true
+        host.appearance = NSAppearance(named: .darkAqua)
+        let height = host.heightAnchor.constraint(equalToConstant: 0)
+        height.isActive = true
+        inspector.installSupplement(host) { [weak self, weak host] entry in
+            guard let self, let host, let entry, entry.url.isFileURL,
+                  entry.isContainer || Playlist.imageExtensions.contains(entry.url.pathExtension.lowercased()) else {
+                height.constant = 0
+                host?.rootView = nil
+                return
+            }
+            let context: (URL, URL?) = entry.isContainer ? (entry.url, nil) : (entry.url.deletingLastPathComponent(), entry.url)
+            var panel = self.labelsView(context, embedded: true)
+            panel.presence = { [weak height] count in
+                height?.constant = count == 0 ? 0 : min(370, 220 + CGFloat(count) * 36)
+            }
+            host.rootView = panel
+        }
+    }
+
+    func showCategories(map: (folder: URL, photo: URL?)? = nil, topic: String? = nil) {
+        let folder = map?.folder ?? libraryFolder
+        let photo = map == nil ? (isShowingHome ? nil : session.playlist?.current) : map?.photo
         if !isShowingHome { showHome(tab: .folders) }
         guard let page = homeSources?.home.categories else { return }
         if let folder { page.setContext(folder, photo: photo) }
+        page.state.mapRequested = map != nil
+        if let topic { page.state.push(.topic(topic)) }
         if let host = directFolder {
             host.load(LibraryPage.location)
             host.tools.focusPage()
@@ -2952,6 +3165,7 @@ import UniformTypeIdentifiers
         let width = UserDefaults.standard.object(forKey: "browserInspector.width") as? Double ?? 320
         view.configureInspector(width: CGFloat(width)) { [weak self, weak view, thumbnails] in
             let inspector = BrowserInspectorController(thumbnails: thumbnails)
+            self?.installLabels(in: inspector)
             self?.browserInspector = inspector
             inspector.onClose = { [weak view] in view?.isInspectorVisible = false }
             inspector.loader.select(view?.browser.selectedEntry)
@@ -5632,6 +5846,7 @@ import UniformTypeIdentifiers
 
     /// Starts or stops this window's reads for the panel to match what the user wants (`isVisible`, any window's ⌘I).
     private func applyInfoPanel() {
+        updatePinnedLabels()
         infoPanel.isAvailable = !isClosed && !isShowingHome
         let wanted = !isClosed && !isShowingHome && infoPanel.isVisible
         guard wanted != infoActive else { return }
@@ -5678,6 +5893,7 @@ import UniformTypeIdentifiers
     /// are rebuilt when what they show changed (`force`: the metadata or the diagnostics changed). Called on every
     /// session change, so it only compares unless something did change.
     private func updateInfoPanel(force: Bool = false) {
+        if labelsPinned, labelsPhoto != infoPhoto { updatePinnedLabels() }
         guard infoActive else { return }
         var force = force
         let current = infoPhoto
@@ -5757,6 +5973,7 @@ import UniformTypeIdentifiers
         if !visible { zoomTransit.end(); zoomTransit.forget62() }
         let changed = browserWindowIsVisible != visible
         browserWindowIsVisible = visible
+        updatePinnedLabels()
         syncFolderPresentation()
         if changed && isShowingStart { updateStartPage() }
         if changed && isShowingRecentCards {
@@ -6729,6 +6946,13 @@ private final class ViewerWindow: NSWindow {
            let controller = windowController as? ViewerWindowController,
            controller.isShowingHome, controller.directFolder?.location == LibraryPage.location,
            MouseButtons.shared.otherMouse(event, down: event.type == .otherMouseDown) { return }
+        if let controller = windowController as? ViewerWindowController {
+            switch controller.routeLabelsInput(event) {
+            case .drag: return
+            case .controls: super.sendEvent(event); return
+            case .other: break
+            }
+        }
         if event.type == .leftMouseDown {
             if MissionTitleAction.handle(event, in: self) { return }
             if MissionTitleAction.canDrag(event, in: self) {

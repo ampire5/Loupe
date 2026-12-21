@@ -6,6 +6,39 @@ import Testing
 @testable import Loupe
 
 @MainActor @Suite(.serialized) struct WebImageViewerTests {
+    @Test func collectionFollowsSubmittedQueryAcrossPagesAndStopsAtLimit() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let client = SearXNGClient(baseURL: URL(string: "https://search.example")!) { url in
+            let page = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "pageno" }
+            return Self.response(page?.value ?? "")
+        }
+        let sequence = WebImageSearch(client: client, query: "fox", selection: .serverDefaults)
+        await sequence.loadNext()?.value
+        let state = WebImagesPageState { _, _ in }
+        state.saveRoot = root
+        state.search = sequence
+        state.draftQuery = "dog"
+        var names: [String] = []
+        state.collect(sequence, count: 5) { url, _, folder in
+            #expect(folder.lastPathComponent.hasPrefix("fox"))
+            names.append(url.lastPathComponent)
+            return .saved
+        }
+        await state.batch?.value
+        #expect(names == ["1.jpg", "2.jpg", "3.jpg", "4.jpg", "5.jpg"])
+        #expect(state.batch == nil)
+        state.collect(sequence, count: 5) { _, _, _ in
+            state.stopBatch()
+            names.append("stop")
+            return .saved
+        }
+        await state.batch?.value
+        #expect(names.count == 6)
+        #expect(state.report.contains("Stopped"))
+    }
+
     @Test func editingOrClearingDraftRetainsTheSubmittedGrid() async throws {
         let client = SearXNGClient(baseURL: URL(string: "https://search.example")!) { _ in
             (Data(#"{"results":[{"img_src":"https://images.example/fox.jpg"}]}"#.utf8), 200)

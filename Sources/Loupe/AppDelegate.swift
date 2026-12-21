@@ -606,6 +606,8 @@ import UniformTypeIdentifiers
     /// File › Reopen Closed Tab (⇧⌘T): the tab closed last, beside the current one.
     @objc func reopenClosedTab(_ sender: Any?) { registry.reopenClosedTab() }
 
+    @objc func showLibraryMatches(_ sender: Any?) { registry.current?.showLibraryMatches() }
+
     @objc func goToSetOnDisk(_ sender: Any?) {
         guard let viewer = registry.current, let file = viewer.libraryFileOnDisk else { return }
         viewer.goToSetOnDisk(file)
@@ -858,6 +860,7 @@ import UniformTypeIdentifiers
         if item.action == #selector(cleanUpThumbnails(_:)) {
             return thumbnails != nil && registry.current != nil && !catalogMaintenance.running && Settings.shared.config.thumbCacheBytes > 0
         }
+        if item.action == #selector(showLibraryMatches(_:)) { return registry.current?.matchContext != nil }
         if item.action == #selector(goToSetOnDisk(_:)) { return registry.current?.libraryFileOnDisk != nil }
         if item.action == #selector(libraryCommand(_:)) {
             if item.tag == 6 {
@@ -1052,6 +1055,7 @@ import UniformTypeIdentifiers
         let people = file.addItem(withTitle: "Collections…", action: #selector(libraryCommand(_:)), keyEquivalent: "k")
         people.keyEquivalentModifierMask = [.command, .option]
         people.tag = 4
+        file.addItem(withTitle: "Photo & Set Labels…", action: #selector(showLibraryMatches(_:)), keyEquivalent: "k")
         file.addItem(withTitle: "Go to Set on Disk", action: #selector(goToSetOnDisk(_:)), keyEquivalent: "r")
             .keyEquivalentModifierMask = [.option, .command]
         let indexing = NSMenu(title: "Indexing")

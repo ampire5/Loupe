@@ -3,12 +3,13 @@
  let {set,route,tr,post}=$props()
  import {nearest,spans,peopleCounts} from './timeline.mjs'
  let length=$derived(route.length??set.count)
- let cursor=$state(0)
- let center=$derived(Math.min(cursor,Math.max(0,length-1)))
+ let cursor=$state(null)
+ let center=$derived(Math.min(cursor??route.frame??0,Math.max(0,length-1)))
  let frames=$derived(Array.from({length:Math.min(9,length)},(_,j)=>Math.max(0,Math.min(length-9,center-4))+j))
  let rows=$derived([...route.tracks].sort((a,b)=>b.hits.length-a.hits.length||a.name.localeCompare(b.name)))
  const detail=r=>['counts','cast','lab'].includes(r.group)
- let genres=$derived(rows.filter(r=>!detail(r)&&!['events','people'].includes(r.group)))
+ let genres=$derived(rows.filter(r=>!detail(r)&&!['events','people','objects'].includes(r.group)))
+ let objects=$derived(rows.filter(r=>r.group==='objects'))
  let cast=$derived(rows.filter(r=>r.group==='people'))
  let events=$derived(rows.filter(r=>r.group==='events'))
  let details=$derived(rows.filter(detail))
@@ -46,7 +47,7 @@
    <span>{tr('People in frame','Людей в кадре')}</span>
   {:else}
    <div class="label">
-    <button title={r.name} onclick={e=>post(e.shiftKey?'add':'filter',null,r.key)}>{r.name}</button>
+    <button title={r.name} onclick={e=>post(e.shiftKey?'add':'topic',null,r.key)}>{r.name}</button>
     <button class="plus" aria-label={tr('Add filter ','Добавить условие ')+r.name} onclick={()=>post('add',null,r.key)}>+</button>
    </div>
   {/if}
@@ -98,9 +99,18 @@
    <button aria-label={tr('Next','Вперёд')} disabled={center===length-1} onclick={()=>cursor=center+1}>›</button>
    <button class="open" disabled={route.offline} onclick={()=>open(center)}>{tr('Open','Открыть')} #{center+1}</button>
   </div>
+  <div class="matches">
+   <strong>#{center+1}</strong>
+   {#each [...cast,...genres,...events,...objects].filter(r=>r.hits.includes(center)) as r (r.key)}
+    <button class:person={r.group==='people'} onclick={()=>post('topic',null,r.key)}>{r.name}</button>
+   {:else}
+    <span>{tr('No labels on this photo','Нет меток на этом фото')}</span>
+   {/each}
+  </div>
  {/if}
  <p>{tr('Click a track to open a frame. The number opens all matches. Fainter marks indicate lower scores.','Дорожка откроет кадр, число справа — все совпадения. Бледные метки означают более низкую оценку.')}</p>
  {@render group(tr('Genres','Жанры'),genres)}
+ {@render group(tr('Objects','Объекты'),objects)}
  {@render group(tr('Cast','Актёры'),cast)}
  {@render group(tr('Events','События'),events)}
  {#if population.hits.length}{@render track(population,true)}{/if}
@@ -120,6 +130,10 @@
  </aside>
 {/if}
 <style>
+ .matches{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:12px 0;color:#bdc6d5}
+ .matches button{background:#293649;color:#bfdbff;padding:5px 10px;border-radius:12px}
+ .matches button.person{background:#193e39;color:#9cebd5}
+ .matches button:hover{background:#42536b;color:white}
  .strip,.seek,.label,.count{display:flex;align-items:center;gap:6px}
  .strip{margin:14px 0 8px}
  .strip button{flex:1;min-width:0;max-width:110px;position:relative;aspect-ratio:1.22;background:#252a34;border-radius:7px;overflow:hidden}

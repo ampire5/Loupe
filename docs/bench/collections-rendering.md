@@ -175,3 +175,71 @@ on frame 591 at 60%, and the subset action returns the 369 matching frames.
 Run `node Web/Collections/timeline.test.mjs` for exact hit selection, gap
 rendering, score appearance and count aggregation. Use `--collection-web-bench`
 for navigation and `LibraryCollectionTests` for frame order and duplicate scores.
+
+## Photo and set labels
+
+On the local Apple Silicon Mac, debug `--library-bench --history-only` opened the
+popover three times in a 940 × 640 window with a four-image fixture. Main-thread
+CPU through presentation was 44.5, 24.3 and 20.9 ms, excluding asynchronous
+catalog reads. Each round waited for the previous popover to close. The bench
+also checked that selecting the second image on disk opened frame 2 on the map.
+Intel timing remains unmeasured.
+
+The Cast and Genres fixture added a portrait label and a genre with a gap
+in the four-photo sequence. On the same debug setup, label presentation took
+25.2, 16.9 and 20.3 ms of main-thread CPU. Pinning took 1.2 ms before async
+reads. The test followed the viewer from the second to the untagged third image,
+checked a decoded Cast thumbnail, switched the genre from one set to three
+photos, opened the last match at frame four and returned to Photos mode.
+The directory and photo grids use pages of 48, half the web host's 96-entry
+pending limit, leaving headroom during page switches.
+
+## Draggable labels and grid Info
+
+On the local Apple Silicon Mac, debug `--library-bench --history-only` reproduced one
+empty list between two tagged photos before the change and zero afterwards.
+The retained panel kept its dragged frame and cleared its rows on an untagged
+photo. The bench sends AppKit mouse events through the window to the heading
+in both presentations. It also checks that the embedded card collapses for
+an untagged photo and drops its content when Info closes.
+
+In the 940 × 640 fixture, main-thread CPU for mounting the floating view was
+0.51, 0.31 and 0.73 ms. Pinning took 1.11 ms. These exclude deferred layout
+and catalog reads. Grid Info through synchronous layout took 56.81, 4.34 and
+5.06 ms. The first open slightly exceeds the 50 ms control target. Intel
+timings remain unmeasured.
+
+## Web filters and Web Images
+
+On the local Apple Silicon Mac, debug `--library-bench --history-only` clicked
+Sets, Episodes and Photos in the same retained WKWebView. Four files with
+matches on 1, 2 and 4 produced one set, two episodes and three photo cards.
+Main-thread CPU (ms) from each click through the DOM count check was
+
+| Round | Sets | Episodes | Photos |
+| --- | ---: | ---: | ---: |
+| First | 6.16 | 6.74 | 6.13 |
+| Second | 5.59 | 7.42 | 7.11 |
+| Third | 6.31 | 5.59 | 5.18 |
+
+A second WebKit fixture appended two synthetic Web Images rows, selected
+portrait orientation and opened the second original at filtered position one.
+Main-thread CPU was 0.18, 0.13 and 0.15 ms. The measurement excludes WebKit
+child processes, network activity and image downloads. Intel remains untested.
+
+## Genres and objects
+
+On the same Apple Silicon Mac a read-only SQLite replay on a local catalog
+snapshot with 883 label keys measured the directory query without thumbnail
+I/O or WebKit. Ranking per file and adding object aggregates took 3.94 s.
+Using the covering label index for counts and top candidates, then counting
+distinct files for each object family took 0.28 and 0.29 s. The original
+ranking query without object aggregates took 2.78 s. Scoped filters continue
+to evaluate the eligible files first. The replay excludes mount resolution
+and offline totals.
+
+The debug library bench selects a genre and a two-object count, verifies
+one result, then restores Any count and verifies three results with both
+conditions retained. A separate read-only replay found identical distinct
+file counts in the directory, topic and scoped projection across all 18
+object families in the snapshot.
