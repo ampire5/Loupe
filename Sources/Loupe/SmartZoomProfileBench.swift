@@ -157,12 +157,21 @@ import Metal
         view.photoTransitionReduceMotionForBench = true
         view.rightMouseDown(with:mouse(.rightMouseDown,0))
         view.rightMouseDragged(with:mouse(.rightMouseDragged,60))
+        guard !session.hasPhotoTransition, session.playlist?.current == original else { return false }
         view.rightMouseUp(with:mouse(.rightMouseUp,60))
         guard !view.montagePlaying else { return false }
         view.photoTransitionReduceMotionForBench = nil
         #endif
         view.montageOptions = MontageOptions(panels:1,flow:false)
-        view.nextMontage()
+        await settle()
+        guard await foreground(), !view.usesMontage else { return false }
+        view.rightMouseDown(with:mouse(.rightMouseDown,0))
+        view.rightMouseDragged(with:mouse(.rightMouseDragged,150))
+        guard view.usesMontage, !view.montagePlaying, !session.hasPhotoTransition,
+              session.playlist?.current == original else { return false }
+        view.rightMouseDragged(with:mouse(.rightMouseDragged,-60))
+        guard !session.hasPhotoTransition, session.playlist?.current == original else { return false }
+        view.rightMouseUp(with:mouse(.rightMouseUp,-60))
         await settle()
         guard view.usesMontage && view.montagePlaying else { return false }
         view.cinematicConfiguration.enabled = false

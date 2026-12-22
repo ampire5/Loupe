@@ -333,6 +333,8 @@ Montage to try another opening on the same photo.
 While the montage is playing, hold the right mouse button to pause and drag
 horizontally to scrub. Releasing during a sweep lets time return gradually to
 normal speed when inertia is enabled. Drag vertically to zoom around the pointer.
+In Cinema, a horizontal drag starts a take on the current photo if there is no
+timeline to scrub yet.
 Drag with the left button to move a panel and stay paused. Right-click resumes
 a paused sequence. In Manual and SmartZoom, drag horizontally with the right button
 to preview a neighbouring photo. The first 20 points of horizontal travel do

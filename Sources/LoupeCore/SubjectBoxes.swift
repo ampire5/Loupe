@@ -177,11 +177,15 @@ extension SubjectBoxes {
         for regions in [owners, faces] {
             if let first = regions.first, regions.contains(where: { !first.intersects($0) }) { return [] }
         }
-        let parents = detections.filter { framing.pairedKinds.contains($0.kind) && $0.score >= framing.score }
+        let insets = detections.filter { framing.insetKinds.contains($0.kind) && $0.score >= framing.score }
+        let parents = detections.filter { hit in
+            framing.pairedKinds.contains(hit.kind) && hit.score >= framing.score && insets.contains {
+                hit.rect.contains($0.rect) && $0.rect.width * $0.rect.height < 0.15 * hit.rect.width * hit.rect.height
+            }
+        }
         guard parents.count == 1, let parent = parents.first?.rect else { return [] }
-        let candidates = detections.filter {
-            framing.insetKinds.contains($0.kind) && parent.contains($0.rect)
-                && $0.rect.width * $0.rect.height < 0.15 * parent.width * parent.height
+        let candidates = insets.filter {
+            parent.contains($0.rect) && $0.rect.width * $0.rect.height < 0.15 * parent.width * parent.height
         }
         let ordered = MontageEdit.montageHits(candidates,score:framing.score)
         guard let first = ordered.first else { return [] }

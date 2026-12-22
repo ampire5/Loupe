@@ -184,7 +184,8 @@ package struct MontageEdit: Sendable {
   }
 
   package static func limitPixels(
-    _ frame: consuming [SIMD4<Float>], source: CGSize, pixels: CGSize, manual: Bool = false
+    _ frame: consuming [SIMD4<Float>], source: CGSize, pixels: CGSize, manual: Bool = false,
+    maximumScale: CGFloat? = nil
   ) -> [SIMD4<Float>] {
     var f = consume frame
     guard source.width > 0, source.height > 0, pixels.width > 0, pixels.height > 0,
@@ -194,7 +195,7 @@ package struct MontageEdit: Sendable {
     // Small files may already be enlarged by Fit. Do not force them
     // into a tiny inset. Explicit inspection stays available for them.
     if manual && room < 1 { return f }
-    let allowance = pixelAllowance(source,pixels)
+    let allowance = min(pixelAllowance(source,pixels), maximumScale ?? .infinity)
     let x = Float(pixels.width / source.width / allowance) / f[0].x
     let y = Float(pixels.height / source.height / allowance) / f[0].y
     for i in 1...Int(f[0].w) {
@@ -223,13 +224,15 @@ package struct MontageEdit: Sendable {
       }
     }
     package var pixelRoom: CGFloat?
+    package var maximumFitScale: CGFloat?
     package func ceiling(_ nominal: CGFloat) -> CGFloat {
-      if emphasis == .wide { return min(1.36, max(1, pixelRoom ?? 1.36)) }
-      guard let room = pixelRoom else { return nominal }
-      if room < 1 { return 1.16 }
+      let limit = maximumFitScale ?? .infinity
+      if emphasis == .wide { return min(limit, 1.36, max(1, pixelRoom ?? 1.36)) }
+      guard let room = pixelRoom else { return min(limit, nominal) }
+      if room < 1 { return min(limit, 1.16) }
       // Use native detail for large files. The subject and the per-panel pixel
       // clamp still set the actual crop. Keep the pace boost bounded separately.
-      return min(room, nominal + 0.88 * max(0, room - nominal))
+      return min(limit, room, nominal + 0.88 * max(0, room - nominal))
     }
     package var boost: CGFloat { min(2.5, max(1, ceiling(2.35) / 2.35)) }
     package func isDetail(_ r: CGRect) -> Bool {
@@ -278,7 +281,8 @@ package struct MontageEdit: Sendable {
     package var inspection = [CGRect]()
 
     func inspectionShots(ratio: CGFloat, minimumWidth: CGFloat) -> [(CGRect,CGRect)] {
-      guard let parent = paired.first, !inspection.isEmpty, (pixelRoom ?? 0) >= 2 else { return [] }
+      guard !inspection.isEmpty, (pixelRoom ?? 0) >= 2,
+            let parent = paired.first(where: { pair in inspection.allSatisfy { pair.contains($0) } }) else { return [] }
       // A common scale turns the second move into a pan without lens pumping.
       let w = inspection.reduce(minimumWidth) { max($0,1.65*max($1.width,$1.height*ratio)) }
       let h = w/ratio

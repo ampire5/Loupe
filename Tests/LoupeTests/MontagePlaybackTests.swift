@@ -44,6 +44,47 @@ import Testing
         return player
     }
 
+    @Test func configuredZoomLimitAppliesToStaticAndMovingCollagePanels() throws {
+        var camera = CinematicController.Configuration()
+        camera.enabled = true
+        camera.maximumFitScale = 1.25
+        let face = CGRect(x:0.22,y:0.14,width:0.06,height:0.07)
+        let detail = CGRect(x:0.68,y:0.50,width:0.06,height:0.08)
+        var scene = MontageEdit.Scene()
+        scene.targets = [face,detail]
+        scene.roles = [.face,.detail]
+        scene.panelDetails = [detail]
+        scene.anchor = face
+        let player = MontagePlayback()
+        var options = MontageOptions(panels:3,flow:false)
+        options.tuning.zoom = 2
+        func configure() {
+            player.configure(url:url,view:view,smart:true,options:options,camera:camera,
+                             boxes:{.init(faces:[],people:[],objects:[],saliency:[])},analyze:{_ in scene})
+        }
+        func check(_ frame: MontageFrame) {
+            #expect(!frame.panels.isEmpty)
+            for tile in frame.panels {
+                let scale = max(tile.rect.width / view.imageSize.width / tile.source.width,
+                                tile.rect.height / view.imageSize.height / tile.source.height)
+                #expect(scale <= view.fitScale * camera.maximumFitScale + 0.000001)
+            }
+        }
+        configure()
+        check(try #require(player.frame))
+        options.flow = true
+        configure()
+        player.start()
+        let flight = try #require(player.flight)
+        for step in 0...32 {
+            check(flight.frame(at: flight.started + player.duration * Double(step) / 32))
+        }
+        player.pause()
+        player.seek(player.duration + 0.01)
+        check(try #require(player.frame))
+        player.reset()
+    }
+
     @Test func switchingFromCinemaToStillKeepsTheGridAndStopsTheClock() {
         for smart in [false, true] {
             let player = MontagePlayback()

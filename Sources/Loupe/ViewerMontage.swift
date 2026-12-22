@@ -192,11 +192,12 @@ struct MontageFrame: Sendable, Equatable {
         // an overview as a seam crosses a projected-size threshold.
         let raw = edit.frame(time,size:view.viewSize,softness:options.softness,
                              curved:options.curved,zoom:options.tuning.zoom)
-        self.init(raw,transform:view)
+        self.init(raw,transform:view,maximumFitScale:edit.scene.maximumFitScale)
         sharpReflections = options.sharpReflections == true
     }
 
-    init(_ raw: [SIMD4<Float>], transform: ViewTransform, zoom: Double = 1, scene: MontageEdit.Scene? = nil) {
+    init(_ raw: [SIMD4<Float>], transform: ViewTransform, zoom: Double = 1, scene: MontageEdit.Scene? = nil,
+         maximumFitScale: CGFloat? = nil) {
         viewport = transform.viewSize
         var raw = raw
         if zoom != 1, let scene {
@@ -207,7 +208,9 @@ struct MontageFrame: Sendable, Equatable {
                 raw[i+6] = SIMD4(Float(shot.minX),Float(shot.minY),Float(shot.width),Float(shot.height))
             }
         }
-        let data = MontageEdit.limitPixels(consume raw, source: transform.imageSize, pixels: transform.viewSize)
+        let maximumScale = (maximumFitScale ?? scene?.maximumFitScale).map { CGFloat(transform.fitScale) * $0 }
+        let data = MontageEdit.limitPixels(consume raw, source: transform.imageSize, pixels: transform.viewSize,
+                                           maximumScale: maximumScale)
         func rect(_ v: SIMD4<Float>) -> CGRect {
             CGRect(x: CGFloat(v.x), y: CGFloat(v.y), width: CGFloat(v.z), height: CGFloat(v.w))
         }
@@ -279,7 +282,8 @@ struct MontageFrame: Sendable, Equatable {
         let full = CGRect(x:0,y:0,width:1,height:1)
         let aspect = view.imageSize.width / view.imageSize.height
         let room = MontageEdit.headroom(view.imageSize, view.viewSize)
-        let allowance = MontageEdit.pixelAllowance(view.imageSize,view.viewSize)
+        let allowance = min(MontageEdit.pixelAllowance(view.imageSize,view.viewSize),
+                            scene.maximumFitScale.map { view.fitScale * $0 } ?? .infinity)
         let main = hero.source.intersection(full)
         let group = scene.interactions.map(\.frame)
         let details = scene.panelDetails + scene.interactions.flatMap(\.members)
@@ -385,7 +389,7 @@ struct MontageFrame: Sendable, Equatable {
                 // continuous slice of the wide image, not another miniature.
                 let size = view.viewSize
                 let q = size.width / size.height / aspect
-                let w = max(1,q), h = w/q
+                let w = max(1,q, size.width / view.imageSize.width / allowance), h = w/q
                 let slice = CGRect(x:(1-w)/2+box.minX/size.width*w, y:(1-h)/2+box.minY/size.height*h,
                                    width:box.width/size.width*w,height:box.height/size.height*h)
                 place(i,slice,slice)
@@ -480,6 +484,7 @@ final class MontageFlight: ViewerMotion {
         stagedScene = nil
         updated.variant = variant
         updated.pixelRoom = scene.pixelRoom
+        updated.maximumFitScale = scene.maximumFitScale
         if options.keepLayout == true { updated.layout = scene.layout }
         scene = updated
     }
@@ -639,6 +644,7 @@ final class MontageFlight: ViewerMotion {
         let aspect = view.imageSize.width/view.imageSize.height
         let room = MontageEdit.headroom(view.imageSize,view.viewSize)
         scene.pixelRoom = room * (MontageEdit.landscapeAllowance(view.imageSize,view.viewSize) ?? 1)
+        scene.maximumFitScale = smart ? camera.maximumFitScale : nil
         scene.variant = variant
         let flip = options.flipped
         scene.layout = template

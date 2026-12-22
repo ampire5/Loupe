@@ -1136,9 +1136,9 @@ import UniformTypeIdentifiers
         if let waited { DebugLog.log("wheel gate open: \(waited.wait) not shown after \(StepGate.waitLimit) s") }
         DebugLog.log("wheel dy \(dy) inverted \(event.isDirectionInvertedFromDevice) -> \(down ? "next" : "previous")")
         wakeWheelLink()
-        let motion = photoStep(.wheel, at: event.timestamp, repeated: !momentum.isEmpty)
-        let wait = Settings.shared.config.wheelStep
         let step = down ? 1 : -1
+        let motion = photoStep(.wheel, at: event.timestamp, repeated: !momentum.isEmpty, direction: step)
+        let wait = Settings.shared.config.wheelStep
         let moved = session.go(by: step, wait: wait, transition: motion.transition, cinematic: motion.cinematic) {
             invalidateSmartZoomRequest()
             stopInertiaAtZoomTarget()
@@ -1220,7 +1220,7 @@ import UniformTypeIdentifiers
 
     /// Only an admitted navigation replaces the outgoing transition. There is no timer, retry, or input queue.
     private func photoStep(_ source: PhotoTransitionIntent.Source, at timestamp: TimeInterval,
-                           repeated: Bool) -> PhotoStepMotion {
+                           repeated: Bool, direction: Int? = nil) -> PhotoStepMotion {
         let config = tunedTransition
         let wantsTransition = config.style != .instant && config.durationMS > 0
         // The outgoing media, focus and viewport govern transition capture only.
@@ -1231,7 +1231,8 @@ import UniformTypeIdentifiers
         // this proposal, so a dropped event or a folder edge cannot extend a burst.
         var cadence = photoTransitionCadence
         let time = timestamp > 0 ? timestamp : ProcessInfo.processInfo.systemUptime
-        let rapid = source != .slideshow && cadence.record(at: time, debounceMS: config.debounceMS, resumeMS: config.resumeMS)
+        let rapid = source != .slideshow && cadence.record(at: time, direction: direction,
+                                                           debounceMS: config.debounceMS, resumeMS: config.resumeMS)
         let cameraRapid = source != .slideshow && cadence.cameraRapid
         // Camera arrival keeps its own burst thresholds even with transition debounce disabled.
         let arrival: ViewerSession.CameraArrival = cameraRapid || repeated ? .afterBurst : .immediate
@@ -2077,7 +2078,7 @@ import UniformTypeIdentifiers
         }
         switch step {
         case .next, .previous:
-            let motion = photoStep(.trackpad, at: time, repeated: continuingSwipe)
+            let motion = photoStep(.trackpad, at: time, repeated: continuingSwipe, direction: step == .next ? 1 : -1)
             stepThreeFingerSwipe(next: step == .next, motion: motion)
         case .up, .down:
             if !performTrackpad(step == .up ? .threeUp : .threeDown, at: time) {
@@ -2816,7 +2817,7 @@ import UniformTypeIdentifiers
         let pointer = viewPoint(event)
         photoDrag = nil
         layoutDrag = false
-        if touchCount == 0, !montage.timeline, session.cinematicVisit != nil,
+        if touchCount == 0, !cinemaEnabled, !montage.timeline, session.cinematicVisit != nil,
            !session.isLongImageFramingActive, !isStripPressed() {
             let location = convert(event.locationInWindow, from: nil)
             photoDrag = PhotoScrubGesture(start: CGPoint(x: location.x, y: -location.y), width: bounds.width)
@@ -2859,13 +2860,38 @@ import UniformTypeIdentifiers
             return
         }
         if trackPhotoScrub(event) { return }
+        // Cinema also owns horizontal drags when a single-photo camera or a still
+        // composition has no montage timeline yet. Start a take on the same photo.
+        if montageDrag == nil, cinemaEnabled, !rmbDragging, let press = rmbPress,
+           canPreviewCinematicRoute, !folderScroll.hasFired, touchCount == 0 {
+            let p = viewPoint(event)
+            _ = rmbAxis.project(x: (p.x - press.x) / backing, y: (p.y - press.y) / backing)
+            if rmbAxis.axis == .horizontal, let url = session.entry?.url {
+                MouseButtons.shared.claimRightDrag()
+                endRMBZoom()
+                explicitMontage = url
+                sessionDidChange()
+                if montage.owner == url, montage.frame != nil {
+                    montage.pause()
+                    montageDrag = MontageDrag(url: url, start: press, last: press, timestamp: event.timestamp)
+                }
+            }
+        }
         if var drag = montageDrag {
             guard drag.url == montage.owner, !folderScroll.hasFired else { return }
             let p = viewPoint(event)
             let x = (p.x - drag.start.x)/backing, y = (p.y - drag.start.y)/backing
             if drag.axis == nil {
                 guard max(abs(x),abs(y)) >= RMBZoom.clickSlopPoints else { return }
-                drag.axis = abs(x) > abs(y) && montage.timeline ? .time : .zoom
+                drag.axis = abs(x) > abs(y) && (montage.timeline || cinemaEnabled) ? .time : .zoom
+                if drag.axis == .time {
+                    MouseButtons.shared.claimRightDrag()
+                    if !montage.timeline {
+                        guard canPreviewCinematicRoute else { return }
+                        montage.rebuild(play: true)
+                        montage.pause()
+                    }
+                }
             }
             switch drag.axis {
             case .time:
@@ -3329,7 +3355,7 @@ import UniformTypeIdentifiers
         case .panDown: panByKey(dx: 0, dy: Self.keyPanFraction)
         case .panUp: panByKey(dx: 0, dy: -Self.keyPanFraction)
         case .previous, .next:
-            let motion = photoStep(source, at: timestamp, repeated: fresh == false)
+            let motion = photoStep(source, at: timestamp, repeated: fresh == false, direction: action == .next ? 1 : -1)
             keyStep(action.rawValue, by: action == .next ? 1 : -1, now: timestamp, fresh: fresh, motion: motion)
         case .nextUnseen: return onUnseenNavigation?(.next) ?? false
         case .previousUnseen: return onUnseenNavigation?(.previous) ?? false
@@ -3706,7 +3732,7 @@ import UniformTypeIdentifiers
         guard canStepLongImage else { return false }
         let now = timestamp ?? ProcessInfo.processInfo.systemUptime
         // A reading step can consume the press without changing files. Only actual movement supersedes the transition.
-        let motion = photoStep(timestamp == nil ? .menu : source, at: now, repeated: repeatKey)
+        let motion = photoStep(timestamp == nil ? .menu : source, at: now, repeated: repeatKey, direction: forward ? 1 : -1)
         if !repeatKey { longImageRepeatAtEdge = nil }
         guard !repeatKey || longImageRepeatAtEdge != forward else { return true }
         guard !longImageHasActiveGesture else { return true }
@@ -3741,7 +3767,7 @@ import UniformTypeIdentifiers
                        source: PhotoTransitionIntent.Source = .menu) -> Bool {
         guard canStepLongImage else { return false }
         let now = timestamp ?? ProcessInfo.processInfo.systemUptime
-        let motion = photoStep(source, at: now, repeated: fresh == false)
+        let motion = photoStep(source, at: now, repeated: fresh == false, direction: forward ? 1 : -1)
         guard !longImageHasActiveGesture else { return true }
         longImageRepeatAtEdge = nil
         keyGate.cancel()

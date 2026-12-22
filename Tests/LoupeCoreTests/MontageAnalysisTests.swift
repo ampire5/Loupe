@@ -136,6 +136,32 @@ extension MontageAnalysisTests {
 }
 
 extension MontageAnalysisTests {
+    @Test func independentPairsPreserveInspectionOfTheirOwnParent() throws {
+        let parent = try #require(SubjectKind(rawValue:"wheel"))
+        let other = try #require(SubjectKind(rawValue:"light"))
+        let child = try #require(SubjectKind(rawValue:"hub"))
+        let a = CGRect(x:0.25,y:0.2,width:0.20,height:0.20)
+        let b = CGRect(x:0.48,y:0.22,width:0.20,height:0.20)
+        let c = CGRect(x:0.25,y:0.65,width:0.17,height:0.15)
+        let d = CGRect(x:0.43,y:0.65,width:0.17,height:0.15)
+        let first = CGRect(x:0.31,y:0.26,width:0.05,height:0.05)
+        let second = CGRect(x:0.54,y:0.28,width:0.05,height:0.05)
+        var rules = DetectorFraming()
+        rules.pairedKinds = [parent, other]
+        rules.insetKinds = [child]
+        let boxes = SubjectBoxes(faces:[],people:[],objects:[],saliency:[],detections:[
+            .init(kind:parent,rect:a,score:0.90),.init(kind:parent,rect:b,score:0.90),
+            .init(kind:other,rect:c,score:0.99),.init(kind:other,rect:d,score:0.99),
+            .init(kind:child,rect:first,score:0.96),.init(kind:child,rect:second,score:0.92)])
+        let paired = boxes.pairedForFraming(rules)
+        #expect(paired.boxes(parent,framing:rules) == [a.union(b)])
+        #expect(paired.boxes(other,framing:rules) == [c.union(d)])
+        var scene = MontageEdit.analyze(boxes:boxes,plans:[],options:.init(),pose:false,framing:rules)
+        #expect(scene.inspection == [first,second])
+        scene.pixelRoom = 6
+        #expect(scene.inspectionShots(ratio:1,minimumWidth:0.10).map { $0.0 } == [first,second])
+    }
+
     @Test func pairedDetailsShareOneCloseUpAcrossLayouts() throws {
         let kind = try #require(SubjectKind(rawValue:"wheel"))
         var rules = DetectorFraming()

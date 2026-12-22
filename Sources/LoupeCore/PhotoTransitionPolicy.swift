@@ -9,6 +9,7 @@ package enum PhotoTransitionPolicy {
     package struct Cadence {
         package static let settlingInterval = 0.24
         private var lastStep: Double?
+        private var lastDirection: Int?
         private var fast = false
         private var interval: Double?
 
@@ -29,13 +30,20 @@ package enum PhotoTransitionPolicy {
 
         package private(set) var cameraRapid = false
 
-        package mutating func record(at time: Double, debounceMS: Int = 160, resumeMS: Int = 240) -> Bool {
+        package mutating func record(at time: Double, direction: Int? = nil,
+                                     debounceMS: Int = 160, resumeMS: Int = 240) -> Bool {
             guard time.isFinite, time >= 0, lastStep.map({ time >= $0 }) ?? true else { cameraRapid = true; return true }
-            defer { lastStep = time }
+            defer { lastStep = time; lastDirection = direction }
             guard let lastStep else { return false }
-            interval = time - lastStep
             let elapsed = time - lastStep
+            interval = elapsed
             cameraRapid = elapsed < (cameraRapid ? Self.settlingInterval : 0.16)
+            // Turning back is a deliberate comparison, even within a fast burst.
+            // Keep pacing the effect to the input interval, but do not suppress it.
+            if let direction, let lastDirection, direction != lastDirection {
+                fast = false
+                return false
+            }
             let threshold = fast ? max(debounceMS, resumeMS) : debounceMS
             fast = debounceMS > 0 && elapsed < Double(threshold) / 1000
             return fast

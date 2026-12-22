@@ -2,6 +2,19 @@ import Testing
 @testable import LoupeCore
 
 struct PhotoTransitionPolicyTests {
+    @Test func reversingDirectionStartsAnEffectEvenInsideTheDebounceWindow() {
+        var cadence = PhotoTransitionPolicy.Cadence()
+        func step(_ time: Double, _ direction: Int) -> Bool { cadence.record(at: time, direction: direction) }
+        #expect(!step(1, 1))
+        #expect(step(1.06, 1))
+        #expect(!step(1.12, -1))
+        #expect(cadence.durationMS(limit: 500) == 36)
+        #expect(cadence.cameraRapid)
+        #expect(step(1.18, -1))
+        #expect(!step(1.24, 1))
+        #expect(cadence.durationMS(limit: 500) == 36)
+    }
+
     @Test func flowWheelKeepsTimeForTheEffect() {
         var cadence = PhotoTransitionPolicy.Cadence()
         _ = cadence.record(at: 1)

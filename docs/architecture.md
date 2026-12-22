@@ -857,6 +857,7 @@ the selected destination, pinned order, and available viewer state.
 `ViewerView` classifies keyboard, mouse and trackpad steps using one cadence.
 Only a successful file change commits the timing sample. The first step plays immediately.
 By default, intervals below 160 ms suppress motion until a gap of 240 ms.
+A change of direction resets rapid-step suppression while retaining effect pacing.
 Interface → Photo Transitions sets Debounce and Resume after in milliseconds.
 Zero debounce disables rapid-step suppression for transitions. The resume threshold
 is at least the debounce interval. Input is never queued. The camera keeps its
@@ -977,7 +978,9 @@ Late detections can complete a pending start. During interaction, manual
 framing or an established timeline, ViewerMontage retains new inputs for
 the next plan. Seeking restores the scene stored with the phrase. Manual
 take selection offsets the scene opening independently of layout variation.
-`PhotoScrubGesture` locks horizontal navigation separately from a SmartZoom
+Cinema reserves horizontal right-button drags for montage time, including
+starting a take on the current photo if there is no montage timeline yet.
+In Manual and SmartZoom, `PhotoScrubGesture` locks horizontal navigation separately from a SmartZoom
 down-then-sideways layout change. `RenderLoop` holds the transition at the
 requested fraction until release. Horizontal travel must clear a 20-point
 dead zone and dominate vertical movement. The viewer samples displacement
@@ -998,12 +1001,15 @@ on a copy for SmartZoom and Cinema. Different known owners cannot be paired.
 The overlay still has the source detections. Optional `inset` categories
 supply one simultaneous insert per parent. `SubjectBoxes.inspectionRoute`
 retains up to two distinct detections for successive shots of a single subject.
+Independent paired regions without inset detections leave that inspection available.
 `MontageEdit` uses a common scale for that pan and limits further visits using
 the existing phrase history. Hands and wrists do not become independent
 inserts or route stops. A wrist close to a configured `contact` category
 can propose a joint frame. This geometric cue cannot establish an action.
 `MontageEdit` plans phrases, fits panel
 geometry to the scene and limits enlargement using source and drawable pixels.
+Automatic collage crops also obey the configured camera zoom limit relative to Fit,
+including static assignments, tuned crops and samples of moving panels.
 For multi-panel candidates `CompositionOptions.layoutOptions` excludes type,
 hold and ending weights. The ordinary camera retains its framing preferences.
 Group rank uses confidence and proximity. Hold and ending preferences remain
