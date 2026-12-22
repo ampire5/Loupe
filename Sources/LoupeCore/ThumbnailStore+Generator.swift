@@ -102,6 +102,10 @@ extension ThumbnailStore {
     }
 
     func nextFile() -> URL? {
+        if let focus = focusThumbnail {
+            queueIsStale = true
+            return focus
+        }
         if queueIsStale {
             let requests = windows.sorted { $0.key < $1.key }.map(\.value.request)
             // Key-window visible cells are the head of the normal order. Feed those first without walking the
@@ -219,7 +223,7 @@ extension ThumbnailStore {
         // the job ran.
         if status(url) == .pending { queueIsStale = true }
         pump()
-        if jobs.isEmpty { schedulePassive() }
+        if jobs.isEmpty || focusReady { schedulePassive() }
     }
 
     func add(_ url: URL, _ thumbnail: Made) {

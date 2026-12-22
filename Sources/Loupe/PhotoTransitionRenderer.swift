@@ -99,6 +99,8 @@ final class PhotoTransitionRenderer {
     final class FlowState {
         let program: PhotoOpticalFlow
         let options: PhotoOpticalFlowOptions
+        let presentation = PhotoTransitionCaptureProof()
+        var submitted = false
         var result: PhotoOpticalFlow.Result?
         var pictures: (first: Bool, second: Bool, detail: Bool)?
         var transform: ViewTransform?
@@ -114,6 +116,7 @@ final class PhotoTransitionRenderer {
         let outgoing: MTLTexture
         let transfer: PhotoTransfer?
         let fraction: Double
+        let advancing: Bool
         let shift: Int
         let incoming: MTLTexture?
         let program: MTLRenderPipelineState?
@@ -139,6 +142,17 @@ final class PhotoTransitionRenderer {
         }
 
         func encode(target: MTLTexture, commands: MTLCommandBuffer) -> Bool {
+            // Endpoint frames stay reversible while held. Copy their exact pixels and defer
+            // the optical-flow analysis until there is a fraction that actually needs it.
+            if fraction == 0 {
+                return PhotoTransitionComposite.encodeSlide(outgoing: outgoing, target: target,
+                                                             shift: target.width, commands: commands)
+            }
+            if fraction == 1 {
+                guard let incoming else { return true }
+                return PhotoTransitionComposite.encodeSlide(outgoing: incoming, target: target,
+                                                             shift: target.width, commands: commands)
+            }
             switch style {
             case .instant: return false
             case .dissolve where transfer == nil:
@@ -198,6 +212,16 @@ final class PhotoTransitionRenderer {
     // Presentation of a refinement can be reported just after the next drawable
     // arrives. Keep the last picture visible without blocking the render thread.
     func deferForPresentation(_ intent: PhotoTransitionIntent, output: Output) -> Bool {
+        // A new step can arrive before the ordinary still has been drawn.
+        // Reuse only the immutable, visibly presented incoming flow texture.
+        if let old = active, old.intent.generation != intent.generation,
+           old.intent.to == intent.from, capture?.output == output,
+           let flow = old.flow, let incoming = old.incoming, flow.submitted,
+           old.intent.scrub == nil {
+            surface = incoming
+            active = nil
+            capture = Capture(owner: intent.from, output: output, presentation: flow.presentation, stable: false)
+        }
         guard active == nil, attempted != intent.generation, let capture,
               capture.owner == intent.from, capture.output == output,
               capture.presentation.outcome == nil else { return false }
@@ -265,14 +289,18 @@ final class PhotoTransitionRenderer {
             active = Active(intent: intent, started: time, incoming: incoming, program: program, flow: flow)
         }
         guard let active else { return nil }
-        let fraction = PhotoBlend.fraction(elapsedMS: (time - active.started) * 1000, durationMS: Double(intent.durationMS))
-        guard fraction < 1 else { end(); return nil }
+        let progress = intent.scrub?.sample(at: time, durationMS: Double(intent.durationMS))
+        let fraction = progress?.fraction ?? PhotoBlend.fraction(elapsedMS: (time - active.started) * 1000,
+                                                                 durationMS: Double(intent.durationMS))
+        let advancing = progress?.held != true
+        if advancing && fraction >= 1 { end(); return nil }
         // The slide leaves and reaches rest gently while the dissolve keeps a linear-light mix.
         let travel = fraction * fraction * (3 - 2 * fraction)
         let shift = intent.style == .slide
             ? PhotoBlend.slideShift(width: output.width, fraction: travel, direction: intent.direction) : 0
-        return Frame(style: intent.style, outgoing: outgoing, transfer: output.transfer, fraction: fraction, shift: shift,
-                     incoming: active.incoming, program: active.program, flow: active.flow)
+        return Frame(style: intent.style, outgoing: outgoing, transfer: output.transfer, fraction: fraction,
+                     advancing: advancing, shift: shift, incoming: active.incoming,
+                     program: active.program, flow: active.flow)
     }
 
     /// One BGRA8 surface for the 6144 × 3456 backing store of a scaled

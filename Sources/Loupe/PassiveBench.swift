@@ -87,7 +87,8 @@ import LoupeRender
             let store = ThumbnailStore(directory: root, reader: reader, thumbSize: 512, limitBytes: 200 << 20)
             var stamps = [URL: FileStamp]()
             for url in files { stamps[url] = try await reader.stamp(url, priority: 0) }
-            await store.enablePassiveLibrary(classifier)
+            await store.pausePassiveLibrary(true)
+            await store.enablePassiveLibrary(classifier, providers: LibraryCommands.providers, priority: LibraryCommands.priorityPreview)
             let request = ThumbnailRequest(files: files, current: 0, visible: [0,1], isKey: true, isHome: true, visibleOnly: true)
             await store.setRequest(window: 1, request, stamps: stamps)
             let deadline = ContinuousClock.now + .seconds(120)
@@ -100,12 +101,28 @@ import LoupeRender
             }
             while try count(thumbs, "thumbs") < 2, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(100)) }
             guard try count(thumbs, "thumbs") == 2 else { throw Failure.coverage }
-            await store.setRequest(window: 1, nil, stamps: [:])
+            let focused = CommandLine.arguments.contains("--focus-preview")
+            if !focused { await store.setRequest(window: 1, nil, stamps: [:]) }
+            await store.pausePassiveLibrary(false)
             let start = ContinuousClock.now
             print("LEFT", try count(thumbs,"thumbs"), files.count)
             fflush(stdout)
+            if focused {
+                while try count(db,"library_scores") == 0, ContinuousClock.now < deadline {
+                    try await Task.sleep(for:.milliseconds(20))
+                }
+                print("FIRST",try count(db,"library_scores"),ContinuousClock.now-start)
+            }
             while try count(db, "library_scores") < files.count, ContinuousClock.now < deadline {
                 try await Task.sleep(for: .milliseconds(200))
+            }
+            for provider in LibraryCommands.providers {
+                var covered = 0
+                try db.query("SELECT COUNT(DISTINCT file_id) FROM library_scores WHERE provider=?", [.text(provider)]) {
+                    covered = Int($0.int(0))
+                }
+                print("PROVIDER", covered, files.count)
+                guard covered == files.count else { throw Failure.coverage }
             }
             print("COMPLETE",try count(thumbs,"thumbs"),try count(db,"library_scores"),ContinuousClock.now-start)
             guard try count(thumbs,"thumbs") == files.count, try count(db,"library_scores") == files.count else { throw Failure.coverage }

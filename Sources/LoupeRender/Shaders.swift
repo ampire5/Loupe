@@ -469,6 +469,154 @@ enum Shaders {
         return encodeOutput(displayGrain(c,1.f,in.levelPos,in.position.xy,grainTexture,grain),inverse);
     }
 
+    // All panels of a collage share a resident image pyramid. The fragment samples only panels
+    // whose feathered rectangles contain the pixel. No intermediate drawable-sized textures.
+    struct MontageUniforms {
+        float2 viewSize;
+        float softness;
+        uint count;
+        uint curved;
+        uint mirror; // 0 background, 1 soft margins, 2 sharp margins
+        float2 axes;
+        float foldOpacity;
+    };
+    struct MontagePanelUniforms {
+        float4 rect;
+        float4 source;
+        float2 extent;
+        float2 levelSize;
+        int4 orient;
+        float2 shift;
+        uint columns;
+        uint pad;
+        TransparencyParams backdrop;
+        GrainParams grain;
+    };
+
+    static float montageMask(float2 position, constant MontagePanelUniforms& panel,
+                             constant MontageUniforms& info) {
+        float spread = info.softness;
+        float2 p = position;
+        if (info.curved != 0 && spread > 0.5) {
+            float2 uv = position / info.viewSize;
+            p += spread * 0.64 * float2(sin(uv.y * 5.3 + 0.2), sin(uv.x * 6.2 - 1.05));
+        }
+        float2 lo = panel.rect.xy;
+        float2 hi = lo + panel.rect.zw;
+        if (spread < 0.5) {
+            return all(position >= lo) && all(position < hi) ? 1.0 : 0.0;
+        }
+        float2 distance = min(p - lo, hi - p);
+        float2 local = position - lo;
+        // Keep the outside of the screen opaque, even for curved seams.
+        for (uint i = 0; i < 2; i++) {
+            if ((lo[i] < 0.01 && local[i] < panel.rect[i + 2] * 0.5) ||
+                (hi[i] >= info.viewSize[i] - 0.01 && local[i] > panel.rect[i + 2] * 0.5)) {
+                distance[i] = spread;
+            }
+        }
+        float2 coverage = smoothstep(float2(-spread), float2(spread), distance);
+        return coverage.x * coverage.y;
+    }
+
+    static float4 montageSample(float2 position, constant MontagePanelUniforms& panel,
+                                constant MontageUniforms& info, bool lead,
+                                texture2d_array<float, access::sample> slots,
+                                texture3d<float, access::sample> lut,
+                                texture3d<float, access::sample> from,
+                                constant ColorLUTParams& cube,
+                                texture2d_array<float, access::sample> grainTexture) {
+        constexpr sampler sampleTile(coord::pixel, address::clamp_to_edge, filter::linear);
+        float2 uv = panel.source.xy + (position - panel.rect.xy) * (panel.source.zw / panel.rect.zw);
+        if (lead && any(info.axes != 0.0)) {
+            // Reflect only the far half-space, before orientation and tile selection.
+            float2 side = sign(info.axes);
+            uv -= 2.0 * side * max(side * uv - info.axes, 0.0);
+        }
+        float2 nearest = clamp(uv, 0.0, 1.0);
+        float overscan = length((uv - nearest) * panel.rect.zw / panel.source.zw);
+        if (overscan > 0.0 && info.mirror != 0) {
+            uv = 1.0 - abs(fract(uv * 0.5) * 2.0 - 1.0);
+        } else uv = nearest;
+        float2 p = orientedToStored(panel.orient, panel.shift, uv * panel.extent);
+        p = clamp(p, float2(0.5), panel.levelSize - 0.5);
+        uint2 slot = uint2(p) / kTileSize;
+        float2 local = p - float2(slot * kTileSize) + float(kApron);
+        uint slice = slot.y * panel.columns + slot.x;
+        float4 sample = slots.sample(sampleTile, local, slice);
+        if (info.mirror == 1 && overscan > 0.0) {
+            // Defocus reflected margins without allocating a blurred image. The tile's
+            // eight-pixel apron keeps the four taps valid, even beside a tile boundary.
+            float radius = min(4.0, overscan * 0.05);
+            float2 low = max(float2(radius + 0.5), 0.5 - p + local);
+            float2 high = min(float2(kSlotSize - 0.5 - radius), panel.levelSize - 0.5 - p + local);
+            float2 c0 = clamp(local - float2(radius, radius), low, max(low, high));
+            float2 c1 = clamp(local + float2(radius, radius), low, max(low, high));
+            sample = (sample + slots.sample(sampleTile, c0, slice)
+                       + slots.sample(sampleTile, c1, slice)
+                       + slots.sample(sampleTile, float2(c0.x, c1.y), slice)
+                       + slots.sample(sampleTile, float2(c1.x, c0.y), slice)) * 0.2;
+        }
+        float4 c = colorCube(sample, lut, from, cube);
+        float alpha = kAlpha ? c.a : 1.0;
+        if (kAlpha) c = composite(c, panel.backdrop, position);
+        c = displayGrain(c, alpha, p, position, grainTexture, panel.grain);
+        if (info.mirror == 1) c.rgb *= 1.0 - 0.32 * smoothstep(0.0, 44.0, overscan);
+        return c;
+    }
+
+    struct MontageVarying { float4 position [[position]]; };
+    vertex MontageVarying montageVertex(uint vid [[vertex_id]]) {
+        float2 corner = float2((vid << 1) & 2, vid & 2);
+        MontageVarying out;
+        out.position = float4(corner * 2.0 - 1.0, 0.0, 1.0);
+        return out;
+    }
+
+    fragment float4 montageFragment(MontageVarying in [[stage_in]],
+                                     constant MontageUniforms& info [[buffer(0)]],
+                                     constant MontagePanelUniforms* panels [[buffer(1)]],
+                                     constant ColorLUTParams& cube [[buffer(2), function_constant(kColorLUT)]],
+                                     constant float4& background [[buffer(3)]],
+                                     texture2d_array<float, access::sample> first [[texture(0)]],
+                                     texture2d_array<float, access::sample> second [[texture(1)]],
+                                     texture2d_array<float, access::sample> third [[texture(2)]],
+                                     texture1d<float, access::sample> inverse [[texture(3), function_constant(kCurveTable)]],
+                                     texture3d<float, access::sample> lut [[texture(4), function_constant(kColorLUT)]],
+                                     texture3d<float, access::sample> from [[texture(5), function_constant(kColorLUT)]],
+                                     texture2d_array<float, access::sample> grainTexture [[texture(6)]],
+                                     texture2d_array<float, access::sample> fourth [[texture(7)]],
+                                     texture2d_array<float, access::sample> fifth [[texture(8)]]) {
+        if (info.mirror == 0) {
+            float2 uv = panels[0].source.xy + (in.position.xy - panels[0].rect.xy)
+                        * (panels[0].source.zw / panels[0].rect.zw);
+            if (any(uv < 0.0) || any(uv >= 1.0)) return background;
+        }
+        float3 sum = 0.0;
+        float weight = 0.0;
+        for (uint i = 0; i < info.count; i++) {
+            float w = montageMask(in.position.xy, panels[i], info);
+            if (w <= 0.0) continue;
+            float4 c;
+            switch (i) {
+            case 0:
+                c = montageSample(in.position.xy, panels[i], info, true, first, lut, from, cube, grainTexture);
+                if (info.foldOpacity < 1.0) {
+                    float4 original = montageSample(in.position.xy, panels[i], info, false, first, lut, from, cube, grainTexture);
+                    c = mix(original, c, info.foldOpacity);
+                }
+                break;
+            case 1: c = montageSample(in.position.xy, panels[i], info, false, second, lut, from, cube, grainTexture); break;
+            case 2: c = montageSample(in.position.xy, panels[i], info, false, third, lut, from, cube, grainTexture); break;
+            case 3: c = montageSample(in.position.xy, panels[i], info, false, fourth, lut, from, cube, grainTexture); break;
+            default: c = montageSample(in.position.xy, panels[i], info, false, fifth, lut, from, cube, grainTexture); break;
+            }
+            sum += w * c.rgb;
+            weight += w;
+        }
+        return weight > 0.0 ? encodeOutput(float4(sum / weight, 1.0), inverse) : background;
+    }
+
     // ---- resample -------------------------------------------------------------------------
     //
     // M3a spec §3.2: a separable filter in linear light over the drawable, 16×16 threads per group, dispatched with

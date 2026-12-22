@@ -136,7 +136,7 @@ extension ThumbnailStore {
         uncommitted = []
         if passive.enabled, let first = batch.first, let latest = passive.last?.url,
            latest.deletingLastPathComponent() == first.url.deletingLastPathComponent() {
-            queuePreviews(first.item.id, url: first.url)
+            queuePreviews(ids[latest] ?? first.item.id, url: latest)
         }
         for (url, _) in batch {
             removeMade(url)

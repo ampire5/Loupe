@@ -66,6 +66,7 @@ private let profileText = "# private configuration\n[classes]\nCAT=cat\nDOG=dog\
     edited.cinematicCloseUps = true
     edited.cinematicEnding = .subject
     edited.cinematicMaxZoom = 2.5
+    edited.cinematicFinalCrop = 35
     edited.cinematicIntensity = 0.85
     edited.cinematicMoveMilliseconds = 1800
     edited.cinematicPauseMilliseconds = 600

@@ -26,6 +26,29 @@ struct CinematicSubjects {
         }
     }
 
+    /// Only explicit detector cues or distinct people activate group-only details.
+    /// A group in the profile can also be a single subject with several features.
+    static func groupedDetails(_ boxes: SubjectBoxes, framing: DetectorFraming) -> Set<SubjectKind> {
+        guard !framing.directorGroupOnly.isEmpty else { return [] }
+        var found = Set<SubjectKind>()
+        var head = boxes.faces.lazy.compactMap(SubjectFraming.validRect).first
+        func separate(_ rects: [CGRect]) -> Bool {
+            guard let first = rects.lazy.compactMap(SubjectFraming.validRect).first else { return false }
+            return rects.contains { SubjectFraming.validRect($0).map { !$0.intersects(first) } ?? false }
+        }
+        if separate(boxes.people) || separate(boxes.faces) { return framing.directorGroupOnly }
+        for detection in boxes.detections where detection.score >= framing.score {
+            guard let rect = SubjectFraming.validRect(detection.rect) else { continue }
+            found.insert(detection.kind)
+            if framing.heads.contains(detection.kind) {
+                if let head, !head.intersects(rect) { return framing.directorGroupOnly }
+                if head == nil { head = rect }
+            }
+        }
+        let matched = framing.directorContext.contains { $0.parts.allSatisfy(found.contains) }
+        return matched ? framing.directorGroupOnly : []
+    }
+
     private static func head(_ kind: SubjectKind, framing: DetectorFraming) -> Bool {
         kind == .face || framing.heads.contains(kind)
     }
@@ -34,7 +57,7 @@ struct CinematicSubjects {
 
     private static let handNames: Set<String> = ["hand", "hands", "palm", "palms", "wrist", "wrists", "finger", "fingers", "thumb", "thumbs"]
 
-    private static func handDetail(_ kind: SubjectKind) -> Bool {
+    static func handDetail(_ kind: SubjectKind) -> Bool {
         let words = kind.rawValue.split(separator: "-").map(String.init)
         if words.count == 1 { return handNames.contains(words[0]) }
         if words.count == 2 {

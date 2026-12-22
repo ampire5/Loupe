@@ -1,5 +1,77 @@
 import Foundation
 
+/// Apply extra magnification once, from the unmodified resting frame.
+/// The existing solver may shift the centre or reduce the requested scale.
+package struct FinalCrop: Sendable {
+    package let base: ViewTransform
+    private let composition: SubjectComposition
+    private let limit: Double
+
+    /// Normalised subject bounds for reframing a planned shot in another viewport.
+    /// Preserve all selected instances and keep the partner of a contextual pair.
+    package var subjectBounds: CGRect? {
+        let region = composition.objects.reduce(composition.interaction ?? .null) { $0.union($1) }
+        return SubjectFraming.validRect(region)
+    }
+
+    package init(base: ViewTransform, composition: SubjectComposition, limit: Double) {
+        self.base = base
+        self.composition = composition
+        self.limit = limit
+    }
+
+    /// An explicit magnification relative to profile framing. Keep the same hard
+    /// protection constraints as Final Crop, including every member of a group.
+    package func tuned(_ multiplier: Double) -> ViewTransform {
+        guard multiplier != 1, multiplier.isFinite, multiplier > 0 else { return base }
+        if multiplier > 1 { return applying(Int(((multiplier-1)*100).rounded())) }
+        let scale = max(base.fitScale, base.scale * multiplier)
+        return composition.resolve(base.withMode(.actual(scale)), autoZoom: false, size: 1,
+                                   preferredCenter: base.center).transform
+    }
+
+    package func applying(_ percent: Int) -> ViewTransform {
+        guard percent > 0 else { return base }
+        let amount = Double(min(100, percent)) / 100
+        let pair = composition.interaction.flatMap { rect in
+            FramingEvaluation.visibility(FramingEvaluation.project(rect, in: base)) >= 0.999 ? rect : nil
+        }
+        // A pair needs space around both subjects. Saturate the extra zoom
+        // gradually, while allowing a centre adjustment even at the scale cap.
+        let gain = pair == nil ? amount : amount / (1 + 2 * amount)
+        let scale = max(base.scale, min(limit, base.scale * (1 + gain)))
+        guard scale > base.scale || pair != nil else { return base }
+        var protected = composition
+        protected.panOverflow = .fit
+        // Tighten the sizing circles around their own centres. The model's
+        // hard crop limits and protection margins stay at original size.
+        if !composition.circles.isEmpty {
+            let inset = (1 - base.scale / scale) / 2
+            let support = composition.circles.reduce(CGRect.null) { union, circle in
+                let r = circle.rect
+                return union.union(r.insetBy(dx: r.width * inset, dy: r.height * inset))
+            }
+            protected.support = SubjectFraming.validRect(support)
+        }
+        var center = base.center
+        if let pair {
+            let strength = amount / (amount + 0.2)
+            center.x += (pair.midX - center.x) * strength
+            center.y += (pair.midY - center.y) * strength
+            let padded = pair.insetBy(dx: -pair.width * 0.1, dy: -pair.height * 0.1)
+            let room = padded.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+            let fits = room.width * base.imageSize.width * base.scale <= base.viewSize.width
+                && room.height * base.imageSize.height * base.scale <= base.viewSize.height
+            protected.support = (protected.support ?? protected.frame).union(fits ? room : pair)
+        }
+        let result = protected.resolve(base.withMode(.actual(scale)), autoZoom: false,
+                                       size: 1, preferredCenter: center).transform
+        guard result.scale >= base.scale else { return base }
+        if pair != nil, result.center != base.center { return result }
+        return result.scale > base.scale + 1e-9 ? result : base
+    }
+}
+
 extension SubjectComposition {
     public enum Adjustment: Equatable, Sendable {
         case none, shifted, zoomedOut, blocked

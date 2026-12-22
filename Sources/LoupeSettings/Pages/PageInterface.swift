@@ -110,6 +110,8 @@ extension SettingsPanel {
                         description: "0–3000 ms."),
                 .number("cinematic-max-zoom", "Maximum magnification", unit: "× Fit", step: 0.1,
                         description: "1–4 times the size of the whole fitted photo."),
+                .number("cinematic-final-crop", "Final crop", unit: "%", step: 1,
+                        description: "0–100% extra zoom in SmartZoom Auto and the final Cinema shot, within crop and zoom limits. 0 keeps the original framing."),
                 .number("cinematic-intensity", "Movement strength", step: 0.1,
                         description: "0–1. Lower values keep more of the photo in view."),
             ]),

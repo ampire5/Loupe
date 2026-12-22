@@ -17,6 +17,10 @@ public struct SubjectBoxes: Codable, Equatable, Sendable {
     /// What the custom detector found (`ModelDetector`, detector.conf's model and classes), each with its
     /// confidence; empty when it was not looked for. `boxes(_:)` gives those at `SubjectFraming.detector.score` or more.
     public var detections: [Detection] = []
+    /// Body landmarks in oriented photo coordinates, in MontageEdit's joint order.
+    /// A missing value means pose analysis was not requested. An empty array is a completed request.
+    package var poses: [[Int: CGPoint]]? = nil
+    package var poseAspect: CGFloat? = nil
     /// A box of a class of the custom detector and how sure the model is of it.
     public struct Detection: Codable, Equatable, Sendable {
         public var kind: SubjectKind
@@ -81,13 +85,15 @@ public struct SubjectBoxes: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case version, faces, people, objects, saliency, detections, searched, applied, proxySide, analysisID
+        case version, faces, people, objects, saliency, detections, searched, applied, proxySide, analysisID, poses, poseAspect
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         analysisID = try c.decodeIfPresent(String.self, forKey: .analysisID)
         version = try c.decode(Int.self, forKey: .version)
+        poses = try c.decodeIfPresent([[Int: CGPoint]].self, forKey: .poses)
+        poseAspect = try c.decodeIfPresent(CGFloat.self, forKey: .poseAspect)
         faces = try c.decode([CGRect].self, forKey: .faces)
         people = try c.decode([CGRect].self, forKey: .people)
         objects = try c.decode([CGRect].self, forKey: .objects)
@@ -157,4 +163,79 @@ public struct SubjectKind: Hashable, Codable, Sendable, CustomStringConvertible 
     }
 
     public var description: String { rawValue }
+}
+
+extension SubjectBoxes {
+    /// Playback may visit two measured subregions of a single subject
+    /// sequentially. Simultaneous inserts have a separate per-parent limit.
+    package func inspectionRoute(_ framing: DetectorFraming) -> [Detection] {
+        guard !framing.insetKinds.isEmpty, !framing.pairedKinds.isEmpty,
+              detections.count <= 256, (poses?.count ?? 0) <= 1 else { return [] }
+        let owners = people + detections.filter {
+            framing.panelPeople.contains($0.kind) && $0.score >= framing.score
+        }.map(\.rect)
+        for regions in [owners, faces] {
+            if let first = regions.first, regions.contains(where: { !first.intersects($0) }) { return [] }
+        }
+        let parents = detections.filter { framing.pairedKinds.contains($0.kind) && $0.score >= framing.score }
+        guard parents.count == 1, let parent = parents.first?.rect else { return [] }
+        let candidates = detections.filter {
+            framing.insetKinds.contains($0.kind) && parent.contains($0.rect)
+                && $0.rect.width * $0.rect.height < 0.15 * parent.width * parent.height
+        }
+        let ordered = MontageEdit.montageHits(candidates,score:framing.score)
+        guard let first = ordered.first else { return [] }
+        guard let second = ordered.dropFirst().first(where: {
+            !first.rect.intersects($0.rect) && first.kind == $0.kind
+        }) else { return [first] }
+        return [first,second]
+    }
+
+    /// Work on a framing copy. Raw boxes remain available for overlays and cache reuse.
+    package func pairedForFraming(_ framing: DetectorFraming) -> Self {
+        guard !framing.pairedKinds.isEmpty, detections.count >= 2, detections.count <= 256 else { return self }
+        let selected = detections.filter { framing.pairedKinds.contains($0.kind) && $0.score >= framing.score }
+        guard selected.count >= 2 else { return self }
+        let hits = MontageEdit.montageHits(selected, score: framing.score)
+        let owners = people + detections.filter {
+            framing.panelPeople.contains($0.kind) && $0.score >= framing.score
+        }.map(\.rect)
+        func owner(_ r: CGRect) -> Int? {
+            let p = CGPoint(x:r.midX,y:r.midY)
+            return owners.indices.filter { owners[$0].contains(p) }.min {
+                owners[$0].width * owners[$0].height < owners[$1].width * owners[$1].height
+            }
+        }
+        let ids = hits.map { owner($0.rect) }
+        var result = self
+        var used = Set<Int>()
+        var combined = [Detection]()
+        for i in hits.indices where !used.contains(i) {
+            let a = hits[i].rect
+            var nearest: Int?
+            var best = CGFloat.infinity
+            for j in hits.indices where j > i && !used.contains(j) && hits[i].kind == hits[j].kind && ids[i] == ids[j] {
+                let b = hits[j].rect
+                let w = (a.width+b.width)/2, h = (a.height+b.height)/2
+                let dx = abs(a.midX-b.midX)/w, dy = abs(a.midY-b.midY)/h
+                guard min(a.width,b.width) >= 0.48*max(a.width,b.width),
+                      min(a.height,b.height) >= 0.48*max(a.height,b.height),
+                      dx >= 0.52, dx <= 2.05, dy <= min(0.88,0.75*dx),
+                      ids[i] != nil || owners.isEmpty else { continue }
+                let cost = hypot(dx-1,dy)
+                if cost < best { best = cost; nearest = j }
+            }
+            if let j = nearest {
+                used.insert(j)
+                combined.append(.init(kind:hits[i].kind,rect:a.union(hits[j].rect),
+                                      score:min(hits[i].score,hits[j].score)))
+            } else {
+                combined.append(hits[i])
+            }
+        }
+        guard !used.isEmpty else { return self }
+        result.detections.removeAll { framing.pairedKinds.contains($0.kind) && $0.score >= framing.score }
+        result.detections.append(contentsOf:combined)
+        return result
+    }
 }

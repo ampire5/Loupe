@@ -161,3 +161,25 @@ struct CinematicPathTests {
         #expect(plan(enlarged, mode: .off).views.isEmpty)
     }
 }
+
+extension CinematicPathTests {
+    @Test func enlargedLandscapeCanFillWidthWithoutLosingProtectedBounds() throws {
+        let view = ViewTransform(imageSize:CGSize(width:800,height:600),viewSize:CGSize(width:1600,height:900))
+        let kind = try #require(SubjectKind(rawValue:"cat"))
+        var options = CompositionOptions()
+        options.maxZoom = 1.5
+        options.margin = 0
+        options.maxCrop[kind] = 0
+        func shot(_ bounds: CGRect) throws -> ViewTransform {
+            let boxes = SubjectBoxes(faces:[],people:[],objects:[],saliency:[],
+                                     detections:[.init(kind:kind,rect:bounds,score:1)])
+            let plan = CinematicPath.plan(from:view,boxes:boxes,chain:[kind],options:options,
+                size:1,maximumFitScale:3,intensity:1,director:true,framing:.init())
+            return try #require(plan.views.last)
+        }
+        let close = try shot(CGRect(x:0.35,y:0.35,width:0.25,height:0.25))
+        #expect(close.scale >= 2)
+        let wide = try shot(CGRect(x:0.15,y:0.05,width:0.7,height:0.90))
+        #expect(wide.scale <= 1.5 / 0.90 + 0.0001)
+    }
+}

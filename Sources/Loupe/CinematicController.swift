@@ -33,7 +33,8 @@ final class CinematicFlight: ViewerMotion {
 
 /// One route owns the transform until a gesture takes over, the visit changes, or the route finishes.
 @MainActor final class CinematicController {
-    struct Configuration: Equatable {
+    struct Configuration: Equatable, Sendable {
+        var emphasis: CompositionOptions.Emphasis = .narrative
         var enabled = false
         var closeUps = false
         var attention = false
@@ -45,6 +46,7 @@ final class CinematicFlight: ViewerMotion {
         var movementMS = 1_400
         var pauseMS = 300
         var maximumFitScale = 2.0
+        var finalCrop = 0
         var intensity = 0.8
         var maximumStops = 4
         var transitionMS = 0
@@ -114,6 +116,7 @@ final class CinematicFlight: ViewerMotion {
     var fit: ViewTransform? { route?.fit }
     // Per viewer, retain no images. Repeated previews and revisits share a turn.
     private var recentDirectors: [(url: URL, turn: Int)] = []
+    private(set) var restingCrop: (visit: Visit, crop: FinalCrop)?
     private var directorSequence = 0
     var visit: Visit? { route?.visit }
     var needsAppearance: Bool { route.map { $0.request == nil && $0.firstPresentation == nil } ?? false }
@@ -122,6 +125,7 @@ final class CinematicFlight: ViewerMotion {
 
     func begin(_ visit: Visit, fit: ViewTransform, configuration: Configuration) {
         cancel()
+        restingCrop = nil
         sequence &+= 1
         let id = sequence
         route = Route(id: id, visit: visit, fit: fit, configuration: configuration)
@@ -154,7 +158,12 @@ final class CinematicFlight: ViewerMotion {
             expireDetection()
             return
         } else {
-            let config = current.configuration
+            var config = current.configuration
+            if let cue = plan.action {
+                config.movementMS = Int((Double(config.movementMS)/cue.speed).rounded())
+                config.pauseMS = Int((Double(config.pauseMS)*cue.dwell).rounded())
+                route?.configuration = config
+            }
             let turn = recentDirectors.first { $0.url == visit.url }?.turn ?? directorSequence
             var stops = plan.stops(from: current.fit, style: config.style, ending: config.ending,
                                         maximumStops: config.maximumStops, variation: config.movementMS > 0 ? turn : 0)
@@ -165,10 +174,17 @@ final class CinematicFlight: ViewerMotion {
                 wide.center = CGPoint(x: 0.5, y: 0.5)
                 stops = [wide, current.fit]
             }
-            route?.targets = stops
             if config.maximumStops != 2, config.movementMS > 0 {
                 route?.timing = plan.timing(for: stops, from: current.fit, style: config.style)
             }
+            if !config.panOnly, config.ending != .overview, config.ending != .original,
+               let crop = plan.finalCrop(for: stops.last ?? current.fit) {
+                restingCrop = (visit, crop)
+                let target = crop.applying(config.finalCrop)
+                if !stops.isEmpty { stops[stops.count - 1] = target }
+                else if target != current.fit { stops = [target] }
+            }
+            route?.targets = stops
         }
         startWhenReady()
     }
@@ -258,7 +274,7 @@ final class CinematicFlight: ViewerMotion {
     private func startWhenReady() {
         guard let current = route, current.firstPresentation != nil, current.leg == nil,
               let targets = current.targets else { return }
-        guard let first = targets.first, let last = targets.last else { finish(.staticFrame); return }
+        guard let last = targets.last else { finish(.staticFrame); return }
         if current.transition != nil {
             schedule(after: current.configuration.presentationTimeout, id: current.id) { camera in
                 if let pending = camera.route { camera.settleWithoutMotion(pending) }
@@ -287,23 +303,23 @@ final class CinematicFlight: ViewerMotion {
             if recentDirectors.count > 64 { recentDirectors.removeLast() }
             directorSequence &+= 1
         }
-        startLeg(from: current.fit, to: first, final: targets.count == 1, config: current.configuration)
+        startLeg(from: current.fit, config: current.configuration)
     }
 
     private func advance(after first: ViewTransform) {
         guard let current = route, let targets = current.targets,
               targets.indices.contains(current.targetIndex + 1) else { finish(.settled); return }
         route?.targetIndex += 1
-        startLeg(from: first, to: targets[current.targetIndex + 1], final: current.targetIndex + 2 == targets.count,
-                 config: current.configuration)
+        startLeg(from: first, config: current.configuration)
     }
 
-    private func startLeg(from: ViewTransform, to: ViewTransform, final: Bool, config: Configuration) {
-        guard let owner = route?.visit.url else { return }
-        let move = CinematicMove(from: from, to: to, style: config.style, baseMS: config.movementMS,
-                                 final: final, intensity: config.panOnly ? 0 : config.intensity, maximumFitScale: config.maximumFitScale,
-                                 travel: route?.beat.travel ?? 1)
-        let leg = CinematicFlight(owner: owner, from: from, to: to, started: CACurrentMediaTime(), move: move)
+    private func startLeg(from: ViewTransform, config: Configuration) {
+        guard let current = route, let targets = current.targets else { return }
+        let owner = current.visit.url
+        let (move, index) = config.flight(from: from, targets: targets, index: current.targetIndex, timing: current.timing)
+        let destination = targets[index]
+        route?.targetIndex = index
+        let leg = CinematicFlight(owner: owner, from: from, to: destination, started: CACurrentMediaTime(), move: move)
         route?.leg = leg
         onFrames?(leg, true)
     }
@@ -327,5 +343,25 @@ final class CinematicFlight: ViewerMotion {
         wait = nil
         if let leg = current.leg { onFrames?(leg, false) }
         onResolved?(current.visit, outcome)
+    }
+}
+
+extension CinematicController.Configuration {
+    /// Both playback and the sample histogram must skip a waypoint flown through without a pause.
+    func flight(from: ViewTransform, targets: [ViewTransform], index: Int,
+                timing: [CinematicPlan.Timing]) -> (CinematicMove, Int) {
+        func leg(_ i: Int, _ start: ViewTransform) -> CinematicMove {
+            CinematicMove(from: start, to: targets[i], style: style, baseMS: movementMS,
+                          final: i == targets.count - 1, intensity: panOnly ? 0 : intensity,
+                          maximumFitScale: maximumFitScale, travel: timing.indices.contains(i) ? timing[i].travel : 1)
+        }
+        let move = leg(index, from)
+        let next = index + 1
+        if style == .director, maximumStops != 2, targets.indices.contains(next), timing.indices.contains(next),
+           let joined = move.continuing(from: from, through: targets[index], to: targets[next],
+                                        next: leg(next, targets[index]), interest: timing[index].hold) {
+            return (joined, next)
+        }
+        return (move, index)
     }
 }

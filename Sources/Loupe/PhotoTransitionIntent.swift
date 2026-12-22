@@ -1,5 +1,6 @@
 import Foundation
 import LoupeCore
+import os
 
 /// The optional effect for one photo replacement. The renderer can ignore an intent it cannot use.
 struct PhotoTransitionIntent: Equatable, Sendable {
@@ -34,6 +35,7 @@ struct PhotoTransitionIntent: Equatable, Sendable {
         let source: Source
         let configuration: Configuration
         let timestamp: TimeInterval
+        var scrub: PhotoScrub? = nil
     }
 
     enum Event: Sendable {
@@ -50,4 +52,64 @@ struct PhotoTransitionIntent: Equatable, Sendable {
     let from: URL
     let to: URL
     var flow = PhotoOpticalFlowOptions()
+    var scrub: PhotoScrub? = nil
+}
+
+/// The pointer controls progress until release. The render thread anchors playback on its next
+/// presentation timestamp, without replaying time spent waiting for the incoming photo.
+final class PhotoScrub: Sendable, Equatable {
+    struct Sample: Equatable, Sendable {
+        let fraction: Double
+        let held: Bool
+
+        var finished: Bool { !held && fraction >= 1 }
+    }
+
+    private struct State {
+        var fraction: Double
+        var held = true
+        var releasedAt: TimeInterval?
+    }
+
+    private let state: OSAllocatedUnfairLock<State>
+
+    init(fraction: Double) {
+        state = OSAllocatedUnfairLock(initialState: State(fraction: Self.clamped(fraction)))
+    }
+
+    static func == (lhs: PhotoScrub, rhs: PhotoScrub) -> Bool { lhs === rhs }
+
+    var fraction: Double { state.withLock { $0.fraction } }
+    var isHeld: Bool { state.withLock { $0.held } }
+
+    func set(_ fraction: Double) {
+        guard fraction.isFinite else { return }
+        state.withLock { s in
+            s.fraction = Self.clamped(fraction)
+            s.held = true
+            s.releasedAt = nil
+        }
+    }
+
+    func release() {
+        state.withLock { s in
+            guard s.held else { return }
+            s.held = false
+            s.releasedAt = nil
+        }
+    }
+
+    func sample(at time: TimeInterval, durationMS: Double) -> Sample {
+        state.withLock { s in
+            if s.held { return Sample(fraction: s.fraction, held: true) }
+            if s.releasedAt == nil { s.releasedAt = time }
+            let elapsed = max(0, time - (s.releasedAt ?? time))
+            let progress = s.fraction + PhotoBlend.fraction(elapsedMS: elapsed * 1000, durationMS: durationMS)
+            return Sample(fraction: Self.clamped(progress), held: false)
+        }
+    }
+
+    private static func clamped(_ value: Double) -> Double {
+        value.isFinite ? min(1, max(0, value)) : 0
+    }
 }

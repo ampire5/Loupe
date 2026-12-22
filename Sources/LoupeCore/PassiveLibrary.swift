@@ -20,6 +20,10 @@ package typealias PreviewClassifier = @Sendable ([PassivePreview]) async throws 
 struct PassiveLibrary {
     var enabled = false
     var requiredProviders = Set<String>()
+    var fast: PriorityPreview?
+    var focus = [PriorityPreview.Item]()
+    var running = [PriorityPreview.Item]()
+    var focusDeadline = ContinuousClock.now
     var classifier: PreviewClassifier?
     struct Visit: Sendable {
         let seed: Int64
@@ -39,7 +43,7 @@ struct PassiveLibrary {
     var last: (window: Int, url: URL)?
     // One preview batch per process, no parallel workers. See collections-rendering.md.
     static let batch = SubjectIndex.batchSize
-    static let delay: Duration = .seconds(4)
+    static let delay: Duration = .milliseconds(900)
 }
 
 extension ThumbnailStore {
@@ -48,12 +52,16 @@ extension ThumbnailStore {
         resetPassiveJobs()
     }
 
-    package func enablePassiveLibrary(_ classifier: PreviewClassifier?, providers: Set<String> = [], detector: DetectorSetup = .init()) {
+    package func enablePassiveLibrary(_ classifier: PreviewClassifier?, providers: Set<String> = [], detector: DetectorSetup = .init(),
+                                      priority: PriorityPreview? = nil) {
+        let fast = priority.flatMap { classifier != nil && providers.contains($0.provider) ? $0 : nil }
         let passes = detector.passes.map { PassiveDetection($0, combined: detector.analysisID) }
-        if passive.enabled, passive.requiredProviders == providers,
+        if passive.enabled, passive.fast?.provider == fast?.provider, passive.requiredProviders == providers,
            passive.passes.map(\.key) == passes.map(\.key),
            (passive.classifier == nil) == (classifier == nil) { return }
         passive.worker?.cancel()
+        passive.fast = fast
+        passive.focus = []
         passive.passes = passes
         passive.cursor = !passes.isEmpty || (classifier != nil && !providers.isEmpty) ? 0 : nil
         passive.deadline = .now + PassiveLibrary.delay
@@ -61,14 +69,19 @@ extension ThumbnailStore {
         passive.requiredProviders = providers
         passive.enabled = true
         passive.classifier = classifier
+        if fast != nil, let (id, window) = windows.first(where: { $0.value.request.isKey }) {
+            passiveRequest(id, window.request, changed:true)
+            pump()
+        }
         schedulePassive()
     }
 
+    package static let passiveLabelsChanged = Notification.Name("Loupe.passiveLabelsChanged")
     package var libraryRevision: Int { passive.revision }
 
     package func pausePassiveLibrary(_ pause: Bool) {
         passive.paused = pause
-        if pause { passive.worker?.cancel() } else { schedulePassive() }
+        if pause { passive.worker?.cancel() } else { pump(); schedulePassive() }
     }
 
     func resetPassiveJobs() {
@@ -76,6 +89,7 @@ extension ThumbnailStore {
         passive.cursor = nil
         passive.pending.removeAll()
         passive.light.removeAll()
+        passive.focus = []
         passive.last = nil
         passive.revision &+= 1
     }
@@ -83,15 +97,19 @@ extension ThumbnailStore {
     package func passiveInput() {
         guard passive.enabled else { return }
         passive.deadline = .now + PassiveLibrary.delay
-        if passive.processing { passive.worker?.cancel() }
+        if passive.processing && passive.running.isEmpty { passive.worker?.cancel() }
     }
 
     func passiveRequest(_ window: Int, _ request: ThumbnailRequest, changed: Bool) {
         guard passive.enabled, wantsDisk, request.isKey || changed, !request.files.isEmpty else { return }
         let url = request.files[request.files.indices.contains(request.current) ? request.current : 0]
         guard changed || passive.last?.window != window || passive.last?.url != url else { return }
-        passiveInput()
-        passive.last = (window, url)
+        let foreground = request.isKey || !windows.contains { $0.key != window && $0.value.request.isKey }
+        if foreground {
+            passiveInput()
+            focusPreviews(request)
+            passive.last = (window, url)
+        }
         guard let id = ids[url], !provisional.contains(url) else { return }
         if changed {
             guard let db = database() else { return }
@@ -103,8 +121,8 @@ extension ThumbnailStore {
         }
         if changed || !request.isHome {
             queueObjects(id)
+            queuePreviews(id, url: url, foreground: foreground)
         }
-        if changed { queuePreviews(id, url: url) }
         schedulePassive()
     }
 
@@ -115,20 +133,22 @@ extension ThumbnailStore {
         passive.light.append(id)
     }
 
-    func queuePreviews(_ id: Int64, url: URL) {
+    func queuePreviews(_ id: Int64, url: URL, foreground: Bool = true) {
         guard passive.classifier != nil || !passive.passes.isEmpty else { return }
         let dir = url.deletingLastPathComponent()
         guard let folder = folders[dir], !folder.provisional, let location = folder.location else { return }
+        if !foreground, passive.pending.contains(where: { $0.directory == dir }) { return }
         passive.pending.removeAll { $0.directory == dir }
         if passive.pending.count == PassiveLibrary.batch { passive.pending.removeFirst() }
-        passive.pending.append(.init(seed: id, directory: dir, location: location))
+        let visit = PassiveLibrary.Visit(seed: id, directory: dir, location: location)
+        if foreground { passive.pending.append(visit) }
+        else { passive.pending.insert(visit, at:0) }
         schedulePassive()
     }
 
     func schedulePassive() {
         guard passive.enabled, wantsDisk, !passive.paused, !aheadPaused, passive.worker == nil,
-              activity == .idle, jobs.isEmpty, uncommitted.isEmpty,
-              passive.hasWork else { return }
+              activity == .idle, focusReady || (passive.focus.isEmpty && jobs.isEmpty && uncommitted.isEmpty && passive.hasWork) else { return }
         passive.worker = Task(priority: .background) { [weak self] in
             await self?.drainPassive()
         }
@@ -140,7 +160,17 @@ extension ThumbnailStore {
             passive.worker = nil
             schedulePassive()
         }
-        while !Task.isCancelled, wantsDisk, !passive.paused, passive.hasWork {
+        while !Task.isCancelled, wantsDisk, !passive.paused, passive.hasWork || !passive.focus.isEmpty {
+            if !passive.focus.isEmpty {
+                guard activity == .idle, focusReady else { return }
+                if passive.focusDeadline > .now {
+                    try? await Task.sleep(until: passive.focusDeadline, clock: .continuous)
+                    continue
+                }
+                guard let db = database() else { passive.focus = []; return }
+                await classifyFocus(db)
+                continue
+            }
             if passive.deadline > .now {
                 try? await Task.sleep(until: passive.deadline, clock: .continuous)
                 continue
@@ -174,9 +204,14 @@ extension ThumbnailStore {
                 let files = try await Self.missingPreviews(db.subjectIndex.db.path, seed: seed,
                     providers: passive.requiredProviders, passes: passive.passes, classify: classifier != nil)
                 try Task.checkCancellation()
+                // Start with the viewed batch. Preserve sequence order for temporal classifiers.
+                let current = visit == nil ? 0 : (files.firstIndex { $0.id == seed } ?? 0)
+                let start = current - current % PassiveLibrary.batch
                 var cachedIDs = Set<Int64>()
                 var batch = [PassivePreview]()
-                for (position, file) in files.enumerated() {
+                for index in files.indices {
+                    let position = (start + index) % files.count
+                    let file = files[position]
                     await Task.yield()
                     try Task.checkCancellation()
                     guard activity == .idle, jobs.isEmpty, uncommitted.isEmpty else { return }
@@ -219,11 +254,11 @@ extension ThumbnailStore {
                                                 file: file.id, position: position, jpeg: jpeg, boxes: boxes,
                                                 catalog: file.catalog, modified: file.modified, size: file.size))
                     if batch.count == PassiveLibrary.batch {
-                        try await importPreviews(batch, classifier, db)
+                        try await importPreviews(batch, classifier, db, folder: visit?.directory)
                         batch.removeAll()
                     }
                 }
-                if !batch.isEmpty, let classifier { try await importPreviews(batch, classifier, db) }
+                if !batch.isEmpty, let classifier { try await importPreviews(batch, classifier, db, folder: visit?.directory) }
                 try Task.checkCancellation()
                 if let next { passive.cursor = next }
             } catch {
@@ -341,9 +376,16 @@ extension ThumbnailStore {
         return files.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
-    private func importPreviews(_ batch: [PassivePreview], _ classify: PreviewClassifier,
-                                _ db: ThumbnailDatabase) async throws {
-        let results = try await classify(batch)
+    func importPreviews(_ batch: [PassivePreview], _ classify: PreviewClassifier,
+                                _ db: ThumbnailDatabase, folder: URL?, ordered: Bool = true) async throws {
+        try Task.checkCancellation()
+        let results = try await classify(ordered ? batch.sorted { $0.position < $1.position } : batch)
+        var updated = false
+        defer {
+            if updated, let folder {
+                NotificationCenter.default.post(name: Self.passiveLabelsChanged, object: folder)
+            }
+        }
         let allowed = passive.requiredProviders
         let accepted = allowed.isEmpty ? results : results.filter { allowed.contains($0.provider) }
         let grouped = Dictionary(grouping: accepted, by: \.file)
@@ -353,7 +395,7 @@ extension ThumbnailStore {
                 $0.catalog == source.catalog && $0.modified == source.modified && $0.size == source.size
             }) else { continue }
             // All providers for one file commit together, even if navigation interrupts the batch.
-            if try db.subjectIndex.importScores(rows, passive: true) > 0 { passive.revision &+= 1 }
+            if try db.subjectIndex.importScores(rows, passive: true) > 0 { passive.revision &+= 1; updated = true }
             await Task.yield()
         }
     }

@@ -69,6 +69,10 @@ public struct DetectorProfileDraft: Equatable, Sendable {
         values["size"] = "\(size * 100)%"
         values["chain"] = chain.map(\.rawValue).joined(separator: ", ")
         if !creating {
+            if let previous = setup.modes.first(where: { $0.name == name })?.composition {
+                if !previous.holdWeights.isEmpty { values["hold-weights"] = CompositionOptions.priorityText(composition.holdWeights) }
+                if !previous.finishWeights.isEmpty { values["finish-weights"] = CompositionOptions.priorityText(composition.finishWeights) }
+            }
             guard let edited = DetectorSetup.settingValues(values, of: name, in: text) else { throw Invalid.missing }
             return edited
         }

@@ -19,17 +19,28 @@ public enum CinematicEnding: String, CaseIterable, Sendable {
 /// The composition solver supplies up to four protected views in profile order.
 /// Keep the destination separate so a shorter route can still arrive there.
 package struct CinematicPlan: Sendable {
+    package var action: CameraAction?
     package var views: [ViewTransform]
     var opensWithGroup: Bool
     var primary: ViewTransform?
     var ambiguous: Bool
     var attention: CameraAttention?
     var alternatives: [ViewTransform] = []
+    var finalCrops: [FinalCrop] = []
+    package func finalCrop(for view: ViewTransform) -> FinalCrop? {
+        finalCrops.first { $0.base == view }
+    }
     var closerEndings: [(ViewTransform, ViewTransform)] = []
     var preferredEndings: [ViewTransform] = []
     var weights: [SubjectKind: Double] = [:]
+    var holdWeights: [SubjectKind: Double] = [:]
+    var finishWeights: [SubjectKind: Double] = [:]
     var referenceScene: DirectorScene?
+    var contextPair: SubjectKind?
     var subjectsByView: [(ViewTransform, SubjectKind)] = []
+    package func subject(for view: ViewTransform) -> SubjectKind? {
+        subjectsByView.first { $0.0 == view }?.1
+    }
     var skipRepeats = true
 
     package init(views: [ViewTransform], opensWithGroup: Bool = false,
@@ -42,6 +53,25 @@ package struct CinematicPlan: Sendable {
 
     package func stops(from start: ViewTransform, style: CinematicStyle, ending: CinematicEnding,
                        maximumStops: Int, variation: Int = 0) -> [ViewTransform] {
+        let route = defaultStops(from: start, style: style, ending: ending, maximumStops: maximumStops, variation: variation)
+        guard !finishWeights.isEmpty, maximumStops > 0, ending != .original, ending != .overview else { return route }
+        // Rank only eligible, protected shots. Keep the original ending on ties.
+        let original = route.last ?? start
+        func priority(_ view: ViewTransform) -> Double {
+            subject(for: view).flatMap { finishWeights[$0] } ?? 1
+        }
+        var chosen = original
+        for candidate in route + views where !Self.same(start, candidate) && priority(candidate) > priority(chosen) {
+            chosen = candidate
+        }
+        guard priority(chosen) > priority(original) else { return route }
+        var revised = route.filter { Self.distance($0, chosen) >= 0.08 && subject(for: $0) != subject(for: chosen) }
+        if revised.count >= min(style.limit, maximumStops) { revised.removeLast() }
+        return revised + [chosen]
+    }
+
+    private func defaultStops(from start: ViewTransform, style: CinematicStyle, ending: CinematicEnding,
+                              maximumStops: Int, variation: Int) -> [ViewTransform] {
         guard let first = views.first, maximumStops > 0 else { return [] }
         let final: ViewTransform
         switch ending {
@@ -84,7 +114,19 @@ package struct CinematicPlan: Sendable {
                 let total = travel + step
                 let detour = max(0, total + Self.distance(candidate, final) - direct)
                 let value = reward + min(1, novelty * 3) / (1 + 0.15 * Double(index))
-                let score = value - detour * (style == .explore ? 0.12 : 0.32)
+                var score = value - detour * (style == .explore ? 0.12 : 0.32)
+                if style == .director, let action {
+                    let wide = candidate.scale < final.scale
+                    if action.stage == .opening && wide { score += 0.25 }
+                    if action.stage == .resolution { score -= Double(path.count + 1) * 0.25 }
+                    switch action.grammar {
+                    case .dialogue, .parallel: score += wide ? 0.20 : -0.12
+                    case .exchange, .progression: score += min(0.2,novelty)
+                    case .observation: score -= detour * 0.24
+                    case .accent: score -= Double(path.count + 1) * 0.18
+                    case .cadence, nil: break
+                    }
+                }
                 let next = path + [candidate]
                 if score > bestScore {
                     best = next
@@ -117,7 +159,7 @@ package struct CinematicPlan: Sendable {
             let endings = Set(candidates.indices.dropFirst().filter {
                 preferredEndings.isEmpty || preferredEndings.contains(candidates[$0])
             })
-            var director = CinemaDirector(attention: attention, views: candidates)
+            var director = CinemaDirector(attention: attention, views: candidates, weights: weights)
             return finish(director.choose(original: Array(1...best.count), limit: limit,
                                    automaticEndings: ending == .automatic ? endings : nil,
                                    group: group == best.count && ending != .automatic ? nil : group,
@@ -143,8 +185,48 @@ package struct CinematicPlan: Sendable {
 
 /// Compute timing and the optional pull-back once when a leg starts.
 package struct CinematicMove {
-    package let duration: Double
+    package private(set) var duration: Double
     let pullback: Double
+    private var passage: Passage?
+
+    private struct Passage {
+        let middle: ViewTransform
+        let split: Double
+        let tangent: CGPoint
+        let logScaleSlope: Double
+    }
+
+    /// Join aligned, overlapping pans into a single render-clock flight.
+    /// The Hermite correction has zero displacement at all three planned
+    /// views and the same nonzero velocity on both sides of the middle.
+    package func continuing(from a: ViewTransform, through b: ViewTransform, to c: ViewTransform,
+                            next: CinematicMove, interest: Double) -> Self? {
+        guard duration > 0, next.duration > 0, pullback == 0, next.pullback == 0,
+              a.visibleRect.intersects(b.visibleRect), b.visibleRect.intersects(c.visibleRect) else { return nil }
+        let x = b.center.x - a.center.x, y = b.center.y - a.center.y
+        let u = c.center.x - b.center.x, v = c.center.y - b.center.y
+        let z = log(b.scale / a.scale), q = log(c.scale / b.scale)
+        let w = a.imageSize.width * b.scale / a.viewSize.width
+        let h = a.imageSize.height * b.scale / a.viewSize.height
+        let dot = x * u * w * w + y * v * h * h
+        let alignment = hypot(x * w, y * h) * hypot(u * w, v * h)
+        // A zoom can carry motion through a point even when one pan is tiny.
+        // Never bridge a visible reversal or a hard change of direction.
+        guard dot >= 0, z * q >= -0.015,
+              (alignment > 0 && dot >= 0.8 * alignment) || (z * q > 0 && alignment < 0.01) else { return nil }
+        var joined = self
+        joined.duration += next.duration
+        let split = duration / joined.duration
+        func slope(_ l: Double, _ r: Double) -> Double {
+            guard l * r > 0 else { return 0 }
+            return copysign(min(abs(l) / split, abs(r) / (1 - split)) * 0.55 / max(0.4, interest), l)
+        }
+        let tangent = CGPoint(x: slope(x, u), y: slope(y, v))
+        let scaleSlope = slope(z, q)
+        guard hypot(tangent.x * w, tangent.y * h) + abs(scaleSlope) > 0.01 else { return nil }
+        joined.passage = Passage(middle: b, split: split, tangent: tangent, logScaleSlope: scaleSlope)
+        return joined
+    }
 
     package init(from: ViewTransform, to: ViewTransform, style: CinematicStyle,
                  baseMS: Int, final: Bool, intensity: Double, maximumFitScale: Double, travel: Double = 1) {
@@ -170,6 +252,20 @@ package struct CinematicMove {
     }
 
     package func frame(from: ViewTransform, to: ViewTransform, fraction: Double) -> ViewTransform {
+        if let p = passage, fraction > 0, fraction < 1 {
+            let first = fraction < p.split
+            let width = first ? p.split : 1 - p.split
+            let t = first ? fraction / width : (fraction - p.split) / width
+            let a = first ? from : p.middle, b = first ? p.middle : to
+            if t == 0 { return a }
+            let ease = t * t * (3 - 2 * t)
+            let offset = width * t * (1 - t) * (first ? -t : 1 - t)
+            let scale = log(a.scale) + log(b.scale / a.scale) * ease + p.logScaleSlope * offset
+            var view = a.withMode(.actual(exp(scale)))
+            view.center = CGPoint(x: a.center.x + (b.center.x - a.center.x) * ease + p.tangent.x * offset,
+                                  y: a.center.y + (b.center.y - a.center.y) * ease + p.tangent.y * offset)
+            return view.clamped
+        }
         let base = CinematicPath.transform(from: from, to: to, fraction: fraction)
         guard pullback > 0, fraction > 0, fraction < 1 else { return base }
         let envelope = 4 * fraction * (1 - fraction)
@@ -180,7 +276,7 @@ package struct CinematicMove {
 extension Config {
     package static let profileCameraKeys: Set<String> = [
         "smart-zoom", "cinematic-motion", "cinematic-style", "cinematic-ending", "cinematic-close-ups", "cinematic-attention",
-        "cinematic-move-duration", "cinematic-pause-duration", "cinematic-max-zoom", "cinematic-intensity"
+        "cinematic-move-duration", "cinematic-pause-duration", "cinematic-max-zoom", "cinematic-final-crop", "cinematic-intensity"
     ]
 
     package var selectedCameraProfile: DetectorSetup.Mode? {

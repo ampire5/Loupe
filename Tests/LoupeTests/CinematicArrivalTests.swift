@@ -5,6 +5,29 @@ import Testing
 @testable import Loupe
 
 @MainActor struct CinematicArrivalTests {
+    @Test func finalCropChangesOnlySubjectEndings() throws {
+        let fit = ViewTransform(imageSize: CGSize(width: 6000, height: 6000), viewSize: CGSize(width: 900, height: 900))
+        let boxes = SubjectBoxes(faces: [], people: [], objects: [CGRect(x: 0.32, y: 0.32, width: 0.36, height: 0.36)], saliency: [])
+        let plan = CinematicPath.plan(from: fit, boxes: boxes, chain: [.object], options: .init(), size: 0.7,
+                                      maximumFitScale: 4, intensity: 1)
+        func frame(_ percent: Int, _ ending: CinematicEnding, pan: Bool = false) throws -> ViewTransform {
+            let camera = CinematicController()
+            let visit = CinematicController.Visit(navigation: 1, url: URL(fileURLWithPath: "/test.jpg"),
+                source: nil, image: ObjectIdentifier(camera), revision: 1, appliesOrientation: true)
+            var result = fit
+            camera.onTransform = { result = $0 }
+            camera.begin(visit, fit: fit, configuration: .init(enabled: true, panOnly: pan, ending: ending, movementMS: 0, finalCrop: percent))
+            camera.setTargets(plan, for: visit, at: CACurrentMediaTime())
+            try #require(camera.appearanceForSnapshot(transition: nil)).presented(CACurrentMediaTime())
+            return result
+        }
+        let base = try frame(0, .automatic)
+        #expect(abs(try frame(30, .automatic).scale / base.scale - 1.3) < 1e-8)
+        #expect(try frame(30, .original) == fit)
+        #expect(try frame(30, .overview) == fit)
+        #expect(try frame(30, .automatic, pan: true) == base)
+    }
+
     @Test func renderFlightSamplesTheSameLegWithoutMainThreadTicks() throws {
         let camera = CinematicController()
         let start = ViewTransform(imageSize: CGSize(width: 2400, height: 1600),

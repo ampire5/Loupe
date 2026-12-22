@@ -35,6 +35,18 @@ import LoupeRender
         let first = folder.appendingPathComponent("001." + ext)
         controller.open(first)
         await wait { session.entry?.url == first && session.playlist?.files.count == 2 && session.transform.imageSize.width > 0 }
+        if ProcessInfo.processInfo.environment["LOUPE_BENCH_PHOTO_SCRUB"] == "1" {
+            await wait { session.cinematicVisit != nil }
+            let ok = await SmartZoomProfileBench.scrub(controller: controller)
+            session.close()
+            exit(ok ? 0 : 1)
+        }
+        if ProcessInfo.processInfo.environment["LOUPE_BENCH_MONTAGE"] == "1" {
+            await wait { session.cinematicVisit != nil }
+            let ok = await SmartZoomProfileBench.montage(controller: controller)
+            session.close()
+            exit(ok ? 0 : 1)
+        }
         if let phase = ProcessInfo.processInfo.environment["LOUPE_BENCH_REMEMBER"] {
             let ok = await SmartZoomProfileBench.remember(phase, controller: controller, folderSettings: folderSettings, folder: folder)
             session.close(); exit(ok ? 0 : 1)
@@ -217,17 +229,17 @@ import LoupeRender
         session.subjectBoxes = { _ in boxes }
         guard let item = controller.window?.toolbar?.items.first(where: { $0.itemIdentifier.rawValue == "viewer.smartZoom" }), let action = item.action else { fatalError("SmartZoom toolbar item missing") }
         measured("panel-first") { NSApp.sendAction(action, to: item.target, from: item) }
-        let buttons = controller.window?.contentView.map(descendants)?.compactMap { $0 as? NSButton } ?? []
-        guard let disclosure = buttons.first(where: { $0.title == "Type weights ▸" }) else { fatalError("SmartZoom panel did not become visible") }
-        disclosure.performClick(nil)
+        guard let root = controller.window?.contentView,
+              let row = descendants(root).first(where: { $0.identifier?.rawValue == "smartzoom.margin" }),
+              let margin = descendants(row).compactMap({ $0 as? NSSlider }).first else {
+            fatalError("SmartZoom framing controls missing")
+        }
         for round in 1...5 {
             measured("mode-\(round)") { controller.viewerView.debugPerform(.toggleSmartZoom) }
             measured("group-\(round)") { controller.viewerView.debugPerform(.nextTarget) }
-            if let root = controller.window?.contentView {
-                let sliders = descendants(root).compactMap { $0 as? NSSlider }
-                if let weight = sliders.last {
-                    measured("weight-\(round)") { weight.doubleValue = round.isMultiple(of: 2) ? 1 : 1.25; weight.sendAction(weight.action, to: weight.target) }
-                }
+            measured("margin-\(round)") {
+                margin.doubleValue = round.isMultiple(of: 2) ? 8 : 10
+                margin.sendAction(margin.action, to: margin.target)
             }
             measured("panel-return-\(round)") { NSApp.sendAction(action, to: item.target, from: item) }
         }

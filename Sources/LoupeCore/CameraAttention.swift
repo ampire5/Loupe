@@ -8,6 +8,7 @@ struct CameraAttention: Sendable {
         let face: Bool
     }
     let targets: [Target]
+    let rear: Set<SubjectKind>
 
     init?(boxes: SubjectBoxes, framing: DetectorFraming, chain: [SubjectKind]) {
         self.init(subjects: CinematicSubjects(boxes: boxes, chain: chain, framing: framing))
@@ -24,6 +25,7 @@ struct CameraAttention: Sendable {
         }
         guard !result.isEmpty else { return nil }
         targets = result
+        rear = subjects.framing.directorRear.intersection(result.map(\.kind))
     }
 
     // Use the same legibility threshold as sample(). The short side at Fit

@@ -25,7 +25,7 @@ import UniformTypeIdentifiers
     func neighborFrame(_ frame: GridFrame61) { renderLoop.grid61(frame, browser: false) }
     func browser62(_ showing:Bool) {
         if showing && NeighborOverview.enabled { neighbors.cancel() }
-        if showing, inertiaLink != nil || cinematic.visit != nil { stopInertiaAtZoomTarget() }
+        if showing, inertiaLink != nil || cinematic.visit != nil || montagePlaying { stopInertiaAtZoomTarget() }
         renderLoop.browser62(showing)
     }
     func finishReturn62(_ frame: GridFrame61) {
@@ -281,6 +281,211 @@ import UniformTypeIdentifiers
     private var keyGate = StepGate(oncePerFrame: false)
     private var photoTransitionCadence = PhotoTransitionPolicy.Cadence()
     private var pendingPhotoReplacement: PhotoTransitionIntent?
+    private struct MontageDrag {
+        enum Axis { case time, zoom }
+        let url: URL
+        let start: CGPoint
+        var last: CGPoint
+        var timestamp: Double
+        var axis: Axis?
+        var speed = 1.0
+    }
+    private var montageDrag: MontageDrag?
+    private var photoDrag: PhotoScrubGesture?
+    private var photoScrub: PhotoScrub?
+    private var scrubReturn: Task<Void, Never>?
+    private var layoutDrag = false
+
+    private func trackPhotoScrub(_ event: NSEvent) -> Bool {
+        guard var gesture = photoDrag else { return false }
+        let point = convert(event.locationInWindow, from: nil)
+        let action = gesture.move(to: CGPoint(x: point.x, y: -point.y), layout: session.smartZoom.mode != .off && montageOptions.panels != 1)
+        photoDrag = gesture
+        switch action {
+        case .pending: return true
+        case .zoom: return layoutDrag
+        case .layout(let delta):
+            layoutDrag = true
+            MouseButtons.shared.claimRightDrag()
+            if delta != 0 {
+                montage.rebuild(play: false, layoutDelta: delta)
+                sessionDidChange()
+            }
+            return true
+        case .scrub(let direction, let fraction):
+            MouseButtons.shared.claimRightDrag()
+            if let photoScrub {
+                guard session.ownsPhotoScrub(photoScrub) else { return true }
+                photoScrub.set(fraction)
+                renderLoop.photoScrubChanged(photoScrub)
+                return true
+            }
+            guard canRoutePhotoTransition, !folderScroll.hasFired, !reducePhotoMotion,
+                  RenderLoop.allowsPhotoTransitions else { return true }
+            let config = tunedTransition
+            guard config.style != .instant && config.durationMS > 0 else { return true }
+            onPhotoShowInput?()
+            renderLoop.setPhotoTransitionStyle(config.style)
+            let scrub = PhotoScrub(fraction: fraction)
+            let step = PhotoTransitionIntent.Step(source: .mouseButton, configuration: config,
+                                                  timestamp: event.timestamp, scrub: scrub)
+            if session.beginPhotoScrub(direction, transition: step) {
+                photoScrub = scrub
+            }
+            return true
+        }
+    }
+
+    private func finishPhotoScrub(_ scrub: PhotoScrub, cancel: Bool) {
+        guard session.ownsPhotoScrub(scrub) else { return }
+        let value = scrub.fraction
+        if !cancel && value >= 0.5 {
+            scrub.release()
+            renderLoop.photoScrubChanged(scrub)
+            return
+        }
+        guard value > 0, !cancel, canRoutePhotoTransition, !reducePhotoMotion else {
+            session.undoPhotoScrub(scrub)
+            return
+        }
+        // Only the short snap-back uses a task. Held gestures wake solely on pointer movement.
+        let started = CACurrentMediaTime()
+        let duration = min(0.18, value * Double(photoTransitionConfiguration.durationMS) / 1000)
+        scrubReturn?.cancel()
+        scrubReturn = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self, session.ownsPhotoScrub(scrub) else { return }
+                let t = min(1, (CACurrentMediaTime() - started) / max(0.001, duration))
+                scrub.set(value * (1-t) * (1-t))
+                renderLoop.photoScrubChanged(scrub)
+                if t >= 1 || !canRoutePhotoTransition { session.undoPhotoScrub(scrub); return }
+                do { try await Task.sleep(for: .milliseconds(8)) } catch { return }
+            }
+        }
+    }
+
+    private var panelPan: CGPoint?
+    private var panelCoast: (point: CGPoint, glide: InertiaCoast)?
+    private let montage = MontagePlayback()
+    private var montageVisit: CinematicController.Visit?
+    private var explicitMontage: URL?
+    var benchPanelRects: [CGRect] { montage.frame?.panels.map(\.rect) ?? [] }
+    var montageAnalysisSummary: String? { montage.analysisSummary }
+    var montageOptions = MontageOptions.load(from: Settings.effectPreferences) {
+        didSet {
+            guard oldValue != montageOptions else { return }
+            session.smartZoomMagnification = montageOptions.tuning.zoom
+            session.cameraContextEnabled = montageOptions.context
+            if oldValue.tuning != montageOptions.tuning && !usesMontage {
+                if oldValue.tuning.zoom != montageOptions.tuning.zoom, session.smartZoom.mode == .frame,
+                   let url = session.entry?.url, let boxes = session.subjectBoxes(url),
+                   let target = session.smartFraming(url, shown: session.transform, boxes: boxes) {
+                    animateZoom(to: target)
+                }
+                return
+            }
+            if oldValue.panels != montageOptions.panels { explicitMontage = nil }
+            if cinematic.visit != nil { cancelCinematicRoute() }
+            if !usesMontage { montage.reset() }
+            sessionDidChange()
+        }
+    }
+    var montagePlaying: Bool { montage.playing || montage.pending }
+    var cameraPlaying: Bool { montagePlaying || cinematic.visit != nil }
+    private var cinemaEnabled: Bool { cinematicConfiguration.enabled && session.smartZoom.mode != .off }
+    private var activeMontageOptions: MontageOptions {
+        var options = montageOptions
+        if session.smartZoom.mode == .off || !cinematicConfiguration.enabled { options.flow = false }
+        return options
+    }
+
+    var usesMontage: Bool {
+        montageOptions.panels != 1 || activeMontageOptions.flow || (cinemaEnabled && explicitMontage != nil)
+    }
+
+    func regenerateLayout() {
+        if panelCoast != nil { stopInertiaLink() }
+        montage.rebuild(play: montagePlaying, advance: true)
+        sessionDidChange()
+    }
+
+    func nextMontage() { playMontage(advance: true) }
+
+    func toggleMontagePlayback() {
+        if !usesMontage && cinemaEnabled {
+            if cinematic.visit != nil { cancelCinematicRoute(); sessionDidChange() }
+            else { previewCinematicRoute() }
+        } else if montagePlaying {
+            montage.pause()
+            sessionDidChange()
+        } else { playMontage(advance: false) }
+        onSmartZoomChanged?()
+    }
+
+    private func playMontage(advance: Bool) {
+        guard let url = session.entry?.url else { return }
+        cancelCinematicRoute()
+        stopInertiaAtZoomTarget()
+        explicitMontage = url
+        sessionDidChange()
+        if advance || !montage.timeline { montage.rebuild(play: true, advance: advance) }
+        else if !session.hasPhotoTransition { montage.resume() }
+        sessionDidChange()
+    }
+
+    func actionsReady(for url: URL) {
+        guard session.entry?.url == url, montage.owner == url, let boxes = session.subjectBoxes(url) else { return }
+        montage.stageScene(montageScene(boxes))
+    }
+
+    private func montageScene(_ supplied: SubjectBoxes) -> MontageEdit.Scene {
+        guard let url = session.entry?.url else { return .init() }
+        let rules = montageOptions.context ? session.cameraRules(url,boxes:supplied) : session.zoomRules(url)
+        let view = session.transform
+        var boxes = supplied
+        if rules.detector == nil { boxes.detections = [] }
+        var options = rules.composition
+        options.sceneContext = montageOptions.context
+        // Only the single-image camera uses weighted centering. Generate
+        // collage candidates independently from pause and ending preferences.
+        let plan = CinematicPath.plan(from: view, boxes: boxes, chain: session.browse.chain(rules.chain),
+            options: montageOptions.panels == 1 ? options : options.layoutOptions, size: rules.subjectSize, maximumFitScale: cinematicConfiguration.maximumFitScale,
+            intensity: cinematicConfiguration.intensity, director: true)
+        let regions = plan.views.map { v in
+            // A visible viewport includes margins and can be almost the whole image.
+            // Refit the underlying subject to the actual panel instead.
+            plan.finalCrop(for: v)?.subjectBounds ?? v.visibleRect.applying(CGAffineTransform(scaleX: 1/view.imageSize.width, y: 1/view.imageSize.height))
+        }
+        return MontageEdit.analyze(boxes: boxes, plans: regions, options: options,
+                                   pose: montageOptions.pose, aspect: view.imageSize.width/view.imageSize.height)
+    }
+
+    private func prepareMontage(eligible: Bool) {
+        if !cinemaEnabled || explicitMontage != session.entry?.url { explicitMontage = nil }
+        let view = session.transform
+        guard usesMontage, eligible, let visit = session.cinematicVisit,
+              view.imageSize.width > 0, view.imageSize.height > 0, view.viewSize.width > 0, view.viewSize.height > 0,
+              !session.isLongImageFramingActive, !session.isLongImageAwaitingStripLayout else {
+            montageVisit = nil
+            if montage.owner != nil { montage.reset() }
+            return
+        }
+        if !visit.sameMontagePhoto(as: montageVisit) {
+            montage.reset()
+            montageDrag = nil
+            panelPan = nil
+            if panelCoast != nil { stopInertiaLink() }
+        }
+        montageVisit = visit
+        let url = visit.url
+        montage.configure(url: url, view: view, smart: session.smartZoom.mode != .off, options: activeMontageOptions,
+                          camera: cinematicConfiguration, boxes: { session.subjectBoxes(url) }, analyze: montageScene)
+        if reducePhotoMotion && montage.pending { montage.pause() }
+        if montage.pending && !session.hasPhotoTransition && canRoutePhotoTransition && !isHiddenOrHasHiddenAncestor {
+            montage.start()
+        }
+    }
+
     private let cinematic = CinematicController()
     private var cinematicRenderReceipt: (appearance: CinematicController.AppearanceRequest,
                                          receipt: RenderLoop.PhotoPresentationRequest)?
@@ -303,6 +508,13 @@ import UniformTypeIdentifiers
     #endif
     /// The matching generation and whether its unblended incoming photo actually presented.
     var onPhotoTransitionResolved: ((UInt64, Bool) -> Void)?
+    private var tunedTransition: PhotoTransitionIntent.Configuration {
+        var value = photoTransitionConfiguration
+        if session.smartZoom.mode != .off && value.durationMS > 0 {
+            value.durationMS = max(1, Int((Double(value.durationMS) / montageOptions.tuning.speed).rounded()))
+        }
+        return value
+    }
     var photoTransitionConfiguration = PhotoTransitionIntent.Configuration.initial {
         didSet {
             guard photoTransitionConfiguration != oldValue else { return }
@@ -333,6 +545,8 @@ import UniformTypeIdentifiers
     init(session: ViewerSession, resampling: ResampleSettings) {
         self.session = session
         super.init(frame: .zero)
+        session.smartZoomMagnification = montageOptions.tuning.zoom
+        session.cameraContextEnabled = montageOptions.context
         wantsLayer = true   // calls makeBackingLayer
         // Content comes only from the render loop; AppKit should never redraw (or clear) the layer itself.
         layerContentsRedrawPolicy = .never
@@ -343,6 +557,11 @@ import UniformTypeIdentifiers
         subjectOverlayView.frame = bounds
         addSubview(subjectOverlayView)
         renderLoop = RenderLoop(layer: metalLayer)
+        montage.render = renderLoop
+        montage.onEnd = { [weak self] in
+            self?.sessionDidChange()
+            self?.onSmartZoomChanged?()
+        }
         renderLoop.onEffectWarning = { [weak self] in self?.onRendererWarning?($0) }
         renderLoop.onPhotoTransitionResolved = { [weak self] generation, presented in
             guard let self, session.hasPhotoTransition else { return }
@@ -350,6 +569,7 @@ import UniformTypeIdentifiers
             if !session.hasPhotoTransition {
                 cinematic.transitionResolved(generation)
                 onPhotoTransitionResolved?(generation, presented)
+                if montage.pending { sessionDidChange() }
             }
         }
         renderLoop.onPhotoTransitionPressure = { [weak self] in self?.session.cancelPhotoTransition() }
@@ -365,7 +585,7 @@ import UniformTypeIdentifiers
             }
         }
         session.onCinematicArrival = { [weak self] visit, fit, boxes, arrival in
-            guard let self, cinematicConfiguration.enabled, canRouteCinematic else { return false }
+            guard let self, !usesMontage, cinematicConfiguration.enabled, canRouteCinematic else { return false }
             beginCinematic(visit, fit: fit, boxes: boxes, afterBurst: arrival == .afterBurst)
             return true
         }
@@ -525,7 +745,8 @@ import UniformTypeIdentifiers
                 }) else { return }
             for (url, receipt) in zip(urls, receipts) { viewReceipts[url] = receipt }
         }
-        let changed = cinematic.needsAppearance || photoShowPresentationNeedsUpdate
+        prepareMontage(eligible: image != nil && !movie && layout == nil && !session.isScrubbing && gridOpening == nil)
+        let changed = montage.dirty || cinematic.needsAppearance || photoShowPresentationNeedsUpdate
             || historyVisible != historyWasVisible || image !== shownImage || revision != shownRevision || session.transform != shownTransform
             || orientation != shownOrientation || color != shownColor
             || companion !== shownCompanion || companionRevision != shownCompanionRevision
@@ -534,6 +755,7 @@ import UniformTypeIdentifiers
             || showsUpscaleAtFit != showedUpscaleAtFit || otherEnhanced !== shownCompanionUpscale
             || otherPrefers != companionPrefersUpscale || otherAtFit != companionAtFit
         if changed {
+            montage.dirty = false
             photoShowPresentationNeedsUpdate = false
             let outgoingPhoto = shownPhoto
             if image !== shownImage {
@@ -591,7 +813,7 @@ import UniformTypeIdentifiers
                 subjectOverlayView.show(session.entry?.url, transform: transform)   // two pages: the source says so
             } else {
                 // One page, the whole of the transform's image: drawn as a single photo always was.
-                let pages = RenderPages(first: page)
+                let pages = RenderPages(first: page, montage: montage.frame)
                 let appearance = cinematicAppearanceForSnapshot(transition)
                 if let appearance {
                     if cinematicRenderReceipt?.appearance !== appearance {
@@ -866,6 +1088,13 @@ import UniformTypeIdentifiers
             }
             let k = backing * panFingerSign
             var delta = CGVector(dx: event.scrollingDeltaX * k, dy: event.scrollingDeltaY * k)
+            if montage.frame != nil {
+                if delta != .zero {
+                    montage.adjust(at: viewPoint(event), delta: CGPoint(x: delta.dx, y: delta.dy))
+                    sessionDidChange()
+                }
+                return
+            }
             if subjectPanEnabled, momentum.isEmpty {
                 if fingersOff {
                     delta = subjectPan.endPhysicalScroll(delta)
@@ -992,11 +1221,11 @@ import UniformTypeIdentifiers
     /// Only an admitted navigation replaces the outgoing transition. There is no timer, retry, or input queue.
     private func photoStep(_ source: PhotoTransitionIntent.Source, at timestamp: TimeInterval,
                            repeated: Bool) -> PhotoStepMotion {
-        let config = photoTransitionConfiguration
+        let config = tunedTransition
         let wantsTransition = config.style != .instant && config.durationMS > 0
         // The outgoing media, focus and viewport govern transition capture only.
         // The incoming visit checks its own eligibility in onCinematicArrival.
-        let wantsCamera = cinematicConfiguration.enabled && session.smartZoom.mode != .off
+        let wantsCamera = !usesMontage && cinematicConfiguration.enabled && session.smartZoom.mode != .off
         guard wantsTransition || wantsCamera else { return .init() }
         // Evaluate against a copy. Only a successful change of file commits
         // this proposal, so a dropped event or a folder edge cannot extend a burst.
@@ -1016,7 +1245,10 @@ import UniformTypeIdentifiers
         if allowed {
             renderLoop.setPhotoTransitionStyle(config.style)
             var paced = config
-            if source != .slideshow { paced.durationMS = cadence.durationMS(limit: config.durationMS) }
+            if source != .slideshow {
+                let mouse = source == .wheel || source == .mouseButton
+                paced.durationMS = cadence.durationMS(limit: config.durationMS, reusableFlow: mouse && config.style.opticalFlow)
+            }
             motion.transition = .init(source: source, configuration: paced, timestamp: timestamp)
         }
         return motion
@@ -1049,6 +1281,11 @@ import UniformTypeIdentifiers
 
     @discardableResult
     func previewCinematicRoute(slideshow: Bool = false) -> Bool {
+        if usesMontage {
+            guard !slideshow else { return false }
+            nextMontage()
+            return montagePlaying
+        }
         guard canPreviewCinematicRoute, let visit = session.cinematicVisit else { return false }
         cancelPhotoTransition()
         stopInertia()
@@ -1063,7 +1300,7 @@ import UniformTypeIdentifiers
     }
 
     func beginCinematicAfterGridOpening(_ url: URL) {
-        guard cinematicConfiguration.enabled, !reducePhotoMotion, canPreviewCinematicRoute,
+        guard !usesMontage, cinematicConfiguration.enabled, !reducePhotoMotion, canPreviewCinematicRoute,
               let visit = session.cinematicVisit, visit.url == url, !isCinematicRouteInProgress else { return }
         // Continue from the displayed transform. Never reset a zoomed landing to Fit.
         let landing = session.transform
@@ -1082,7 +1319,24 @@ import UniformTypeIdentifiers
         if let render = photoShowPresentation?.render { queuePhotoShowPresentationUpdate(for: render) }
     }
 
+    var restingCrop: FinalCrop? {
+        guard let saved = cinematic.restingCrop, saved.visit == session.cinematicVisit,
+              saved.crop.base.viewSize == session.transform.viewSize,
+              saved.crop.base.imageSize == session.transform.imageSize else { return nil }
+        return saved.crop
+    }
+
+    func adjustRestingCrop() {
+        guard let restingCrop else { return }
+        let target = restingCrop.applying(cinematicConfiguration.finalCrop)
+        if target != zoomBase { animateZoom(to: target) }
+    }
+
     func cancelCinematicRoute() {
+        if montagePlaying {
+            montage.pause()
+            onSmartZoomChanged?()
+        }
         let visit = cinematic.visit
         let presented = cinematic.flight.flatMap { $0.presentation.latest?.sample.transform }
         releaseCinematicAppearance()
@@ -1100,6 +1354,9 @@ import UniformTypeIdentifiers
     private func beginCinematic(_ visit: CinematicController.Visit, fit: ViewTransform, boxes: SubjectBoxes?, slideshow: Bool = false, preview: Bool = false,
                                 afterBurst: Bool = false) {
         var configuration = cinematicConfiguration
+        let tuning = montageOptions.tuning
+        configuration.movementMS = Int((Double(configuration.movementMS) / tuning.speed).rounded())
+        configuration.pauseMS = Int((Double(configuration.pauseMS) * tuning.dwell).rounded())
         configuration.panOnly = session.smartZoom.mode == .pan
         configuration.preview = preview
         configuration.afterBurst = afterBurst
@@ -1119,7 +1376,7 @@ import UniformTypeIdentifiers
 
     private func setCinematicTargets(for visit: CinematicController.Visit, fit: ViewTransform, boxes: SubjectBoxes?) {
         let plan = boxes.map { boxes in
-            let rules = session.zoomRules(visit.url)
+            let rules = montageOptions.context ? session.cameraRules(visit.url,boxes:boxes) : session.zoomRules(visit.url)
             return CinematicPath.plan(from: fit, boxes: boxes, chain: session.browse.chain(rules.chain),
                                          options: rules.composition, size: rules.subjectSize,
                                          maximumFitScale: cinematicConfiguration.maximumFitScale,
@@ -1161,7 +1418,13 @@ import UniformTypeIdentifiers
     }
 
     @objc private func photoAccessibilityChanged() {
-        if reducePhotoMotion { cancelPhotoTransition() }
+        if reducePhotoMotion {
+            cancelPhotoTransition()
+            if montagePlaying || cinematic.visit != nil {
+                cancelCinematicRoute()
+                sessionDidChange()
+            }
+        }
         refreshPhotoTransitionCapture()
     }
 
@@ -1485,6 +1748,10 @@ import UniformTypeIdentifiers
     func teardown() {
         guard !didTearDown else { return }
         didTearDown = true
+        scrubReturn?.cancel()
+        photoScrub = nil
+        montage.reset()
+        montage.render = nil
         cancelPhotoTransition()
         renderLoop.setPhotoTransitionStyle(.instant)
         session.onPhotoTransition = nil
@@ -1530,6 +1797,11 @@ import UniformTypeIdentifiers
         session.noteManualZoom()
         invalidateSmartZoomRequest()
         stopInertia()
+        if montage.frame != nil {
+            montage.adjust(at: viewPoint(event), factor: 1/max(0.01, 1 + event.magnification))
+            sessionDidChange()
+            return
+        }
         let t = session.transform
         let config = Settings.shared.config
         if event.phase.contains(.began) || pinch?.last != t {
@@ -1850,6 +2122,11 @@ import UniformTypeIdentifiers
             return
         }
         let p = viewPoint(event)
+        panelPan = montage.frame == nil ? nil : p
+        if panelPan != nil {
+            montage.holdComposition()
+            if montage.dirty { sessionDidChange() }
+        }
         dragPoint = p
         primaryClickGestures.mouseDown(at: clickPoint(event), time: event.timestamp, touching: touchCount > 0)
         dragStart = session.transform
@@ -1876,6 +2153,12 @@ import UniformTypeIdentifiers
         let p = viewPoint(event)
         guard let last = dragPoint else { dragPoint = p; return }
         dragPoint = p
+        if let panelPan, montage.frame != nil {
+            dragVelocity.add(p, at: event.timestamp)
+            montage.adjust(at: panelPan, delta: CGPoint(x: p.x-last.x, y: p.y-last.y))
+            sessionDidChange()
+            return
+        }
         dragVelocity.add(p, at: event.timestamp)
         DebugLog.log("drag \(p.x - last.x), \(p.y - last.y)")
         guard p != last else { return }
@@ -1888,7 +2171,9 @@ import UniformTypeIdentifiers
     override func mouseUp(with event: NSEvent) {
         if endHeldTrackpadPress(event) { return }
         let browse = primaryClickGestures.mouseUp(at: clickPoint(event), interval: NSEvent.doubleClickInterval, systemPair: event.clickCount > 0 && event.clickCount.isMultiple(of: 2))
-        let wasDragging = dragPoint != nil
+        let wasDragging = dragPoint != nil && panelPan == nil
+        let releasedPanel = panelPan
+        panelPan = nil
         validateSubjectPanOwner()
         let held = subjectPanEnabled ? subjectPan.endMouse() : []
         dragPoint = nil
@@ -1900,6 +2185,16 @@ import UniformTypeIdentifiers
         if browse {
             releaseRubber()
             onTabAction?(.browse)
+            return
+        }
+        if let releasedPanel, montage.frame != nil, Settings.shared.config.dragInertia, !reducePhotoMotion {
+            let velocity = dragVelocity.releaseVelocity(at: event.timestamp)
+            dragVelocity.reset()
+            let glide = InertiaCoast(velocity: velocity, decayPerMillisecond: Settings.shared.config.inertiaDeceleration)
+            if !glide.isFinished && window != nil {
+                panelCoast = (releasedPanel, glide)
+                ensureInertiaLink()
+            }
             return
         }
         guard wasDragging, rmbZoom == nil else {
@@ -2134,6 +2429,12 @@ import UniformTypeIdentifiers
     /// The subjects of `url` are in: with `step-pan=subject`, a photo a step brought glides to them if it came within
     /// `SubjectGlide.window` and its view is still the one it came with (`SubjectGlide`); otherwise the view stays.
     func subjectsArrived(for url: URL, boxes: SubjectBoxes?) {
+        if let boxes, montage.owner == url, session.cinematicVisit?.sameMontagePhoto(as: montageVisit) == true {
+            montage.receive(boxes, analyze: montageScene)
+            sessionDidChange()
+            onSmartZoomChanged?()
+            return
+        }
         // A ⇧Z or 3 waiting for these boxes answers itself (`subjectZoomArrived`): no glide under it.
         guard !session.hasCinematicFraming, !session.isLongImageFramingActive, subjectZoomPress?.url != url, framePress?.photo != url,
               session.manualZoomPhoto != url, session.smartZoom.mode != .off else { return }
@@ -2190,7 +2491,8 @@ import UniformTypeIdentifiers
         zoomCoast = nil
         rubber.reset()   // the pan stretch on screen, if any, is in `from`: the animation takes it to the target
         let ms = Settings.shared.config.zoomAnimationMilliseconds
-        let animation = ZoomAnimation(from: from, to: target, start: now, duration: Double(ms) / 1000)
+        let speed = session.smartZoom.mode == .off ? 1 : montageOptions.tuning.speed
+        let animation = ZoomAnimation(from: from, to: target, start: now, duration: Double(ms) / 1000 / speed)
         guard window != nil, !animation.isFinished(at: now) else {
             session.transform = target
             session.zoomTarget = nil
@@ -2271,6 +2573,7 @@ import UniformTypeIdentifiers
     }
 
     private func stopInertiaLink() {
+        panelCoast = nil
         inertiaLink?.invalidate()
         inertiaLink = nil
         inertiaLastTimestamp = nil
@@ -2313,6 +2616,19 @@ import UniformTypeIdentifiers
     }
 
     private func inertiaTick(_ link: CADisplayLink) {
+        if link === inertiaLink, var panel = panelCoast {
+            guard let before = montage.frame, !montagePlaying, !isCovered(),
+                  window?.occlusionState.contains(.visible) == true else { stopInertiaLink(); return }
+            let dt = link.targetTimestamp - (inertiaLastTimestamp ?? link.timestamp)
+            inertiaLastTimestamp = link.targetTimestamp
+            guard dt > 0 else { return }
+            let delta = panel.glide.step(dt: min(dt, 0.05))
+            montage.adjust(at: panel.point, delta: CGPoint(x: delta.dx, y: delta.dy))
+            if panel.glide.isFinished || montage.frame == before { stopInertiaLink() }
+            else { panelCoast = panel }
+            sessionDidChange()
+            return
+        }
         if link === inertiaLink, cinematic.isMoving {
             #if DEBUG
             let observe = cinematicBenchTick
@@ -2471,6 +2787,10 @@ import UniformTypeIdentifiers
         cancelCinematicRoute()
         feedbackMenuTask?.cancel()
         if beginHeldTrackpadPress(event) { return }
+        if let old = photoScrub {
+            photoScrub = nil
+            finishPhotoScrub(old, cancel:true)
+        }
         resetScrollGesture()
         DebugLog.log("mouse button 1 down")
         MouseButtons.shared.press(.right, at: event.timestamp)   // the first button of a chord (`MBTN_RIGHT+…`)
@@ -2494,6 +2814,19 @@ import UniformTypeIdentifiers
         // The travel is measured from the pointer; only the zoom's anchor follows `zoom-anchor` (the subject or the
         // centre may be far from the pointer, and measuring from there jumped the zoom on the first move).
         let pointer = viewPoint(event)
+        photoDrag = nil
+        layoutDrag = false
+        if touchCount == 0, !montage.timeline, session.cinematicVisit != nil,
+           !session.isLongImageFramingActive, !isStripPressed() {
+            let location = convert(event.locationInWindow, from: nil)
+            photoDrag = PhotoScrubGesture(start: CGPoint(x: location.x, y: -location.y), width: bounds.width)
+        }
+        if montage.frame != nil, let url = montage.owner, touchCount == 0 {
+            montage.holdComposition()
+            montageDrag = MontageDrag(url: url, start: pointer, last: pointer, timestamp: event.timestamp)
+            sessionDidChange()
+            return
+        }
         let p = gestureAnchor(pointer, leaving: false)   // a click or a chord is no zoom: it leaves on the drag
         let config = Settings.shared.config
         rmbZoom = RMBZoom(anchor: p, transform: session.transform,
@@ -2523,6 +2856,34 @@ import UniformTypeIdentifiers
         // After a right+button chord the right button does not zoom until it is released (spec §3.3).
         if MouseButtons.shared.rightZoomSuppressed {
             if rmbZoom != nil { endRMBZoom() }
+            return
+        }
+        if trackPhotoScrub(event) { return }
+        if var drag = montageDrag {
+            guard drag.url == montage.owner, !folderScroll.hasFired else { return }
+            let p = viewPoint(event)
+            let x = (p.x - drag.start.x)/backing, y = (p.y - drag.start.y)/backing
+            if drag.axis == nil {
+                guard max(abs(x),abs(y)) >= RMBZoom.clickSlopPoints else { return }
+                drag.axis = abs(x) > abs(y) && montage.timeline ? .time : .zoom
+            }
+            switch drag.axis {
+            case .time:
+                let seconds = (p.x - drag.last.x)/backing/145
+                let dt = event.timestamp - drag.timestamp
+                if dt > 0 { drag.speed = max(-5, min(6, seconds/dt)) }
+                montage.seek(seconds)
+            case .zoom:
+                let config = Settings.shared.config
+                let points = RMBZoom.pointsPerDoubling(speed:config.rmbZoomSpeed)
+                let travel = (p.y-drag.last.y)/backing
+                montage.adjust(at:drag.start, factor:exp2((config.rmbZoomInvert ? -travel : travel)/points))
+            case nil: return
+            }
+            drag.last = p
+            drag.timestamp = event.timestamp
+            montageDrag = drag
+            sessionDidChange()
             return
         }
         guard let zoom = rmbZoom, let press = rmbPress, var stops = rmbStops else { return }
@@ -2584,6 +2945,42 @@ import UniformTypeIdentifiers
         // The release of a right+button chord does nothing: no glide, no spring of a zoom the chord took over.
         let buttons = MouseButtons.shared
         let chorded = buttons.rightZoomSuppressed
+        let gesture = photoDrag
+        photoDrag = nil
+        if photoScrub != nil || layoutDrag || gesture?.horizontal == true {
+            let scrub = photoScrub
+            photoScrub = nil
+            layoutDrag = false
+            buttons.release(.right, at: event.timestamp)
+            folderScroll.release(.right, held: heldButtons)
+            endRMBZoom()
+            if let scrub {
+                if let gesture {
+                    scrub.set(gesture.fraction(at: convert(event.locationInWindow, from:nil)))
+                }
+                finishPhotoScrub(scrub, cancel: chorded || gesture == nil)
+            }
+            return
+        }
+        if let drag = montageDrag {
+            montageDrag = nil
+            buttons.release(.right, at: event.timestamp)
+            folderScroll.release(.right, held: heldButtons)
+            guard !chorded, drag.url == montage.owner else { return }
+            if montage.timeline && canRoutePhotoTransition {
+                guard !reducePhotoMotion else { return }
+                let coast = Settings.shared.config.rmbZoomInertia && event.timestamp - drag.timestamp < 0.09
+                montage.resume(velocity: coast ? drag.speed : 1)
+                sessionDidChange()
+                onSmartZoomChanged?()
+            } else if drag.axis == nil {
+                let point = viewPoint(event)
+                if max(abs(point.x-drag.start.x),abs(point.y-drag.start.y)) < RMBZoom.clickSlopPoints * backing {
+                    onRightClick?(event)
+                }
+            }
+            return
+        }
         let clickAction: ((NSEvent) -> Void)?
         if let onRightClick, buttons.canCompleteRightClick, !rmbDragging, !folderScroll.hasFired, let press = rmbPress {
             let point = viewPoint(event)
@@ -2642,7 +3039,7 @@ import UniformTypeIdentifiers
     private func resetContinuousZoom() {
         pinch = nil
         thumbZoom = nil
-        if rmbZoom != nil { endRMBZoom() }
+        if rmbZoom != nil && photoScrub == nil { endRMBZoom() }
     }
 
     var canClaimPlaybackScrub: Bool {
@@ -2656,6 +3053,9 @@ import UniformTypeIdentifiers
     }
 
     private func endRMBZoom() {
+        photoDrag = nil
+        layoutDrag = false
+        montageDrag = nil
         rmbZoom = nil
         rmbCentring = nil
         rmbStops = nil
@@ -2667,7 +3067,12 @@ import UniformTypeIdentifiers
     /// If the right button's release was never delivered (window deactivated mid-drag), the zoom would
     /// block the left button for good; a left press while the right is not actually down clears it.
     private func endStaleRMBZoom() {
-        if rmbZoom != nil, !heldButtons.contains(.right) { endRMBZoom() }
+        guard !heldButtons.contains(.right) else { return }
+        if let scrub = photoScrub {
+            photoScrub = nil
+            finishPhotoScrub(scrub, cancel: true)
+        }
+        if rmbZoom != nil || montageDrag != nil || photoDrag != nil { endRMBZoom() }
     }
 
     override func keyDown(with event: NSEvent) {

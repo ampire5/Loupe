@@ -320,6 +320,51 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
    volume, file ID and stamp before caching. The child only receives staged previews.
    It yields to viewer input,
    cache activity, manual indexing and pause. Resetting the store cancels queued work.
+   An optional LibraryPriorityExecutable handles one independent per-image
+   LibraryPriorityProvider from LibraryRequiredProviders. PriorityPreview queues
+   only missing scores for the selected item, then up to two neighbors on either
+   side in viewer order. The normal thumbnail generator supplies the JPEGs.
+   After a 200 ms settling period the shared worker can use ready previews
+   before unrelated thumbnail jobs finish. Its short neural-engine pass can
+   run during a camera move. It retains an in-flight neighbor on a step and
+   cancels on a different set, pause, or reset. The regular pass retries misses.
+   After 900 ms without input the regular pass starts with the batch containing
+   the selected file. Positions retain folder order for sequence classifiers.
+   Passive score commits notify LibraryMatches for the affected folder. Its
+   Analysis menu reuses LibraryCommands for an explicit reanalysis.
+   ViewerThumbnailQueue serializes complete window registrations. It keeps
+   one running operation and replaces the waiting snapshot on each move.
+   Closing replaces the pending snapshot with unregistration. A weak drain
+   callback lets ViewerSession.prefetchActions read scores for the current
+   file and up to two neighbors on either side. Navigation and close cancel the
+   previous read. Passive and manual score commits refresh the window. ThumbnailStore
+   queries existing scores by registered file ID and stamp at utility priority.
+   Neither first display nor rendering awaits a score or starts inference.
+   CameraAction reads an optional camera-actions.json array once from the local
+   configuration directory. An example rule is
+   `{"provider":"activity-v1","label":"play","subjects":["cat+toy"],"threshold":0.65,"scale":1.1,"speed":1.15,"dwell":0.9,"grammar":"exchange"}`.
+   CameraStory uses the strongest supported labels on up to two neighbors each
+   way in viewer order, stopping at folder boundaries. Unknown neighbors cannot
+   establish a change of scene. CameraSet streams scores for the physical folder
+   on an independent read-only connection at utility priority, counting one
+   label per qualifying file. ViewerSession keeps only the histogram, cancels
+   it on folder change, context disable or close, and coalesces refreshes for
+   500 ms after score notifications. Within-folder navigation reuses the result.
+   At least six votes are needed for prevalence (recurring at 50% or more,
+   rare at 20% or less). Neither context source can introduce a new subject.
+   A changed file stamp invalidates the histogram. A refreshed histogram only
+   requires a new plan when the applicable prevalence category changes.
+   Manual analysis reports committed changes even when interrupted.
+   Optional grammar values are dialogue, exchange, parallel, progression,
+   cadence, observation and accent. They bias eligible opening shots, transitions
+   inside the montage and Flow sequences. Explicit photo transition settings
+   still govern navigation. See CameraStoryTests.
+   ZoomRules.applyActions requires scene context, allowed subject kinds and
+   nearby detections for a pair or one distinct location for a single subject.
+   Smart framing and CinematicPath consume the selected regions. MontageAnalysis
+   attaches timing to the winning interaction. MontagePlayback stages late results
+   for the next new phrase or rebuild, preserving paused views and scrub history.
+   See CameraActionTests and MontagePlaybackTests.
    See PassiveLibraryTests and the debug --passive-bench.
    AnalysisMenu in LibraryBrowser controls the same LibraryCommands job as the File menu and can
    rerun the selected set. LibraryRequiredProviders lists the local classifier revisions expected
@@ -823,9 +868,15 @@ save path, including Off. Folder effect memory and the global last enabled style
 allow re-enabling without losing the choice. Test both states with
 \`--photo-transition-bench --configured-step --transition-defaults\`, using disposable
 \`LOUPE_CONFIG_DIR\` and \`LOUPE_GRAIN_PREFERENCES_SUITE\` values and Cinematic Motion off.
-For repeated deliberate steps, the effect uses at most 60% of the last interval
+For repeated deliberate steps, the ordinary effect uses at most 60% of the last interval
 so the next photo has time to present a still frame. A pause restores the configured
 duration. Verify with `--photo-transition-bench --configured-step --cadence-check`.
+Optical flow with the wheel or mouse buttons reserves 85 ms for a still or
+uses 60% of the interval when that gives more time to the effect, capped at
+the requested duration. For an interrupted flow the renderer can promote the
+frozen incoming texture after confirmed presentation of a positive blend.
+This needs matching owner and output and excludes held or released scrubs.
+Use `--cadence-check --wheel-step` with same-profile inputs for this path.
 Slideshow steps are independent. See `PhotoTransitionPolicyTests`.
 A pending photo blend or slide retains its source instead of inserting a thumbnail placeholder.
 Test first visits with `--photo-transition-bench --cold-pair` and two matching inputs first.
@@ -873,6 +924,118 @@ The saved style and duration are in Interface. Duration accepts 0–1500 ms and 
 See `PhotoTransitionPolicyTests`, `PhotoTransitionCompositeTests`, `--photo-transition-bench` and
 `--file-view-history-bench --during-photo-transition`.
 
+## Collages and Flow
+
+For Auto, MontagePlayback chooses the close lead before counting panels. The
+static assignment reserves an overview where useful, then allocates distinct
+subjects or details with at least 1.4× projected scale over a containing shot.
+Before playing a phrase the viewer samples five positions in each split after
+pixel limiting. A conflicting split gets a validated alternative or fewer
+panels. MontageEdit stores the normalized allocation with the beat for forward
+playback and reverse seeking. Locked grids preserve the user layout.
+
+CompositionOptions carries the optional `montage-emphasis` from a detector
+profile into MontageEdit.Scene. The default `narrative` preserves action-first
+ranking. In `wide` and `detail`, CameraActions keeps grounded cues for timing
+and protection while leaving the explicit subject chain intact. Analysis
+orders the eligible subjects, MontageEdit selects leads, endings and cuts,
+and MontageTiming combines pacing with the user's speed and dwell controls.
+Wide and detail limit automatic grids to two panels. Contrast favors distant
+subjects and more frequent splits. Manual panel counts still take precedence.
+
+The viewer stores panel count, seam shape and width, mirroring of the layout, pose,
+context, Flow and camera tuning in shared persistent `MontageOptions`. Changes
+propagate to open windows. The standalone Collage popover and the advanced
+sidebar share the same controls. Selecting a grid preserves the zoom workflow.
+Only Cinema automatically activates a saved Flow preference. One panel without Flow uses the
+ordinary viewer and camera until explicit playback. `ViewerToolbarController` and
+the Collage and Behavior pages of `SmartZoomPanel` route through the window's
+shared actions. Photo transition style and duration still use folder settings.
+The default transition is Dissolve. Explicit settings take precedence.
+
+The reflection controls are independent of layout flipping and seam softness.
+Missing reflection fields in saved MontageOptions follow the profile with
+soft margins. In contrast mode, profile-driven and automatic folds require
+two matching mirrored skeletons, at least five corresponding landmarks and
+an unobstructed axis. The flight computes this axis once. Fold, turn and
+relay beats fade the reflection in and out on the source clock, including
+reverse seeks. Resting frames have no automatic interior fold. Explicit
+fixed-axis effects remain available in any profile.
+MontageOptions.Reflection plans a fold for the first panel. Auto tests gaps
+around the lead against protected details and members in oriented image
+coordinates. A still uses its assigned crop. MontageFlight stores a fixed
+source axis for the phrase so scrubbing cannot move the cut between subjects.
+Explicit symmetric modes use the current panel center. MontageFrame carries
+the fold and margin treatment through RenderLoop to MontageUniforms. The
+fragment folds UVs before tile lookup. Sharp margins skip the four extra
+filter taps and attenuation. One-panel frames bypass both effects.
+
+`ViewerView.prepareMontage` checks `ViewerSession.cinematicVisit` and discards
+geometry on a new visit, including a replacement image at the same URL.
+A pan can invalidate a camera request without invalidating the current composition.
+Late detections can complete a pending start. During interaction, manual
+framing or an established timeline, ViewerMontage retains new inputs for
+the next plan. Seeking restores the scene stored with the phrase. Manual
+take selection offsets the scene opening independently of layout variation.
+`PhotoScrubGesture` locks horizontal navigation separately from a SmartZoom
+down-then-sideways layout change. `RenderLoop` holds the transition at the
+requested fraction until release. Horizontal travel must clear a 20-point
+dead zone and dominate vertical movement. The viewer samples displacement
+again on mouse-up. If the capture is cancelled while held, the session
+returns to the origin after cache adoption, provided the navigation generation
+and the destination still match. Below halfway the viewer returns to the source,
+otherwise presentation continues from the held fraction.
+`SubjectFinder` can add Vision body landmarks to cached boxes from the existing
+oriented proxy on its serial work queue. The current visit requests poses.
+Neighbour prefetch stays on ordinary boxes. The generation check drops obsolete
+pose work before or after a blocking Vision stage. The application checks image
+identity again on delivery. `MontageEdit.analyze` ranks subject groups and insert
+candidates separately. Optional user preferences next to detector.conf are
+independent of the inference cache. The optional `paired` list in
+`panel-priorities.json` identifies categories whose adjacent, similarly sized
+detections may form one framing region. `SubjectBoxes.pairedForFraming` works
+on a copy for SmartZoom and Cinema. Different known owners cannot be paired.
+The overlay still has the source detections. Optional `inset` categories
+supply one simultaneous insert per parent. `SubjectBoxes.inspectionRoute`
+retains up to two distinct detections for successive shots of a single subject.
+`MontageEdit` uses a common scale for that pan and limits further visits using
+the existing phrase history. Hands and wrists do not become independent
+inserts or route stops. A wrist close to a configured `contact` category
+can propose a joint frame. This geometric cue cannot establish an action.
+`MontageEdit` plans phrases, fits panel
+geometry to the scene and limits enlargement using source and drawable pixels.
+For multi-panel candidates `CompositionOptions.layoutOptions` excludes type,
+hold and ending weights. The ordinary camera retains its framing preferences.
+Group rank uses confidence and proximity. Hold and ending preferences remain
+available to playback. `MontageFrame.distribute` runs once per proposed grid
+during a rebuild. It checks projected size and overlap after native limiting,
+reserves at most one overview and rejects redundant inserts. Auto can retry
+with fewer panels. Figure sequences reuse the planned inserts. Keep layout
+retains normalized cell geometry per viewer across visits. New Layout discards
+that template. No photo pixels or subjects are stored in the template. `MontageTiming`
+maps playback time to source time for independent move and dwell adjustments.
+
+`MontagePlayback` owns playback on the main actor. Its cancellable sleep covers
+one phrase. `MontageEdit.frame` applies zoom and region protection to the
+two endpoints before interpolating scale in log space. During playback the
+viewer only applies the pixel limit, without reassigning an overview
+based on a moving seam. Pausing captures the latest presented time, removes the motion and
+preserves the panel geometry. Flow keeps up to six earlier phrases for reverse
+scrubbing and a bounded record of recent transitions and sequences. View teardown,
+a change of owner or an input interruption cancels the outstanding wake.
+`MontageEdit.landscapeAllowance` supplies a shared exception to the native
+limit when a landscape photo already fits inside the display at 1:1.
+Smart framing, the camera path, panel allocation, manual panel zoom and the
+last pixel clamp use the same scale budget. Actual source headroom still
+governs inset eligibility. A crop must still pass the protection solver.
+`RenderLoop` samples immutable `MontageFlight` on its presentation clock.
+`TileRenderer.encodeMontage` selects a resident level for each panel of one
+pyramid. One Metal pass combines the panels and seams before the ordinary
+transition. Pipeline compilation runs at utility QoS on first use. Direct
+bilinear sampling skips per-panel MetalFX and deband passes. See
+[montage measurements](bench/2026-12-22-montage.md), `MontageAnalysisTests`,
+`MontageEditTests`, `MontagePlaybackTests` and `MontageRendererTests`.
+
 ## Cinematic motion
 
 Zoom Lab 7.6.2 defaults cinematic motion on for enabled Smart Zoom. An explicit
@@ -897,6 +1060,25 @@ Camera eligibility is evaluated on the incoming photo. A missing presentation re
 allows one fresh render of the same visit before static framing takes over.
 See `--cinematic-bench --cached-input` for keyboard and wheel coverage with Optical Flow Smooth. On detection timeout,
 an untouched automatic visit releases its framing to the ordinary subject glide.
+Director derives rear-view cues from the optional detector-wide `director-rear` list through
+`DetectorFraming` and `CameraAttention`. `CinemaDirector` precomputes resting scores for protected
+candidates. `CinematicSubjects.groupedDetails` checks existing detection boxes for configured
+context cues or distinct people. Director defers group-only singles before route coverage is scored.
+A tighter pair from the profile may follow a broader composition. This path reads no catalog scores.
+`CinematicTiming` adjusts the relative emphasis of the selected stops. For compatible
+Director moves, `CinematicController` advances the target index to the second destination and sends
+one immutable flight through the intermediate transform. The render clock samples position and
+log scale with a shared tangent. Cancellation still retires one flight and creates no midpoint timer.
+`FinalCrop` in `SubjectComposition+Protection.swift` resolves extra magnification from a fixed base.
+`SubjectFraming.interactionBounds` records the closest nearby pair from the first matching
+two-part Director context rule during composition. A positive crop can pull toward the pair
+when both regions are visible. This reuses the existing boxes and protection solver.
+`FinalCrop.subjectBounds` exposes the normalized union of selected objects and their
+interaction region for reframing a planned shot in a different viewport.
+`ViewerSession.smartFraming` uses the folder and profile percentage for ordinary Auto after selection.
+`CinematicController` applies it only after choosing the endpoint. The controller retains one base
+composition for adjustment on the same visit and viewport, replacing it on the next route.
+See `CinemaDirectorTests` and `CinematicArrivalTests`.
 Slideshow routes retain the shorter subject window. See `CinematicArrivalTests` and
 `--cinematic-bench --round-trip --use-renderer-receipt` with two still photos.
 
@@ -926,6 +1108,25 @@ camera playback. ViewerWindowController switches both together, with a tab-local
 override for Vision. ViewerSession.go calls beforeMove only after finding a destination so
 an unsuccessful step preserves the current visit. Camera saves only those
 settings through `DetectorProfileFiles`. Framing and the editor save the composition with the camera.
+The profile chart reads effective camera settings and priority counts from the panel snapshot.
+On first display, the panel reads an optional user-owned camera catalog on a utility task.
+`CameraRecipe` validates a complete scene and mood grid against the profile camera keys.
+Its optional priorities reorder existing rules and update individual weights. The window
+applies this draft in `folderConfig` before SmartZoom and Cinema resolve their targets.
+Explicit folder and tab overrides continue to apply. Revert clears both drafts. Saving a
+recipe also persists its chain and weights. New profiles get an independent copy.
+An optional local sample of detected regions drives a histogram of simulated Cinema endings.
+The panel evaluates it on a utility task 45 ms after the latest input, cancelling on replacement or hide.
+`CameraProfileChart` in `CameraStyleBuilder.swift` binds both menus to the rule selected when
+the menu opened. `ViewerWindowController` stages pause and final weights per named profile,
+applies them in `folderConfig` and clears them on Revert or successful save. `CinematicPath`
+copies both maps to the plan so replay and playback use the same routing and timing.
+The sample is read once per panel and never invokes image loading or detection.
+`CinematicPlan.subject(for:)` identifies the rule behind each original stop before final
+cropping. `CinematicController.Configuration.flight` selects the actual landing index for
+both playback and the simulation, so an uninterrupted passage contributes no intermediate hold.
+Trying a recipe applies one tab draft through the Cinema workflow. Creating a profile opens
+the existing editor with a copy of the current priorities and the selected camera settings.
 Vision uses `Settings.editConfigFile` for global defaults. Framing and Tools are created on first use.
 The controller publishes route start and end to the sidebar and skips per-frame group evaluation.
 `ZoomRules(config:editingProfile:)` keeps the editable profile accessible while its detector is unavailable.

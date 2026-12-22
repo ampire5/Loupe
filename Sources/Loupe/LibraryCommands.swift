@@ -7,6 +7,7 @@ import LoupeCore
     private(set) var job: Task<Void, Never>?
     private var lookup: Task<Void, Never>?
     private(set) var progress = ""
+    static let analysisCompleted = Notification.Name("Loupe.analysisCompleted")
     private(set) var finished = 0
     func stop() { job?.cancel() }
     private let recentKey = "LibraryObjectQueries"
@@ -89,6 +90,8 @@ import LoupeCore
                 await store.pausePassiveLibrary(true)
                 defer {
                     self.job = nil
+                    // Cancellation may follow one or more committed batches.
+                    NotificationCenter.default.post(name: Self.analysisCompleted, object: nil)
                     Task { await store.pausePassiveLibrary(false) }
                 }
                 do {
@@ -128,6 +131,18 @@ import LoupeCore
         return { batch in try await classifyPreviews(batch, with: tool) }
     }()
 
+    nonisolated static let priorityPreview: PriorityPreview? = {
+        guard passiveClassifier != nil,
+              let path = UserDefaults.standard.string(forKey: "LibraryPriorityExecutable"),
+              path.hasPrefix("/"),
+              let provider = UserDefaults.standard.string(forKey: "LibraryPriorityProvider"),
+              providers.contains(provider) else { return nil }
+        let tool = URL(fileURLWithPath: path)
+        return PriorityPreview(provider: provider) { batch in
+            try await classifyPreviews(batch, with: tool, priority: true)
+        }
+    }()
+
     nonisolated static var providers: Set<String> {
         Set(UserDefaults.standard.stringArray(forKey: "LibraryRequiredProviders") ?? [])
     }
@@ -148,7 +163,7 @@ import LoupeCore
         }
     }
 
-    @concurrent private static func classifyPreviews(_ batch: [PassivePreview], with tool: URL) async throws -> [LibraryScores] {
+    @concurrent private static func classifyPreviews(_ batch: [PassivePreview], with tool: URL, priority: Bool = false) async throws -> [LibraryScores] {
         let work = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: false,
                                                 attributes: [.posixPermissions: 0o700])
@@ -174,7 +189,7 @@ import LoupeCore
             manifest.append(10)
         }
         try manifest.write(to: work.appendingPathComponent("input.jsonl"))
-        let result = try await analyze(tool, work: work)
+        let result = try await analyze(tool, work: work, priority: priority)
         var scores = [LibraryScores]()
         for try await line in result.lines where !line.isEmpty {
             try Task.checkCancellation()
@@ -184,7 +199,7 @@ import LoupeCore
         return scores
     }
 
-    @concurrent private static func analyze(_ tool: URL, work: URL) async throws -> URL {
+    @concurrent private static func analyze(_ tool: URL, work: URL, priority: Bool = false) async throws -> URL {
         try Task.checkCancellation()
         let process = Process()
         let output = work.appendingPathComponent("result.jsonl")
@@ -199,13 +214,14 @@ import LoupeCore
         defer { NotificationCenter.default.removeObserver(token) }
         try Task.checkCancellation()
         let signal = work.appendingPathComponent("device")
-        var mode = await device()
+        var mode = priority ? "ne" : await device()
         try Data(mode.utf8).write(to: signal, options: .atomic)
         try Task.checkCancellation()
         try process.run()
         do {
             while process.isRunning {
-                try await Task.sleep(for: .milliseconds(200))
+                try await Task.sleep(for: .milliseconds(priority ? 40 : 200))
+                if priority { continue }
                 let next = await device()
                 if mode != next && process.isRunning {
                     try Data(next.utf8).write(to: signal, options: .atomic)
@@ -213,7 +229,17 @@ import LoupeCore
                 }
             }
         } catch {
-            if process.isRunning { process.terminate() }
+            if process.isRunning {
+                process.terminate()
+                // Give the child a bounded opportunity to relinquish the device
+                // and close its staged files even if our own task was cancelled.
+                await Task(priority:.utility) { @concurrent in
+                    let deadline = ContinuousClock.now + .seconds(1)
+                    while process.isRunning && .now < deadline {
+                        try? await Task.sleep(for:.milliseconds(20))
+                    }
+                }.value
+            }
             throw error
         }
         try Task.checkCancellation()

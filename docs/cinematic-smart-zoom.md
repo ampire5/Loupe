@@ -23,9 +23,56 @@ when active. In **Camera**, choose a style (Subtle, Cinematic or Explore). Chang
 does not switch workflows. **Preview** plays once from the visible view, even in SmartZoom.
 **Stop** or manual input takes over at the displayed frame and leaves the workflow selected.
 Adjust the zoom ceiling and strength inline.
+**Final crop** in the Camera panel requests 0–100% extra magnification for SmartZoom Auto
+and the last subject or group shot in Cinema. At 30%, a single subject at 2× normally requests 2.6×.
+For a nearby pair named in a Director context rule, the centre moves toward the middle of their
+combined bounds if both are visible and at least one is selected. The extra zoom tapers to keep
+both in view. At 30%, a 2× pair shot requests 2.375×, with 10% breathing room on each side
+when space allows. Proximity is a framing cue and cannot establish what the subjects are doing.
+Subject protection
+and the profile zoom limit can reduce this increase. Cinema also respects **Zoom limit**.
+At 0% you get the original result, including any automatic close-up. The slider uses the same base
+each time. Pan, manual framing, learned SmartZoom crops, Overview and Original View stay unchanged.
+Save the camera settings to keep the value with a detector profile.
+
+**Profile settings** shows the active camera values, including unsaved edits. Each bar uses
+the range of its own slider. The rule counts describe the profile priorities. A group is a rule
+that combines multiple categories.
+
+When a local style catalog is available, open **Style builder** and choose a scene and mood.
+**Try in Cinema** applies a draft to the selected named profile. **Revert** discards its
+unsaved camera and scene changes. If the scene specifies priorities, the builder previews the
+first three matching rules. It can move a combination ahead of individual subjects and change
+their relative weights. Rules absent from the recipe keep their order after the ranked rules.
+**Save to profile** includes the scene priorities. **New profile** opens an independent copy
+with the selected recipe and its proposed priorities. Review those priorities before saving.
+
+With a local sample, the chart also counts simulated Cinema endings on the same set of
+previously detected regions. Wide is below 1.3× Fit, Mid runs from 1.3× up to 2×, and Close
+starts at 2×. This comparison uses a fixed 6144 × 3456 viewport, automatic subject selection
+and the first route variation. An individual visit can differ.
+
+**By finals** ranks the selected subjects or combinations by how often they receive the last
+frame. The left column shows the number of intermediate holds and the mean seconds per hold.
+**By hold time** ranks by cumulative seconds and shows the number of holds alongside the total.
+Each group has its own row and counts once. Travel, uninterrupted passes and the open-ended
+final frame add no hold time. The orange bars show the fraction of all final frames. Teal bars
+are relative to the largest hold value for the current sort. Expand the list to see every target.
+
+For a named profile, use the two menus in each chart row to tune a subject or a combination.
+The left multiplier scales its scheduled pauses. Zero skips the wait. The right value ranks
+available final shots. The highest value wins and ties preserve the default ending when
+possible. Zero makes a shot the last choice. Overview and Original remain fixed.
+Both menus range from 0 to 3×. Choose 1× to clear an adjustment. The chart replays the
+local sample automatically. **Save to profile** keeps the changes and **Revert** discards
+the current draft. These adjustments affect Cinema playback.
+
 Expand **Timing** to set the movement and pause durations. Director and routes with cinematic attention use these as base durations.
-On multi-stop routes the pause ranges from 40% to 160% of the setting, so zero stays off.
-Travel time varies by up to 10% around the usual distance-based duration, capped at six seconds.
+Before per-row adjustments, the multi-stop pause ranges from 40% to 160% of the setting, so zero stays off.
+Travel time varies by up to 10% around the usual distance-based duration, capped at six seconds per move.
+Director can join two overlapping moves in the same direction. The camera passes through the
+intermediate frame and slows down more for a stronger subject. It keeps the combined travel time
+and skips the intermediate pause. Slideshows keep separate moves.
 Auto zoom keeps the full range through 1.9× Fit. With a higher camera limit,
 it eases off later (up to 3× Fit) if the extra zoom still reveals detail.
 Above 1.9× Fit the camera spends only the available source resolution.
@@ -100,7 +147,27 @@ The profile chain chooses eligible subjects. Weights influence the group center 
 The ending choice sets the destination without modifying the ordinary saved view.
 In Director style, Automatic can vary the route and the framing of the leading composition.
 For a group, its highest-weight individually eligible members can also end the route; equal
-weights preserve alternatives. Lower-weight details can help tell the story along the way.
+weights preserve alternatives. Director scores the resting frame separately using visible detail,
+profile weights, a second readable subject and visible faces. A user-supplied detector can declare
+classes that indicate a rear view with an optional global line such as `director-rear = tail` in
+`detector.conf` before the first section. Choose class names defined by your own model. A matching
+target in the active chain gives its compositions more emphasis later in the route and makes them
+eligible for Automatic endings. A missing face alone never triggers this cue. Explicit endings
+still take precedence.
+
+To keep a detail in context, set two optional global keys in `detector.conf` above the first section.
+For example, with a model whose classes include `cat`, `dog` and `ball` you could use
+
+```ini
+director-context = cat+ball, dog+ball
+director-group-only = ball
+```
+
+When the named classes occur together or two distinct people or faces are detected, Director
+prefers a composition containing the ball over a separate stop on it. For a broad opening group,
+a tighter pair already in the profile chain can follow, in context-list order. An isolated target
+is still available when no other named view can open the route. The camera uses detected boxes,
+so co-occurrence alone cannot establish contact or a particular action.
 
 The equivalent global settings in `loupe.conf` are
 
@@ -112,6 +179,7 @@ cinematic-close-ups=no
 cinematic-move-duration=1400
 cinematic-pause-duration=300
 cinematic-max-zoom=2
+cinematic-final-crop=0
 cinematic-intensity=0.8
 ```
 
@@ -222,3 +290,86 @@ and restoring the saved style also passed. The Metal camera check passed with ca
 and late subjects, Reduce Motion, press and filmstrip cancellation, profile changes, ordinary
 view retention and display-driver shutdown. Preview took 0.400 ms CPU and stepping took 9.172 ms.
 These measurements cover Apple Silicon only.
+
+## Collage controls
+
+Open Collage in the toolbar in Manual, SmartZoom or Cinema. Choosing a grid
+keeps the current mode. The same controls are also in the SmartZoom sidebar.
+Choose Auto for a scene-dependent
+count or 1–5 for a fixed still layout. In a moving sequence the count is a ceiling.
+One panel returns to the normal viewer when Flow is off. New Layout changes
+the arrangement without changing the photo. Flip reverses the layout. The seam
+slider sets the blend width and the curve control changes the shape of the seam.
+
+Under **Reflections**, **Follow profile** keeps edges only on resting frames.
+In the contrast profile, **Follow profile** and **Auto** allow an interior
+mirror only during selected transitions when two poses match across a
+clear axis. The effect fades before the camera settles.
+Select **Sharp reflections** to remove the blur and
+dimming from reflected margins. **Edges only** preserves the original view
+inside each panel. **Auto** looks for a cut beside the main subject in the
+first panel, avoiding marked details. If there is no clear cut, it keeps the
+edges-only treatment. **Left to right** mirrors the left half, **Top to bottom**
+mirrors the top half and **Four-way mirror** repeats the upper-left quarter
+across both axes. Pan the panel to choose what appears in the reflection.
+These settings apply to collages with at least two visible panels.
+
+An optional `montage-emphasis` setting in a local detector profile changes
+how the camera uses a scene. Choose `wide` for an establishing view and
+occasional inserts, `detail` for close studies and longer holds,
+`narrative` for interactions and reactions (default), or `contrast` for
+changes of scale, position and layout. Profile names are arbitrary.
+
+In Behavior, choose the photo transition and duration. Play starts or resumes the
+current sequence. Next Montage starts a different take. Flow continues on the
+same photo until paused, interrupted or replaced. Saved Flow starts automatically only in Cinema.
+Collage and camera tuning settings apply across windows and persist between launches.
+Photo transition style and duration follow folder settings. SmartZoom toolbar
+controls adjust speed, time spent on a subject during playback and magnification.
+If analysis finishes while you have paused or moved a panel, the current
+framing stays in place. The next plan uses the updated results. Use Next
+Montage to try another opening on the same photo.
+
+While the montage is playing, hold the right mouse button to pause and drag
+horizontally to scrub. Releasing during a sweep lets time return gradually to
+normal speed when inertia is enabled. Drag vertically to zoom around the pointer.
+Drag with the left button to move a panel and stay paused. Right-click resumes
+a paused sequence. In Manual and SmartZoom, drag horizontally with the right button
+to preview a neighbouring photo. The first 20 points of horizontal travel do
+not move the transition. Release before halfway to return, or go at least
+halfway to keep the new photo. In a static SmartZoom collage, start by dragging
+down and then sideways with the right button to try another arrangement. The regular wheel steps between photos.
+Two-finger trackpad movement still pans, pinch still zooms, and the configured
+navigation gesture stays available.
+
+Enable **Keep layout across photos** to keep the current grid as you browse.
+The viewer remembers its shape and panel sizes and finds subjects on each new
+photo. New Layout replaces the template. The preference persists across launches.
+Each window establishes its own template. Cinema can still open and close panels
+during a take.
+
+Auto in Collage selects the panel count. Subject selection separately
+determines which subjects the camera can frame. The grid uses detection
+confidence, proximity, available pixels and subject shape. A new arrangement
+can move the main subject to a different cell without changing which subject
+wins. Configured pairs are framed together when their size, position and
+detected owner agree. A configured detail can get its own panel if it is
+visible in another view and can appear at least 1.6 times larger. Only one
+detail of a given pair gets a simultaneous insert. Cinema can visit both in
+sequence when a single subject and enough resolution are available.
+Saved type weights still affect single-image framing. The chart controls
+playback pauses and endings. Neither sets the number of cells. Auto drops an
+insert if it would repeat a visible detail without a meaningful enlargement.
+A fixed grid can use a continuous portion of the wide shot when there is too
+little detail.
+
+Auto favours a dominant subject and uses extra cells for distinct groups,
+faces or other configured details. A wide subject can occupy a full-width row.
+An upright subject tends to occupy a column. The layout considers the shape of
+the inserts and the display as well as the source image. When Auto has too
+little evidence it may use a single frame. Explicit three-panel layouts can
+use smaller regions of a close-up. Very large sources allow tighter crops up
+to native resolution. Landscape photos that already fit at native size can
+zoom up to 1.55× Fit, or as far as 1.8× Fit when filling the width needs
+more room. Subject protection and profile settings can stop the zoom earlier.
+Small portrait and square images retain the 16% collage allowance above Fit.

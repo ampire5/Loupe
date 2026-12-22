@@ -352,7 +352,7 @@ public struct Config: Equatable, Sendable {
     public var panIndicatorsOnSwitch = false
 
     /// `photo-transition`: the effect on a deliberate change between photos.
-    public var photoTransition = PhotoTransitionStyle.opticalFlowSmooth
+    public var photoTransition = PhotoTransitionStyle.dissolve
     /// `photo-transition-duration`: milliseconds for the selected effect. Zero makes the change immediate.
     public var photoTransitionDurationMilliseconds = 600
     public var photoTransitionDebounce = 160
@@ -369,6 +369,7 @@ public struct Config: Equatable, Sendable {
     public var cinematicMoveMilliseconds = 1400
     public var cinematicPauseMilliseconds = 300
     public var cinematicMaxZoom = 2.0
+    public var cinematicFinalCrop = 0
     public var cinematicIntensity = 0.8
     public static let cinematicMoveRange = 0...6000
     public static let cinematicPauseRange = 0...3000
@@ -759,7 +760,7 @@ public struct Config: Equatable, Sendable {
                               "photo-flow-analysis", "photo-flow-warp", "photo-flow-smoothing", "photo-flow-raw-smoothing",
                               "photo-flow-adaptive", "photo-flow-subpixel", "photo-flow-occlusion",
                               "cinematic-motion", "cinematic-style", "cinematic-ending", "cinematic-close-ups", "cinematic-attention", "cinematic-move-duration", "cinematic-pause-duration",
-                              "cinematic-max-zoom", "cinematic-intensity", "photo-slideshow-dwell",
+                              "cinematic-max-zoom", "cinematic-final-crop", "cinematic-intensity", "photo-slideshow-dwell",
                               "spread", "spread-shift", "spread-direction", "spread-landscape", "spread-wide-ratio",
                               "thumb-wheel-zoom", "thumb-zoom-speed", "thumb-zoom-stops", "thumb-zoom-invert",
                               "cache-full", "cache-previews", "cache-far-previews", "cache-files", "cache-memory", "keep-share", "cache-idle-trim", "cache-idle-keep",
@@ -898,6 +899,7 @@ public struct Config: Equatable, Sendable {
         case "cinematic-move-duration": return String(cinematicMoveMilliseconds)
         case "cinematic-pause-duration": return String(cinematicPauseMilliseconds)
         case "cinematic-max-zoom": return formatNumber(cinematicMaxZoom)
+        case "cinematic-final-crop": return String(cinematicFinalCrop)
         case "cinematic-intensity": return formatNumber(cinematicIntensity)
         case "photo-slideshow-dwell": return String(photoShowDwellSeconds)
         case "spread": return spread ? "yes" : "no"
@@ -1226,6 +1228,9 @@ public struct Config: Equatable, Sendable {
         case "cinematic-max-zoom":
             guard let zoom = Double(value), Self.cinematicZoomRange.contains(zoom) else { return .badValue }
             cinematicMaxZoom = zoom
+        case "cinematic-final-crop":
+            guard let percent = Int(value), (0...100).contains(percent) else { return .badValue }
+            cinematicFinalCrop = percent
         case "cinematic-intensity":
             guard let strength = Double(value), Self.cinematicIntensityRange.contains(strength) else { return .badValue }
             cinematicIntensity = strength

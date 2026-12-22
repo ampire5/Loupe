@@ -9,7 +9,7 @@ import Vision
 /// its space.
 public enum SubjectDetector {
     /// Nil when Vision failed (a transient error is not a photo without subjects: nothing is stored for it).
-    public static func boxes(from image: CGImage, chain: [SubjectKind], detector: DetectorSetup? = nil,
+    public static func boxes(from image: CGImage, chain: [SubjectKind], detector: DetectorSetup? = nil, pose: Bool = false,
                              shouldContinue: () -> Bool = { true }) -> SubjectBoxes? {
         guard shouldContinue() else { return nil }
         let custom = detector != nil && chain.contains { $0.isCustom }
@@ -44,6 +44,11 @@ public enum SubjectDetector {
             guard let found = ModelDetector.detections(in: image, people: boxes.people, setup: detector, shouldContinue: shouldContinue) else { return nil }
             boxes.detections = found
             if !chain.contains(.person) { boxes.people = [] }
+        }
+        if pose, shouldContinue() {
+            if addPoses(to: &boxes, from: image, shouldContinue: shouldContinue) == false {
+                return nil
+            }
         }
         return shouldContinue() ? boxes : nil
     }

@@ -195,3 +195,72 @@ extension PassiveLibraryTests {
         #expect(try db.subjectIndex.primaryHits(id, pass: passes[1]) == nil)
     }
 }
+
+private actor PreviewTrace {
+    var batches = [[Int]]()
+    var cancelled = 0
+    func run(_ batch: [PassivePreview]) async throws -> [LibraryScores] {
+        batches.append(batch.map(\.position))
+        if batches.count == 1 {
+            do { try await Task.sleep(for:.seconds(20)) }
+            catch { cancelled += 1; throw error }
+        }
+        return batch.map {
+            LibraryScores(catalog:$0.catalog,file:$0.file,size:$0.size,modified:$0.modified,
+                          provider:"motion",scores:["running":0.92])
+        }
+    }
+}
+
+extension PassiveLibraryTests {
+    @Test func focusPreemptsOldFolderButKeepsInFlightNeighbor() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:dir) }
+        let reader = ThumbReader()
+        let data = TestJPEGs.gradient(width:640,height:480)
+        let a = (0..<12).map { dir.appendingPathComponent("A/\($0).jpg") }
+        let b = (0..<12).map { dir.appendingPathComponent("B/\($0).jpg") }
+        for url in a+b { reader.add(url,data) }
+        let trace = PreviewTrace()
+        let store = ThumbnailStore(directory:dir,reader:reader,thumbSize:320,limitBytes:8_000_000,
+            locate:{ ThumbnailLocation(volume:"test",folder:$0.deletingLastPathComponent().path,name:$0.lastPathComponent) })
+        await store.enablePassiveLibrary({ _ in [] },providers:["motion"],
+            priority:PriorityPreview(provider:"motion",classify:{ try await trace.run($0) }))
+        func show(_ urls: [URL], _ index: Int) async {
+            let request = ThumbnailRequest(files:urls,current:index,visible:[],isKey:true,visibleOnly:true)
+            await store.setRequest(window:1,request,stamps:reader.stamps)
+        }
+        // The first batch may legitimately contain just the current photo.
+        // Stage a neighbor before starting the worker to test reusing a running batch.
+        await store.pausePassiveLibrary(true)
+        let firstRequest = ThumbnailRequest(files:a,current:6,visible:[6,7],isKey:true,visibleOnly:true)
+        await store.setRequest(window:1,firstRequest,stamps:reader.stamps)
+        let ready = ContinuousClock.now + .seconds(8)
+        for url in [a[6],a[7]] {
+            while await store.status(url) == .pending, ContinuousClock.now < ready {
+                try await Task.sleep(for:.milliseconds(20))
+            }
+            try #require(await store.status(url) == .ready)
+        }
+        await store.pausePassiveLibrary(false)
+        let deadline = ContinuousClock.now + .seconds(8)
+        while await trace.batches.isEmpty, ContinuousClock.now < deadline { try await Task.sleep(for:.milliseconds(20)) }
+        let first = try #require(await trace.batches.first)
+        #expect(first.first == 6)
+        #expect(first.allSatisfy { abs($0-6) <= 2 })
+        let neighbor = try #require(first.dropFirst().first)
+        await show(a,neighbor)
+        await store.passiveInput()
+        #expect(await store.passive.worker?.isCancelled == false)
+        await show(b,2)
+        while try await store.libraryLabels(minimum:0.5)["running"] != 5, ContinuousClock.now < deadline {
+            try await Task.sleep(for:.milliseconds(30))
+        }
+        await store.pausePassiveLibrary(true)
+        await show(b,3)
+        #expect(await store.passive.focus.map(\.position) == [5])
+        #expect(await trace.cancelled == 1)
+        #expect(await trace.batches.dropFirst().first?.first == 2)
+        #expect(try await store.libraryLabels(minimum:0.5)["running"] == 5)
+    }
+}

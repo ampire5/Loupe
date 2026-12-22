@@ -43,10 +43,11 @@ final class SubjectFinder: @unchecked Sendable {
     private static func searched(_ setup: DetectorSetup) -> [SubjectKind] {
         SubjectKind.vision + (setup.detects ? setup.kinds : [])
     }
-    static func boxes(for url: URL, matching image: TiledImage? = nil, applied: Bool, setup: DetectorSetup) -> SubjectBoxes? {
+    static func boxes(for url: URL, matching image: TiledImage? = nil, applied: Bool, setup: DetectorSetup, pose: Bool = false) -> SubjectBoxes? {
         memory.withLock { entries in
             entries.last { entry in
                 entry.url == url && entry.boxes.analysisID == setup.analysisID && entry.boxes.applied == applied
+                    && (!pose || entry.boxes.poses != nil)
                     && (image == nil || entry.verified && entry.image === image)
             }?.boxes
         }
@@ -61,6 +62,7 @@ final class SubjectFinder: @unchecked Sendable {
         var ahead: Bool
         var urgent: Bool
         let exactImage: Bool
+        var pose: Bool = false
         var done: [@MainActor (SubjectBoxes?) -> Void]
 
         mutating func merge(_ other: Job) {
@@ -68,6 +70,7 @@ final class SubjectFinder: @unchecked Sendable {
                   exactImage || !other.exactImage else { self = other; return }
             ahead = ahead && other.ahead
             urgent = urgent || other.urgent
+            pose = pose || other.pose
             done += other.done
         }
     }
@@ -98,10 +101,10 @@ final class SubjectFinder: @unchecked Sendable {
     /// Asks for the subjects of `url`, drawn from `image` (`applied`: `exif-orientation`). Boxes known and good enough
     /// for what `image` holds come back at once (`done` on main); else the photo waits in the queue.
     func request(_ url: URL, image: TiledImage, orientation: ImageOrientation, applied: Bool,
-                 setup: DetectorSetup, ahead: Bool, urgent: Bool = false, exactImage: Bool = false, done: @escaping @MainActor (SubjectBoxes?) -> Void) {
+                 setup: DetectorSetup, ahead: Bool, urgent: Bool = false, exactImage: Bool = false, pose: Bool = false, done: @escaping @MainActor (SubjectBoxes?) -> Void) {
         let generation = state.withLockUnchecked { $0.generation }
         guard let side = Self.side(image) else { return }
-        if let known = Self.boxes(for: url, matching: exactImage ? image : nil, applied: applied, setup: setup),
+        if let known = Self.boxes(for: url, matching: exactImage ? image : nil, applied: applied, setup: setup, pose: pose),
            known.proxySide >= min(Self.minimumProxy, side) {
             DispatchQueue.main.async { [self] in
                 guard isCurrent(generation) else { return }
@@ -110,13 +113,13 @@ final class SubjectFinder: @unchecked Sendable {
             return
         }
         let job = Job(url: url, image: image, orientation: orientation, applied: applied, setup: setup, ahead: ahead,
-                      urgent: urgent, exactImage: exactImage, done: [done])
+                      urgent: urgent, exactImage: exactImage, pose: pose, done: [done])
         // The photo being analysed now: this ask waits for that answer.
         let joined = state.withLockUnchecked { s -> Bool in
             guard s.generation == generation else { return true }
             guard s.runningGeneration == generation, let running = s.running, running.url == url,
                   running.image === image, running.applied == applied, running.setup.analysisID == setup.analysisID,
-                  running.exactImage || !exactImage else {
+                  running.exactImage || !exactImage, running.pose || !pose else {
                 s.queue.ask(job, ahead: ahead)
                 return false
             }
@@ -169,7 +172,9 @@ final class SubjectFinder: @unchecked Sendable {
     func keepOnly(_ urls: Set<URL>) {
         state.withLockUnchecked { s in
             s.queue.keepOnly(urls)
-            if urls.isEmpty {
+            // Do not spend a second Vision pass on a discarded photo. A running
+            // request checks this generation before and after each blocking stage.
+            if urls.isEmpty || (s.running?.pose == true && s.running.map { !urls.contains($0.url) } == true) {
                 s.generation += 1
                 s.runningDone = []
             }
@@ -204,24 +209,52 @@ final class SubjectFinder: @unchecked Sendable {
         Task.detached(priority: job.urgent ? .userInitiated : .utility) { [self] in
             let t0 = CACurrentMediaTime()
             // The legacy catalog is keyed by path. Exact pan needs boxes from these decoded pixels.
-            var boxes = job.exactImage ? nil : await stored(job.url)
-            let fromCatalog = boxes != nil && boxes?.analysisID == job.setup.analysisID && boxes?.searched == Self.searched(job.setup) && boxes?.applied == job.applied
+            let verifiedBase = job.pose ? Self.boxes(for: job.url, matching: job.image,
+                applied: job.applied, setup: job.setup).flatMap { known in
+                    known.proxySide >= min(Self.minimumProxy, Self.side(job.image) ?? 0) ? known : nil
+                } : nil
+            var boxes: SubjectBoxes?
+            if job.exactImage || verifiedBase != nil { boxes = nil }
+            else { boxes = await stored(job.url) }
+            let catalogCompatible = boxes != nil && boxes?.analysisID == job.setup.analysisID
+                && boxes?.searched == Self.searched(job.setup) && boxes?.applied == job.applied
+            let fromCatalog = catalogCompatible && (!job.pose || boxes?.poses != nil)
             if !fromCatalog, isCurrent(generation) {
+                // New pose controls can enrich old catalog entries without running the detector again.
+                let base = verifiedBase ?? (catalogCompatible ? boxes : nil)
                 boxes = await withCheckedContinuation { continuation in
-                    work.async(qos: job.urgent ? .userInitiated : .utility) { continuation.resume(returning: self.analyse(job, shouldContinue: { self.isCurrent(generation) })) }
+                    work.async(qos: job.urgent ? .userInitiated : .utility) {
+                        continuation.resume(returning: self.analyse(job, base: base,
+                                                                      shouldContinue: { self.isCurrent(generation) }))
+                    }
                 }
             }
-            if let boxes, isCurrent(generation) {
-                Self.memory.withLock { memory in
+            if let found = boxes, isCurrent(generation) {
+                let merged = Self.memory.withLock { memory in
                     let matches: (Cached) -> Bool = { $0.url == job.url && $0.image === job.image
                         && $0.boxes.analysisID == job.setup.analysisID && $0.boxes.applied == job.applied }
-                    if fromCatalog, memory.contains(where: { $0.verified && matches($0) }) { return }
+                    let prior = memory.last(where: matches)
+                    var result = found
+                    // A catalog lookup must not replace geometry verified on the decoded image.
+                    if catalogCompatible, let prior, prior.verified {
+                        result = prior.boxes
+                        if let poses = found.poses, !fromCatalog || prior.boxes.poses == nil {
+                            result.poses = poses
+                            result.poseAspect = found.poseAspect
+                        }
+                    } else if let prior, found.poses == nil, prior.boxes.poses != nil {
+                        result.poses = prior.boxes.poses
+                        result.poseAspect = prior.boxes.poseAspect
+                    }
                     memory.removeAll(where: matches)
-                    memory.append(.init(url: job.url, image: job.image, verified: !fromCatalog, boxes: boxes))
+                    memory.append(.init(url: job.url, image: job.image,
+                                        verified: !catalogCompatible || prior?.verified == true, boxes: result))
                     if memory.count > Self.cacheLimit { memory.removeFirst(memory.count - Self.cacheLimit) }
+                    return result
                 }
-                if !job.exactImage, !fromCatalog, boxes.proxySide >= Self.minimumProxy || boxes.proxySide >= Self.fullSide(job) {
-                    await keep(job.url, boxes)
+                boxes = merged
+                if !job.exactImage, !fromCatalog, merged.proxySide >= Self.minimumProxy || merged.proxySide >= Self.fullSide(job) {
+                    await keep(job.url, merged)
                 }
             }
             DebugLog.log(String(format: "subjects %@%@: %.0f ms, %@", job.url.lastPathComponent, job.ahead ? " (ahead)" : "",
@@ -253,7 +286,7 @@ final class SubjectFinder: @unchecked Sendable {
     }
 
     /// The proxy drawn and looked at; nil when it cannot be drawn or Vision failed.
-    private func analyse(_ job: Job, shouldContinue: () -> Bool) -> SubjectBoxes? {
+    private func analyse(_ job: Job, base: SubjectBoxes? = nil, shouldContinue: () -> Bool) -> SubjectBoxes? {
         guard shouldContinue(), let side = Self.side(job.image) else { return nil }
         let oriented = job.orientation.orientedSize(job.image.grid.imageSize)
         let k = min(1, Double(side) / Double(max(oriented.width, oriented.height)))
@@ -261,7 +294,14 @@ final class SubjectFinder: @unchecked Sendable {
         let transform = ViewTransform(imageSize: CGSize(width: oriented.width, height: oriented.height),
                                       viewSize: CGSize(width: w, height: h))
         guard let cg = drawProxy(job.image, orientation: job.orientation, transform: transform, width: w, height: h),
-              var boxes = SubjectDetector.boxes(from: cg, chain: Self.searched(job.setup), detector: job.setup.detects ? job.setup : nil, shouldContinue: shouldContinue) else { return nil }
+              shouldContinue() else { return nil }
+        if var base {
+            guard SubjectDetector.addPoses(to: &base, from: cg, shouldContinue: shouldContinue) else { return nil }
+            return base
+        }
+        guard var boxes = SubjectDetector.boxes(from: cg, chain: Self.searched(job.setup),
+                                                detector: job.setup.detects ? job.setup : nil, pose: job.pose,
+                                                shouldContinue: shouldContinue) else { return nil }
         boxes.analysisID = job.setup.analysisID
         boxes.applied = job.applied
         boxes.proxySide = max(w, h)

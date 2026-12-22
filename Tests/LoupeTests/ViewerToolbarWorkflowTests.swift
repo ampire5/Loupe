@@ -95,6 +95,171 @@ import Testing
         #expect(modes == [.workflow(.smart), .mode(.frame), .workflow(.cinema), .workflow(.manual)])
     }
 
+    @Test func cinemaToolbarKeepsContextualControlsAndRoutesMontageActions() throws {
+        _ = NSApplication.shared
+        var received = [ViewerMontageAction]()
+        let source = ViewerToolbarController(actions: .init(back: {}, step: { _ in }, zoom: { _ in },
+            colour: { _ in }, setValue: { _, _ in }, stats: {}, strip: {}, info: {}, smartZoom: {},
+            montage: { received.append($0) }))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 300),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.toolbar = source.nsToolbar
+        var status = ImageStatus()
+        status.photo = URL(fileURLWithPath: "/Demo/photo.jpg")
+        status.zoomDetails = .init(mode: .off, profile: "Vision", group: "Subject", scale: 1, keepingZoom: false)
+        source.updateStatus(status, zoomMode: .fit)
+        let layout = try #require(source.nsToolbar.items.first { $0.itemIdentifier.rawValue == "viewer.layout" })
+        #expect(NSApp.sendAction(try #require(layout.action), to: layout.target, from: layout))
+        status.zoomDetails?.mode = .frame
+        status.zoomDetails?.cinematic = true
+        source.updateStatus(status, zoomMode: .fit)
+        let cinema = try #require(source.nsToolbar.items.first { $0.itemIdentifier.rawValue == "viewer.cinemaModes" } as? NSToolbarItemGroup)
+        source.updateMontage(playing: true, transitions: true)
+        #expect(cinema.subitems.first?.label == "Pause")
+        for index in 0...1 {
+            cinema.selectedIndex = index
+            #expect(NSApp.sendAction(try #require(cinema.action), to: cinema.target, from: cinema))
+        }
+        let transitions = try #require(source.nsToolbar.items.first { $0.itemIdentifier.rawValue == "viewer.transitions" } as? NSToolbarItemGroup)
+        #expect(transitions.isSelected(at: 0))
+        #expect(NSApp.sendAction(try #require(transitions.action), to: transitions.target, from: transitions))
+        #expect(received == [.layout, .play, .next, .transitions])
+    }
+
+    @Test func quickTuningIsRetainedAndResetsToProfile() throws {
+        _ = NSApplication.shared
+        let controller = MontageQuickTuningPanel()
+        var edits = [MontageTuning]()
+        controller.onChange = { edits.append($0) }
+        controller.update(.init())
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        func slider(_ key: String) throws -> NSSlider {
+            try #require(descendants(controller.view).first { $0.identifier?.rawValue == "montage.tuning." + key } as? NSSlider)
+        }
+        let speed = try slider("speed"), dwell = try slider("dwell"), zoom = try slider("zoom")
+        #expect(speed.minValue == 0.5 && speed.maxValue == 2 && speed.doubleValue == 1)
+        #expect(dwell.minValue == 0.5 && dwell.maxValue == 3 && dwell.doubleValue == 1)
+        #expect(zoom.minValue == 0.6 && zoom.maxValue == 2 && zoom.doubleValue == 1)
+        for (control, value) in [(speed, 1.5), (dwell, 2.0), (zoom, 0.8)] {
+            control.doubleValue = value
+            #expect(NSApp.sendAction(try #require(control.action), to: control.target, from: control))
+        }
+        #expect(edits.last == MontageTuning(speed: 1.5, dwell: 2.0, zoom: 0.8))
+        #expect(edits.count == 3)
+        controller.update(.init(speed: 1.7, dwell: 2.1, zoom: 1.2))
+        #expect(try slider("speed") === speed)
+        #expect(speed.doubleValue == 1.7 && dwell.doubleValue == 2.1 && zoom.doubleValue == 1.2)
+        let reset = try #require(descendants(controller.view).first { $0.identifier?.rawValue == "montage.tuning.reset" } as? NSButton)
+        reset.performClick(nil)
+        #expect(edits.count == 4 && edits.last == MontageTuning())
+        #expect(speed.doubleValue == 1 && dwell.doubleValue == 1 && zoom.doubleValue == 1)
+        #expect(!reset.isEnabled)
+    }
+
+    @Test func quickTuningToolbarItemFollowsSmartAndCinemaWorkflow() throws {
+        _ = NSApplication.shared
+        let source = ViewerToolbarController(actions: .init(back: {}, step: { _ in }, zoom: { _ in },
+            colour: { _ in }, setValue: { _, _ in }, stats: {}, strip: {}, info: {}, smartZoom: {}, montage: { _ in }))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 300),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.toolbar = source.nsToolbar
+        let item = try #require(source.nsToolbar.items.first { $0.itemIdentifier.rawValue == "viewer.quickTuning" })
+        var status = ImageStatus()
+        status.photo = URL(fileURLWithPath: "/Demo/photo.jpg")
+        status.zoomDetails = .init(mode: .off, profile: "Vision", group: "Subject", scale: 1, keepingZoom: false)
+        source.updateStatus(status, zoomMode: .fit)
+        #expect(item.isHidden)
+        status.zoomDetails?.mode = .frame
+        source.updateStatus(status, zoomMode: .fit)
+        #expect(!item.isHidden)
+        status.zoomDetails?.cinematic = true
+        source.updateStatus(status, zoomMode: .fit)
+        #expect(!item.isHidden)
+        #expect(source.nsToolbar.items.contains { $0 === item })
+        status.zoomDetails?.mode = .off
+        source.updateStatus(status, zoomMode: .fit)
+        #expect(item.isHidden)
+    }
+
+    @Test func independentCollagePopoverEditsLayoutWithoutChoosingZoomMode() throws {
+        _ = NSApplication.shared
+        let page = MontageCollagePopover()
+        var options = MontageOptions()
+        var regenerated = 0
+        page.onChange = { options = $0 }
+        page.onRegenerate = { regenerated += 1 }
+        page.update(options, available: true)
+
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        func control(_ id: String) -> NSView? { descendants(page.view).first { $0.identifier?.rawValue == id } }
+        let count = try #require(control("montage.panels") as? NSSegmentedControl)
+        #expect(count.selectedSegment == 1)
+        count.selectedSegment = 3
+        count.sendAction(count.action, to: count.target)
+        #expect(options.panels == 3)
+        let keep = try #require(control("montage.keepLayout") as? NSButton)
+        keep.state = .on
+        keep.sendAction(keep.action, to: keep.target)
+        #expect(options.keepLayout == true)
+        let flip = try #require(control("montage.flipped") as? NSButton)
+        flip.state = .on
+        flip.sendAction(flip.action, to: flip.target)
+        #expect(options.panels == 3 && options.flipped)
+        let softness = try #require(control("montage.softness"))
+        let slider = try #require(descendants(softness).compactMap { $0 as? NSSlider }.first)
+        slider.doubleValue = 72
+        slider.sendAction(slider.action, to: slider.target)
+        #expect(options.softness == 72)
+        let pose = try #require(control("montage.pose") as? NSButton)
+        let context = try #require(control("montage.context") as? NSButton)
+        pose.state = .off
+        pose.sendAction(pose.action, to: pose.target)
+        context.state = .off
+        context.sendAction(context.action, to: context.target)
+        #expect(!options.pose && !options.context)
+
+        let regenerate = try #require(control("montage.regenerate") as? NSButton)
+        regenerate.performClick(nil)
+        #expect(regenerated == 1)
+        options.panels = 5
+        page.update(options, available: true)
+        #expect(control("montage.panels") === count && count.selectedSegment == 5)
+    }
+
+    @Test func collageToolbarAccessStaysAvailableInEveryPhotoWorkflow() throws {
+        _ = NSApplication.shared
+        var workflows = [ViewerStatusAction]()
+        let source = ViewerToolbarController(actions: .init(back: {}, step: { _ in }, zoom: { _ in },
+            colour: { _ in }, setValue: { _, _ in }, stats: {}, strip: {}, info: {}, smartZoom: {},
+            statusAction: { workflows.append($0) }, montage: { _ in }))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 300),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.toolbar = source.nsToolbar
+        let collage = try #require(source.nsToolbar.items.first { $0.itemIdentifier.rawValue == "viewer.collage" })
+        let reroll = try #require(source.nsToolbar.items.first { $0.itemIdentifier.rawValue == "viewer.layout" })
+        #expect(collage !== reroll)
+        #expect(collage.menuFormRepresentation?.title == "Collage…")
+
+        var status = ImageStatus()
+        status.photo = URL(fileURLWithPath: "/Demo/photo.jpg")
+        status.zoomDetails = .init(mode: .off, profile: "Vision", group: "Subject", scale: 1, keepingZoom: false)
+        for workflow in [ZoomWorkflow.manual, .smart, .cinema] {
+            status.zoomDetails?.mode = workflow == .manual ? .off : .frame
+            status.zoomDetails?.cinematic = workflow == .cinema
+            source.updateStatus(status, zoomMode: .fit)
+            source.updateCollage(MontageOptions(), available: true)
+            #expect(collage.isEnabled && !collage.isHidden)
+            #expect(source.nsToolbar.items.contains { $0 === collage })
+        }
+        #expect(workflows.isEmpty)
+    }
+
     @Test func comparisonMenuKeepsActionsWhileUpdatingTheSelectedFilename() throws {
         _ = NSApplication.shared
         var first: String?

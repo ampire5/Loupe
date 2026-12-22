@@ -15,14 +15,31 @@ extension CinematicPlan {
     /// attention but playback never schedules a wait after it.
     package func timing(for stops: [ViewTransform], from start: ViewTransform,
                         style: CinematicStyle) -> [Timing] {
+        var beats = baselineTiming(for: stops, from: start, style: style)
+        guard !holdWeights.isEmpty, stops.count > 1 else { return beats }
+        for i in stops.indices.dropLast() {
+            guard let kind = subject(for: stops[i]), let multiplier = holdWeights[kind] else { continue }
+            if beats.isEmpty { beats = Array(repeating: Timing(), count: stops.count) }
+            beats[i].hold *= multiplier
+        }
+        return beats
+    }
+
+    private func baselineTiming(for stops: [ViewTransform], from start: ViewTransform, style: CinematicStyle) -> [Timing] {
         guard let attention, style == .director || skipRepeats, stops.count > 1 else { return [] }
         let targets = attention.targets
         let peak = max(1, targets.map { weights[$0.kind] ?? 1 }.max() ?? 1)
         var seen = attention.sample(start).detail
         var scores = [Double]()
-        for view in stops {
+        for (position, view) in stops.enumerated() {
             let parts = subjectsByView.first { $0.0 == view }?.1.parts
             let frame = attention.sample(view)
+            let rearGain: Double
+            if style == .director, !attention.rear.isEmpty {
+                let face = targets.indices.contains { targets[$0].face && frame.detail[$0] > 0.5 }
+                let progress = Double(position + 1) / Double(stops.count)
+                rearGain = (face ? 0.12 : 0.24) * (0.5 + 0.5 * progress)
+            } else { rearGain = 0 }
             var best = 0.0, second = 0.0
             for i in targets.indices {
                 let target = targets[i]
@@ -34,13 +51,15 @@ extension CinematicPlan {
                 let base = CameraAttention.fitDetail(target.rect, in: view)
                 let zoom = CameraAttention.zoomValue(gain: min(gain, frame.detail[i] - base),
                                                      ratio: view.scale / view.fitScale)
-                let value = frame.detail[i] * (0.4 * priority + 0.2 * center + 0.25 * frame.centrality[i])
+                let context = attention.rear.contains(target.kind) ? rearGain : 0
+                let value = frame.detail[i] * (context + 0.4 * priority + 0.2 * center + 0.25 * frame.centrality[i])
                     + 0.15 * gain + 0.16 * zoom
                 second = max(second, min(best, value))
                 best = max(best, value)
             }
             // A readable pair gets credit. Extra detections cannot win by count.
-            let subject = best + 0.25 * second
+            let paired = style == .director && contextPair != nil && parts == contextPair?.parts
+            let subject = best + (paired ? 0.5 : 0.25) * second
             if let referenceScene, let parts {
                 let geometry = referenceScene.score(view)
                 let frequency = referenceScene.frequency(of: parts) ?? geometry

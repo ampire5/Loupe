@@ -42,6 +42,7 @@ public struct ZoomRules: Equatable, Sendable {
     /// The custom detector's mode when it is on and its model is there (`detector`, detector.conf): its chain and size
     /// are `chain` and `subjectSize`.
     public var detector: DetectorSetup.Mode?
+    package var finalCrop: Int
     public var composition = CompositionOptions()
 
     public init(config: Config) {
@@ -51,6 +52,7 @@ public struct ZoomRules: Equatable, Sendable {
     /// The sidebar can edit a selected profile while its model is unavailable.
     /// Playback still needs a usable detector and falls back to Vision.
     package init(config: Config, editingProfile: Bool) {
+        finalCrop = config.cinematicFinalCrop
         keep = config.keepZoomPosition
         carry = config.keepZoomAs
         pan = config.stepPan

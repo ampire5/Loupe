@@ -16,6 +16,7 @@ public struct SubjectComposition: Equatable, Sendable {
     var directorScene: DirectorScene?
     var adaptiveContext = 0.0
     var contextRegions: [Region] = []
+    var interaction: CGRect?
 
     /// The desired center projected onto the range preserving every selected box where it fits.
     /// An oversized axis keeps the weighted center; photo bounds always take precedence.
@@ -86,6 +87,12 @@ extension SubjectFraming {
         var objects: [CGRect] = []
         var circles: [SubjectComposition.Region] = []
         var union = CGRect.null, sx = 0.0, sy = 0.0, total = 0.0
+        // A second instance elsewhere must not widen a localized pair.
+        let action = options.actions.first { cue in
+            cue.members.count == 2 && cue.members.allSatisfy(selected.contains)
+                && selected.allSatisfy { item in cue.members.contains { $0.kind == item.kind } }
+        }
+        let selected = action?.members ?? selected
         let byKind = Dictionary(grouping: selected, by: \.kind)
         for part in byKind.keys.sorted(by: { $0.rawValue < $1.rawValue }) {
             let rects = byKind[part]!.compactMap { validRect($0.rect) }
@@ -114,6 +121,11 @@ extension SubjectFraming {
         result.directorScene = options.directorStyle?.prepare(boxes, framing: framing, adapt: options.sceneContext)
         result.support = validRect(union)
         result.circles = circles
+        if let action {
+            result.interaction = action.members.reduce(CGRect.null) { $0.union($1.rect) }
+        } else if !context.directorContext.isEmpty {
+            result.interaction = interactionBounds(boxes, selected: byKind, image: imageSize, framing: context)
+        }
         let selectedOnly = options.protectionScope == .selected
         let adaptive = selectedOnly && options.adaptiveContext > 0
         if adaptive { result.adaptiveContext = options.adaptiveContext }
@@ -142,5 +154,39 @@ extension SubjectFraming {
             }
         }
         return result
+    }
+}
+
+extension SubjectFraming {
+    /// Pair order comes from the profile. A cue must involve a selected
+    /// instance. Mere co-occurrence elsewhere in the picture is insufficient.
+    static func interactionBounds(_ boxes: SubjectBoxes, selected: [SubjectKind: [SubjectComposition.Region]],
+                                  image: CGSize, framing: DetectorFraming) -> CGRect? {
+        guard boxes.detections.count <= 64 else { return nil }
+        for cue in framing.directorContext where cue.isCombination {
+            let parts = cue.parts
+            guard parts.count == 2, selected[parts[0]] != nil || selected[parts[1]] != nil else { continue }
+            func candidates(_ part: SubjectKind) -> [CGRect] {
+                if let regions = selected[part] { return regions.compactMap { validRect($0.rect) } }
+                return boxes.boxes(part, framing: framing).compactMap(validRect)
+            }
+            let first = candidates(parts[0]), second = candidates(parts[1])
+            var best: CGRect?
+            var distance = Double.infinity
+            for a in first {
+                for b in second {
+                    let dx = max(0, a.minX - b.maxX, b.minX - a.maxX) * image.width
+                    let dy = max(0, a.minY - b.maxY, b.minY - a.maxY) * image.height
+                    let span = min(hypot(a.width * image.width, a.height * image.height),
+                                   hypot(b.width * image.width, b.height * image.height))
+                    // Taper the accepted gap with the smaller object's diagonal.
+                    guard hypot(dx, dy) <= span * 0.5 else { continue }
+                    let separation = hypot((a.midX - b.midX) * image.width, (a.midY - b.midY) * image.height)
+                    if separation < distance { distance = separation; best = a.union(b) }
+                }
+            }
+            if let best { return best }
+        }
+        return nil
     }
 }

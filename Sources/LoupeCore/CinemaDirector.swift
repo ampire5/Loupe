@@ -9,13 +9,33 @@ struct CinemaDirector {
     let frames: [CameraAttention.Sample]
     let pair: (Int, Int, Double, CGRect)?
     let zoomValues: [Double]
+    let resting: [Double]
     var transitions: [Int: Double] = [:]
 
-    init(attention: CameraAttention, views: [ViewTransform]) {
+    init(attention: CameraAttention, views: [ViewTransform], weights: [SubjectKind: Double] = [:]) {
         self.attention = attention
         self.views = views
         let samples = views.map(attention.sample)
         frames = samples
+        // Score the resting composition once per candidate. Reward a readable
+        // neighbour, without letting a crowd win by sheer detection count.
+        let subjects = attention.targets
+        let peak = max(1, subjects.map { weights[$0.kind] ?? 1 }.max() ?? 1)
+        let contextual = !attention.rear.isEmpty || subjects.contains { $0.face || (weights[$0.kind] ?? 1) != 1 }
+        resting = samples.map { frame in
+            guard contextual else { return 0 }
+            var best = 0.0, second = 0.0, rear = 0.0, face = 0.0
+            for i in subjects.indices {
+                let target = subjects[i]
+                let quality = frame.detail[i] * (0.5 + 0.5 * frame.centrality[i])
+                let value = quality * (weights[target.kind] ?? 1) / peak
+                second = max(second, min(best, value))
+                best = max(best, value)
+                if target.face { face = max(face, quality) }
+                if attention.rear.contains(target.kind) { rear = max(rear, quality) }
+            }
+            return 0.10 * best + 0.06 * second + 0.05 * face + rear * (0.24 - 0.10 * face)
+        }
         let baseline = attention.targets.map { CameraAttention.fitDetail($0.rect, in: views[0]) }
         zoomValues = zip(views, samples).map { view, sample in
             let gain = baseline.indices.reduce(0.0) { max($0, sample.detail[$1] - baseline[$1]) }
@@ -112,6 +132,13 @@ struct CinemaDirector {
         r.value += 0.221978 * coverage - 0.024497 * r.transition - 0.015556 * together
         // Replace the original absolute-scale feature with bounded Fit-relative utility.
         r.value += 0.034259 * zoom - 0.038741 * match - 0.006249 * similarity
+        // Gradually favour the main composition. Earlier views still compete
+        // on newly exposed detail and travel cost.
+        for (index, id) in path.enumerated() {
+            let progress = Double(index + 1) / count
+            r.value += resting[id] * progress * progress / count
+        }
+        r.value += resting[prev]
         return r
     }
 

@@ -10,6 +10,7 @@ import LoupeCore
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory); app.finishLaunching()
         let setup = DetectorSetup.load(from: DetectorSetup.fileURL).0
+        let recipes = CameraRecipe.load()
         let directors = setup.modes.filter { $0.composition.hasDirectorStyle }
         print("Director profiles: \(directors.count)")
         print("round\taction\tmain-thread-ms")
@@ -75,12 +76,53 @@ import LoupeCore
                 measure(round, "return") { host.select(other, edge: .right); host.select(FolderSlotSettings.smartzoom, edge: .right); flush() }
                 measure(round, "profile") { state.profile = state.profile == "balanced" ? "portrait" : "balanced"; panel?.refresh(); flush() }
                 measure(round, "group") { state.selected = kinds.randomElement(); panel?.refresh(); flush() }
-                measure(round, "weight") { state.options.weights[kinds[0]] = state.options.weights[kinds[0]] == 1.25 ? 1 : 1.25; panel?.refresh(); flush() }
+                measure(round, "margin") { state.options.margin = state.options.margin == 0.1 ? 0.08 : 0.1; panel?.refresh(); flush() }
+            }
+            if !recipes.isEmpty, let selected = setup.mode(setup.mode) {
+                var config = Config()
+                for (key, value) in selected.camera { _ = config.set(key, value) }
+                state.camera = ViewerWindowController.cinematicConfiguration(config)
+                state.profile = selected.name
+                state.profileChain = selected.chain
+                state.profileFraming = DetectorFraming(setup)
+                state.size = selected.size
+                state.options = selected.composition
+                if !state.profiles.contains(selected.name) { state.profiles.append(selected.name) }
+                panel?.refresh()
+                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.4))
             }
             if let panel {
                 let controls = descendants(panel.view)
                 func segment(_ key: String) -> NSSegmentedControl {
                     controls.first { $0.identifier?.rawValue == key } as! NSSegmentedControl
+                }
+                if !recipes.isEmpty, let button = controls.first(where: { $0.identifier?.rawValue == "smartzoom.builder" }) as? NSButton {
+                    for i in 0..<4 {
+                        measure(round, "builder-\(i)") { button.sendAction(button.action, to: button.target); flush() }
+                        if i == 0 && round == 1 {
+                            let rect = panel.view.convert(panel.view.bounds, to: content)
+                            if let image = content.bitmapImageRepForCachingDisplay(in: rect) {
+                                content.cacheDisplay(in: rect, to: image)
+                                try? image.representation(using: .png, properties: [:])?.write(to: Config.directory.appendingPathComponent("builder.png"))
+                            }
+                        }
+                    }
+                }
+                if let sort = controls.first(where: { $0.identifier?.rawValue == "smartzoom.subject-sort" }) as? NSSegmentedControl, !sort.isHidden {
+                    for index in [1, 0] {
+                        measure(round, "subject-sort") {
+                            sort.selectedSegment = index
+                            sort.sendAction(sort.action, to: sort.target)
+                            flush()
+                        }
+                        if round == 1 && index == 1 {
+                            let rect = panel.view.convert(panel.view.bounds, to: content)
+                            if let image = content.bitmapImageRepForCachingDisplay(in: rect) {
+                                content.cacheDisplay(in: rect, to: image)
+                                try? image.representation(using: .png, properties: [:])?.write(to: Config.directory.appendingPathComponent("holds.png"))
+                            }
+                        }
+                    }
                 }
                 let workflow = segment("smartzoom.workflow")
                 for i in [0, 1, 2, 0, 2] {

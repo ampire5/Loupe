@@ -19,6 +19,11 @@ struct LibraryMatches: View {
     @State private var terms: [String: LibraryTerm] = [:]
     private var loading: Bool { loaded != scope }
     @State private var error = ""
+    @State private var refreshID = 0
+    private struct Facets: Equatable {
+        let scope: LibraryFilter
+        let revision: Int
+    }
     private struct Lookup: Equatable {
         let photo: URL?
         let filter: LibraryFilter?
@@ -155,7 +160,12 @@ struct LibraryMatches: View {
                 Button(tr("Set map", "Карта сета"), systemImage: "timeline.selection", action: map)
                 Spacer()
                 if request != nil { ProgressView().controlSize(.small) }
-                else { Text(tr("Explore labels", "Поиск по меткам")).font(.caption).foregroundStyle(.secondary) }
+                else {
+                    AnalysisMenu(store: store, set: nil, contextFolder: folder, russian: russian) {
+                        refreshID &+= 1
+                    }
+                    .menuStyle(.borderlessButton)
+                }
             }
         }.padding(14)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -167,7 +177,13 @@ struct LibraryMatches: View {
         .onChange(of: !rows.isEmpty, initial: true) { _, visible in observeLabels?(visible) }
         #endif
         .disabled(request != nil)
-        .task(id: scope) {
+        .onReceive(NotificationCenter.default.publisher(for: ThumbnailStore.passiveLabelsChanged)
+            .receive(on: DispatchQueue.main)) { event in
+                if (event.object as? URL)?.standardizedFileURL.path == folder.standardizedFileURL.path {
+                    refreshID &+= 1
+                }
+            }
+        .task(id: Facets(scope: scope, revision: refreshID)) {
             error = ""
             let filter = scope
             do {

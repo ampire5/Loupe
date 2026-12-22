@@ -109,6 +109,8 @@ import UniformTypeIdentifiers
     /// loupe.conf with the folder's values on top (folder settings spec §7): what this window scales with. Recomputed
     /// when the folder changes, on `.settingsChanged` and on `.folderSettingsChanged`.
     private var visionPlayback: Bool?
+    private var priorityDrafts: [String: [String: String]] = [:]
+    private var sceneDrafts: [String: CameraRecipe.Priorities] = [:]
     private var cameraDrafts: [String: [String: String]] = [:]
     private(set) var effectiveConfig = Settings.shared.config.applyingProfileCamera([:])
     /// The tab's own zoom choices (the zoom keys, the zoom menu; owner, 2026-10-28): over the folder's values for any
@@ -152,7 +154,8 @@ import UniformTypeIdentifiers
         },
         neighbors: NeighborOverview.enabled ? { [weak self] in
             self?.toggleNearbyPhotos()
-        } : nil)
+        } : nil,
+        montage: { [weak self] action in self?.performMontageAction(action) })
     private lazy var viewerToolbar = ViewerToolbarController(actions: viewerActions)
     private let windowToolbarController = WindowToolbarController()
     private var isFullScreen = false
@@ -399,12 +402,34 @@ import UniformTypeIdentifiers
         window.initialFirstResponder = viewerView
         window.center()
         super.init(window: window)
+        NotificationCenter.default.addObserver(self, selector: #selector(syncMontagePreferences),
+                                               name: MontageOptions.changed, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(cameraLabelsChanged(_:)),
+                                               name: ThumbnailStore.passiveLabelsChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(refreshCameraLabels),
+                                               name: LibraryCommands.analysisCompleted, object: nil)
+        session.onActionsReady = { [weak self] url in self?.viewerView.actionsReady(for:url) }
         compactTab.onPictureChanged = { [weak self] in self?.registry?.scheduleMissionTabRefresh() }
         session.pilotLimitsThumbnails = useDirectFolders
         if let remembered = Settings.detectorPreferences.dictionary(forKey: SmartZoomState.preferenceKey) as? [String: String] {
             session.smartZoom = SmartZoomState(restoring: remembered)
             tabZoomValues["smart-zoom"] = session.smartZoom.mode.rawValue
         }
+        viewerToolbar.onQuickTuning = { [weak self] tuning in
+            guard let self else { return }
+            var options = viewerView.montageOptions
+            options.tuning = tuning
+            applyMontageOptions(options)
+        }
+        viewerToolbar.onQuickTuningPreview = { [weak self] tuning in
+            guard let self else { return }
+            var options = viewerView.montageOptions
+            options.tuning = tuning
+            updateMontageOptions(options)
+        }
+        viewerToolbar.updateQuickTuning(viewerView.montageOptions.tuning)
+        viewerToolbar.onCollageChange = { [weak self] options in self?.applyMontageOptions(options) }
+        viewerToolbar.updateCollage(viewerView.montageOptions, available: montageAvailable)
         viewerToolbar.onZoomModesChange = { [weak self] old, new in
             guard let self else { return }
             windowToolbarController.replaceItem(old, with: new, source: viewerToolbar.nsToolbar)
@@ -517,7 +542,12 @@ import UniformTypeIdentifiers
         }
         viewerView.onAdjust = { [weak self] key, step, steps in self?.adjust(key: key, step: step, steps: steps) }
         viewerView.onToast = { [weak self] text in self?.toast.show(text) }
-        viewerView.onSmartZoomChanged = { [weak self] in self?.folderSlots?.refreshSmartZoom() }
+        viewerView.onSmartZoomChanged = { [weak self] in
+            guard let self else { return }
+            folderSlots?.refreshSmartZoom()
+            viewerToolbar.updateMontage(playing: viewerView.cameraPlaying, transitions: effectiveConfig.photoTransition != .off)
+            viewerToolbar.updateCollage(viewerView.montageOptions, available: montageAvailable)
+        }
         viewerView.onSubjectZoom = { [weak self] url in self?.askSubjectZoom(url) }
         viewerView.onCinematicSubjectsRequested = { [weak self] visit, urgent in
             self?.askCinematicSubjects(visit, urgent: urgent)
@@ -526,6 +556,9 @@ import UniformTypeIdentifiers
         session.zoomRules = { [weak self] url in
             let config = self?.folderConfig(url.deletingLastPathComponent()).config ?? Settings.shared.config
             var rules = ZoomRules(config: config)
+            if let profile = config.selectedCameraProfile,
+               let value = self?.cameraDrafts[profile.name]?["cinematic-final-crop"] ?? profile.camera["cinematic-final-crop"],
+               let percent = Int(value) { rules.finalCrop = percent }
             switch self?.session.smartZoom.mode ?? config.smartZoomMode {
             case .off: rules.pan = config.stepPan == .center ? .center : .keep; rules.stepZoom = .keep
             case .pan: rules.pan = .subject; rules.stepZoom = .keep
@@ -547,7 +580,7 @@ import UniformTypeIdentifiers
         session.askSubjectsNow = { [weak self] url, image, orientation, done in
             guard let self, subjectAnalysis != .off, session.currentPages?.second == nil else { return false }
             subjects.request(url, image: image, orientation: orientation, applied: session.appliesOrientation,
-                             setup: effectiveConfig.detectorSetup, ahead: false, urgent: true) { _ in done() }
+                             setup: effectiveConfig.detectorSetup, ahead: false, urgent: true, pose: montageNeedsPose) { _ in done() }
             return true
         }
         session.spreadRules = { [weak self] url in
@@ -4417,6 +4450,8 @@ import UniformTypeIdentifiers
         statsBar.update(status)
         let shownMode = (session.zoomTarget ?? session.transform).mode
         viewerToolbar.updateStatus(status, zoomMode: shownMode)
+        viewerToolbar.updateMontage(playing: viewerView.cameraPlaying, transitions: effectiveConfig.photoTransition != .off)
+        viewerToolbar.updateCollage(viewerView.montageOptions, available: montageAvailable)
         if !status.navigationKey.isEmpty, status.navigationKey != lastNavigationKey {
             lastNavigationKey = status.navigationKey
             statsBar.reveal()
@@ -4449,7 +4484,13 @@ import UniformTypeIdentifiers
     /// while `step-pan=subject` needs them. A new photo on screen first drops what the step left behind; nothing starts
     /// while it is not sharp yet (`ShownQuality`); then it is asked for once, and its neighbours. Runs on every session
     /// change (a pan too), so the photo asked for already returns before anything else is read.
-    private var subjectAnalysis: SubjectAnalysis { session.smartZoom.analysis(Settings.shared.config.subjectAnalysis) }
+    private var montageNeedsAnalysis: Bool { viewerView.usesMontage }
+    private var montageNeedsPose: Bool { montageNeedsAnalysis && viewerView.montageOptions.pose }
+    private var subjectAnalysis: SubjectAnalysis {
+        let configured = Settings.shared.config.subjectAnalysis
+        if montageNeedsAnalysis { return configured == .off ? .onDemand : configured }
+        return session.smartZoom.analysis(configured)
+    }
 
     private var requestsSubjectPanAnalysis: Bool {
         effectiveConfig.subjectPanDetents && effectiveConfig.subjectAnalysis != .off
@@ -4462,6 +4503,7 @@ import UniformTypeIdentifiers
         let analysisID: String
         let applied: Bool
         let exact: Bool
+        let pose: Bool
     }
 
     private func stopExactSubjectAnalysis() {
@@ -4494,15 +4536,15 @@ import UniformTypeIdentifiers
         let setup = effectiveConfig.detectorSetup
         // Track the decoded pixels even if a replacement kept the same path.
         let asked = SubjectRequest(url: current, image: ObjectIdentifier(image), stamp: entry?.sourceStamp, analysisID: setup.analysisID,
-                                   applied: applied, exact: exact)
+                                   applied: applied, exact: exact, pose: montageNeedsPose)
         guard asked != subjectsAsked else { return }
         let rules = session.zoomRules(current)
         let needed = exact || session.smartZoom.mode != .off || rules.pan == .subject || session.subjectZoom
-            || rules.anchor == .subject || rules.stepZoom == .subject || viewerView.subjectOverlayView.isOn
+            || rules.anchor == .subject || rules.stepZoom == .subject || viewerView.subjectOverlayView.isOn || montageNeedsAnalysis
         guard needed, session.currentPages?.second == nil else { subjects.keepOnly([]); return }
         subjectsAsked = asked
         subjects.request(current, image: image, orientation: session.drawOrientation, applied: applied, setup: setup,
-                         ahead: false, exactImage: exact) { [weak self, weak image] boxes in
+                         ahead: false, exactImage: exact, pose: asked.pose) { [weak self, weak image] boxes in
             guard let self, let image, session.image === image, subjectsAsked == asked else { return }
             self.viewerView.subjectZoomArrived(for: current, boxes: boxes)
             self.viewerView.subjectsArrived(for: current, boxes: boxes)
@@ -4699,7 +4741,7 @@ import UniformTypeIdentifiers
         guard session.smartZoom.mode != .off, let image = session.image, session.entry?.url == url else { return }
         let analysisID = effectiveConfig.detectorSetup.analysisID
         subjects.request(url, image: image, orientation: session.drawOrientation, applied: session.appliesOrientation,
-                         setup: effectiveConfig.detectorSetup, ahead: false, urgent: true) { [weak self] boxes in
+                         setup: effectiveConfig.detectorSetup, ahead: false, urgent: true, pose: montageNeedsPose) { [weak self] boxes in
             guard let self, effectiveConfig.detectorSetup.analysisID == analysisID else { return }
             self.viewerView.subjectZoomArrived(for: url, boxes: boxes)
         }
@@ -4713,7 +4755,7 @@ import UniformTypeIdentifiers
         }
         subjects.request(visit.url, image: image, orientation: session.drawOrientation,
                          applied: session.appliesOrientation, setup: effectiveConfig.detectorSetup,
-                         ahead: false, urgent: urgent) { [weak self] boxes in
+                         ahead: false, urgent: urgent, pose: montageNeedsPose) { [weak self] boxes in
             guard let self, session.cinematicVisit == visit else { return }
             viewerView.cinematicSubjectsArrived(for: visit, boxes: boxes)
         }
@@ -4844,6 +4886,8 @@ import UniformTypeIdentifiers
             || config.photoFlowRawSmoothingPercent != effectiveConfig.photoFlowRawSmoothingPercent
         let camera = Self.cinematicConfiguration(config)
         let cameraChanged = camera != Self.cinematicConfiguration(effectiveConfig)
+        let cropChanged = config.cinematicFinalCrop != effectiveConfig.cinematicFinalCrop
+            && !changingFolder && config.selectedCameraProfile?.name == effectiveConfig.selectedCameraProfile?.name
         let photoShowDwellChanged = config.photoShowDwellSeconds != effectiveConfig.photoShowDwellSeconds
         let requestedPanAnalysis = requestsSubjectPanAnalysis
         effectiveConfig = config
@@ -4867,7 +4911,7 @@ import UniformTypeIdentifiers
         }
         let smartZoomEffect = session.smartZoom.select(config.smartZoomMode)
         if smartZoomEffect != .none { viewerView.holdSmartZoomView() }
-        if session.smartZoom.mode == .off && !requestsSubjectPanAnalysis { subjects.keepOnly([]); subjectsAsked = nil }
+        if session.smartZoom.mode == .off && !requestsSubjectPanAnalysis && !montageNeedsAnalysis { subjects.keepOnly([]); subjectsAsked = nil }
         viewerToolbar.updateColour(config)
         applyResampling()
         session.setColor(ColorSettings(config: config), reach: config.cachePreviews)
@@ -4876,6 +4920,9 @@ import UniformTypeIdentifiers
         if changed { updateInfoPanel() }
         if !startingCamera && (smartZoomEffect == .reframe || modelChanged && session.smartZoom.mode != .off) {
             viewerView.frameSubjectNow()
+        } else if cropChanged, !startingCamera, session.smartZoom.mode == .frame {
+            if camera.enabled { viewerView.adjustRestingCrop() }
+            else { viewerView.frameSubjectNow() }
         }
         if requestsSubjectPanAnalysis && (requestedPanAnalysis != requestsSubjectPanAnalysis || modelChanged) { askSubjects() }
     }
@@ -4898,10 +4945,11 @@ import UniformTypeIdentifiers
             debounceMS: config.photoTransitionDebounce, resumeMS: config.photoTransitionResume)
     }
 
-    private static func cinematicConfiguration(_ config: Config) -> CinematicController.Configuration {
-        .init(enabled: config.cinematicMotion, closeUps: config.cinematicCloseUps, attention: config.cinematicAttention, style: config.cinematicStyle, ending: config.cinematicEnding,
+    static func cinematicConfiguration(_ config: Config) -> CinematicController.Configuration {
+        .init(emphasis: config.selectedCameraProfile?.composition.emphasis ?? .narrative,
+            enabled: config.cinematicMotion, closeUps: config.cinematicCloseUps, attention: config.cinematicAttention, style: config.cinematicStyle, ending: config.cinematicEnding,
             movementMS: config.cinematicMoveMilliseconds, pauseMS: config.cinematicPauseMilliseconds,
-            maximumFitScale: config.cinematicMaxZoom, intensity: config.cinematicIntensity)
+            maximumFitScale: config.cinematicMaxZoom, finalCrop: config.cinematicFinalCrop, intensity: config.cinematicIntensity)
     }
 
     private var canPreviewCinematicMotion: Bool {
@@ -5002,7 +5050,18 @@ import UniformTypeIdentifiers
     /// refused: this window's `effectiveConfig`, and for any other folder the session's zoom rules.
     private func folderConfig(_ folder: URL?) -> (config: Config, values: [String: String], rejected: [String]) {
         let values = ZoomKeys.layered(folder: folder.map { folderSettings.values(for: $0) } ?? [:], tab: tabZoomValues)
-        let (config, rejected) = Settings.shared.config.applying(values)
+        let (base, rejected) = Settings.shared.config.applying(values)
+        var config = base
+        if !sceneDrafts.isEmpty, let mode = config.selectedCameraProfile, let scene = sceneDrafts[mode.name],
+           let index = config.detectorSetup.modes.firstIndex(where: { $0.name == mode.name }) {
+            var edited = mode
+            scene.apply(to: &edited.chain, options: &edited.composition)
+            config.detectorSetup.modes[index] = edited
+        }
+        if !priorityDrafts.isEmpty, let name = config.selectedCameraProfile?.name, let edits = priorityDrafts[name],
+           let index = config.detectorSetup.modes.firstIndex(where: { $0.name == name }) {
+            for (key, value) in edits { _ = config.detectorSetup.modes[index].composition.set(key, value) }
+        }
         return (config, values, rejected)
     }
 
@@ -5730,29 +5789,21 @@ import UniformTypeIdentifiers
     }
 
     private func applyFullScreenToolbar() {
-        guard !isClosed, isFullScreen, let window, let toolbar = window.toolbar else { return }
+        guard !isClosed, isFullScreen, let window, window.toolbar != nil else { return }
+        if let group = window.tabGroup, group.selectedWindow !== window { return }
+        // willEnterFullScreen arrives before the native host is ready.
+        // didEnter passes hostReady=true to reconcile pinning once more.
+        let hostReady = !isEnteringFullScreen && window.styleMask.contains(.fullScreen)
         if isShowingHome {
             let pinned = directFolder?.fileToolbar != nil
-            windowToolbarController.setFullScreenTabBarAutohiding(!pinned, in: window)
-            if pinned && !isEnteringFullScreen && window.styleMask.contains(.fullScreen) {
-                windowToolbarController.setFullScreenAutohiding(false)
-            }
-            if toolbar.isVisible != pinned { toolbar.isVisible = pinned }
+            windowToolbarController.reconcileFullScreenToolbar(visible: pinned, autoHide: !pinned, hostReady: hostReady, in: window)
             return
         }
         let surface: ViewerToolbarVisibility.Surface = hasCustomViewer ? .comparison : .viewer
         guard case .apply(let enabled, let autoHide) = ViewerToolbarVisibility.fullScreenDecision(
             for: surface, selected: true, visibility: toolbarVisibility
         ) else { return }
-        windowToolbarController.setFullScreenTabBarAutohiding(autoHide, in: window)
-        // willEnterFullScreen arrives before the native host is ready. didEnter
-        // applies the policy again once AppKit has finished creating that host.
-        if !isEnteringFullScreen, window.styleMask.contains(.fullScreen) {
-            windowToolbarController.setFullScreenAutohiding(autoHide)
-        }
-        // Enabling native auto-hide may itself set isVisible=true. Apply the
-        // explicit toolbar command last so a pinned-to-hidden transition wins.
-        if toolbar.isVisible != enabled { toolbar.isVisible = enabled }
+        windowToolbarController.reconcileFullScreenToolbar(visible: enabled, autoHide: autoHide, hostReady: hostReady, in: window)
     }
 
     /// The stats bar (`I`) floats over the picture and reserves no room, always at the top: windowed under the toolbar, in
@@ -6199,7 +6250,7 @@ import UniformTypeIdentifiers
             let fallback = global != .off ? global.rawValue : Settings.effectPreferences.string(forKey: Settings.transitionMemory)
             let last = folderSettings.rememberedEffectMode(key, for: folder) ?? fallback
             let preferred = effectiveConfig.photoTransition == .off
-                ? (last.flatMap(PhotoTransitionStyle.init(rawValue:)) ?? .opticalFlowSmooth) : effectiveConfig.photoTransition
+                ? (last.flatMap(PhotoTransitionStyle.init(rawValue:)) ?? .dissolve) : effectiveConfig.photoTransition
             if action == .savePhotoTransition {
                 saveAsDefault(Config.transitionFolderKeys, from: folder, toast: "Photo transitions saved as default") {
                     Settings.effectPreferences.set(preferred.rawValue, forKey: Settings.transitionMemory)
@@ -6498,6 +6549,87 @@ import UniformTypeIdentifiers
         }
     }
 
+    private var montageAvailable: Bool {
+        session.cinematicVisit != nil && !isShowingHome && !isShowingComparison
+    }
+
+    private var preferredPhotoTransition: PhotoTransitionStyle {
+        if effectiveConfig.photoTransition != .off { return effectiveConfig.photoTransition }
+        let global = Settings.shared.config.photoTransition
+        let fallback = global != .off ? global.rawValue : Settings.effectPreferences.string(forKey: Settings.transitionMemory)
+        let remembered = folder.flatMap { folderSettings.rememberedEffectMode("photo-transition", for: $0) } ?? fallback
+        let style = remembered.flatMap(PhotoTransitionStyle.init(rawValue:)) ?? .dissolve
+        return style == .off ? .dissolve : style
+    }
+
+    private func choosePhotoTransition(_ style: PhotoTransitionStyle) {
+        guard let folder else { return }
+        pausePhotoShowForInput()
+        folderSettings.setEffectMode("photo-transition", style.rawValue,
+                                     remembering: preferredPhotoTransition.rawValue, for: folder)
+        folderSlots?.refreshSmartZoom()
+    }
+
+    @objc private func refreshCameraLabels() { session.prefetchActions(force:true) }
+
+    @objc nonisolated private func cameraLabelsChanged(_ note: Notification) {
+        guard let folder = note.object as? URL else { return }
+        Task { @MainActor [weak self] in
+            guard let self, session.playlist?.current.deletingLastPathComponent().path == folder.path else { return }
+            session.prefetchActions(force:true)
+        }
+    }
+
+    @objc private func syncMontagePreferences() {
+        guard !isClosed else { return }
+        updateMontageOptions(MontageOptions.load(from: Settings.effectPreferences))
+    }
+
+    private func applyMontageOptions(_ options: MontageOptions) {
+        // A tuning drag already previews these settings in the active viewer.
+        // Compare against the saved options so releasing the slider commits once.
+        guard options != MontageOptions.load(from: Settings.effectPreferences) else { return }
+        options.save(to: Settings.effectPreferences)
+        NotificationCenter.default.post(name: MontageOptions.changed, object: nil)
+    }
+
+    private func updateMontageOptions(_ options: MontageOptions) {
+        let previous = viewerView.montageOptions
+        guard previous != options else { return }
+        pausePhotoShowForInput()
+        viewerView.montageOptions = options
+        viewerToolbar.updateQuickTuning(options.tuning)
+        viewerToolbar.updateCollage(options, available: montageAvailable)
+        if previous.pose != options.pose || previous.panels != options.panels || previous.flow != options.flow {
+            subjectsAsked = nil
+            askSubjects()
+        }
+        folderSlots?.refreshSmartZoom()
+    }
+
+    private func performMontageAction(_ action: ViewerMontageAction) {
+        guard montageAvailable else { return }
+        pausePhotoShowForInput()
+        switch action {
+        case .play:
+            viewerView.toggleMontagePlayback()
+        case .next:
+            viewerView.nextMontage()
+        case .layout:
+            if viewerView.montageOptions.panels == 1 {
+                var options = viewerView.montageOptions
+                options.panels = 0
+                applyMontageOptions(options)
+            }
+            viewerView.regenerateLayout()
+        case .transitions:
+            choosePhotoTransition(effectiveConfig.photoTransition == .off ? preferredPhotoTransition : .off)
+        }
+        folderSlots?.refreshSmartZoom()
+        viewerToolbar.updateMontage(playing: viewerView.cameraPlaying, transitions: effectiveConfig.photoTransition != .off)
+        viewerToolbar.updateCollage(viewerView.montageOptions, available: montageAvailable)
+    }
+
     func makeSmartZoomPanel() -> SmartZoomPanel {
         let panel = SmartZoomPanel()
         panel.directorInput = { [weak self] in
@@ -6513,9 +6645,13 @@ import UniformTypeIdentifiers
             let boxes = session.entry.flatMap { self.session.subjectBoxes($0.url) }
             let groups = boxes.map { b in rules.chain.filter { SubjectFraming.composition(b, kind: $0, options: rules.composition, imageSize: self.session.transform.imageSize) != nil } } ?? []
             let selected = session.browse.chain(rules.chain).first { groups.contains($0) }
+            var crop = effectiveConfig.cinematicMotion ? viewerView.restingCrop : nil
             var note = boxes == nil ? (session.smartZoom.mode == .off ? "Choose Pan only or Auto framing to analyse subjects" : "Looking for subjects…") : selected.map { "Group: \($0.title)" } ?? "No complete group found"
             if let boxes, let selected, let c = SubjectFraming.composition(boxes, kind: selected, options: rules.composition, imageSize: self.session.transform.imageSize) {
                 let resolved = c.resolve(session.transform, autoZoom: session.smartZoom.mode == .frame, size: rules.subjectSize)
+                if !effectiveConfig.cinematicMotion, effectiveConfig.cinematicFinalCrop > 0, session.smartZoom.mode == .frame {
+                    crop = FinalCrop(base: resolved.transform, composition: c, limit: c.maxZoom)
+                }
                 if resolved.transform.scale >= rules.composition.maxZoom - 1e-9 { note += " · Zoom limit reached" }
                 if session.smartZoom.mode != .off {
                     let adjustment = session.smartFramingNote.flatMap { $0.photo == self.session.entry?.url ? $0.text : nil }
@@ -6535,6 +6671,12 @@ import UniformTypeIdentifiers
             if learned { note = "Learned \(framingLearning?.intent.title ?? "") framing · individual photos"
                 + (session.smartZoom.mode == .off ? "\nManual view · learned profile retained" : "") }
             if unavailable { note = "Model unavailable. Vision is active. Choose a model in Tools." }
+            var effectiveCrop: Int?
+            if let crop, effectiveConfig.cinematicFinalCrop > 0, session.smartZoom.mode == .frame,
+               effectiveConfig.cinematicMotion || !learned, crop.base.scale > 0 {
+                let result = crop.applying(effectiveConfig.cinematicFinalCrop)
+                effectiveCrop = Int(((result.scale / crop.base.scale - 1) * 100).rounded())
+            }
             return .init(mode: session.smartZoom.mode, profile: rules.detector?.name ?? "Vision",
                 profiles: ["Vision"] + effectiveConfig.detectorSetup.modes.map(\.name), groups: groups, selected: selected,
                 kinds: kinds, options: rules.composition, size: rules.subjectSize, note: note,
@@ -6542,9 +6684,50 @@ import UniformTypeIdentifiers
                 models: detectorModels, modelLoading: detectorModelLoading || detectorCatalogLoading, modelNote: detectorModelNote, canEditProfile: rules.detector != nil, learned: learned,
                 camera: viewerView.cinematicConfiguration, canPreview: canPreviewCinematicMotion,
                 playing: viewerView.isCinematicRouteInProgress, followed: session.browse.followed, modelUnavailable: unavailable,
-                cameraEdited: rules.detector.map { cameraDrafts[$0.name] != nil } ?? false,
+                cameraEdited: rules.detector.map { cameraDrafts[$0.name] != nil || priorityDrafts[$0.name] != nil } ?? false,
                 savingProfile: smartZoomSaveInFlight,
-                directorProfiles: Set(effectiveConfig.detectorSetup.modes.filter { $0.composition.hasDirectorStyle }.map(\.name)))
+                directorProfiles: Set(effectiveConfig.detectorSetup.modes.filter { $0.composition.hasDirectorStyle }.map(\.name)),
+                effectiveCrop: effectiveCrop, profileChain: rules.chain,
+                profileFraming: DetectorFraming(effectiveConfig.detectorSetup),
+                montage: viewerView.montageOptions, montageAvailable: montageAvailable,
+                montagePlaying: viewerView.cameraPlaying,
+                montageModelPasses: effectiveConfig.detectorSetup.analysisPassSummary
+                    + (rules.detector == nil || unavailable ? "\nActive profile: Vision. Custom hits are ignored in the montage." :
+                        "\nActive profile uses the configured detector hits; a cached photo can reuse them."),
+                montageAnalysis: viewerView.montageAnalysisSummary, transitionsAvailable: folder != nil,
+                transition: effectiveConfig.photoTransition, preferredTransition: preferredPhotoTransition,
+                transitionDuration: effectiveConfig.photoTransitionDurationMilliseconds)
+        }
+        panel.applyMontage = { [weak self] options in self?.applyMontageOptions(options) }
+        panel.regenerateLayout = { [weak self] in self?.performMontageAction(.layout) }
+        panel.advanceMontage = { [weak self] in self?.performMontageAction(.next) }
+        panel.toggleMontage = { [weak self] in self?.performMontageAction(.play) }
+        panel.chooseTransition = { [weak self] style in self?.choosePhotoTransition(style) }
+        panel.setTransitionDuration = { [weak self] duration in
+            guard let self, let folder, Config.photoTransitionDurationRange.contains(duration) else { return }
+            folderSettings.set("photo-transition-duration", String(duration), for: folder)
+            folderSlots?.refreshSmartZoom()
+        }
+        panel.editPriority = { [weak self] kind, hold, multiplier in
+            guard let self, let name = effectiveConfig.selectedCameraProfile?.name, !smartZoomSaveInFlight else { return }
+            let options = ZoomRules(config: effectiveConfig, editingProfile: true).composition
+            var weights = hold ? options.holdWeights : options.finishWeights
+            weights[kind] = multiplier == 1 ? nil : multiplier
+            priorityDrafts[name, default: [:]][hold ? "hold-weights" : "finish-weights"] = CompositionOptions.priorityText(weights)
+            updateEffectiveConfig()
+            folderSlots?.refreshSmartZoom()
+        }
+        panel.applyRecipe = { [weak self] recipe, create in
+            guard let self, !smartZoomSaveInFlight else { return }
+            if create {
+                openProfileEditor(creating: true, recipe: recipe)
+            } else if let profile = effectiveConfig.selectedCameraProfile {
+                sceneDrafts[profile.name] = recipe.priorities
+                if recipe.priorities != nil { session.browse.followed = nil }
+                cameraDrafts[profile.name, default: [:]].merge(recipe.values) { $1 }
+                selectZoomWorkflow(.cinema)
+                folderSlots?.refreshSmartZoom()
+            }
         }
         panel.editCamera = { [weak self] key, value in
             guard let self else { return }
@@ -6598,6 +6781,8 @@ import UniformTypeIdentifiers
         panel.revertCamera = { [weak self] in
             guard let self, let profile = effectiveConfig.selectedCameraProfile else { return }
             cameraDrafts[profile.name] = nil
+            sceneDrafts[profile.name] = nil
+            priorityDrafts[profile.name] = nil
             updateEffectiveConfig()
             updateStatus()
         }
@@ -6614,10 +6799,15 @@ import UniformTypeIdentifiers
         let rules = ZoomRules(config: effectiveConfig, editingProfile: true)
         guard let mode = rules.detector else { toast.show("Choose a detector profile to save"); return }
         var values = effectiveConfig.profileCameraValues
+        if sceneDrafts[mode.name] != nil {
+            values["chain"] = rules.chain.map(\.rawValue).joined(separator: ", ")
+            values["weights"] = rules.composition.values["weights"]
+        }
         if !cameraOnly {
             values.merge(rules.composition.values, uniquingKeysWith: { _, new in new })
             values["size"] = "\(rules.subjectSize * 100)%"
         }
+        values.merge(priorityDrafts[mode.name] ?? [:]) { $1 }
         writeProfileValues(values, name: mode.name)
     }
 
@@ -6647,6 +6837,9 @@ import UniformTypeIdentifiers
     }
 
     private func clearSavedCameraEdits(_ values: [String: String], name: String) {
+        for (key, value) in priorityDrafts[name] ?? [:] where values[key] == value { priorityDrafts[name]?[key] = nil }
+        if priorityDrafts[name]?.isEmpty == true { priorityDrafts[name] = nil }
+        if values["chain"] != nil { sceneDrafts[name] = nil }
         guard var edits = cameraDrafts[name] else { return }
         for (key, value) in values where edits[key] == value { edits[key] = nil }
         cameraDrafts[name] = edits.isEmpty ? nil : edits
@@ -6715,7 +6908,7 @@ import UniformTypeIdentifiers
         if let framingLearning { framingLearning.save(intent: framingLearning.intent, advance: false) }
     }
     @objc func showFramingLearning(_ sender: Any?) { framingLearning?.show() }
-    private func openProfileEditor(creating: Bool) {
+    private func openProfileEditor(creating: Bool, recipe: CameraRecipe? = nil) {
         if let editor = profileEditor { editor.window?.makeKeyAndOrderFront(nil); return }
         let rules = ZoomRules(config: effectiveConfig, editingProfile: true)
         guard let window else { return }
@@ -6723,11 +6916,13 @@ import UniformTypeIdentifiers
         let setup = effectiveConfig.detectorSetup
         var name = rules.detector?.name ?? (applyingToTab ? "Vision" : "custom")
         if creating {
-            name = "custom"; var suffix = 2
-            while setup.modes.contains(where: { $0.name == name }) { name = "custom-\(suffix)"; suffix += 1 }
+            let stem = recipe.map { ($0.scene + "-" + $0.mood).lowercased() } ?? "custom"
+            name = stem; var suffix = 2
+            while setup.modes.contains(where: { $0.name == name }) { name = "\(stem)-\(suffix)"; suffix += 1 }
         }
-        var draft = DetectorProfileDraft(name: name, chain: creating ? [] : rules.chain)
+        var draft = DetectorProfileDraft(name: name, chain: creating && recipe == nil ? [] : rules.chain)
         draft.size = rules.subjectSize; draft.composition = rules.composition
+        recipe?.priorities?.apply(to: &draft.chain, options: &draft.composition)
         var categories = [SubjectKind]()
         for kind in (applyingToTab ? SubjectKind.vision : setup.kinds + SubjectKind.vision) where !categories.contains(kind) { categories.append(kind) }
         let editor = DetectorProfileEditor(draft: draft, categories: categories, creating: creating, applyingToTab: applyingToTab)
@@ -6757,7 +6952,7 @@ import UniformTypeIdentifiers
                 return
             }
             smartZoomSaveInFlight = true
-            let camera = effectiveConfig.profileCameraValues
+            let camera = effectiveConfig.profileCameraValues.merging(recipe?.values ?? [:]) { $1 }
             Task { [weak self] in
                 do {
                     let setup = try await DetectorProfileFiles.edit(DetectorSetup.fileURL) {
@@ -6766,6 +6961,8 @@ import UniformTypeIdentifiers
                     guard let self else { completion(.failure(CocoaError(.userCancelled))); return }
                     smartZoomSaveInFlight = false
                     clearSavedCameraEdits(camera, name: draft.normalizedName)
+                    sceneDrafts[draft.normalizedName] = nil
+                    priorityDrafts[draft.normalizedName] = nil
                     Settings.shared.adoptDetectorProfiles(setup)
                     var options = effectiveConfig.smartZoomOptions
                     if options.removeValue(forKey: draft.normalizedName) != nil {

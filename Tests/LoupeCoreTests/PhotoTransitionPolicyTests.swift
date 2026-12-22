@@ -2,6 +2,17 @@ import Testing
 @testable import LoupeCore
 
 struct PhotoTransitionPolicyTests {
+    @Test func flowWheelKeepsTimeForTheEffect() {
+        var cadence = PhotoTransitionPolicy.Cadence()
+        _ = cadence.record(at: 1)
+        #expect(cadence.durationMS(limit: 600, reusableFlow: true) == 600)
+        _ = cadence.record(at: 1.34)
+        #expect(cadence.durationMS(limit: 600, reusableFlow: true) == 255)
+        #expect(cadence.durationMS(limit: 600) == 204)
+        _ = cadence.record(at: 2.1)
+        #expect(cadence.durationMS(limit: 600, reusableFlow: true) == 600)
+    }
+
     @Test func configurableDebounceDoesNotChangeCameraCadence() {
         var cadence = PhotoTransitionPolicy.Cadence()
         func step(_ time: Double) -> Bool { cadence.record(at: time, debounceMS: 100, resumeMS: 300) }

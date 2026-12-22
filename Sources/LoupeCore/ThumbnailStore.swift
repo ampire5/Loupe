@@ -400,6 +400,14 @@ public actor ThumbnailStore {
             passiveRequest(window, request, changed: false)
             return []
         }
+        // Preempt the old set before resolving a new listing on a slow volume.
+        if request.isKey, passive.enabled, let previous = passive.last,
+           let next = request.files.indices.contains(request.current) ? request.files[request.current] : request.files.first,
+           next.deletingLastPathComponent() != previous.url.deletingLastPathComponent() {
+            passive.worker?.cancel()
+            passive.focus = []
+            passiveInput()
+        }
         let listings = Self.listings(request.files, stamps)
         let unstamped = Self.unstamped(request.files, stamps, except: listings)
         windows[window] = Window(request: request, stamps: stamps, listings: listings, provisional: Set(unstamped.keys))

@@ -1206,6 +1206,7 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
     "cinematic-style": ("explore", "fast"), "cinematic-ending": ("subject", "last"),
     "cinematic-motion": ("yes", "maybe"), "cinematic-move-duration": ("0", "6001"),
     "cinematic-pause-duration": ("800", "-1"), "cinematic-max-zoom": ("2.5", "0.9"),
+    "cinematic-final-crop": ("35", "101"),
     "cinematic-intensity": ("0.4", "1.1"),
     "photo-slideshow-dwell": ("17", "0"),
     // Unknown tokens are warned about by `parse`, not refused: the list always takes (spec §8.4).
@@ -1464,7 +1465,7 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
 
 @Test func photoTransitionSettingsRoundTripWithIndependentDuration() {
     let defaults = Config()
-    #expect(defaults.photoTransition == .opticalFlowSmooth)
+    #expect(defaults.photoTransition == .dissolve)
     #expect(defaults.photoTransitionDurationMilliseconds == 600)
     for (word, duration) in [("off", 180), ("dissolve", 90), ("slide", 0), ("dissolve", 1500), ("slide", 700),
                              ("morph", 500), ("dreamy", 300), ("cross-warp", 400), ("optical-flow-smooth", 600), ("optical-flow-raw", 600)] {
@@ -1535,7 +1536,7 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
         cinematic-intensity=0.25
         """)
     #expect(warnings.isEmpty)
-    #expect(config.cinematicMotion && config.photoTransition == .opticalFlowSmooth)
+    #expect(config.cinematicMotion && config.photoTransition == .dissolve)
     #expect(config.cinematicMoveMilliseconds == 0)
     #expect(config.cinematicPauseMilliseconds == 700)
     #expect(config.cinematicMaxZoom == 1.5)
@@ -1548,7 +1549,7 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
     #expect(warnings.isEmpty)
     #expect(config.photoShowDwellSeconds == 30)
     #expect(config.text(forKey: "photo-slideshow-dwell") == "30")
-    #expect(!config.cinematicMotion && config.photoTransition == .opticalFlowSmooth)
+    #expect(!config.cinematicMotion && config.photoTransition == .dissolve)
     #expect(Config.parse("photo-slideshow-dwell=31").0.photoShowDwellSeconds == 3)
 }
 

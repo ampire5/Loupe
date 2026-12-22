@@ -40,6 +40,46 @@ import Testing
         #expect(!autoHidden.showsStatus(requested: true, toolbarVisible: true, toolbarArriving: true, allowsTogether: false))
     }
 
+    @Test func repeatedFullscreenLayoutsPreserveNativeAutohideAndAccessoryGeometry() {
+        _ = NSApplication.shared
+        let window = RevealTestWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+            styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = WindowToolbarController()
+        window.toolbar = host.toolbar
+        host.prepareForFullScreen()
+
+        // Exercise the policy before AppKit creates its real full-screen host.
+        // Native visibility changing during a layout must be left to AppKit.
+        func reconcile(_ visible: Bool = true, autoHide: Bool = true) {
+            host.reconcileFullScreenToolbar(visible: visible, autoHide: autoHide, hostReady: false, in: window)
+        }
+        let accessory = NSTitlebarAccessoryViewController()
+        accessory.view = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 40))
+        accessory.layoutAttribute = .bottom
+        window.addTitlebarAccessoryViewController(accessory)
+        reconcile()
+        #expect(host.toolbar.isVisible)
+        accessory.fullScreenMinHeight = 40
+        host.toolbar.isVisible = false
+        for _ in 0..<5 { reconcile() }
+        #expect(!host.toolbar.isVisible)
+        #expect(accessory.fullScreenMinHeight == 0)
+
+        reconcile(autoHide: false)
+        #expect(host.toolbar.isVisible)
+        reconcile(false, autoHide: true)
+        #expect(!host.toolbar.isVisible)
+        reconcile()
+        #expect(host.toolbar.isVisible)
+
+        host.toolbar.isVisible = false
+        host.prepareForFullScreen()
+        reconcile()
+        #expect(host.toolbar.isVisible)
+    }
+
     @Test func windowedToolbarRevealsHidesAndStopsWhenDisabled() async {
         _ = NSApplication.shared
         let window = RevealTestWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),

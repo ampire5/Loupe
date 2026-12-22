@@ -418,6 +418,7 @@ import UniformTypeIdentifiers
         }
     }
     var smartZoomRevision: UInt64 = 0
+    var smartZoomMagnification = 1.0
     var manualZoomPhoto: URL?
     var framingCaptureOrigin: FramingCaptureOrigin?
     var learnedFraming: ((ViewTransform, SubjectBoxes, ZoomRules, FramingReference.Behavior) -> ViewTransform?)?
@@ -518,7 +519,7 @@ import UniformTypeIdentifiers
 
     func smartFraming(_ url: URL, shown: ViewTransform, boxes: SubjectBoxes) -> ViewTransform? {
         guard smartZoom.mode != .off else { return nil }
-        let rules = zoomRules(url)
+        let rules = cameraRules(url,boxes:boxes)
         let behavior: FramingReference.Behavior = smartZoom.mode == .frame ? .auto : .pan
         recordFramingOrigin(url, input: shown)
         if let learned = learnedFraming?(shown, boxes, rules, behavior) {
@@ -528,13 +529,30 @@ import UniformTypeIdentifiers
             return learned
         }
         browse.useProfile(rules.detector?.name ?? "vision")
+        let boxes = boxes.pairedForFraming(SubjectFraming.detector)
         let chain = browse.chain(rules.chain)
         guard let kind = chain.first(where: { SubjectFraming.composition(boxes, kind: $0, options: rules.composition, imageSize: shown.imageSize) != nil }),
-              let c = SubjectFraming.composition(boxes, kind: kind, options: rules.composition, imageSize: shown.imageSize) else { return nil }
-        let resolved = c.resolve(shown, autoZoom: smartZoom.mode == .frame, size: rules.subjectSize,
+              var c = SubjectFraming.composition(boxes, kind: kind, options: rules.composition, imageSize: shown.imageSize) else { return nil }
+        let extra = behavior == .auto && shown.fitScale >= 1
+            ? MontageEdit.landscapeAllowance(shown.imageSize,shown.viewSize) : nil
+        if let extra, c.maxZoom >= 1 {
+            c.maxZoom = min(extra, max(c.maxZoom, shown.fitScale * c.maxZoom))
+        }
+        let detail = rules.detector != nil && SubjectFraming.detector.prefersDetail(kind)
+            && shown.fitScale < 1 / 2.35
+        let wider = rules.composition.actions.first.map { $0.subject == kind && $0.scale < 1 } ?? false
+        let resolved = c.resolve(shown, autoZoom: smartZoom.mode == .frame,
+                                 size: detail && !wider ? max(0.9, rules.subjectSize) : rules.subjectSize,
                                  preferredCenter: browse.stableCenter(for: c, kind: kind, in: shown, options: rules.composition))
         smartFramingNote = resolved.adjustment.note.map { (url, $0) }
-        let framed = resolved.transform
+        var framed = behavior == .auto && rules.finalCrop > 0
+            ? FinalCrop(base: resolved.transform, composition: c, limit: c.maxZoom).applying(rules.finalCrop)
+            : resolved.transform
+        if behavior == .auto {
+            let cap = max(shown.fitScale, min(extra ?? 1, c.maxZoom))
+            framed = FinalCrop(base: framed, composition: c, limit: cap).tuned(smartZoomMagnification)
+            if (detail || smartZoomMagnification != 1) && framed.scale > cap { framed = framed.withMode(.actual(cap)).clamped }
+        }
         framingCaptureOrigin?.automatic = framed; framingCaptureOrigin?.selectedGroup = kind
         if smartZoom.mode == .frame { browse.framed = (url, framed); manualZoomPhoto = nil }
         return framed
@@ -718,10 +736,116 @@ import UniformTypeIdentifiers
     private var sentFiles: [URL] = []
     /// What the thumbnail store last heard from this window, so a pan (every frame) sends nothing.
     private var sentThumbnailRequest: ThumbnailRequest?
+    var cameraContextEnabled = true {
+        didSet {
+            if oldValue != cameraContextEnabled { prefetchActions(force:true) }
+        }
+    }
+    private var actionTask: Task<Void,Never>?
+    private var storyTask: Task<Void,Never>?
+    private var storyFolder: URL?
+    private var storySet = CameraSet()
+    private var actionWindow = [URL:FileStamp]()
+    private var actions = [URL:[CameraAction]]()
+    var onActionsReady: ((URL) -> Void)?
+
+    // Only reads immutable scores in the catalog. Never delay navigation,
+    // detection or thumbnail work waiting for them.
+    func prefetchActions(force: Bool = false) {
+        guard !closed, cameraContextEnabled, let list = playlist, !list.isSourceOrdered else {
+            actionTask?.cancel()
+            storyTask?.cancel()
+            storyFolder = nil
+            storySet = CameraSet()
+            actions = [:]
+            actionWindow = [:]
+            return
+        }
+        if thumbnailQueue.busy {
+            if force { refreshAfterRegistration = true }
+            return
+        }
+        var files = [URL:FileStamp]()
+        for i in max(0,list.index-2)..<min(list.files.count,list.index+3) {
+            let url = list.files[i]
+            files[url] = list.stamps[url]
+        }
+        let folder = list.current.deletingLastPathComponent()
+        if storyFolder != folder || force {
+            let refresh = storyFolder == folder
+            storyTask?.cancel()
+            if !refresh { storySet = CameraSet() }
+            storyFolder = folder
+            let url = list.current, store = thumbnails
+            if let stamp = files[url] {
+                storyTask = Task(priority:.utility) { @concurrent [weak self] in
+                    // Coalesce score commits. A foreground step can already use the five local scores.
+                    if refresh { try? await Task.sleep(for:.milliseconds(500)) }
+                    guard !Task.isCancelled else { return }
+                    let summary = await store.cameraSet(url,stamp:stamp)
+                    await MainActor.run { [weak self] in
+                        guard let self, !closed, !Task.isCancelled, storyFolder == folder,
+                              let current = playlist?.current, current.deletingLastPathComponent() == folder else { return }
+                        guard let summary else { storyFolder = nil; return }
+                        let changed = actions[current]?.contains {
+                            storySet.prevalence(of:$0.label) != summary.prevalence(of:$0.label)
+                        } ?? false
+                        storySet = summary
+                        if changed { onActionsReady?(current) }
+                    }
+                }
+            } else { storyFolder = nil }
+        }
+        guard force || actionWindow != files else { return }
+        actionTask?.cancel()
+        actions = actions.filter { files[$0.key] != nil && actionWindow[$0.key] == files[$0.key] }
+        actionWindow = files
+        guard !files.isEmpty else { return }
+        let store = thumbnails
+        actionTask = Task(priority:.utility) { @concurrent [weak self, files] in
+            guard !Task.isCancelled else { return }
+            let result = await store.cameraActions(files)
+            await MainActor.run { [weak self] in
+                guard !Task.isCancelled, let self, !closed, let current = playlist?.current else { return }
+                guard playlist?.stamps[current] == files[current], files[current] != nil else { return }
+                let changed = actions != result && (actions[current] != nil || result[current] != nil)
+                actions = result
+                if changed { onActionsReady?(current) }
+            }
+        }
+    }
+
+    func cameraRules(_ url: URL, boxes: SubjectBoxes) -> ZoomRules {
+        var rules = zoomRules(url)
+        guard cameraContextEnabled, let hints = actions[url], rules.detector != nil, !hints.isEmpty,
+              playlist?.stamps[url] == actionWindow[url],
+              entry?.url != url || entry?.sourceStamp == nil || entry?.sourceStamp == actionWindow[url] else { return rules }
+        if let list = playlist, list.current == url {
+            func neighbors(_ step: Int) -> [String?] {
+                var labels = [String?]()
+                for distance in 1...2 {
+                    let i = list.index + step * distance
+                    guard list.files.indices.contains(i) else { break }
+                    let neighbor = list.files[i]
+                    guard neighbor.deletingLastPathComponent() == storyFolder else { break }
+                    labels.append(actions[neighbor]?.first?.label)
+                }
+                return labels
+            }
+            let before = neighbors(-1), after = neighbors(1)
+            let candidates = hints.map {
+                $0.contextualized(before:before,after:after,set:storySet,index:list.index)
+            }.sorted { $0.preference > $1.preference }
+            rules.applyActions(candidates,boxes:boxes)
+        } else {
+            rules.applyActions(hints,boxes:boxes)
+        }
+        return rules
+    }
+
     private var sentStamps: [URL: FileStamp] = [:]
-    /// Every store call goes through this chain, so requests arrive in the order they were made; its first link
-    /// waits for `thumbnailsReady` (the cache's activity has reached the store).
-    private var thumbnailChain: Task<Void, Never>?
+    private let thumbnailQueue: ViewerThumbnailQueue
+    private var refreshAfterRegistration = false
     /// Set by `close()`: the store has been told the window is gone, so no request may follow.
     private var closed = false
     /// The latest entry read for the current photo (shown or not): its header decides `needsFull`, and a
@@ -757,7 +881,7 @@ import UniformTypeIdentifiers
         self.thumbnails = thumbnails
         self.positions = positions
         self.navigator = navigator
-        thumbnailChain = thumbnailsReady
+        thumbnailQueue = ViewerThumbnailQueue(ready:thumbnailsReady)
         stripAspects = StripAspects(fetch: { urls, applies in
             if urls.first.flatMap(PhotosLocation.asset(in:)) != nil {
                 return (try? await photosLibrary.aspects(urls)) ?? [:]
@@ -1458,6 +1582,28 @@ import UniformTypeIdentifiers
     }
 
     /// Home / End: the first / last photo, or the first page of the first / last pair (`SpreadNavigation`).
+    func beginPhotoScrub(_ step: Int, transition: PhotoTransitionIntent.Step) -> Bool {
+        // A scrub cannot step outside this playlist, launch a movie or trigger a folder rescan.
+        guard transition.scrub != nil, !hasPhotoTransition, let list = playlist, cinematicVisit != nil,
+              let target = indexPastBroken(list.index + step, step: step, in: list),
+              list.files.indices.contains(target) else { return false }
+        let url = list.files[target]
+        guard url.pathExtension.lowercased() != "pdf", PlaybackMedia.candidate(url) != .video,
+              !WebImageLocation.owns(list.current) else { return false }
+        return go(by: step, transition: transition)
+    }
+
+    func ownsPhotoScrub(_ scrub: PhotoScrub) -> Bool {
+        photoTransition?.intent.scrub === scrub && photoTransition?.intent.to == playlist?.current
+    }
+
+    func undoPhotoScrub(_ scrub: PhotoScrub) {
+        guard ownsPhotoScrub(scrub), let from = photoTransition?.intent.from else { return }
+        scrub.release()
+        cancelPhotoTransition()
+        if playlist?.current != from { navigate { _ = $0.move(to: from) } }
+    }
+
     func goFirst() {
         cancelPhotoTransition()
         guard let list = playlist, let target = spread.first(from: list.index, count: list.files.count) else { return }
@@ -1514,7 +1660,7 @@ import UniformTypeIdentifiers
                                                style: transition.configuration.style,
                                                durationMS: transition.configuration.durationMS,
                                                timestamp: transition.timestamp, source: transition.source,
-                                               from: outgoing, to: current, flow: transition.configuration.flow)
+                                               from: outgoing, to: current, flow: transition.configuration.flow, scrub: transition.scrub)
             photoTransition = (intent, .waiting)
             DebugLog.log("photo transition waiting \(intent.generation) \(intent.source.rawValue) direction \(direction)")
         }
@@ -1646,8 +1792,9 @@ import UniformTypeIdentifiers
         guard !closed, let list = playlist else { return }
         if list.isSourceOrdered {
             sentThumbnailRequest = nil
+            prefetchActions()
             let thumbnails = self.thumbnails, window = thumbnailWindowID
-            enqueueThumbnails { await thumbnails.setRequest(window: window, nil, stamps: [:]) }
+            thumbnailQueue.submit { await thumbnails.setRequest(window: window, nil, stamps: [:]) }
             return
         }
         var visible = neighborVisible ?? stripVisibleFiles
@@ -1661,10 +1808,17 @@ import UniformTypeIdentifiers
         let request = ThumbnailRequest(files: list.files, current: list.index, visible: visible,
                                        isKey: isKeyWindow, lastActive: lastActive, visibleOnly: pilotLimitsThumbnails)
         guard request != sentThumbnailRequest || list.stamps != sentStamps else { return }
+        if list.stamps != sentStamps { refreshAfterRegistration = true }
         sentThumbnailRequest = request
         sentStamps = list.stamps
         let stamps = list.stamps, thumbnails = self.thumbnails, window = thumbnailWindowID
-        enqueueThumbnails { await thumbnails.setRequest(window: window, request, stamps: stamps) }
+        thumbnailQueue.onDrain = { [weak self] in
+            guard let self, !closed else { return }
+            let refresh = refreshAfterRegistration
+            refreshAfterRegistration = false
+            prefetchActions(force:refresh)
+        }
+        thumbnailQueue.submit { await thumbnails.setRequest(window: window, request, stamps: stamps) }
     }
 
     private var thumbnailWindowID: Int { sessionID }
@@ -1679,14 +1833,6 @@ import UniformTypeIdentifiers
         }
         colorCorrector.update(files: list.files, current: list.index, direction: direction, stamps: list.stamps,
                               settings: colorSettings, reach: colorReach, companion: companionIndex)
-    }
-
-    private func enqueueThumbnails(_ operation: @escaping @Sendable () async -> Void) {
-        let previous = thumbnailChain
-        thumbnailChain = Task {
-            await previous?.value
-            await operation()
-        }
     }
 
     /// The mode the current photo arrives in before its header is known: the saved one while a saved view waits
@@ -1860,6 +2006,17 @@ import UniformTypeIdentifiers
         guard let transition = photoTransition else { return }
         photoTransition = nil
         let generation = transition.intent.generation
+        // A preview moves the playlist before the renderer is ready. A
+        // cancelled capture, lost key window or new drag is never a commit.
+        // Defer rollback out of cache adoption, but never undo newer input.
+        if transition.intent.scrub?.isHeld == true {
+            let from = transition.intent.from, to = transition.intent.to
+            Task { @MainActor [weak self] in
+                guard let self, !closed, photoNavigationGeneration == generation,
+                      playlist?.current == to else { return }
+                navigate { _ = $0.move(to: from) }
+            }
+        }
         DebugLog.log("photo transition cancel \(generation) \(transition.phase)")
         onPhotoTransition?(.cancel(generation: generation))
     }
@@ -1881,6 +2038,7 @@ import UniformTypeIdentifiers
     func finishPhotoTransition(generation: UInt64) {
         guard let transition = photoTransition, transition.phase == .handedOff,
               transition.intent.generation == generation else { return }
+        if transition.intent.scrub?.isHeld == true { cancelPhotoTransition(); return }
         photoTransition = nil
     }
 
@@ -1961,6 +2119,7 @@ import UniformTypeIdentifiers
         if action != .keep { DebugLog.log("stand-in \(url.lastPathComponent): \(action == .seed ? "strip cell" : "blank")") }
         guard next != standIn else { return }
         // A cover has already replaced the outgoing picture on screen. Its later removal is a refinement.
+        if next != nil, photoTransition?.intent.scrub?.isHeld == true { return }
         if next != nil { cancelPhotoTransition() }
         standIn = next
         onChange?()
@@ -2600,6 +2759,9 @@ import UniformTypeIdentifiers
     /// The viewer goes away: its view is saved, its timers stop and it leaves the shared cache (its photos are kept
     /// but go first when memory runs short).
     func close() {
+        actionTask?.cancel()
+        storyTask?.cancel()
+        actions.removeAll()
         cancelPhotoTransition()
         cinematicPending = nil
         recordView()
@@ -2613,8 +2775,9 @@ import UniformTypeIdentifiers
         colorCorrector.pinned = nil
         colorCorrector.update(files: [], current: 0, direction: 1, stamps: [:], settings: colorSettings, reach: 0)
         closed = true
+        thumbnailQueue.onDrain = nil
         let thumbnails = self.thumbnails, window = thumbnailWindowID
-        enqueueThumbnails { await thumbnails.setRequest(window: window, nil, stamps: [:]) }
+        thumbnailQueue.submit { await thumbnails.setRequest(window: window, nil, stamps: [:]) }
         let cache = self.cache, id = cacheID
         enqueue { await cache.unregister(id) }   // last: the cache ignores whatever of this session comes after it
     }

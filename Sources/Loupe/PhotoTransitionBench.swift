@@ -201,34 +201,36 @@ import QuartzCore
                 try await Task.sleep(for: .seconds(1))
                 try await ensureForeground()
             }
+            func step(_ direction: Int) throws -> Double {
+                guard CommandLine.arguments.contains("--wheel-step") else { return try key(direction) }
+                guard let cg = CGEvent(scrollWheelEvent2Source: nil, units: .line,
+                                      wheelCount: 1, wheel1: Int32(-direction), wheel2: 0, wheel3: 0) else {
+                    throw Failure(description: "missing wheel event")
+                }
+                cg.flags = []
+                guard let event = NSEvent(cgEvent: cg) else { throw Failure(description: "missing AppKit wheel") }
+                let input = CACurrentMediaTime()
+                view.scrollWheel(with: event)
+                return input
+            }
             if CommandLine.arguments.contains("--cadence-check") {
                 var presented: [Bool] = []
                 for i in 0..<6 {
                     try await ensureForeground()
                     let target = files[1 - i % 2]
-                    let input = try key(i.isMultiple(of: 2) ? 1 : -1)
+                    let input = try step(i.isMultiple(of: 2) ? 1 : -1)
                     try await Task.sleep(for: .milliseconds(340))
                     let frames = visible(target, after: input)
                     try require(session.entry?.url == target && !frames.isEmpty, "missing admitted step")
+                    let progress = frames.compactMap { $0.frame.fraction }
+                    print("step",i,"frames",frames.count,"effect",progress.count,"last",progress.last ?? -1)
                     presented.append(frames.contains { ($0.frame.fraction ?? 0) > 0 && $0.frame.visible })
                 }
                 print("cadence at 340 ms", presented)
                 try require(presented.suffix(4).allSatisfy { $0 }, "unstable cadence after settling")
                 return
             }
-            let input: Double
-            if CommandLine.arguments.contains("--wheel-step") {
-                guard let cg = CGEvent(scrollWheelEvent2Source: nil, units: .line,
-                                      wheelCount: 1, wheel1: -1, wheel2: 0, wheel3: 0) else {
-                    throw Failure(description: "missing wheel event")
-                }
-                cg.flags = []
-                guard let event = NSEvent(cgEvent: cg) else { throw Failure(description: "missing AppKit wheel") }
-                input = CACurrentMediaTime()
-                view.scrollWheel(with: event)
-            } else {
-                input = try key(1)
-            }
+            let input = try step(1)
             try await wait("configured photo step did not resolve") {
                 visible(files[1], after: input).contains { $0.frame.sharp && $0.frame.fraction == nil }
             }
