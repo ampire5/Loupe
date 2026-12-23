@@ -156,6 +156,9 @@ extension SequenceLabPlan {
               side.faces.allSatisfy({ !target.intersects($0) || instances.owner(of:$0) == owner })
         else { return nil }
         let unit = CGRect(x:0,y:0,width:1,height:1)
+        // Retain a feather margin. Place the visible plane, rather than
+        // reserving the entire source rectangle for transparent pixels.
+        let trim = bounds.insetBy(dx:-0.025,dy:-0.025).intersection(unit)
         let primary = shots[ids[0]]
         var best:CardSpread?, score:CGFloat = 0
         let candidates = primary.placements(main,protecting:guards)
@@ -183,16 +186,18 @@ extension SequenceLabPlan {
                       min(target.width*width,target.height*height) > 0.035 else { continue }
                 for right in [true,false] {
                     guard right ? bounds.minX > 0.025 : bounds.maxX < 0.975 else { continue }
+                    let w = width*trim.width, h = height*trim.height
                     for alignment:CGFloat in [1,0,0.5] {
-                        if height >= 0.999 && alignment != 1 { continue }
-                        if height < 0.999 {
+                        if h >= 0.999 && alignment != 1 { continue }
+                        if h < 0.999 {
                             if alignment > 0 && bounds.minY <= 0.025 { continue }
                             if alignment < 1 && bounds.maxY >= 0.975 { continue }
                         }
-                        let card = CGRect(x:right ? 1-width : 0,y:(1-height)*alignment,width:width,height:height)
+                        let card = CGRect(x:right ? 1-w : 0,y:(1-h)*alignment,width:w,height:h)
+                        let x = card.minX-trim.minX*width, y = card.minY-trim.minY*height
                         var overlap:CGFloat = 0
                         let clear = bands.allSatisfy { band in
-                            let r = CGRect(x:card.minX+band.minX*width,y:card.minY+band.minY*height,
+                            let r = CGRect(x:x+band.minX*width,y:y+band.minY*height,
                                            width:band.width*width,height:band.height*height)
                             guard !blocked.contains(where:{ $0.intersects(r.insetBy(dx:-0.012,dy:-0.02)) }) else { return false }
                             for base in background where base.intersects(r) {
@@ -204,13 +209,13 @@ extension SequenceLabPlan {
                         // Keep the figure on the photograph, even with a small
                         // fit margin. A floating cutout over empty padding fails.
                         let edge = right ? (1-main.minX)/main.width : -main.minX/main.width
-                        let reach = right ? edge-card.minX-bounds.minX*width : card.minX+bounds.maxX*width-edge
+                        let reach = right ? edge-x-bounds.minX*width : x+bounds.maxX*width-edge
                         guard reach >= bounds.width*width*0.75 else { continue }
                         let value = min(0.17,width*height*area)-overlap*2
                         if clear, value > score {
                             score = value
-                            best = CardSpread(aspect:aspect,boxes:[unit,card],crops:[ids[0]:main,ids[1]:unit],
-                                              mask:37,reason:"Framing · isolated foreground",matte:matte)
+                            best = CardSpread(aspect:aspect,boxes:[unit,card],crops:[ids[0]:main,ids[1]:trim],
+                                              mask:37,reason:"Framing · isolated foreground",matte:matte,matteCrop:trim)
                         }
                     }
                 }

@@ -39,7 +39,7 @@ extension SequenceLabPlan.Shot {
             .reduce(anchor) { $0.union($1) }.insetBy(dx:-0.022/aspect,dy:-0.022).intersection(unit)
         guard !keep.isEmpty else { return nil }
         let width = max(keep.width,keep.height*ratio,min(1,ratio),size.width/nativeSize.width,
-                        max(1,ratio)/min(1.85,max(zoom,1)))
+                        max(1,ratio)/min(ratio > 1.8 ? 2.65 : 1.85,max(zoom,1)))
         let height = width/ratio
         func origin(_ center:CGFloat,_ length:CGFloat) -> CGFloat {
             length >= 1 ? (1-length)/2 : min(1-length,max(0,center-length/2))
@@ -62,18 +62,63 @@ extension SequenceLabPlan.Shot {
 }
 
 extension SequenceLabPlan {
+    // If both panoramas need their full width, keep the response near its
+    // native aspect in a clear corner. Never conceal a protected rectangle.
+    private func cornerComparison(_ beat:Beat,screen:CGSize) -> CardSpread? {
+        let a = beat.lead, b = beat.panels[1], lead = shots[a], peer = shots[b]
+        let aspect = screen.width/screen.height, unit = CGRect(x:0,y:0,width:1,height:1)
+        guard let main = lead.columnCrop(screen,target:nil,zoom:zoom),
+              max(main.width,main.height) <= 1.22, let native = peer.nativeSize else { return nil }
+        let hard = lead.faces + lead.portraitBounds + lead.protectedDetails +
+            [lead.interaction,lead.focus].compactMap { $0 }
+        guard !hard.isEmpty, hard.allSatisfy({ main.insetBy(dx:-0.001,dy:-0.001).contains($0) }) else { return nil }
+        for width:CGFloat in [0.39,0.33,0.28,0.245] {
+            let height = width*aspect/peer.aspect
+            guard height < 0.51, width*screen.width <= native.width else { continue }
+            for right in [true,false] {
+                var view = main
+                if view.width > 1 { view.origin.x = right ? 0 : 1-view.width }
+                for bottom in [true,false] {
+                    let box = CGRect(x:right ? 1-width : 0,y:bottom ? 1-height : 0,width:width,height:height)
+                    let cover = CGRect(x:view.minX+box.minX*view.width,y:view.minY+box.minY*view.height,
+                                       width:width*view.width,height:height*view.height)
+                    guard !hard.contains(where:{ cover.insetBy(dx:-0.015,dy:-0.02).intersects($0) }) else { continue }
+                    let overlap = lead.silhouette.reduce(CGFloat.zero) { sum,r in
+                        let shared = cover.intersection(r)
+                        return sum + shared.width*shared.height
+                    }
+                    guard overlap < cover.width*cover.height*0.18 else { continue }
+                    var response = unit
+                    if let target = beat.matched[b] {
+                        let size = CGSize(width:screen.width*width,height:screen.height*height)
+                        let crop = peer.detailCrop(target,in:size,zoom:beat.detailCeilings[b] ?? zoom)
+                        guard crop.contains(target), crop.width*native.width >= size.width,
+                              peer.cropLoss(target,crop:crop,pixels:size) < 0.4 else { continue }
+                        response = crop
+                    }
+                    return CardSpread(aspect:aspect,boxes:[unit,box],crops:[a:view,b:response],
+                                      mask:34,reason:"Landscape comparison · clear corner")
+                }
+            }
+        }
+        return nil
+    }
+
     // Compare whole spreads in screen space. Never enlarge a lead at the
     // cost of an unreadable companion or reflow a timed move.
     func rebalance(_ beat:inout Beat,screen:CGSize,story:Bool) {
         let ids = beat.panels
+        if case .series = beat.cut { return }
+        let landscapePair = ids.count == 2 && ids.allSatisfy { $0 >= 0 && shots[$0].aspect > 1 }
         guard (2...3).contains(ids.count), ids.first == beat.lead, Set(ids).count == ids.count,
-              [.standard,.soft,.rail].contains(beat.layout), !beat.replay, beat.cut == nil,
+              [.standard,.soft,.rail].contains(beat.layout), !beat.replay, beat.cut == nil || landscapePair,
               beat.destination == nil, beat.nativeCell == nil, !beat.columns,
               screen.width > screen.height, screen.height > 0, zoom > 1,
               ids.allSatisfy({ !shots[Self.source($0)].standalone }),
-              ids.contains(where:{ shots[Self.source($0)].instances != nil }) else { return }
+              ids.contains(where:{ shots[Self.source($0)].instances != nil }) ||
+              landscapePair else { return }
         let lead = shots[beat.lead], aspect = screen.width/screen.height
-        let current = beat.spread?.slots(screen) ?? (story && !beat.inspection ?
+        let current = beat.spread?.slots(screen) ?? (story && !beat.inspection && beat.cut == nil ?
             SequenceLab.storySlots(aspects:ids.map { shots[Self.source($0)].aspect },size:screen,share:beat.leadShare) :
             SequenceLab.slots(count:ids.count,size:screen,share:beat.leadShare,fraction:1,nested:false,columns:false))
         guard current.count == ids.count else { return }
@@ -91,6 +136,7 @@ extension SequenceLabPlan {
         let ideal = min(0.76,max(0.46,lead.aspect/aspect))
         for share:CGFloat in [ideal,0.52,0.60,0.68,0.74,0.43] {
             if Task.isCancelled { return }
+            if beat.cut != nil && share < 0.60 { continue }
             var boxes = [CGRect(x:0,y:0,width:share,height:1)]
             let rows = CGFloat(ids.count-1)
             for j in 1..<ids.count {
@@ -123,11 +169,42 @@ extension SequenceLabPlan {
                 selected = CardSpread(aspect:aspect,boxes:boxes,crops:crops,mask:0,reason:"Full-height lead · balanced companions")
             }
         }
+        // A wide group can be impossible to protect in either column.
+        // Test stacked panoramas, with the primary above the response.
+        if ids.count == 2, !beat.inspection, !beat.settled,
+           ids.allSatisfy({ $0 >= 0 && shots[$0].aspect > 1 && beat.matched[$0] == nil }),
+           best < 0.97 {
+            for share:CGFloat in [0.5,0.56,0.61,0.46] {
+                if Task.isCancelled { return }
+                let boxes = [CGRect(x:0,y:0,width:1,height:share),CGRect(x:0,y:share,width:1,height:1-share)]
+                var crops = [Int:CGRect](), score:CGFloat = 0
+                for (j,key) in ids.enumerated() {
+                    let size = CGSize(width:screen.width,height:screen.height*boxes[j].height)
+                    let shot = shots[key]
+                    guard let crop = shot.columnCrop(size,target:nil,zoom:beat.detailCeilings[key] ?? zoom),
+                          fill(crop) >= max(0.76,worst-0.02),
+                          shot.focus.map({ crop.contains($0) }) ?? true else { break }
+                    crops[key] = crop
+                    score += fill(crop)*boxes[j].height
+                }
+                if crops.count == 2, score > best {
+                    best = score
+                    selected = CardSpread(aspect:aspect,boxes:boxes,crops:crops,mask:0,reason:"Full-width comparison")
+                }
+            }
+        }
+        if selected == nil, landscapePair, !beat.inspection, !beat.settled,
+           worst < 0.67, baseline < 0.79, beat.matched[ids[0]] == nil,
+           let corner = cornerComparison(beat,screen:screen) {
+            selected = corner
+        }
         if let selected {
             beat.layout = selected.layout
             beat.spread = selected
             beat.pageCrops = selected.crops
-            beat.leadShare = selected.boxes[0].width
+            if selected.mask == 0 {
+                beat.leadShare = selected.boxes[0].width < 1 ? selected.boxes[0].width : selected.boxes[0].height
+            }
         }
     }
 }

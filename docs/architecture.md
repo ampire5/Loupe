@@ -1105,7 +1105,10 @@ across adjacent shots by shared annotations and projected size and position.
 An instance index is meaningful only within its source photograph.
 
 For a two-view spread, mask 42 carries 33 normalized seam positions. Mask
-37 carries a foreground instance for a related corner overlay. The planner
+37 carries a foreground instance for a related corner overlay.
+The support crop trims transparent margins while retaining a feather
+border. Both hit testing and the shader sample the original mask through
+this crop. The planner scores the projected silhouette in the same space. The planner
 checks the projected strips against protected regions and keeps the ordinary
 layout when clearance is insufficient. Hit testing and Metal consume the
 same spread geometry. The second MontageTile carries the immutable boundary
@@ -1115,7 +1118,9 @@ silhouette. SequenceActs fits remaining cells after layout selection, tests
 corner clearance before replacing landscape triptychs, and checks adjacent
 crops for repeats. The original bit planes remain available to the renderer.
 SequenceSpace compares candidate column widths and translations before
-freezing a page. A related portrait may occupy an empty corner if its
+freezing a page. Landscape pairs can use two full-width rows or a clear
+corner. Preview and arrival cues preserve the selected source and subject,
+while ordered series keep their own slots. A related portrait may occupy an empty corner if its
 head fits the circle and the main subject remains clear. Scene association
 is local and does not assert identity. SequenceOccupancy compares projected
 strip details and checks the outgoing and incoming views by source and crop

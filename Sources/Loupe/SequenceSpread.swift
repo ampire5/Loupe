@@ -11,6 +11,7 @@ extension SequenceLabPlan {
         let reason: String
         var curve = [Float]()
         var matte:ForegroundMap?
+        var matteCrop:CGRect?
         var layout:Layout { mask >= 40 ? .oblique : mask == 0 ? .rail : .framing }
 
         func slots(_ size:CGSize) -> [CGRect] {
@@ -34,7 +35,10 @@ extension SequenceLabPlan {
                 }
                 return rect.minX < 1 ? x*hi <= line : lo+x*(1-lo) >= line
             }
-            if let matte { return matte.contains(CGPoint(x:x,y:y)) }
+            if let matte {
+                let crop = matteCrop ?? CGRect(x:0,y:0,width:1,height:1)
+                return matte.contains(CGPoint(x:crop.minX+x*crop.width,y:crop.minY+y*crop.height))
+            }
             let inward = rect.minX < 1 ? 1-x : x
             let dx = (inward-Self.trim(mask,y:y))*rect.width
             let card = boxes.indices.contains(index) ? boxes[index] : nil
@@ -138,7 +142,7 @@ extension SequenceLabPlan {
             events[lead.gridNumber]?.closing != true && beat.pageCrops.count == 2
         let canFrame = subject != nil && (purpose != .resolve || recovery) && previous?.layout != .framing
         let matteCandidate = canFrame && ids.count == 2 && shots[ids[1]].instances != nil &&
-            (purpose == .focus || purpose == .compare || purpose == .establish)
+            (purpose == .focus || purpose == .compare || purpose == .establish || purpose == .explore)
         guard matteCandidate || beat.layout == .diagonal || expanded || original < 0.89 || (canFrame && purpose == .focus && original < 0.98) else { return nil }
         func crop(_ j:Int,_ r:CGRect) -> CGRect {
             let s = shots[ids[j]]
@@ -155,6 +159,17 @@ extension SequenceLabPlan {
                 span >= 1 ? (1-span)/2 : min(1-span,max(0,v-span/2))
             }
             return CGRect(x:origin(protected.midX,w),y:origin(protected.midY,h),width:w,height:h)
+        }
+        if matteCandidate, let subject, !guards[0].isEmpty {
+            // Only the face, selected action and annotated details are hard
+            // exclusions. The silhouette itself is scored by projected overlap.
+            let hard = lead.faces + lead.portraitBounds + lead.protectedDetails +
+                [lead.interaction,beat.matched[ids[0]],lead.subjects[subject]].compactMap { $0 }
+            let main = lead.columnCrop(screen,target:lead.subjects[subject],zoom:zoom) ?? crop(0,unit)
+            if fill(main) >= 0.84, hard.allSatisfy({ main.insetBy(dx:-0.001,dy:-0.001).contains($0) }),
+               let cutout = foregroundCard(ids,theme:subject,main:main,guards:hard,aspect:aspect) {
+                return cutout
+            }
         }
         let count = CGFloat(ids.count-1)
         var best:CardSpread?, score:CGFloat = expanded ? 0.86 : original+0.045
@@ -187,7 +202,7 @@ extension SequenceLabPlan {
         }
         let centered = crop(0,unit)
         guard canFrame, !guards[0].isEmpty, fill(centered) >= 0.82 else { return best }
-        if let subject, purpose == .focus || purpose == .establish || purpose == .compare || purpose == .explore || frameOnly,
+        if let subject, frameOnly || matteCandidate,
            let cutout = foregroundCard(ids,theme:subject,main:centered,guards:guards[0],aspect:aspect) {
             return cutout
         }

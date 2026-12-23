@@ -96,7 +96,8 @@ extension SequenceLabPlan {
                 }
             }
             guard let screen = screenPixels else { continue }
-            if !story, detail.explores, j == 0,
+            if !story, detail.explores, previous?.layout != .framing,
+               j == 0 || (j == 1 && pages.count > 2 && pages[0].panels.count > 1 && !pages[0].layout.overlay),
                let framed = framedSequence(pages[j],screen:screen,matteOnly:pages.count > 1) {
                 pages[j] = framed
                 previous = framed.spread

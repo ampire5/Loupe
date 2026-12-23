@@ -634,6 +634,21 @@ extension ContextReplayTests {
         #expect(!next.nearRepeat(of:beat))
     }
 
+    @Test func transparentMarginsDoNotBlockANarrowCorner() throws {
+        var shots = landscapePlan().shots
+        var bits = Data(repeating:0,count:ForegroundMap.plane)
+        for y in 0..<160 { for x in 6..<11 { bits[y*20+x] = 255 } }
+        shots[1].setForeground(ForegroundMap(bits))
+        let unit = CGRect(x:0,y:0,width:1,height:1)
+        let plan = SequenceLabPlan(shots:shots)
+        let guarded = CGRect(x:0,y:0,width:0.68,height:1)
+        let card = try #require(plan.foregroundCard([0,1],theme:"play",main:unit,guards:[guarded],aspect:1.78))
+        #expect(card.mask == 37)
+        let crop = try #require(card.crops[1])
+        #expect(crop.contains(CGRect(x:0.30,y:0,width:0.25,height:1)))
+        #expect(card.boxes[1].minX >= guarded.maxX)
+    }
+
     @Test func isolatedForegroundUsesOnlyFreeSpaceOnTheLead() throws {
         var shots = landscapePlan().shots
         var bits = Data(repeating:0,count:ForegroundMap.plane)
@@ -1243,6 +1258,41 @@ extension ContextReplayTests {
         #expect(script[1] == [entry])
         exit.pageCrops[1] = CGRect(x:0.1,y:0.2,width:0.45,height:0.44)
         #expect(!exit.echoes(entry))
+    }
+
+    @Test func landscapePreviewRetainsItsCueAndSelectedSubject() throws {
+        var plan = landscapePlan()
+        plan.zoom = 4
+        let target = try #require(plan.shots[1].interaction)
+        var page = SequenceLabPlan.Beat(lead:0,panels:[0,1],seconds:2,chapter:"",leadShare:0.73,cut:.preview("play"))
+        page.matched[1] = target
+        let screen = CGSize(width:3840,height:2160)
+        plan.rebalance(&page,screen:screen,story:false)
+        #expect(page.cut == .preview("play"))
+        #expect(page.panels == [0,1])
+        let spread = try #require(page.spread)
+        #expect(spread.crops[1]?.contains(target) == true)
+        #expect(spread.boxes[0].width >= 0.60)
+        var series = SequenceLabPlan.Beat(lead:0,panels:[0,1],seconds:2,chapter:"",cut:.series("play"))
+        plan.rebalance(&series,screen:screen,story:false)
+        #expect(series.spread == nil)
+    }
+
+    @Test func broadSubjectsCanShareTwoFullWidthRows() throws {
+        var shots = landscapePlan().shots
+        let band = CGRect(x:0.03,y:0.23,width:0.94,height:0.32)
+        for i in 0...1 { shots[i].portraitBounds = [band] }
+        var plan = SequenceLabPlan(shots:shots)
+        plan.zoom = 4
+        var page = SequenceLabPlan.Beat(lead:0,panels:[0,1],seconds:2,chapter:"")
+        plan.rebalance(&page,screen:CGSize(width:3840,height:2160),story:false)
+        let spread = try #require(page.spread)
+        for i in 0...1 {
+            #expect(spread.boxes[i].width == 1)
+            let crop = try #require(spread.crops[i])
+            #expect(crop.contains(band))
+            #expect(crop.width < 1.15)
+        }
     }
 
     @Test func balancedColumnsFillAFormerlyEmptyLead() throws {

@@ -50,7 +50,7 @@ extension SequenceLabPlan {
               !beat.replay, !beat.settled, beat.destination == nil, beat.cut == nil,
               beat.nativeCell == nil, !lead.standalone, lead.aspect > 1,
               let event = events[lead.gridNumber], !event.climax, event.phase != .release,
-              beat.intent == .establish || beat.intent == .focus else { return nil }
+              beat.intent == .establish || beat.intent == .focus || (matteOnly && beat.intent == .explore) else { return nil }
         let near = Self.neighborhood(anchor:i,count:shots.count,radius:beat.reach/2)
         for key in lead.trackKeys.prefix(3) {
             guard let main = lead.subjects[key], lead.legibilityLoss(main) < 0.30 else { continue }
@@ -69,7 +69,7 @@ extension SequenceLabPlan {
             guard let first = choices.first?.0 else { continue }
             // A third panel rules out a silhouette inset. Test a few
             // readable peers individually before committing to that layout.
-            for (id,_) in choices.prefix(3) where shots[id].instances != nil {
+            for (id,_) in choices.filter({ shots[$0.0].instances != nil }).prefix(4) {
                 var trial = beat
                 trial.panels.append(id)
                 guard let subject = framingSubject(trial),
