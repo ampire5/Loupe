@@ -94,9 +94,10 @@ extension SequenceLabPlan {
                 }
             }
             guard let screen = screenPixels else { continue }
-            if !story, detail.explores, pages.count == 1,
-               let framed = framedSequence(pages[j],screen:screen) {
+            if !story, detail.explores, j == 0,
+               let framed = framedSequence(pages[j],screen:screen,matteOnly:pages.count > 1) {
                 pages[j] = framed
+                previous = framed.spread
                 continue
             }
             if !story, j == 0, detail.explores { approachWidth(&pages[j],screen:screen) }
@@ -143,7 +144,22 @@ extension SequenceLabPlan {
                 if spread.layout == .framing, let subject = framingSubject(pages[j]) { pages[j].theme = subject }
                 pages[j].pageCrops = spread.crops
             }
+            occupy(&pages[j],screen:screen,story:story)
             previous = pages[j].spread
+        }
+        if pages.count > 1 {
+            var kept = [Beat]()
+            for page in pages {
+                if let prior = kept.last, page.nearRepeat(of:prior) {
+                    // Study extends the base edit. An optional insert must
+                    // never displace a requested inspection in Story.
+                    if story && (prior.inspection || page.inspection) && prior.choices != page.choices {
+                        if prior.studyExtra && !page.studyExtra { kept[kept.count-1] = page }
+                        else if !page.studyExtra { kept.append(page) }
+                    } else if page.settled || page.sceneRole == .release { kept[kept.count-1] = page }
+                } else { kept.append(page) }
+            }
+            pages = kept
         }
     }
 }

@@ -156,6 +156,11 @@ import Testing
         var subject = background
         var bits = Data(repeating:0,count:3200)
         for y in 30..<130 { for x in 5..<15 { bits[y*20+x] = 255 } }
+        var debug = background
+        debug.subjectPreview = ForegroundMap(bits)
+        let preview = try await render(a,panels:[debug],softness:0,panelImages:[a],layout:0)
+        #expect(preview[(25*100+50)*4+1] > 0)
+        #expect(preview[(25*100+10)*4+1] == 0)
         subject.boundary = bits
         let isolated = try await render(a,panels:[background,subject],softness:2,panelImages:[a,b],layout:37)
         #expect(isolated[(25*100+50)*4] == 255 && isolated[(25*100+10)*4] == 0)

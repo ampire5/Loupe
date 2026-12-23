@@ -4781,6 +4781,7 @@ import UniformTypeIdentifiers
         pausePhotoShowForInput()
         let overlay = viewerView.subjectOverlayView
         overlay.isOn.toggle()
+        viewerView.refreshSubjectPreview()
         toast.show(overlay.isOn ? "Show subjects: on" : "Show subjects: off")
         if overlay.isOn {
             if session.smartZoom.mode == .off { setSmartZoomMode(preferredSmartMode) }

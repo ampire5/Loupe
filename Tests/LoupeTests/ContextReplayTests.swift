@@ -45,6 +45,10 @@ import LoupeRender
             print("COVERAGE",n+1,rows.count,rows.filter { $0.3 != nil }.count,boxes.count)
             let maps = (try? index.qualityMaps(rows.map { $0.0 })) ?? [:]
             var instances = [Int:ForegroundMap]()
+            if env["LOUPE_REPLAY_THUMBS"] == nil {
+                let cached = (try? index.foregroundMaps(rows.map { $0.0 })) ?? [:]
+                for i in rows.indices { instances[i] = cached[rows[i].0] }
+            }
             if let cache = env["LOUPE_REPLAY_THUMBS"] {
                 let analyzer = ForegroundAnalyzer()
                 let previews = try SQLiteConnection(path:cache,pragmas:[],readOnly:true)
@@ -148,13 +152,17 @@ import LoupeRender
                     for i in anchors {
                         var steps = try #require(script[i])
                         if let event = plan.events[i+1] { plan.directEvent(event,at:i,steps:&steps,limit:0,detail:detail) }
-                        if let requested = env["LOUPE_REPLAY_ANCHOR"], let center = Int(requested), abs(center-i-1) <= 3 {
+                        if let requested = env["LOUPE_REPLAY_ANCHOR"], let center = Int(requested), abs(center-i-1) <= 4 {
                             func box(_ rect:CGRect) -> [Int] {
                                 [rect.minX,rect.minY,rect.width,rect.height].map { Int(($0*100).rounded()) }
                             }
                             for (k,beat) in steps.enumerated() {
                                 print("PAGE",n+1,detail.title,i+1,k+1,beat.layout.rawValue,beat.panels,beat.inspection,beat.studyExtra,
-                                      beat.choices,beat.matched.keys.sorted(),beat.leadShare,beat.overview,beat.pageCrops.mapValues(box))
+                                      beat.choices,beat.matched.keys.sorted(),beat.leadShare,beat.overview,beat.pageCrops.mapValues(box),beat.spread?.mask ?? -1,
+                                      beat.panels.map { id in
+                                          let shot = shots[SequenceLabPlan.source(id)]
+                                          return [shot.foregroundBounds,shot.pageSubject,shot.focus,beat.matched[id]].map { $0.map(box) ?? [] }
+                                      })
                             }
                             for (k,beat) in steps.enumerated() where beat.inspection {
                                 guard let j = beat.panels.firstIndex(of:~i), let pick = beat.choices[i],
@@ -579,6 +587,31 @@ extension ContextReplayTests {
         var shots = plan.shots
         shots[1].subjects = [:]
         #expect(SequenceLabPlan(shots:shots).framingSubject(beat) == nil)
+    }
+
+    @Test func sparseNoiseDoesNotWidenTheComposition() throws {
+        var bits = Data(repeating:0,count:ForegroundMap.plane)
+        for y in 24..<124 { for x in 5..<14 { bits[y*20+x] = 255 } }
+        bits[0] = 1
+        let map = try #require(ForegroundMap(bits))
+        #expect(map.needsVerification)
+        let box = map.occupiedRows().reduce(CGRect.null) { $0.union($1) }
+        #expect(box.minX == 0.25 && box.minY == 0.15)
+        #expect(map.contains(.zero))
+    }
+
+    @Test func repeatNeedsMatchingGeometryAndScale() {
+        var beat = SequenceLabPlan.Beat(lead:0,panels:[0,1],seconds:2,chapter:"")
+        let crop = CGRect(x:0.1,y:0.1,width:0.7,height:0.7)
+        beat.pageCrops = [0:crop,1:crop]
+        var next = beat
+        next.pageCrops[0] = crop.offsetBy(dx:0.04,dy:0)
+        #expect(next.nearRepeat(of:beat))
+        next.layout = .strip
+        #expect(!next.nearRepeat(of:beat))
+        next.layout = beat.layout
+        next.pageCrops[0] = crop.insetBy(dx:0.15,dy:0.15)
+        #expect(!next.nearRepeat(of:beat))
     }
 
     @Test func isolatedForegroundUsesOnlyFreeSpaceOnTheLead() throws {

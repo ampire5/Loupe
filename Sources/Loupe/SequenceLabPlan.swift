@@ -268,7 +268,7 @@ struct SequenceLabPlan: Sendable {
                 let portrait = portraitBounds.indices.contains(index) && (!tight || focus?.intersects(face) == true)
                 include(portrait ? portraitBounds[index] : face.insetBy(dx:-face.width*0.08,dy:-face.height*0.08))
             }
-            return crop
+            return focus.map { slide(crop,toward:$0) } ?? crop
         }
 
         var candidate: SequenceDirector.Shot { .init(targets: targets, motif: motif) }

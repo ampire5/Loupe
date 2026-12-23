@@ -856,6 +856,18 @@ import UniformTypeIdentifiers
               let event = snapshot.plan.events[shot.gridNumber] else { return nil }
         return (event,shot)
     }
+    private var currentSubjectMask:ForegroundMap? {
+        guard let list = session.playlist, list.listingID == eventIndex.listingID,
+              let shot = eventIndex.snapshot?.shot(list.index+1), shot.url == session.entry?.url,
+              session.appliesOrientation else { return nil }
+        return shot.instances
+    }
+
+    func refreshSubjectPreview() {
+        if let contextCanvas { contextCanvas.refreshTextures() }
+        else { shownTransform = nil; sessionDidChange() }
+    }
+
     private var submittedPanels: ([URL], [MontageTile])?
     func examplePanels() -> [DirectorExample.Panel] {
         let view = session.transform
@@ -908,6 +920,13 @@ import UniformTypeIdentifiers
                                  viewSize:session.transform.viewSize)
         let page = RenderPage(image:image,orientation:.up,color:nil,
                               rect:CGRect(origin:.zero,size:view.imageSize))
+        var frame = frame
+        if subjectOverlayView.isOn {
+            for i in frame.panels.indices where urls.indices.contains(i) {
+                frame.panels[i].subjectPreview = canvas.previewMask(for:urls[i])
+            }
+            subjectOverlayView.showMontage(frame)
+        }
         var pages = RenderPages(first:page,montage:frame)
         pages.montageImages = images
         let now = CACurrentMediaTime()
@@ -1155,7 +1174,14 @@ import UniformTypeIdentifiers
                 subjectOverlayView.show(session.entry?.url, transform: transform)   // two pages: the source says so
             } else {
                 // One page, the whole of the transform's image: drawn as a single photo always was.
-                let pages = RenderPages(first: page, montage: montage.frame)
+                var display = montage.frame
+                if subjectOverlayView.isOn, var frame = display {
+                    let mask = currentSubjectMask
+                    for i in frame.panels.indices { frame.panels[i].subjectPreview = mask }
+                    subjectOverlayView.showMontage(frame)
+                    display = frame
+                }
+                let pages = RenderPages(first: page, montage: display)
                 let appearance = cinematicAppearanceForSnapshot(transition)
                 if let appearance {
                     if cinematicRenderReceipt?.appearance !== appearance {
@@ -1187,7 +1213,10 @@ import UniformTypeIdentifiers
                     onCinematicAppearanceRequested?(appearance)
                 }
                 panIndicatorsView.show(pages, transform: transform)
-                subjectOverlayView.show(image == nil ? nil : session.entry?.url, transform: transform)
+                if display == nil {
+                    subjectOverlayView.show(image == nil ? nil : session.entry?.url, transform:transform,
+                                            mask:subjectOverlayView.isOn ? currentSubjectMask : nil)
+                }
             }
         }
         if cinematicNeedsSubjects, let visit = cinematic.visit {

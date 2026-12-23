@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import LoupeCore
 
 /// A camera in a multi-panel composition. Both rectangles use the top-left origin.
 /// The destination is in drawable pixels, and the source uses the oriented photograph's
@@ -8,6 +9,7 @@ public struct MontageTile: Equatable, Sendable {
     public let rect: CGRect
     public let source: CGRect
     package var boundary:Data?
+    package var subjectPreview:ForegroundMap?
 
     public init(rect: CGRect, source: CGRect) {
         self.rect = rect

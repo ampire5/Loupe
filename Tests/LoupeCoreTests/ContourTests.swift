@@ -37,5 +37,15 @@ struct ContourTests {
         #expect(map.companions(of:face,among:[second,first]) == [first])
         #expect(map.owner(of:CGRect(x:0.4,y:0.35,width:0.2,height:0.2)) == nil)
         #expect(map.instance(1)?.bands.first?.minX == 0.5)
+        #expect(map.needsVerification)
+        var support = Data(repeating:255,count:ForegroundMap.plane)
+        for row in 0..<160 { support[row*20] = 0 }
+        let mask = try #require(ForegroundMap(support))
+        let verified = try #require(ForegroundMap(map.verified(by:mask)))
+        #expect(verified.count == 2)
+        #expect(!verified.contains(CGPoint(x:0.01,y:0.2)))
+        #expect(verified.owner(of:first) == 0 && verified.owner(of:second) == 1)
+        let oneSide = try #require(map.instance(0))
+        #expect(map.verified(by:oneSide) == bits)
     }
 }

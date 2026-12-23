@@ -188,7 +188,12 @@ import LoupeRender
 
     // Texture completion is not an editing event. Keep even the resolved
     // panel exclusions, masks, camera phase and manual framing verbatim.
-    private func refreshTextures() {
+    func previewMask(for url:URL) -> ForegroundMap? {
+        guard let id = indices[url], plan.shots.indices.contains(id) else { return nil }
+        return plan.shots[id].instances
+    }
+
+    func refreshTextures() {
         guard readyForMotion, !loading, let submitted else { return }
         var images = submitted.sources.compactMap { sharp[$0] ?? self.images[$0] }
         guard images.count == submitted.sources.count else { return }

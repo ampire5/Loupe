@@ -137,7 +137,9 @@ extension SequenceLabPlan {
         let recovery = purpose == .resolve && beat.sceneRole == .release && original < 0.80 &&
             events[lead.gridNumber]?.closing != true && beat.pageCrops.count == 2
         let canFrame = subject != nil && (purpose != .resolve || recovery) && previous?.layout != .framing
-        guard beat.layout == .diagonal || expanded || original < 0.89 || (canFrame && purpose == .focus && original < 0.98) else { return nil }
+        let matteCandidate = canFrame && ids.count == 2 && shots[ids[1]].instances != nil &&
+            (purpose == .focus || purpose == .compare || purpose == .establish)
+        guard matteCandidate || beat.layout == .diagonal || expanded || original < 0.89 || (canFrame && purpose == .focus && original < 0.98) else { return nil }
         func crop(_ j:Int,_ r:CGRect) -> CGRect {
             let s = shots[ids[j]]
             let ratio = aspect*r.width/r.height/s.aspect
@@ -184,11 +186,12 @@ extension SequenceLabPlan {
             }
         }
         let centered = crop(0,unit)
-        guard canFrame, !guards[0].isEmpty, fill(centered) >= 0.82, score < 1.10 else { return best }
+        guard canFrame, !guards[0].isEmpty, fill(centered) >= 0.82 else { return best }
         if let subject, purpose == .focus || purpose == .establish || purpose == .compare || frameOnly,
            let cutout = foregroundCard(ids,theme:subject,main:centered,guards:guards[0],aspect:aspect) {
             return cutout
         }
+        guard score < 1.10 else { return best }
         for right in [false,true] {
             // Align the visible photograph away from the inserts. Empty
             // margins are now on their side instead of both screen edges.

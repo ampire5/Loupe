@@ -609,6 +609,7 @@ enum Shaders {
 
     fragment float4 montageFragment(MontageVarying in [[stage_in]],
                                      constant uint* boundary [[buffer(4)]],
+                                     constant uint* preview [[buffer(5)]],
                                      constant MontageUniforms& info [[buffer(0)]],
                                      constant MontagePanelUniforms* panels [[buffer(1)]],
                                      constant ColorLUTParams* cubes [[buffer(2), function_constant(kColorLUT)]],
@@ -719,6 +720,20 @@ enum Shaders {
             if (i == 0 && info.foldOpacity < 1.0) {
                 float4 original = montageSample(in.position.xy, panels[i], info, false, photos[0], luts[i], previous[i], cubes[i], grainTexture);
                 c = mix(original, c, info.foldOpacity);
+            }
+            uint debug = panels[i].pad;
+            if (debug != 0) {
+                float2 p = (in.position.xy-panels[i].rect.xy)/panels[i].rect.zw;
+                float2 uv = panels[i].source.xy+p*panels[i].source.zw;
+                if (all(uv >= 0.0) && all(uv < 1.0)) {
+                    for (uint j=0;j<(debug & 255u);j++) {
+                        if (matteSample(preview+(debug>>8)+800*j,int2(uv*160.0)) == 0.0) continue;
+                        float3 tint = j==0 ? float3(0.0,0.8,0.72) : j==1 ? float3(1,0.42,0.03)
+                            : j==2 ? float3(0.51,0.28,1) : float3(0.05,0.55,1);
+                        c.rgb = mix(c.rgb,tint,0.36);
+                        break;
+                    }
+                }
             }
             sum += w * c.rgb;
             weight += w;

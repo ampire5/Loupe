@@ -1083,10 +1083,16 @@ on exposed edges, leaving the outside screen edge opaque.
 ForegroundMap.swift uses the single passive preview worker for visited
 folders when composition analysis is enabled. It checks idle state, cancellation
 and file identity around Vision analysis of an oriented cached thumbnail.
-The worker reuses the person-instance request across a batch and falls back
-to general foreground instances when there are no people. Each photo gets
-its own request handler. The catalog stores up to four local instance planes at 160 × 160 (3,200 bytes
-each). File change and deletion invalidate them. SubjectDetector also keeps
+The worker reuses a Vision person-instance request across a batch. Missing
+instances, dense coverage or sparse edge pixels trigger a fresh balanced
+person segmentation request for that photo. Its support can trim each label
+independently. Strong disagreement preserves the original labels. With no
+instances the combined support supplies a single silhouette. Each photo gets
+its own handler. General foreground extraction is outside this pass.
+The catalog stores a version byte (2) and up to four local instance planes
+at 160 × 160 (3,200 bytes each). A header alone records an empty result.
+Legacy rows are skipped until the next passive visit replaces them.
+File change and deletion invalidate them. SubjectDetector also keeps
 occupied strips when a normal object scan already produced a mask. Old
 rectangle-only data remains valid. SubjectCrop remaps the strips.
 
@@ -1104,6 +1110,15 @@ checks the projected strips against protected regions and keeps the ordinary
 layout when clearance is insufficient. Hit testing and Metal consume the
 same spread geometry. The second MontageTile carries the immutable boundary
 in fragment buffer 4. Manual zoom preserves it across texture replacements.
+SequenceOccupancy.swift rejects isolated specks before estimating the usable
+silhouette. SequenceActs fits remaining cells after layout selection, tests
+corner clearance before replacing landscape triptychs, and checks adjacent
+crops for repeats. The original bit planes remain available to the renderer.
+Show Subjects uses the frozen shot masks. ViewerEventIndex refreshes the
+single-photo diagnostic when its snapshot becomes available. SubjectOverlayView
+tints a single image, while montage panels sample the diagnostic Metal buffer
+at index 5 in source coordinates. Switching diagnostics resubmits the current
+geometry without advancing playback or waiting on inference.
 See ContourTests, ContextReplayTests and MontageRendererTests.
 
 Independent context panels normally fade overscan to a neutral matte in

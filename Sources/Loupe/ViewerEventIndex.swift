@@ -89,7 +89,7 @@ import LoupeRender
         let store = session.thumbnails
         let setup = rules.detector == nil ? nil : Settings.shared.config.detectorSetup
         let registration = session.catalogRegistration
-        let build = Task(priority:.utility) { @concurrent [weak self, rules] () -> Snapshot? in
+        let build = Task(priority:.utility) { @concurrent [weak self, weak viewer, rules] () -> Snapshot? in
             await registration?.value
             guard !Task.isCancelled, var plan = try? await SequenceLabPlan.index(list,range:list.files.indices,store:store,rules:rules,
                 setup:setup,maximum:camera.maximumFitScale,intensity:camera.intensity,
@@ -102,14 +102,18 @@ import LoupeRender
                 offsets[plan.shots[i].gridNumber] = i
             }
             let result = Snapshot(plan:plan,offsets:offsets)
-            await self?.publish(result)
+            await self?.publish(result,viewer:viewer)
             return result
         }
         task = build
         return build
     }
 
-    private func publish(_ result:Snapshot) {
-        if !Task.isCancelled { snapshot = result }
+    private func publish(_ result:Snapshot,viewer:ViewerView?) {
+        guard !Task.isCancelled else { return }
+        snapshot = result
+        if let viewer, viewer.subjectOverlayView.isOn, viewer.contextSettings.mode == 0 {
+            viewer.refreshSubjectPreview()
+        }
     }
 }

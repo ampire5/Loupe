@@ -44,7 +44,7 @@ extension SequenceLabPlan {
     // A complete lead with empty space can host a short comparison.
     // Keep the anchor, preserve any explicit pairing and never borrow a
     // frame from ahead of a Story playhead.
-    func framedSequence(_ beat:Beat,screen:CGSize) -> Beat? {
+    func framedSequence(_ beat:Beat,screen:CGSize,matteOnly:Bool = false) -> Beat? {
         let i = beat.lead, lead = shots[i]
         guard beat.reach >= 5, beat.panels == [i], beat.overview, !beat.inspection,
               !beat.replay, !beat.settled, beat.destination == nil, beat.cut == nil,
@@ -67,6 +67,21 @@ extension SequenceLabPlan {
             }
             choices.sort { $0.1 == $1.1 ? $0.0 < $1.0 : $0.1 > $1.1 }
             guard let first = choices.first?.0 else { continue }
+            // A third panel rules out a silhouette inset. Test a few
+            // readable peers individually before committing to that layout.
+            for (id,_) in choices.prefix(3) where shots[id].instances != nil {
+                var trial = beat
+                trial.panels.append(id)
+                guard let subject = framingSubject(trial),
+                      let page = spread(for:trial,screen:screen,story:false,previous:nil,expanded:true,frameOnly:true),
+                      page.matte != nil else { continue }
+                trial.theme = subject
+                trial.spread = page
+                trial.layout = page.layout
+                trial.pageCrops = page.crops
+                return trial
+            }
+            if matteOnly { continue }
             let supports = choices.prefix(2).map { $0.0 }.sorted()
             for group in supports.count > 1 ? [supports,[first]] : [[first]] {
                 var trial = beat

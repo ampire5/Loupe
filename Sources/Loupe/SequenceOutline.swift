@@ -5,7 +5,7 @@ extension SequenceLabPlan.Shot {
     mutating func setForeground(_ map:ForegroundMap?) {
         guard let map else { return }
         instances = map
-        instanceBands = (0..<map.count).map { map.instance($0)?.bands ?? [] }
+        instanceBands = (0..<map.count).map { map.instance($0)?.occupiedRows() ?? [] }
         for i in instanceBands.indices {
             let bounds = instanceBands[i].reduce(CGRect.null) { $0.union($1) }
             guard !bounds.isEmpty else { continue }
@@ -16,6 +16,16 @@ extension SequenceLabPlan.Shot {
         let selected = anchor.flatMap { map.owner(of:$0) }
         // A joint action may straddle labels. Never promote an arbitrary
         // larger bystander to protagonist when ownership is ambiguous.
+        if let interaction, map.count > 1 {
+            let related = (faces+Array(subjects.values)).filter { $0.intersects(interaction) }
+            let ids = Set(related.compactMap { map.owner(of:$0) })
+            if ids.count > 1 {
+                // Keep both silhouettes for seam placement without attributing
+                // a shared action to a single person.
+                silhouette = ids.sorted().flatMap { instanceBands[$0] }
+                return
+            }
+        }
         guard let selected = selected ?? (map.count == 1 ? 0 : nil),
               let primary = map.instance(selected) else { return }
         let rows = instanceBands[selected]
@@ -118,15 +128,15 @@ extension SequenceLabPlan {
     // A matte can use a corner even when a rectangular panel would cover
     // the lead. Check the occupied rows, including the soft rim, on the page.
     func foregroundCard(_ ids:[Int],theme:String,main:CGRect,guards:[CGRect],aspect:CGFloat) -> CardSpread? {
-        guard ids.count == 2, main.width <= 1.002, main.height <= 1.002 else { return nil }
+        guard ids.count == 2, main.width <= 1.20, main.height <= 1.002 else { return nil }
         let side = shots[ids[1]]
         guard let target = side.subjects[theme], let instances = side.instances,
               let owner = instances.owner(of:target), let matte = instances.instance(owner),
               side.instanceBands.indices.contains(owner) else { return nil }
-        let bands = side.instanceBands[owner]
+        let bands = matte.bands
         let bounds = bands.reduce(CGRect.null) { $0.union($1) }
         let area = bands.reduce(CGFloat.zero) { $0+$1.width*$1.height }
-        guard !bounds.isEmpty, area > 0.12, area < 0.78, bounds.height > 0.38,
+        guard !bounds.isEmpty, area > 0.06, area < 0.78, bounds.height > 0.38,
               side.faces.allSatisfy({ !target.intersects($0) || instances.owner(of:$0) == owner })
         else { return nil }
         let unit = CGRect(x:0,y:0,width:1,height:1)
@@ -142,7 +152,7 @@ extension SequenceLabPlan {
         var best:CardSpread?, score:CGFloat = 0
         // Full height is especially useful for a figure touching both the
         // top and bottom. Only the inner edge then needs transparent space.
-        for width:CGFloat in [side.aspect/aspect,0.49,0.42,0.36] where width <= 0.92 {
+        for width:CGFloat in [side.aspect/aspect,0.56,0.49,0.42,0.36] where width <= 0.92 {
             guard width*aspect/side.aspect <= 1.0001 else { continue }
             let height = min(1,width*aspect/side.aspect)
             guard (height > 0.999 || height <= 0.86), width*height*area < 0.42,
@@ -164,6 +174,11 @@ extension SequenceLabPlan {
                         }
                         return true
                     }
+                    // Keep the figure on the photograph, even with a small
+                    // fit margin. A floating cutout over empty padding fails.
+                    let edge = right ? (1-main.minX)/main.width : -main.minX/main.width
+                    let reach = right ? edge-card.minX-bounds.minX*width : card.minX+bounds.maxX*width-edge
+                    guard reach >= bounds.width*width*0.75 else { continue }
                     let value = min(0.17,width*height*area)-overlap*2
                     if clear, value > score {
                         score = value
@@ -182,7 +197,7 @@ extension SequenceLabPlan {
     func shaped(_ spread:CardSpread,beat:Beat) -> CardSpread {
         let ids = beat.panels
         guard ids.count == 2, spread.boxes.count == 2, ids.allSatisfy({ $0 >= 0 }) else { return spread }
-        guard spread.layout == .oblique, ids.contains(where:{ shots[$0].foreground != nil }) else { return spread }
+        guard spread.layout == .oblique, ids.contains(where:{ !shots[$0].silhouette.isEmpty }) else { return spread }
         let lo = max(spread.boxes[0].minX,spread.boxes[1].minX)
         let hi = min(spread.boxes[0].maxX,spread.boxes[1].maxX)
         guard hi-lo > 0.075 else { return spread }

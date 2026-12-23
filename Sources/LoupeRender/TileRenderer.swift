@@ -132,6 +132,8 @@ public final class TileRenderer {
 
     let context: MetalContext
     private let device: MTLDevice
+    private var previewMasks = [ForegroundMap?]()
+    private var previewBuffer: MTLBuffer?
     private let pixelFormat: MTLPixelFormat
     private let pipeline: MTLRenderPipelineState
     private let nearestPipeline: MTLRenderPipelineState
@@ -412,6 +414,32 @@ public final class TileRenderer {
         if panelImages != nil && mirrorContextMargins { margins = reflection }
         else if panels.count == 1 { margins = 0 }
         else { margins = panelImages == nil ? reflection : 3 }
+        // Keep the diagnostic mask upload off the ordinary path. A zoom,
+        // pan or texture upgrade only changes the sampling coordinates.
+        if panels.contains(where:{ $0.subjectPreview != nil }) {
+            let maps = panels.map(\.subjectPreview)
+            if previewMasks != maps {
+                previewMasks = maps
+                var bytes = Data()
+                for map in maps { if let map { bytes.append(map.bits) } }
+                previewBuffer = bytes.withUnsafeBytes { device.makeBuffer(bytes:$0.baseAddress!,length:$0.count,options:.storageModeShared) }
+            }
+        } else if !previewMasks.isEmpty {
+            previewMasks = []
+            previewBuffer = nil
+        }
+        if let buffer = previewBuffer {
+            var words = 0
+            for (i,map) in previewMasks.enumerated() {
+                guard let map else { continue }
+                uniforms[i].pad = UInt32(words << 8 | map.count)
+                words += map.bits.count/4
+            }
+            encoder.setFragmentBuffer(buffer,offset:0,index:5)
+        } else {
+            var zero:UInt32 = 0
+            encoder.setFragmentBytes(&zero,length:4,index:5)
+        }
         let boundary = panels.count == 2 ? panels[1].boundary : nil
         var resolved = layout
         if layout == 42 && boundary?.count != 33*4 { resolved = 40 }

@@ -350,6 +350,8 @@ extension PassiveLibraryTests {
         #expect(try index.qualityMaps([id])[id]?.bytes == map.bytes)
         let bits = Data(repeating:1,count:ForegroundMap.plane)
         try index.db.run("INSERT INTO foreground_maps VALUES(?,?)",[.int(id),.blob(bits)])
+        #expect(try index.foregroundMaps([id]).isEmpty)
+        try index.db.run("UPDATE foreground_maps SET bits=? WHERE file_id=?",[.blob(ForegroundMap.stored(bits)),.int(id)])
         #expect(try index.foregroundMaps([id])[id]?.bits == bits)
         _ = try db.addFile(location,stamp:FileStamp(modified:stamp.modified,size:151))
         #expect(try index.qualityMaps([id]).isEmpty)

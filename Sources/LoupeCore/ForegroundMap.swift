@@ -73,7 +73,47 @@ package struct ForegroundMap: Sendable, Equatable {
         }
     }
 
-    static func pack(_ mask:CVPixelBuffer) -> Data? {
+    // A versioned empty result means Vision found no people. Legacy rows
+    // can contain arbitrary foreground objects and must be remeasured.
+    static func stored(_ data:Data) -> Data { Data([2])+data }
+
+    var needsVerification:Bool {
+        var count = 0, left = 0, right = 0
+        bits.withUnsafeBytes { (bytes:UnsafeRawBufferPointer) in
+          for i in bytes.indices where bytes[i] != 0 {
+            let b = bytes[i]
+            count += b.nonzeroBitCount
+            switch i % (Self.side/8) {
+            case 0: left += b.nonzeroBitCount
+            case Self.side/8-1: right += b.nonzeroBitCount
+            default: break
+            }
+          }
+        }
+        // A few stray pixels at the border can invalidate an entire seam.
+        return count > Self.side*Self.side*4/5 || (1..<Self.side).contains(left)
+            || (1..<Self.side).contains(right)
+    }
+
+    func verified(by support:Self) -> Data {
+        var result = Data()
+        for i in 0..<count {
+            var plane = [UInt8](repeating:0,count:Self.plane)
+            var original = 0, retained = 0
+            for j in 0..<Self.plane {
+                let b = bits[i*Self.plane+j]
+                plane[j] = b & support.bits[j]
+                original += b.nonzeroBitCount
+                retained += plane[j].nonzeroBitCount
+            }
+            // A strong disagreement cannot safely authorize a tighter cut.
+            guard retained > 0, retained*4 >= original else { return bits }
+            result.append(contentsOf:plane)
+        }
+        return result
+    }
+
+    static func pack(_ mask:CVPixelBuffer, confidence:Bool = false) -> Data? {
         guard !Task.isCancelled,
               CVPixelBufferGetPixelFormatType(mask) == kCVPixelFormatType_OneComponent8,
               CVPixelBufferLockBaseAddress(mask,.readOnly) == kCVReturnSuccess else { return nil }
@@ -86,7 +126,8 @@ package struct ForegroundMap: Sendable, Equatable {
         for y in 0..<n {
             let row = base.advanced(by:((2*y+1)*h/(2*n))*stride).assumingMemoryBound(to:UInt8.self)
             for x in 0..<n {
-                let label = row[(2*x+1)*w/(2*n)]
+                let value = row[(2*x+1)*w/(2*n)]
+                let label:UInt8 = confidence ? (value >= 96 ? 1 : 0) : value
                 labels[y*n+x] = label
                 counts[Int(label)] += 1
             }
@@ -94,7 +135,7 @@ package struct ForegroundMap: Sendable, Equatable {
         let ids = (1...255).filter { counts[$0] > 0 }.sorted {
             counts[$0] == counts[$1] ? $0 < $1 : counts[$0] > counts[$1]
         }.prefix(4)
-        var bytes = [UInt8](repeating:0,count:Self.plane*max(1,ids.count))
+        var bytes = [UInt8](repeating:0,count:Self.plane*ids.count)
         for (i,label) in ids.enumerated() {
             for j in labels.indices where labels[j] == UInt8(label) {
                 bytes[i*Self.plane+j/8] |= 1 << (j%8)
@@ -108,7 +149,6 @@ package struct ForegroundMap: Sendable, Equatable {
 // photograph gets an independent handler so there is no temporal carry.
 package actor ForegroundAnalyzer {
     private lazy var people = VNGeneratePersonInstanceMaskRequest()
-    private lazy var objects = VNGenerateForegroundInstanceMaskRequest()
 
     package init() {}
 
@@ -116,13 +156,22 @@ package actor ForegroundAnalyzer {
         guard !Task.isCancelled else { return nil }
         return autoreleasepool {
             let handler = VNImageRequestHandler(data:jpeg,options:[:])
+            var labels:ForegroundMap?
             if (try? handler.perform([people])) != nil, let found = people.results?.first,
                !found.allInstances.isEmpty, let packed = ForegroundMap.pack(found.instanceMask) {
-                return packed
+                labels = ForegroundMap(packed)
+                if labels?.needsVerification == false { return packed }
             }
-            guard !Task.isCancelled, (try? handler.perform([objects])) != nil,
-                  let found = objects.results?.first else { return nil }
-            return ForegroundMap.pack(found.instanceMask)
+            guard !Task.isCancelled else { return nil }
+            // This request is stateful. Unrelated photos must not share it.
+            let support = VNGeneratePersonSegmentationRequest()
+            support.qualityLevel = .balanced
+            support.outputPixelFormat = kCVPixelFormatType_OneComponent8
+            guard (try? handler.perform([support])) != nil,
+                  let buffer = support.results?.first?.pixelBuffer,
+                  let packed = ForegroundMap.pack(buffer,confidence:true) else { return labels?.bits }
+            guard let labels, let mask = ForegroundMap(packed) else { return labels?.bits ?? packed }
+            return labels.verified(by:mask)
         }
     }
 }
@@ -143,7 +192,8 @@ extension SubjectIndex {
         let list = String(decoding:try JSONEncoder().encode(ids),as:UTF8.self)
         var result = [Int64:ForegroundMap]()
         try db.query("SELECT file_id,bits FROM foreground_maps WHERE file_id IN (SELECT value FROM json_each(?))",[.text(list)]) {
-            result[$0.int(0)] = ForegroundMap($0.blob(1))
+            let bytes = $0.blob(1)
+            if bytes.first == 2 { result[$0.int(0)] = ForegroundMap(bytes.dropFirst()) }
         }
         return result
     }
@@ -169,7 +219,8 @@ extension ThumbnailStore {
             try sql.query("""
                 SELECT id,size,mtime FROM files f
                 WHERE folder=(SELECT folder FROM files WHERE id=?) AND id>? AND width>0
-                AND NOT EXISTS(SELECT 1 FROM foreground_maps WHERE file_id=f.id)
+                AND NOT EXISTS(SELECT 1 FROM foreground_maps WHERE file_id=f.id
+                    AND length(bits)%\(ForegroundMap.plane)=1 AND substr(bits,1,1)=x'02')
                 ORDER BY id LIMIT 32
                 """,[.int(seed),.int(cursor)]) { batch.append(($0.int(0),$0.int(1),$0.double(2))) }
             guard let last = batch.last else { return true }
@@ -183,9 +234,9 @@ extension ThumbnailStore {
                 try Task.checkCancellation()
                 guard activity == .idle, jobs.isEmpty, uncommitted.isEmpty, database() === db else { return false }
                 try sql.run("""
-                    INSERT OR IGNORE INTO foreground_maps(file_id,bits)
+                    INSERT OR REPLACE INTO foreground_maps(file_id,bits)
                     SELECT id,? FROM files WHERE id=? AND size=? AND mtime=?
-                    """,[.blob(data),.int(id),.int(size),.double(mtime)])
+                    """,[.blob(ForegroundMap.stored(data)),.int(id),.int(size),.double(mtime)])
             }
         }
     }
