@@ -574,7 +574,13 @@ import QuartzCore
                 guard var gesture = begin() else { try require(false,"missing zoom cell"); return }
                 try require(gesture.marks.contains { $0.scale == 1 },"native stop missing")
                 let target = abs(gesture.startScale-1) < 0.01 ? 1.5 : 1.0
+                let initial = canvas.auditFrame
                 try require(canvas.applyZoomScale(&gesture,scale:target),"cell zoom rejected")
+                let moved = canvas.auditFrame
+                try require(initial?.layoutMask == moved?.layoutMask &&
+                            initial?.panels.map(\.rect) == moved?.panels.map(\.rect),"manual zoom changed geometry")
+                try require(initial?.panels.filter { $0.rect != gesture.panel } ==
+                            moved?.panels.filter { $0.rect != gesture.panel },"manual zoom changed another source")
                 try require(abs((begin()?.startScale ?? 0)-target) < 1e-8,"cell scale drift")
                 try require(canvas.applyZoomScale(&gesture,scale:gesture.startScale),"cell zoom return failed")
             }
@@ -594,13 +600,28 @@ import QuartzCore
                 try await presented(0,3,after:time)
                 let firstMS = (CACurrentMediaTime()-time)*1000
                 view.contextDebug = true
-                try require(view.contextReport?.numbers == [1,2,3] && view.contextReport?.panels.count == 3,
+                try require(view.contextReport?.numbers == [1,2,3] && view.contextReport?.panels.filter({ $0.contains("   #") }).count == 3,
                             "wrong grid numbers or missing shot details")
                 view.contextDebug = false
                 try checkCellZoom()
                 time = try key(1)
                 try await presented(0,2,after:time)
                 try require(session.playlist?.current == files[0],"premature grid step")
+                guard let canvas = view.subviews.compactMap({ $0 as? SequenceLab }).first else {
+                    throw Failure(description:"missing overlay canvas")
+                }
+                func mouse(_ type:NSEvent.EventType,_ dy:CGFloat) -> NSEvent {
+                    let point = view.convert(CGPoint(x:view.bounds.midX,y:view.bounds.midY+dy),to:nil)
+                    return NSEvent.mouseEvent(with:type,location:point,modifierFlags:[],
+                        timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,
+                        context:nil,eventNumber:1,clickCount:1,pressure:1)!
+                }
+                let stable = canvas.auditOverlayDrag {
+                    view.rightMouseDown(with:mouse(.rightMouseDown,0))
+                    view.rightMouseDragged(with:mouse(.rightMouseDragged,55))
+                    view.rightMouseUp(with:mouse(.rightMouseUp,55))
+                }
+                try require(stable,"right drag changed overlay shape, neighbor or aspect")
                 time = try key(1)
                 try await presented(1,3,after:time)
                 time = try key(-1)
@@ -630,8 +651,11 @@ import QuartzCore
                 view.configureContext(settings)
                 time = CACurrentMediaTime()
                 view.setPhotoContext(0)
-                try await presented(0,0,after:time)
+                try await wait("Single did not follow Story") { session.playlist?.index == 2 && session.entry?.url == files[2] }
                 try require(view.contextReport == nil, "stale context report in Single")
+                time = CACurrentMediaTime()
+                session.go(by:-2)
+                try await presented(0,0,after:time)
                 print("context round",round,"window CPU ms",windowCPU,"compilation CPU ms",compilationCPU,"window presentation ms",firstMS)
             }
             return

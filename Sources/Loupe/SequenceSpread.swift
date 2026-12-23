@@ -19,7 +19,7 @@ extension SequenceLabPlan {
             let slope = CGFloat(mask-34)*0.16
             return abs(slope)*(slope < 0 ? 1-y : y)
         }
-        func contains(_ point:CGPoint,in rect:CGRect) -> Bool {
+        func contains(_ point:CGPoint,in rect:CGRect,index:Int = 1) -> Bool {
             guard rect.contains(point), mask != 0 else { return rect.contains(point) }
             let x = (point.x-rect.minX)/rect.width, y = (point.y-rect.minY)/rect.height
             if layout == .oblique {
@@ -30,7 +30,8 @@ extension SequenceLabPlan {
             }
             let inward = rect.minX < 1 ? 1-x : x
             let dx = (inward-Self.trim(mask,y:y))*rect.width
-            let dy = min(y,1-y)*rect.height
+            let card = boxes.indices.contains(index) ? boxes[index] : nil
+            let dy = min(card?.minY == 0 ? 1 : y, card?.maxY == 1 ? 1 : 1-y)*rect.height
             let radius = min(rect.width,rect.height)*0.055
             return hypot(max(0,radius-dx),max(0,radius-dy)) <= radius
         }
@@ -41,7 +42,7 @@ extension SequenceLabPlan {
     func detailBesidePair(_ beat:Beat,screen:CGSize) -> Beat? {
         let i = beat.lead
         guard beat.panels.count == 2, beat.panels[0] == i, beat.panels[1] >= 0,
-              beat.layout == .standard || beat.layout == .soft, !beat.inspection,
+              beat.layout == .standard || beat.layout == .soft || beat.layout == .diagonal, !beat.inspection,
               !beat.replay, beat.nativeCell == nil, beat.destination == nil,
               !shots[i].standalone, screen.width > screen.height,
               beat.panels.allSatisfy({ id in
@@ -70,7 +71,7 @@ extension SequenceLabPlan {
         let i = beat.lead
         guard beat.reach >= 3, beat.panels.count == 2, beat.panels[0] == i,
               beat.panels[1] >= 0, beat.cut == nil, !beat.inspection, beat.destination == nil,
-              beat.layout == .standard, beat.nativeCell == nil, shots[i].aspect > 1,
+              beat.layout == .standard || beat.layout == .arc, beat.nativeCell == nil, shots[i].aspect > 1,
               beat.pageCrops.count < 2 || beat.pageCrops.values.contains(where:{ max($0.width,$0.height) > 1.35 })
         else { return nil }
         let peer = shots[beat.panels[1]]
@@ -85,6 +86,7 @@ extension SequenceLabPlan {
                       other.action == shots[i].action, let box = other.subjects[key],
                       !Self.similar(target,box,threshold:0.80), other.legibilityLoss(box) < 0.30 else { continue }
                 var trial = beat
+                trial.layout = .standard
                 trial.panels.append(id)
                 trial.matched[id] = box
                 if let page = spread(for:trial,screen:screen,story:false,previous:nil,expanded:true) {
@@ -125,7 +127,9 @@ extension SequenceLabPlan {
             boxes += [s.interaction,beat.matched[id],s.focus,subject.flatMap { s.subjects[$0] }].compactMap { $0 }
             guards.append(boxes.filter { !$0.isEmpty }.map { $0.insetBy(dx:-0.018,dy:-0.018).intersection(unit) })
         }
-        let canFrame = subject != nil && purpose != .resolve && previous?.layout != .framing
+        let recovery = purpose == .resolve && beat.sceneRole == .release && original < 0.80 &&
+            events[lead.gridNumber]?.closing != true && beat.pageCrops.count == 2
+        let canFrame = subject != nil && (purpose != .resolve || recovery) && previous?.layout != .framing
         guard beat.layout == .diagonal || expanded || original < 0.89 || (canFrame && purpose == .focus && original < 0.98) else { return nil }
         func crop(_ j:Int,_ r:CGRect) -> CGRect {
             let s = shots[ids[j]]
@@ -216,7 +220,7 @@ extension SequenceLabPlan {
                         let repeatSide = previous.map { $0.mask != 0 && ($0.boxes[1].minX > 0) == right } ?? false
                         let recovered = max(0,1-1/main.width)*total*0.75
                         let value = fill(main)+recovered-0.075+width*0.15-CGFloat(abs(mask-34))*0.004-(repeatSide ? 0.04 : 0)
-                        let ranked = value+CGFloat(purpose.preference(.framing))
+                        let ranked = value+(recovery ? 0 : CGFloat(purpose.preference(.framing)))
                         if ranked > score {
                             score = ranked
                             var crops = Dictionary(uniqueKeysWithValues:ids.map { ($0,unit) })

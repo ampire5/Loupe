@@ -52,3 +52,102 @@ extension SequenceLabPlan {
         return winner
     }
 }
+
+extension SequenceLabPlan {
+    // Fit the seam to the two photographs together. At a given scale and
+    // slope every protected corner contributes a linear constraint on the
+    // center of the split. Intersect those intervals before positioning either crop.
+    func sharedHeight(_ beat:Beat, screen:CGSize) -> CardSpread? {
+        let ids = beat.panels
+        guard ids.count == 2, ids.first == beat.lead, ids[1] >= 0, ids[0] != ids[1],
+              [.standard,.soft,.arc,.diagonal].contains(beat.layout),
+              !beat.inspection, !beat.replay, beat.nativeCell == nil, beat.destination == nil,
+              screen.width > screen.height, screen.height > 0, zoom > 1,
+              ids.allSatisfy({ shots[$0].aspect > 1 && !shots[$0].standalone && shots[$0].nativeSize != nil })
+        else { return nil }
+        let aspect = screen.width/screen.height
+        let unit = CGRect(x:0,y:0,width:1,height:1)
+        var regions = [[CGRect]]()
+        var peripheral = [[CGRect]]()
+        for id in ids {
+            let s = shots[id]
+            var required = s.faces + s.portraitBounds
+            let anchor = s.interaction ?? s.focus
+            var outside = [CGRect]()
+            for detail in s.protectedDetails {
+                if beat.layout == .diagonal, !s.faces.isEmpty, let anchor,
+                   !detail.intersects(anchor), !required.contains(where:{ $0.intersects(detail) }) {
+                    outside.append(detail)
+                } else { required.append(detail) }
+            }
+            peripheral.append(outside)
+            if let hint = beat.matched[id] ?? s.interaction ?? s.focus {
+                // A scene envelope can include unrelated empty background.
+                // Keep its center as well as every localized detection.
+                let broad = hint.width > 0.65 && hint.height > 0.6 && !s.faces.isEmpty && !s.protectedDetails.isEmpty
+                required.append(broad ? hint.insetBy(dx:hint.width*0.39,dy:hint.height*0.30) : hint)
+            }
+            let boxes = required.map { $0.intersection(unit) }.filter { !$0.isEmpty }
+            guard !boxes.isEmpty else { return nil }
+            regions.append(boxes)
+        }
+        if beat.layout == .standard, ids.allSatisfy({ id in
+            guard let c = beat.pageCrops[id] else { return false }
+            return max(c.width,c.height) <= 1.08
+        }) { return nil }
+        var winner:CardSpread?, best:CGFloat = -.infinity
+        let minimum = max(1,ids.map { screen.height/max(1,shots[$0].nativeSize?.height ?? 1) }.max() ?? 1)
+        guard minimum <= 1.09 else { return nil }
+        for height:CGFloat in [minimum,1.045,1.09] where height >= minimum {
+            let span = ids.map { aspect*height/shots[$0].aspect }
+            for left in [0,1] {
+                let right = 1-left
+                let l = regions[left], r = regions[right]
+                guard let first = l.map(\.minX).min(), let last = r.map(\.maxX).max() else { continue }
+                let leftLimit = peripheral[left].filter { $0.minX >= first }.map(\.minX).min() ?? 1
+                let rightLimit = peripheral[right].filter { $0.maxX <= last }.map(\.maxX).max() ?? 0
+                for slope:CGFloat in [-0.26,0.26,-0.16,0.16,-0.08,0.08,-0.055,0.055] {
+                    let half = abs(slope)*0.5
+                    var low = max(0.34,1+half-1/span[right])
+                    var high = min(0.66,1/span[left]-half)
+                    func offset(_ y:CGFloat) -> CGFloat { slope*(y-0.5)/height }
+                    for p in l {
+                        low = max(low,(p.maxX-first)/span[left]-offset(slope > 0 ? p.minY : p.maxY)+0.012)
+                    }
+                    for p in r {
+                        high = min(high,1-(last-p.minX)/span[right]-offset(slope > 0 ? p.maxY : p.minY)-0.012)
+                    }
+                    guard low <= high else { continue }
+                    let center = max(low,min(high,left == 0 ? 0.54 : 0.46))
+                    let hi = center+half, lo = center-half
+                    let wl = hi*span[left], wr = (1-lo)*span[right]
+                    let x = min(first,leftLimit-wl)
+                    let z = max(last-wr,rightLimit)
+                    guard x >= 0, z+wr <= 1 else { continue }
+                    guard l.allSatisfy({ $0.maxX <= x+span[left]*(center+offset(slope > 0 ? $0.minY : $0.maxY)-0.011) }),
+                          r.allSatisfy({ $0.minX >= z+span[right]*(half+offset(slope > 0 ? $0.maxY : $0.minY)+0.011) }),
+                          min(wl,wr)*zoom >= 1 else { continue }
+                    let score = 1/height-abs(center-0.5)*0.25-abs(abs(slope)-0.16)*0.1
+                    guard score > best else { continue }
+                    let a = CGRect(x:0,y:0,width:hi,height:1)
+                    let b = CGRect(x:lo,y:0,width:1-lo,height:1)
+                    let y = (1-height)/2
+                    // A peripheral detection may be wholly outside an
+                    // isolated view. A partially visible one is never safe.
+                    let lx = CGRect(x:x,y:y,width:wl,height:height)
+                    let rz = CGRect(x:z,y:y,width:wr,height:height)
+                    guard peripheral[left].allSatisfy({ p in
+                        !p.intersects(lx) || p.minX >= x && p.maxX <= x+span[left]*(center+offset(slope > 0 ? p.minY : p.maxY)-0.011)
+                    }), peripheral[right].allSatisfy({ p in
+                        !p.intersects(rz) || p.maxX <= rz.maxX && p.minX >= z+span[right]*(half+offset(slope > 0 ? p.maxY : p.minY)+0.011)
+                    }) else { continue }
+                    winner = CardSpread(aspect:aspect,boxes:left == 0 ? [a,b] : [b,a],crops:[ids[left]:lx,ids[right]:rz],
+                                        mask:slope > 0 ? 40 : 41,reason:"Shared height · protected diagonal")
+                    best = score
+                }
+            }
+            if winner != nil { break }
+        }
+        return winner
+    }
+}

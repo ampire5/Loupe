@@ -35,6 +35,28 @@ extension SequenceLabPlan.Shot {
 }
 
 extension SequenceLabPlan {
+    // Only a deliberate move to an exact width fit can bypass the normal
+    // close-up threshold. A partial correction would look like zoom jitter.
+    func approachWidth(_ beat:inout Beat,screen:CGSize) {
+        let id = beat.lead, s = shots[id]
+        guard beat.panels == [id], beat.overview, !beat.settled, !beat.replay,
+              beat.cut == nil, !beat.inspection, beat.destination == nil, beat.nativeCell == nil,
+              beat.matched.isEmpty, !s.standalone, s.aspect > 1, screen.height > 0,
+              let native = s.nativeSize, native.width >= screen.width,
+              let start = beat.pageCrops[id], start.width >= 1.12,
+              start.width <= min(1.4,zoom), abs(start.height-1) < 0.001 else { return }
+        let h = s.aspect*screen.height/screen.width
+        let boxes = s.faces + s.portraitBounds + s.protectedDetails + [s.focus,s.interaction].compactMap { $0 }
+        let unit = CGRect(x:0,y:0,width:1,height:1)
+        let keep = boxes.reduce(CGRect.null) { $0.union($1) }.insetBy(dx:0,dy:-0.02).intersection(unit)
+        guard !keep.isEmpty, keep.height <= h, h < 1 else { return }
+        let y = max(0,min(1-h,keep.midY-h/2))
+        let end = CGRect(x:0,y:y,width:1,height:h)
+        guard end.contains(keep), start.contains(end) else { return }
+        beat.widthApproach = true
+        beat.destination = end
+    }
+
     // Resolve the whole spread on the planning worker. No image or cache
     // state participates in choosing the split.
     func composePage(_ original:Beat, screen:CGSize, allowRail:Bool, allowSeam:Bool) -> Beat {

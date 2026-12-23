@@ -1071,6 +1071,15 @@ Metal presentation and manual hit testing share this geometry. Texture
 replacement never chooses the layout. Window may borrow a related source
 within reach. Story retains the original chronology.
 
+For landscape pairs the shared-height pass intersects the seam intervals
+permitted by projected subject corners before allocating the two cells.
+Localized detections constrain a broad scene hint. Window can approach an
+exact width fit from a solo overview when both crops contain the protected
+regions. Manual zoom patches only the selected tile of the submitted frame
+using its signed panel key. The remaining slots, masks and exclusions stay
+fixed through the gesture and texture refinement. Framing feathers inward
+on exposed edges, leaving the outside screen edge opaque.
+
 Independent context panels normally fade overscan to a neutral matte in
 montageSample. MontageOptions.mirrorContextMargins opts Window and Story
 into reflected overscan, including solo frames. MontageFrame carries the

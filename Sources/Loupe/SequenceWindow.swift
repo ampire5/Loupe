@@ -466,6 +466,7 @@ extension SequenceLabPlan {
             if steps[last].cut == nil && !steps[last].inspection && steps[last].panels.count <= 2 {
                 steps[last].overview = true
                 steps[last].destination = nil
+                steps[last].widthApproach = false
             }
         } else if event.accent, detail.explores, emphasis != .wide,
                   let target = shots[id].interaction ?? (event.phase == .peak ? nil : shots[id].focus), !shots[id].standalone,

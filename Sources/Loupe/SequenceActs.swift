@@ -99,8 +99,19 @@ extension SequenceLabPlan {
                 pages[j] = framed
                 continue
             }
+            if !story, j == 0, detail.explores { approachWidth(&pages[j],screen:screen) }
             var selected = spread(for:pages[j],screen:screen,story:story,previous:previous)
-            if selected == nil, !story, detail.explores, previous == nil,
+            let preserveArc = pages[j].layout == .arc && pages[j].panels.allSatisfy {
+                shots[Self.source($0)].aspect <= screen.width*0.58/screen.height
+            }
+            if pages[j].layout == .arc, !preserveArc, !story, detail.explores,
+               let extended = supportingRail(pages[j],screen:screen) {
+                pages[j].panels = extended.ids
+                selected = extended.spread
+            }
+            if !preserveArc, selected == nil || selected?.layout == .oblique,
+               let fit = sharedHeight(pages[j],screen:screen) { selected = fit }
+            if selected == nil, !story, detail.explores, previous?.layout != .rail, pages[j].layout != .arc,
                let extended = supportingRail(pages[j],screen:screen) {
                 pages[j].panels = extended.ids
                 selected = extended.spread
@@ -108,6 +119,22 @@ extension SequenceLabPlan {
             if selected == nil, detail.explores, allowsCloseUps,
                let page = detailBesidePair(pages[j],screen:screen) {
                 pages[j] = page
+            }
+            if selected == nil, !story, previous?.layout == .rail, j > 0,
+               pages[j].panels.count == 2, pages[j].cut == nil, !pages[j].inspection,
+               pages[j].destination == nil, pages[j].nativeCell == nil,
+               pages[j].panels.allSatisfy({ $0 >= 0 && pages[j-1].panels.contains($0) }),
+               pages[j].pageCrops.values.contains(where:{ max($0.width,$0.height) > 1.55 }) {
+                // Both views were just established. Resolve to the lead rather
+                // than show the same support again in a half-empty column.
+                let id = pages[j].lead
+                pages[j].panels = [id]
+                pages[j].layout = .standard
+                pages[j].overview = true
+                pages[j].intent = .resolve
+                pages[j].matched = [:]
+                pages[j].pageCrops = [:]
+                pages[j].pageCrops[id] = shots[id].wideCrop(in:screen,zoom:zoom)
             }
             if let spread = selected {
                 pages[j].spread = spread
@@ -135,6 +162,7 @@ extension SequenceLabPlan.Beat {
         var notes = [String]()
         if let intent { notes.append(intent.rawValue) }
         if let windowReason { notes.append(windowReason) }
+        if widthApproach && destination != nil { notes.append("Overview → fit width") }
         if let spread { notes.append(spread.reason) }
         else if isCollection { notes.append("Compare related views") }
         else if overview { notes.append("Restore the wider framing") }

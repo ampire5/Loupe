@@ -149,6 +149,10 @@ import Testing
         }
         let cards = [background, MontageTile(rect:CGRect(x:0,y:0,width:40,height:23),source:unit),
                      MontageTile(rect:CGRect(x:0,y:26,width:40,height:24),source:unit)]
+        let feathered = try await render(a,panels:cards,softness:8,panelImages:[a,b,b],layout:34)
+        #expect(feathered[(12*100+37)*4] > 0 && feathered[(12*100+37)*4] < 255)
+        #expect(feathered[(12*100+2)*4] == 255)
+        #expect(feathered[(21*100+15)*4] < 255)
         let angled = try await render(a,panels:cards,softness:0,panelImages:[a,b,b],layout:36)
         #expect(angled[(4*100+33)*4] == 255 && angled[(20*100+33)*4] == 0)
         #expect(angled[(35*100+12)*4] == 255 && angled[(24*100+12)*4] == 0)

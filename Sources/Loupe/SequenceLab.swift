@@ -110,6 +110,31 @@ import LoupeRender
         return nativePatch?.request == request ? "ready" : "waiting"
     }
     var auditFrame:MontageFrame? { submitted?.frame }
+    func auditOverlayDrag(_ drag:()->Void) -> Bool {
+        guard beats.indices.contains(position), beats[position].panels.count == 2,
+              bounds.height > 0 else { return false }
+        let saved = beats[position]
+        defer {
+            beats[position] = saved
+            framing.removeAll()
+            drawBeat(animated:false)
+        }
+        var page = saved
+        page.spread = .init(aspect:bounds.width/bounds.height,
+                            boxes:[CGRect(x:0,y:0,width:1,height:1),CGRect(x:0,y:0,width:0.31,height:0.37)],
+                            crops:[:],mask:34,reason:"")
+        page.layout = .framing
+        page.pageCrops = [:]
+        beats[position] = page
+        drawBeat(animated:false)
+        guard let start = auditFrame, start.layoutMask == 34, start.panels.count == 2 else { return false }
+        drag()
+        guard let end = auditFrame, end.layoutMask == start.layoutMask,
+              end.panels.map(\.rect) == start.panels.map(\.rect),
+              end.panels[1] == start.panels[1] else { return false }
+        let a = start.panels[0].source, b = end.panels[0].source
+        return a != b && abs(a.width*b.height-b.width*a.height) < 0.0001
+    }
     var auditElapsed: Double { elapsed }
     var auditReady:Bool { readyForMotion }
     var auditRetained:Int { sharp.values.reduce(0){ $0 + $1.byteCount } }
@@ -159,6 +184,7 @@ import LoupeRender
     private var pendingTravel = 0.0
     private var geometry = [Int: MontageTile]()
     private var submitted:(frame:MontageFrame,sources:[Int],urls:[URL],owner:URL)?
+    private var submittedKeys = [Int]()
 
     // Texture completion is not an editing event. Keep even the resolved
     // panel exclusions, masks, camera phase and manual framing verbatim.
@@ -704,7 +730,8 @@ import LoupeRender
         if previousLayout.customSpread, let spread = beats[position].spread {
             hit = beats[position].panels.last(where:{ id in
                 guard let rect = geometry[id]?.rect else { return false }
-                return id == beats[position].lead ? rect.contains(point) : spread.contains(point,in:rect)
+                guard let index = beats[position].panels.firstIndex(of:id) else { return false }
+                return index == 0 ? rect.contains(point) : spread.contains(point,in:rect,index:index)
             })
         } else if previousLayout == .diagonal || previousLayout == .arc {
             let size = viewer.session.transform.viewSize
@@ -739,8 +766,19 @@ import LoupeRender
         pause()
         var projection = MontageFrame(panels:[tile],softness:0,curved:false)
         projection.adjust(at:point,delta:delta,factor:factor,view:view)
-        framing[id] = projection.panels[0].source
-        drawBeat(animated:false)
+        // A manual gesture owns the already submitted composition. Re-running
+        // layout here could reintroduce a rejected insert or move the seam.
+        guard let index = submittedKeys.firstIndex(of:id), var frozen = submitted,
+              frozen.frame.panels.indices.contains(index), frozen.frame.panels[index] == tile else { return }
+        let adjusted = projection.panels[0]
+        framing[id] = adjusted.source
+        geometry[id] = adjusted
+        frozen.frame.panels[index] = adjusted
+        frozen.frame.entry.removeAll()
+        submitted = frozen
+        previousTiles[frozen.urls[index]] = adjusted
+        refreshTextures()
+        refine(ids:submittedKeys,tiles:frozen.frame.panels)
     }
 
     func setZoom(_ value: ZoomMode) {
@@ -1293,7 +1331,7 @@ import LoupeRender
         let options = viewer.montageOptions
         var layout: SequenceLabPlan.Layout = !plainPair && ids.count == beat.panels.count
             ? beat.layout.styled(viewer.contextSettings.shape,count:ids.count) : .standard
-        if layout.customSpread, let spread = beat.spread, abs(w/h-spread.aspect) > 0.005 || preset != nil {
+        if layout.customSpread, let spread = beat.spread, abs(w/h-spread.aspect) > 0.005 {
             layout = .standard
         }
         let backing = window?.backingScaleFactor ?? 1
@@ -1427,7 +1465,7 @@ import LoupeRender
                     // The catalog may not yet know the native aspect, or the
                     // window may have resized since the reel was indexed.
                     var camera = beat
-                    if let target = beat.cameraTarget, let planned = beat.destination,
+                    if !beat.widthApproach, let target = beat.cameraTarget, let planned = beat.destination,
                        abs(safe.width*planned.height-safe.height*planned.width) >= 0.001 {
                         let ceiling = min(maximumZoom*tuning.zoom,plan.prefersDetail ? 2.65 : 2.25,1/(fit*backing))
                         let end = shot.detailCrop(target,in:frame.size,zoom:ceiling,imageAspect:iw/ih)
@@ -1444,7 +1482,7 @@ import LoupeRender
             }
             // Compare actual scale after fitting, face protection and the zoom cap.
             // Reflow once without an inset that only shrinks the same image.
-            if id < 0, layout != .parallel, limit == 0, preset == nil, framing.isEmpty,
+            if id < 0, layout != .parallel, limit == 0, preset == nil, framing[id] == nil,
                let main = tiles.first, Self.redundantInsert(main:main,rect:destination,crop:normalized,target:focus) {
                 if layout.masked {
                     drawBeat(animated:animated,excluded:excluded,refining:refining,plainPair:true)
@@ -1513,6 +1551,7 @@ import LoupeRender
             viewer.session.setContextSources(visible.map { plan.shots[$0].gridNumber-1 },space:workingSpace,
                                              images:visible.compactMap { images[$0] })
         }
+        submittedKeys = ids
         submitted = (frame,ids.map(SequenceLabPlan.source),urls,plan.shots[beat.lead].url)
         bindRegion(&frame,&sources,urls:urls)
         viewer.presentContext(self, frame:frame, images:sources, urls:urls, owner:plan.shots[beat.lead].url,

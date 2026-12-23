@@ -557,6 +557,51 @@ extension ContextReplayTests {
         #expect(SequenceLabPlan(shots:shots).framingSubject(beat) == nil)
     }
 
+    @Test func fullWidthMoveRequiresProtectedVerticalClearance() throws {
+        let screen = CGSize(width:1600,height:900)
+        let area = CGRect(x:0.2,y:0.25,width:0.5,height:0.45)
+        var shot = SequenceLabPlan.Shot(url:URL(fileURLWithPath:"/sample.jpg"),tags:[],focus:area,pace:1,
+                                       aspect:1.5,nativeSize:CGSize(width:3600,height:2400))
+        let start = CGRect(x:-5.0/54,y:0,width:32.0/27,height:1)
+        let page = SequenceLabPlan.Beat(lead:0,panels:[0],seconds:2,chapter:"",overview:true,pageCrops:[0:start])
+        var moving = page
+        SequenceLabPlan(shots:[shot]).approachWidth(&moving,screen:screen)
+        let end = try #require(moving.destination)
+        #expect(end.width == 1 && end.contains(area))
+        #expect(moving.cameraCrop(from:start,phase:0.5).width < start.width)
+        #expect(moving.cameraCrop(from:start,phase:1) == end)
+        shot.protectedDetails = [CGRect(x:0.3,y:0.02,width:0.12,height:0.96)]
+        var still = page
+        SequenceLabPlan(shots:[shot]).approachWidth(&still,screen:screen)
+        #expect(still.destination == nil)
+    }
+
+    @Test func jointFitKeepsBothPortraitsAtFullHeightAcrossBroadSceneHints() throws {
+        let size = CGSize(width:10800,height:7200)
+        let group = CGRect(x:0,y:0.18,width:0.8,height:0.82)
+        let poses = [CGRect(x:0.41,y:0.19,width:0.30,height:0.45),
+                     CGRect(x:0.25,y:0,width:0.5,height:0.75)]
+        let targets = [CGRect(x:0.56,y:0,width:0.12,height:0.29), CGRect(x:0.01,y:0.63,width:0.34,height:0.37)]
+        let shots = poses.indices.map { j in
+            SequenceLabPlan.Shot(url:URL(fileURLWithPath:"/samples/\(j).jpg"),tags:[],focus:j == 0 ? group : targets[j],
+                                 pace:1,gridNumber:j+1,faces:[poses[j].insetBy(dx:0.06,dy:0.10)],portraitBounds:[poses[j]],
+                                 aspect:1.5,nativeSize:size,protectedDetails:[targets[j]])
+        }
+        var p = SequenceLabPlan(shots:shots)
+        let screen = CGSize(width:6144,height:3456)
+        p.screenPixels = screen
+        for layout in [SequenceLabPlan.Layout.standard,.arc] {
+            var pages = [SequenceLabPlan.Beat(lead:0,panels:[0,1],seconds:1,chapter:"",layout:layout)]
+            p.finishPages(&pages,map:[:],story:false,detail:.detailed)
+            let split = try #require(pages[0].spread)
+            #expect(split.layout == .oblique)
+            for i in poses.indices {
+                let crop = try #require(split.crops[i])
+                #expect(crop.height <= 1.09 && crop.contains(poses[i]) && crop.contains(targets[i]))
+            }
+        }
+    }
+
     @Test func transitionUsesTwoSidesOfASeamWithoutCoveringEitherSubject() throws {
         let plan = landscapePlan(), screen = try #require(plan.screenPixels)
         let beat = SequenceLabPlan.Beat(lead:0,panels:[0,4],seconds:2,chapter:"",cut:.arrival("play"))

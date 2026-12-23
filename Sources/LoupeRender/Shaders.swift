@@ -613,7 +613,8 @@ enum Shaders {
                 float4 a = panels[0].rect, b = panels[1].rect;
                 float y = in.position.y/info.viewSize.y;
                 float seam = mix(max(a.x,b.x),min(a.x+a.z,b.x+b.z),info.layout == 40 ? y : 1.0-y);
-                float right = smoothstep(seam-1.0,seam+1.0,in.position.x);
+                float edge = clamp(info.softness,1.0,max(1.0,min(min(a.z,b.z)*0.04,min(seam-max(a.x,b.x),min(a.x+a.z,b.x+b.z)-seam))));
+                float right = smoothstep(seam-edge,seam+edge,in.position.x);
                 w = panels[i].rect.x < 1.0 ? 1.0-right : right;
             } else if (info.layout >= 32 && info.layout <= 36) {
                 // Disjoint cards. Only the two inward corners are rounded.
@@ -627,9 +628,14 @@ enum Shaders {
                     float trim = abs(slope)*(slope < 0.0 ? 1.0-y : y);
                     float dx = (r.x < 1.0 ? r.z-p.x : p.x)-trim*r.z;
                     float radius = min(r.z,r.w)*0.055;
-                    float2 q = radius-float2(dx,min(p.y,r.w-p.y));
-                    float d = length(max(q,float2(0.0)))-radius;
-                    alpha = 1.0-smoothstep(-1.0,1.0,d);
+                    // Feather only edges adjoining the photo beneath. The
+                    // outer screen edges stay opaque even for a large feather.
+                    float top = r.y < 1.0 ? r.w : p.y;
+                    float bottom = r.y+r.w >= info.viewSize.y-1.0 ? r.w : r.w-p.y;
+                    float2 q = radius-float2(dx,min(top,bottom));
+                    float d = length(max(q,float2(0.0)))+min(max(q.x,q.y),0.0)-radius;
+                    float feather = clamp(info.softness,1.0,max(1.0,min(r.z,r.w)*0.14));
+                    alpha = 1.0-smoothstep(-feather,0.0,d);
                     break;
                 }
                 w = i == 0 ? 1.0-alpha : alpha;

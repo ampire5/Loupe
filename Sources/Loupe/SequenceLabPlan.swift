@@ -287,6 +287,7 @@ struct SequenceLabPlan: Sendable {
         var theme:String?
         var companion:String?
         var destination: CGRect?
+        var widthApproach = false
         var cameraTarget: CGRect?
         var chapterRole: String?
         var replay = false
@@ -299,7 +300,7 @@ struct SequenceLabPlan: Sendable {
         var intent:Intent?
 
         func cameraCrop(from start:CGRect, phase:Double) -> CGRect {
-            guard let end = destination, start.width >= end.width*1.35,
+            guard let end = destination, start.width >= end.width*(widthApproach ? 1.12 : 1.35),
                   abs(start.width*end.height-start.height*end.width) < 0.001 else { return start }
             let t = min(1,max(0,(phase-0.08)/0.66))
             let u = t*t*(3-2*t)
