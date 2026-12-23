@@ -84,6 +84,7 @@ import LoupeCore
         var selected: Int
         var nextID: Int
         var viewerToolbarPin: ToolbarPin?
+        var fullScreen: Bool? = nil
     }
 
     private static func isPhotosAsset(_ url: URL) -> Bool {
@@ -204,7 +205,7 @@ import LoupeCore
         }
         let tabs = pinned + unpinned
         let selected = window.tabs.indices.contains(window.selected) ? window.selected + 1 : tabs[0].id
-        return Snapshot(tabs: tabs, selected: selected, nextID: window.tabs.count + 1)
+        return Snapshot(tabs: tabs, selected: selected, nextID: window.tabs.count + 1, fullScreen: window.fullScreen)
     }
 
     @discardableResult
@@ -238,6 +239,31 @@ import LoupeCore
         viewerToolbarPin = snapshot.viewerToolbarPin
         selected = snapshot.selected
         nextID = max(nextID, snapshot.nextID)
+        return true
+    }
+
+    /// Keep the existing tabs and their live history, remapping saved tab IDs into this window.
+    @discardableResult
+    func append(_ snapshots: [Snapshot]) -> Bool {
+        var firstSelection: Int?
+        var pinned: [Tab] = []
+        var unpinned: [Tab] = []
+        for snapshot in snapshots {
+            let source = MissionTabSessions(folder: URL(fileURLWithPath: "/", isDirectory: true))
+            guard source.restore(snapshot), snapshot.tabs.count < Int.max - nextID else { continue }
+            for var tab in source.tabs {
+                let wasSelected = tab.id == snapshot.selected
+                tab.id = nextID
+                nextID += 1
+                if firstSelection == nil, wasSelected { firstSelection = tab.id }
+                if tab.pinned { pinned.append(tab) } else { unpinned.append(tab) }
+            }
+        }
+        guard let firstSelection else { return false }
+        let boundary = tabs.firstIndex { !$0.pinned } ?? tabs.count
+        tabs.insert(contentsOf: pinned, at: boundary)
+        tabs.append(contentsOf: unpinned)
+        selected = firstSelection
         return true
     }
 

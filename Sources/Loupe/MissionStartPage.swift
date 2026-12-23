@@ -66,6 +66,7 @@ import HomeScreenKit
         add(.files, "Files", "folder", .systemBlue)
         add(.recent, "Recent", "clock", .systemOrange)
         add(.favorites, "Favorites", "star", .systemOrange)
+        add(.sessions, "Sessions", "rectangle.stack", .systemBlue)
         add(.tools, "Tools", "square.grid.2x2", .systemPurple)
         add(.categories, "Collections", "person.2", .systemTeal)
         add(.webImages, "Web Images", "globe", .systemPurple, "Find images online")
@@ -94,9 +95,9 @@ import HomeScreenKit
 
     func showTools() {
         let menu = NSMenu()
-        for route in [Route.webImages, .compare, .sessions] {
-            let item = menu.addItem(withTitle: routes[route]?.title ?? "Sessions", action: #selector(tool(_:)), keyEquivalent: "")
-            let symbol = route == .webImages ? "globe" : route == .compare ? "rectangle.split.2x1" : "rectangle.stack"
+        for route in [Route.webImages, .compare] {
+            let item = menu.addItem(withTitle: routes[route]?.title ?? "", action: #selector(tool(_:)), keyEquivalent: "")
+            let symbol = route == .webImages ? "globe" : "rectangle.split.2x1"
             item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
             item.tag = route.rawValue
             item.target = self
@@ -170,7 +171,7 @@ import HomeScreenKit
         let width = scroll.contentSize.width
         let pad: CGFloat = width < 550 ? 16 : 28
         let w = max(0, width - 2 * pad)
-        let columns = w < 490 ? 2 : (w < 670 ? 3 : 5)
+        let columns = w < 490 ? 2 : (w < 790 ? 3 : 6)
         let cardColumns = w < 380 ? 1 : (w < 545 ? 2 : 3)
         title.frame = CGRect(x: pad, y: 18, width: max(0, w - 147), height: 32)
         routes[.chooseFolder]?.frame = CGRect(x: pad + w - 144, y: 17, width: 144, height: 34)
@@ -179,10 +180,10 @@ import HomeScreenKit
             return CGRect(x: pad + CGFloat(n % columns) * (cell + gap), y: y + CGFloat(n / columns) * (h + gap),
                           width: cell, height: h).integral
         }
-        for (i, route) in [Route.files, .recent, .favorites, .categories, .tools].enumerated() {
+        for (i, route) in [Route.files, .recent, .favorites, .sessions, .categories, .tools].enumerated() {
             routes[route]?.frame = row(i, columns, 70, 41, 8)
         }
-        let y: CGFloat = columns == 5 ? 137 : (columns == 3 ? 186 : 235)
+        let y: CGFloat = columns == 6 ? 137 : (columns == 3 ? 186 : 235)
         resume.frame = CGRect(x: pad, y: y, width: max(0, w - 92), height: 24)
         all.frame = CGRect(x: pad + w - 92, y: y, width: 92, height: 24)
         let imageHeight = min(218, max(86, row(0, cardColumns, 0, 0, 12).width / 2.12))

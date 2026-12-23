@@ -7,6 +7,26 @@ import Testing
 @MainActor struct MissionTabSessionTests {
     private let folder = URL(fileURLWithPath: "/Photos", isDirectory: true)
 
+    @Test func appendingSavedWindowsKeepsExistingTabsAndRemapsSelection() throws {
+        let receiver = MissionTabSessions(folder: folder)
+        let original = receiver.selected
+        receiver.pin(original)
+        let live = receiver.add(folder.appendingPathComponent("Live"))
+        let source = MissionTabSessions(folder: folder.appendingPathComponent("Saved pin"))
+        source.pin(source.selected)
+        source.add(folder.appendingPathComponent("Saved selected"))
+        source.current.view = "saved view"
+        let second = MissionTabSessions(folder: folder.appendingPathComponent("Second window"))
+        #expect(receiver.append([source.snapshot(), second.snapshot()]))
+        #expect(receiver.tabs.map(\.pinned) == [true, true, false, false, false])
+        #expect(receiver.tabs[0].id == original)
+        #expect(receiver.tabs[2].id == live)
+        #expect(receiver.current.folder.lastPathComponent == "Saved selected")
+        #expect(receiver.current.view == "saved view")
+        #expect(Set(receiver.tabs.map(\.id)).count == receiver.tabs.count)
+        #expect(receiver.tabs.last?.folder.lastPathComponent == "Second window")
+    }
+
     @Test func reopenRestoresStateWithoutReusingTheClosedIdentity() {
         let sessions = MissionTabSessions(folder: folder)
         let first = sessions.selected

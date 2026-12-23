@@ -16,8 +16,8 @@ import HomeScreenKit
     private let slider = NSSlider(value: 150, minValue: 110, maxValue: 280, target: nil, action: nil)
     private let scroll = NSScrollView()
     private let canvas = Canvas()
-    private let names = ["Continue", "Files", "Recent", "Favorites", "Tools", "Collections"]
-    private let icons = ["plus.rectangle", "folder", "clock", "star", "square.grid.2x2", "rectangle.stack.person.crop"]
+    private let names = ["Continue", "Files", "Recent", "Favorites", "Tools", "Collections", "Sessions"]
+    private let icons = ["plus.rectangle", "folder", "clock", "star", "square.grid.2x2", "rectangle.stack.person.crop", "rectangle.stack"]
     private var tabs = [NSButton]()
     private var entries = [RecentEntry]()
     private var places = [HomeSidebarRow]()
@@ -65,7 +65,7 @@ import HomeScreenKit
         case 1: places.count
         case 2: entries.count
         case 3: favorites.count
-        default: 3
+        default: 2
         }
     }
 
@@ -113,7 +113,7 @@ import HomeScreenKit
             tabs.append(tab)
             addSubview(tab)
         }
-        tabs.swapAt(4, 5)
+        tabs = [0, 1, 2, 3, 6, 5, 4].map { tabs[$0] }
         updateHeading()
     }
     required init?(coder: NSCoder) { nil }
@@ -164,7 +164,11 @@ import HomeScreenKit
     }
 
     @objc private func changeCategory(_ sender: NSButton) {
-        if sender.tag == 5 { sender.state = .off; action?("categories", -1, sender); return }
+        if sender.tag == 5 || sender.tag == 6 {
+            sender.state = .off
+            action?(sender.tag == 5 ? "categories" : "sessions", -1, sender)
+            return
+        }
         selectCategory(sender.tag)
         sender.state = .on
     }
@@ -175,7 +179,7 @@ import HomeScreenKit
     }
     @objc private func resizeCards() { resized?(slider.integerValue); needsLayout = true }
     func selectCategory(_ index: Int) {
-        guard index != 5, names.indices.contains(index), categoryIndex != index else { return }
+        guard (0...4).contains(index), categoryIndex != index else { return }
         offsets[categoryIndex] = scroll.contentView.bounds.minY
         categoryIndex = index
         restoreOffset = true
@@ -278,11 +282,11 @@ import HomeScreenKit
             card.configure(title: entry.displayTitle, detail: detail, symbol: entry.kind == .pdf ? "doc.richtext" : "folder", tint: .systemBlue, recent: true)
             card.setPictures(mosaic(i))
         } else if categoryIndex == 4 {
-            route = ["webImages", "compare", "sessions"][i]
-            card.configure(title: ["Web Images", "Compare", "Sessions"][i],
-                           detail: ["Find images online", "Choose two photos", "Manage saved tabs"][i],
-                           symbol: ["photo.on.rectangle", "rectangle.split.2x1", "rectangle.stack"][i],
-                           tint: [NSColor.systemPurple, .systemMint, .systemBlue][i], recent: false)
+            route = ["webImages", "compare"][i]
+            card.configure(title: ["Web Images", "Compare"][i],
+                           detail: ["Find images online", "Choose two photos"][i],
+                           symbol: ["photo.on.rectangle", "rectangle.split.2x1"][i],
+                           tint: [NSColor.systemPurple, .systemMint][i], recent: false)
         } else {
             let star = categoryIndex == 3
             let item = (star ? favorites : places)[i]

@@ -30,6 +30,7 @@ import UniformTypeIdentifiers
     /// Launch can receive file events before the first window or the secondary handover is ready.
     private var pendingExternalOpens: [ExternalOpen] = []
     private weak var launchViewer: ViewerWindowController?
+    private let launchFullScreen = ViewerWindowController.lastFullScreen
     private var externalOpensReady = false
     private var externalOpenGeneration = 0
     private let framingLibrary = FramingLearningLibrary(store: FramingReferenceStore(
@@ -203,7 +204,6 @@ import UniformTypeIdentifiers
             window.setFrameOrigin(NSPoint(x: area.midX - size.width / 2, y: area.midY - size.height / 2))
             DebugLog.log("window on screen \(i): \(NSScreen.screens[i].frame.size)")
         }
-        if activating { controller.restoreFullScreen() }
         refreshStashItem()
         finishLaunchOpening(in: controller, after: launchFrontmost)
         #if DEBUG
@@ -330,8 +330,11 @@ import UniformTypeIdentifiers
                   generation == self.externalOpenGeneration else { return }
             guard let first = windows.first, controller.missionSessions?.restore(first) == true else {
                 controller.startEmpty()
+                if self.launchFullScreen, NSApp.isActive { controller.enterFullScreen() }
                 return
             }
+            var fullScreen = [ViewerWindowController]()
+            if first.fullScreen ?? self.launchFullScreen { fullScreen.append(controller) }
             controller.activateMission()
             controller.warmMissionCovers()
             var origin = controller.window?.frame.origin ?? .zero
@@ -344,8 +347,13 @@ import UniformTypeIdentifiers
                 other.window?.order(.below, relativeTo: controller.window?.windowNumber ?? 0)
                 other.activateMission()
                 other.warmMissionCovers()
+                if snapshot.fullScreen == true { fullScreen.append(other) }
                 origin = other.window?.frame.origin ?? origin
             }
+            self.registry.restoreFullScreenWindows(fullScreen, front: controller, whileAllowed: { [weak self] in
+                guard let self else { return false }
+                return !self.isTerminating && generation == self.externalOpenGeneration && NSApp.isActive
+            })
         }
     }
 
@@ -413,6 +421,7 @@ import UniformTypeIdentifiers
                 launchViewer = nil
                 controller.open(target)
                 controller.bringToFront(activating: activating)
+                if activating, launchFullScreen { controller.enterFullScreen() }
             } else {
                 registry.open(target, activating: activating)
             }
@@ -473,7 +482,7 @@ import UniformTypeIdentifiers
         for controller in registry.controllers { controller.playbackVisibilityChanged(false, active: false) }
         if let handOverObserver { DistributedNotificationCenter.default().removeObserver(handOverObserver) }
         if !isSecondary {
-            // Every tab's photo keeps its zoom and position; the active window's full screen is the one restored.
+            // Keep the legacy preference for launches without a workspace snapshot.
             for controller in registry.controllers { controller.session.recordView() }
             registry.active?.rememberFullScreenAtQuit()
             positions.flush()

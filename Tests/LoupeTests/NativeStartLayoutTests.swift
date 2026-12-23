@@ -4,6 +4,17 @@ import Testing
 @testable import Loupe
 
 @MainActor struct NativeStartLayoutTests {
+    @Test func sessionsHasItsOwnStartDestination() throws {
+        _ = NSApplication.shared
+        let page = NativeStart69(frame: NSRect(x: 0, y: 0, width: 1040, height: 720))
+        let button = try #require(page.subviews.compactMap { $0 as? NSButton }.first { $0.title == "Sessions" })
+        var route: String?
+        page.action = { action, _, _ in route = action }
+        button.performClick(nil)
+        #expect(route == "sessions")
+        #expect(page.categoryIndex == 0)
+    }
+
     @Test func startHeaderKeepsControlsInsideAndApart() throws {
         _ = NSApplication.shared
         let page = NativeStart69(frame: .zero)

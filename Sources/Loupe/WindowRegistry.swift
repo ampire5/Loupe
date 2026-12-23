@@ -729,12 +729,13 @@ import StashKitUI
     }
 
     /// The windows of `session` next to those open (Home spec §2.6). `first`: an empty window to take the first
-    /// session window (the launch's), whose full screen the launch restores itself. Only each window's selected tab
+    /// session window. `appendingTo` instead adds all saved tabs to an existing logical window. Only each selected tab
     /// opens at once; full-screen windows go to full screen one after another. `completion` once the windows are up.
     /// The session's front window is made first and alone made key (one activation, one plan for the cache); the others
     /// one per turn of the main thread, each ordered below the one made before it without becoming key, so a
     /// restore of many windows is no one long block and input gets through between them (spikes/rust/REPORT.md §3.4).
-    func open(session: SessionSnapshot, first: ViewerWindowController? = nil, whileCurrent: (() -> Bool)? = nil,
+    func open(session: SessionSnapshot, first: ViewerWindowController? = nil, appendingTo: ViewerWindowController? = nil,
+              whileCurrent: (() -> Bool)? = nil,
               canActivate: @escaping () -> Bool = { true }, completion: (() -> Void)? = nil) {
         let paths = session.windows.flatMap(\.tabs).compactMap { tab -> String? in
             if case .file(let path, _) = tab, path.hasPrefix("/") { return path }
@@ -750,6 +751,18 @@ import StashKitUI
                 return
             }
             let steps = SessionRestorePlan.steps(session) { found[$0] ?? nil }
+            if let appendingTo {
+                defer { restoresUnderway -= 1; scheduleLastSave(); completion?() }
+                guard hasViewer(appendingTo) else { return }
+                if appendingTo.missionSessions == nil { MissionWorkspace.configure(appendingTo) }
+                guard let tabs = appendingTo.missionSessions else { return }
+                appendingTo.captureMission()
+                guard tabs.append(steps.compactMap(Self.importedWindow)) else { return }
+                appendingTo.activateMission()
+                appendingTo.warmMissionCovers()
+                scheduleMissionTabRefresh()
+                return
+            }
             let restore = Restore(steps: steps, tabCount: session.tabCount, canActivate: canActivate, completion: completion)
             restore.turn {
                 guard let front = steps.first, let lead = self.restoreWindow(front, reused: first, below: nil, restore) else { return }
@@ -803,10 +816,8 @@ import StashKitUI
                          + "CPU, longest turn \(Int(restore.longest)) ms")
             restoresUnderway -= 1
             scheduleLastSave()   // the windows as restored: each made one asked for it while the restore was out
-            return enterFullScreenInTurn(Array(restore.fullScreen.reversed()), whileAllowed: restore.canActivate) { [weak self] in
-                self?.frontAfterFullScreen(restore)
-                restore.completion?()
-            }
+            return restoreFullScreenWindows(restore.fullScreen, front: restore.lead,
+                                            whileAllowed: restore.canActivate, completion: restore.completion)
         }
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
@@ -837,6 +848,18 @@ import StashKitUI
             }
         }
         guard let sessions = lead.missionSessions else { return nil }
+        guard let snapshot = Self.importedWindow(step), sessions.restore(snapshot) else { return nil }
+        lead.activateMission()
+        if step.tabs.indices.contains(step.selected), case .home(let home, let unavailable?, _) = step.tabs[step.selected] {
+            lead.restore(.home(home, notAvailable: unavailable, keeps: nil))
+        }
+        lead.warmMissionCovers()
+        if step.fullScreen { restore.fullScreen.append(lead) }
+        scheduleMissionTabRefresh()
+        return lead
+    }
+
+    private static func importedWindow(_ step: SessionRestorePlan.WindowStep) -> MissionTabSessions.Snapshot? {
         let tabs = step.tabs.map { tab -> SessionSnapshot.Tab in
             switch tab {
             case .open(let saved), .lazy(let saved): return saved
@@ -846,35 +869,29 @@ import StashKitUI
         let saved = SessionSnapshot.Window(frame: step.frame, screen: step.screen,
                                            fullScreen: step.fullScreen, selected: step.selected, tabs: tabs,
                                            zoomMemories: step.zoomMemories, pinnedTabs: Array(step.pinnedTabs))
-        guard let snapshot = MissionTabSessions.importing(saved), sessions.restore(snapshot) else { return nil }
-        lead.activateMission()
-        if step.tabs.indices.contains(step.selected), case .home(let home, let unavailable?, _) = step.tabs[step.selected] {
-            lead.restore(.home(home, notAvailable: unavailable, keeps: nil))
+        return MissionTabSessions.importing(saved)
+    }
+
+    /// Enter native fullscreen one window at a time, back to front. Each transition takes its own Space.
+    func restoreFullScreenWindows(_ controllers: [ViewerWindowController], front: ViewerWindowController?,
+                                  whileAllowed: @escaping () -> Bool, completion: (() -> Void)? = nil) {
+        guard !controllers.isEmpty else { completion?(); return }
+        enterFullScreenInTurn(Array(controllers.reversed()), whileAllowed: whileAllowed) { [weak self, weak front] in
+            if let self, let front, !isQuitting, whileAllowed(), hasViewer(front) { front.bringToFront() }
+            completion?()
         }
-        lead.warmMissionCovers()
-        if reused == nil, step.fullScreen { restore.fullScreen.append(lead) }
-        scheduleMissionTabRefresh()
-        return lead
     }
 
-    /// The windows that went to full screen each took their Space and showed it, and the front window may not be the
-    /// last of them: the launch's window enters full screen on its own, before the others are made. It is shown again
-    /// unless the user went to another window meanwhile (its Space; it is key all along, so no activation comes of it).
-    private func frontAfterFullScreen(_ restore: Restore) {
-        guard !isQuitting, restore.canActivate(), !restore.fullScreen.isEmpty,
-              let lead = restore.lead, active === lead else { return }
-        lead.bringToFront()
-    }
-
-    /// Each of `controllers` into full screen after the previous one got there (each in its own Space).
     private func enterFullScreenInTurn(_ controllers: [ViewerWindowController], whileAllowed: @escaping () -> Bool,
                                        completion: (() -> Void)?) {
-        guard !isQuitting, whileAllowed(), let next = controllers.first else {
+        guard !isQuitting, whileAllowed(), let next = controllers.first(where: { hasViewer($0) }) else {
             completion?()
             return
         }
+        next.bringToFront()
+        let remaining = Array(controllers.drop(while: { $0 !== next }).dropFirst())
         next.enterFullScreen { [weak self] in
-            self?.enterFullScreenInTurn(Array(controllers.dropFirst()), whileAllowed: whileAllowed, completion: completion)
+            self?.enterFullScreenInTurn(remaining, whileAllowed: whileAllowed, completion: completion)
         }
     }
 

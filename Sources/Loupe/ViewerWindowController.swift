@@ -989,11 +989,8 @@ import UniformTypeIdentifiers
         UserDefaults.standard.set(window.styleMask.contains(.fullScreen), forKey: Self.fullScreenKey)
     }
 
-    /// Called once the window is on screen: re-enters full screen if the last session ended in it.
-    func restoreFullScreen() {
-        guard UserDefaults.standard.bool(forKey: Self.fullScreenKey) else { return }
-        enterFullScreen()
-    }
+    /// The legacy active-window preference, used for snapshots without per-window state.
+    static var lastFullScreen: Bool { UserDefaults.standard.bool(forKey: fullScreenKey) }
 
     /// What runs once the window entered full screen, failed to, or `revealTimeout` passed (`enterFullScreen`).
     private var afterFullScreenEntry: (() -> Void)?
@@ -4070,22 +4067,28 @@ import UniformTypeIdentifiers
         return library
     }
 
-    /// A session card's action (Home spec §2.3): its windows open next to these, and this Home tab then closes.
+    /// A session card's action. Opening asks where the saved tabs should be restored.
     private func sessionChosen(_ saved: SavedSession, _ action: SessionCardAction) {
         guard let registry, let sessions = registry.sessions, let window else { return }
         switch action {
         case .open:
-            let initiatingSessions = missionSessions
-            let initiatingID = initiatingSessions?.selected
-            registry.open(session: saved.snapshot, completion: { [weak self, weak initiatingSessions] in
+            guard window.attachedSheet == nil else { return }
+            let alert = NSAlert()
+            alert.messageText = "Restore “\(saved.name)”"
+            alert.informativeText = "Choose where to open the saved tabs."
+            alert.addButton(withTitle: "Add to Current Window")
+            alert.addButton(withTitle: "Open in New Window")
+            alert.addButton(withTitle: "Cancel")
+            alert.beginSheetModal(for: window) { [weak self] response in
                 guard let self, !self.isClosed else { return }
-                if let initiatingID {
-                    guard let initiatingSessions, self.missionSessions === initiatingSessions,
-                          initiatingSessions.tabs.contains(where: { $0.id == initiatingID && !$0.pinned }) else { return }
-                    if initiatingSessions.tabs.count > 1 { self.missionClose(initiatingID) }
-                    else if self.isShowingHome { self.window?.performClose(nil) }
-                } else if self.isShowingHome { self.window?.performClose(nil) }
-            })
+                switch response {
+                case .alertFirstButtonReturn:
+                    registry.open(session: saved.snapshot, appendingTo: self)
+                case .alertSecondButtonReturn:
+                    registry.open(session: saved.snapshot)
+                default: break
+                }
+            }
         case .rename:
             Self.askName(on: window, title: "Rename “\(saved.name)”", initial: saved.name) { [weak self] name in
                 guard let self else { return }

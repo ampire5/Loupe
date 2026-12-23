@@ -45,7 +45,9 @@ enum MissionWorkspace {
     @MainActor static func save(_ controllers: [ViewerWindowController]) {
         let snapshots = controllers.compactMap { controller -> MissionTabSessions.Snapshot? in
             controller.captureMission()
-            return controller.missionSessions?.snapshot()
+            guard var snapshot = controller.missionSessions?.snapshot(), let window = controller.window else { return nil }
+            snapshot.fullScreen = window.styleMask.contains(.fullScreen)
+            return snapshot
         }
         if !snapshots.isEmpty { store.saveWindows(snapshots) }
     }

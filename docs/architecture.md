@@ -198,7 +198,11 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
 5. Session/position changes → app-owned stores → `StateDatabase`. The primary app opens the database and promotes
    the previous run on a worker before handing the stores to AppKit. AppKit captures window snapshots on the main
    actor. The session store runs listings, restoration reads and explicit mutations on its serial queue.
-   A restored fullscreen window activates its saved logical tab. Sessions store pinned tab
+   The workspace snapshot saves native fullscreen state per window. Startup builds the saved windows,
+   then enters fullscreen for the recorded windows sequentially, back to front. Older workspace files
+   use the legacy active-window fullscreen preference for their first window. The Sessions destination
+   prompts on open: add all saved tabs to the current logical window with fresh local IDs, or restore
+   their saved window groups in new windows. Sessions store pinned tab
    indexes alongside the selected logical tab. Pins keep Home windows in Last Session, and removing
    the final pin can replace an otherwise plain Home session. On a normal launch with full-session restoration
    disabled, the app restores only those pins, retaining their window groups and selected tab when it was pinned.
@@ -2177,7 +2181,7 @@ actual hit target. Only a drag retains the cursor outside that target.
 The header shares a mount snapshot refreshed off the main thread at creation
 and after mount notifications.
 
-NativeStart69 owns the five Start categories and recycles StartCard69 buttons.
+NativeStart69 owns the five Start categories and the top-level Sessions and Collections destinations, and recycles StartCard69 buttons.
 Compare invokes the shared photo picker while keeping the native browser and its logical tab intact.
 An unavailable source falls back to Recent within the current logical tab.
 The logical tab keeps the category, offsets and selected recent in memory.
