@@ -53,12 +53,17 @@ import LoupeRender
                 return label == (playing ? "Pause" : "Play") && sample.playing == playing
                     && panel.source?().montagePlaying == playing && cue?.isHidden == false
             }
+            // An occluded window intentionally pauses Cinema. A previous
+            // test process can still be relinquishing the key window.
+            window.level = .floating
+            window.makeKeyAndOrderFront(nil)
             panel.chooseWorkflow?(.cinema)
             for mode in [1, 2] {
                 viewer.setPhotoContext(mode)
                 await wait { viewer.contextReport != nil }
                 if viewer.cameraPlaying { viewer.toggleMontagePlayback() }
                 try? await Task.sleep(for: .milliseconds(300))
+                await wait { window.occlusionState.contains(.visible) && !viewer.isCovered() }
                 guard let group = controls(), let action = group.action else { exit(3) }
                 group.selectedIndex = 0
                 guard NSApp.sendAction(action, to: group.target, from: group), await check(true) else { exit(4) }
