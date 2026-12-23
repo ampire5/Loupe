@@ -1303,6 +1303,18 @@ identifies a changed motif after a contrasting insert. Scene and folder
 changes reset the history, as do chapter boundaries in Story. The pass
 preserves source order and panel count. SequenceExposure uses the resulting
 role for reading time and DirectorCaption carries it to the viewer.
+SequenceScene and SequenceWindow compare the layout, surrounding sources, cut,
+inspection role and projected cell before penalizing similar detail crops across
+pages. Within-page comparisons still check the raw crop.
+
+View → More Like This and the toolbar profile menu capture the current page
+when the user opens the command. ViewerView retains only the submitted panel
+geometry and source URLs for the current context. DirectorExample.Book stores
+explicit reasons, local source references, framing and timing in profile-scoped
+defaults. Selecting the same reason again removes it. The most recent mark
+can also be removed after navigation. No image bytes are copied and no playback
+or ranking path reads these examples.
+
 The toolbar and StatsBar share DirectorStatus. Cinema owns playback controls
 in every context. Smart Zoom keeps manual navigation in Window and Story.
 

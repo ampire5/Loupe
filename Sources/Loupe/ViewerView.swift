@@ -856,6 +856,26 @@ import UniformTypeIdentifiers
               let event = snapshot.plan.events[shot.gridNumber] else { return nil }
         return (event,shot)
     }
+    private var submittedPanels: ([URL], [MontageTile])?
+    func examplePanels() -> [DirectorExample.Panel] {
+        let view = session.transform
+        guard view.viewSize.width > 0, view.viewSize.height > 0 else { return [] }
+        let unit = CGRect(x:0,y:0,width:1,height:1)
+        func normalized(_ rect:CGRect,_ size:CGSize) -> CGRect {
+            rect.applying(.init(scaleX:1/size.width,y:1/size.height))
+        }
+        if contextCanvas != nil {
+            guard let (urls,tiles) = submittedPanels else { return [] }
+            return zip(urls,tiles).map { .init(source:$0,crop:$1.source,slot:normalized($1.rect,view.viewSize)) }
+        }
+        guard let url = session.entry?.url else { return [] }
+        if montage.owner == url, let frame = montage.frame {
+            return frame.panels.map { .init(source:url,crop:$0.source,slot:normalized($0.rect,view.viewSize)) }
+        }
+        guard view.imageSize.width > 0, view.imageSize.height > 0 else { return [] }
+        return [.init(source:url,crop:normalized(view.visibleRect,view.imageSize),slot:unit)]
+    }
+
     private var contextOwner: URL?
     private var contextGeneration = UInt64.max
 
@@ -864,6 +884,7 @@ import UniformTypeIdentifiers
         contextPanelCount = 0
         transportChanged()
         publishContext(nil)
+        submittedPanels = nil
         contextOwner = nil
         shownTransform = nil
         renderLoop.update(pages:.none,transform:session.transform)
@@ -904,6 +925,7 @@ import UniformTypeIdentifiers
                 style:config.style,durationMS:config.durationMS,timestamp:CACurrentMediaTime(),
                 source:.wheel,from:previous,to:owner,flow:config.flow,fromSubmission:true)
         }
+        submittedPanels = (urls,frame.panels)
         contextOwner = owner
         shownTransform = nil
         renderLoop.update(pages:pages,transform:view,photoOwner:owner,replacing:transition)
@@ -927,6 +949,7 @@ import UniformTypeIdentifiers
         contextCanvas?.close()
         contextCanvas = nil
         contextColors = []
+        submittedPanels = nil
         contextOwner = nil
         if let lead { session.selectContextLead(lead) }
         renderLoop.cancelPhotoTransition(generation:contextGeneration)

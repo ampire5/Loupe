@@ -2206,8 +2206,55 @@ import UniformTypeIdentifiers
                      groups: groups, selectedGroup: session.browse.followed)
     }
 
+    private var canMarkExample: Bool {
+        ordinaryStatus?.photo != nil && !isShowingHome && !isShowingComparison && !viewerView.isHiddenOrHasHiddenAncestor
+    }
+
+    @objc func moreLikeThis(_ sender: Any?) {
+        guard canMarkExample else { return }
+        let panels = viewerView.examplePanels()
+        guard !panels.isEmpty else { return }
+        let mode = viewerView.contextSettings.mode
+        let caption = mode == 0 ? singleCaption : viewerView.contextReport?.caption
+        let profile = activeSetup?.name ?? effectiveConfig.selectedCameraProfile?.name ?? "Vision"
+        let book = DirectorExample.Book(profile:profile,defaults:Settings.detectorPreferences)
+        let sample = viewerView.montageReadout(at:CACurrentMediaTime())
+        let example = DirectorExample(panels:panels,layout:caption?.layout ?? "Single",
+            theme:caption?.theme,stage:caption?.stage,purpose:caption?.purpose,mode:mode,
+            seconds:sample.span > 0 ? sample.span/max(0.01,sample.rate) : caption?.seconds)
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let saved = book.examples
+        let selected = saved.first { $0.matches(example) }?.reasons ?? []
+        menu.addItem(withTitle:"More Like This · " + profile,action:nil,keyEquivalent:"").isEnabled = false
+        for reason in DirectorExample.Reason.allCases {
+            let item = menu.addItem(withTitle:reason.rawValue,action:#selector(markExample(_:)),keyEquivalent:"")
+            item.target = self
+            item.representedObject = (book, example, reason)
+            item.state = selected.contains(reason) ? .on : .off
+            if reason == .theme { item.isEnabled = example.theme?.isEmpty == false }
+            if reason == .rhythm { item.isEnabled = example.seconds != nil }
+        }
+        menu.addItem(.separator())
+        if let last = saved.last, let reason = last.reasons.last {
+            let undo = menu.addItem(withTitle:"Remove latest mark · " + reason.rawValue,
+                                    action:#selector(markExample(_:)),keyEquivalent:"")
+            undo.target = self
+            undo.representedObject = (book,last,reason)
+        }
+        menu.addItem(withTitle:"Examples only · Profile unchanged",action:nil,keyEquivalent:"").isEnabled = false
+        menu.popUp(positioning:nil,at:NSPoint(x:viewerView.bounds.midX,y:viewerView.bounds.midY),in:viewerView)
+    }
+
+    @objc private func markExample(_ sender:NSMenuItem) {
+        guard let (book,example,reason) = sender.representedObject as? (DirectorExample.Book, DirectorExample, DirectorExample.Reason) else { return }
+        let added = book.toggle(reason,for:example)
+        toast.show((added ? "Saved · " : "Removed · ") + reason.rawValue + " · " + book.profile)
+    }
+
     private func performStatusAction(_ action: ViewerStatusAction) {
         switch action {
+        case .moreLikeThis: moreLikeThis(nil)
         case .labels: showLibraryMatches()
         case .position(let index):
             guard let count = session.playlist?.files.count, (0..<count).contains(index) else { return }
@@ -5737,6 +5784,7 @@ import UniformTypeIdentifiers
             let step = Self.finePanDirections[item.tag]
             return viewerView.canPanSubjectFine(dx: step.dx, dy: step.dy)
         case #selector(performPhotoNavigation(_:)): return isPhotoNavigationAvailable(item)
+        case #selector(moreLikeThis(_:)): return canMarkExample
         case #selector(previewCinematicMotion(_:)): return canPreviewCinematicMotion
         case #selector(playPhotoShow(_:)): return photoShow.state != .playing && photoShowContext.eligible
         case #selector(pausePhotoShow(_:)): return photoShow.state == .playing

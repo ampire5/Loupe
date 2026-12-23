@@ -514,9 +514,11 @@ extension SequenceLabPlan {
         let source:Int
         let crop:CGRect
         let scale:CGFloat
+        var spread:Spread?
     }
 
-    func repeats(_ a:ProjectedView, _ b:ProjectedView) -> Bool {
+    func repeats(_ a:ProjectedView, _ b:ProjectedView, samePage:Bool = false) -> Bool {
+        if !samePage, let a = a.spread, let b = b.spread, !a.matches(b) { return false }
         guard min(a.scale,b.scale) >= 0.73*max(a.scale,b.scale) else { return false }
         if a.source == b.source { return Self.similar(a.crop,b.crop,threshold:0.60) }
         guard let first = shots[a.source].quality, let second = shots[b.source].quality else { return false }
@@ -547,7 +549,7 @@ extension SequenceLabPlan {
                                       fraction:1,nested:false,columns:beat.columns)
         let unit = CGRect(x:0,y:0,width:1,height:1)
         let fit = min(cells[0].width,cells[0].height*lead.aspect)
-        let hero = ProjectedView(source:beat.lead,crop:unit,scale:fit)
+        let hero = ProjectedView(source:beat.lead,crop:unit,scale:fit,spread:Spread(beat,index:0,slot:cells[0]))
         var views = [hero]
         var novel = false
         for (j,id) in beat.panels.enumerated().dropFirst() {
@@ -558,14 +560,14 @@ extension SequenceLabPlan {
             let ceiling = beat.detailCeilings[id] ?? zoom
             func project(_ box:CGRect) -> ProjectedView {
                 let crop = shot.detailCrop(box,in:cell.size,zoom:ceiling)
-                return ProjectedView(source:source,crop:crop,scale:cell.width/crop.width)
+                return ProjectedView(source:source,crop:crop,scale:cell.width/crop.width,spread:Spread(beat,index:j,slot:cell))
             }
             guard (inspection || beat.detailSource == id), let target, !target.isEmpty else {
-                views.append(ProjectedView(source:source,crop:unit,scale:min(cell.width,cell.height*shot.aspect)))
+                views.append(ProjectedView(source:source,crop:unit,scale:min(cell.width,cell.height*shot.aspect),spread:Spread(beat,index:j,slot:cell)))
                 continue
             }
             func repeated(_ view:ProjectedView) -> Bool {
-                views.contains { repeats(view,$0) } || memory.views.contains { page in
+                views.contains { repeats(view,$0,samePage:true) } || memory.views.contains { page in
                     page.contains { repeats(view,$0) }
                 }
             }
@@ -609,6 +611,7 @@ extension SequenceLabPlan {
                last.lead == beat.lead, last.panels == beat.panels, last.inspection,
                let prior = memory.views.last?.last, let next = views.last,
                prior.source == next.source,
+               let before = prior.spread, let after = next.spread, before.matches(after),
                min(prior.scale,next.scale) > 0.69*max(prior.scale,next.scale),
                Self.similar(prior.crop,next.crop,threshold:0.44) { return nil }
         }
@@ -621,9 +624,8 @@ extension SequenceLabPlan {
             let folder = shots[beat.lead].url.deletingLastPathComponent()
             if folder != memory.folder { memory = EditMemory(folder:folder) }
             let recent = memory.recent
-            if beat.studyExtra && beat.inspection && !beat.choices.isEmpty && beat.choices.allSatisfy({ source,pick in
-                recent.contains { $0.inspection && $0.choices[source] == pick }
-            }) && !output.isEmpty { continue }
+            if beat.studyExtra && beat.inspection && !beat.choices.isEmpty && !output.isEmpty,
+               recent.contains(where: { beat.sameView(as:$0) }) { continue }
 
             // Change the balance only after a repeated page. Leave special cuts,
             // solo photographs and matched compositions in their intended order.

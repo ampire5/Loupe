@@ -383,6 +383,10 @@ import Testing
         let menu = view.makeMenu(for: "profile")
         menu.performActionForItem(at: 0)
         #expect(reads == 1 && received == [.profile("balanced")])
+        if let index = menu.items.firstIndex(where: { $0.title == "More Like This…" }) {
+            menu.performActionForItem(at:index)
+        }
+        #expect(received.last == .moreLikeThis)
         version = 1
         #expect(view.makeMenu(for: "profile").items.first?.title == "scene")
         #expect(reads == 2)

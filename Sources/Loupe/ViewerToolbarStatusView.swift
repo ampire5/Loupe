@@ -17,7 +17,7 @@ enum ZoomWorkflow: Int, CaseIterable {
 
 enum ViewerStatusAction: Equatable {
     case workflow(ZoomWorkflow)
-    case info, advanced, labels
+    case info, advanced, labels, moreLikeThis
     case position(Int), key(KeyAction), zoomPercent(Double)
     case mode(SmartZoomMode), profile(String), group(SubjectKind?)
 }
@@ -417,6 +417,7 @@ struct ViewerStatusChoices {
         default: break
         }
         menu.addItem(.separator())
+        if kind == "profile", hasPhoto { add("More Like This…", .moreLikeThis) }
         add("SmartZoom settings…", .advanced)
         return menu
     }

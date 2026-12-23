@@ -25,6 +25,36 @@ extension SequenceLabPlan {
 extension SequenceLabPlan {
     enum SceneRole:String,Sendable { case establish, develop, compare, accent, release }
 
+    // A crop can serve a new purpose when the page around it changes.
+    // Keep the raw image comparison for duplicate detection within a page.
+    struct Spread {
+        let layout:Layout
+        let panels:[Int]
+        let index:Int
+        let cut:Beat.Cut?
+        let inspection:Bool
+        let slot:CGRect
+
+        init(_ beat:Beat,index:Int,slot:CGRect) {
+            self.index = index
+            layout = beat.layout
+            panels = beat.panels
+            cut = beat.cut
+            inspection = beat.inspection
+            self.slot = slot
+        }
+
+        func matches(_ other:Self) -> Bool {
+            guard layout == other.layout, index == other.index, panels.count == other.panels.count,
+                  panels.indices.allSatisfy({ $0 == index || panels[$0] == other.panels[$0] }),
+                  cut == other.cut,
+                  inspection == other.inspection else { return false }
+            let overlap = slot.intersection(other.slot)
+            return !overlap.isEmpty && overlap.width*overlap.height >=
+                0.70*max(slot.width*slot.height,other.slot.width*other.slot.height)
+        }
+    }
+
     // The descriptor is computed from the frozen catalog map, never the
     // asynchronously arriving texture. Compare only like-sized views.
     struct ViewPrint {
@@ -32,6 +62,7 @@ extension SequenceLabPlan {
         let crop:CGRect
         let theme:String?
         let cells:[CropQuality.Sample]
+        var spread:Spread?
 
         init(_ id:Int,shot:Shot,crop:CGRect,theme:String?) {
             self.id = id
@@ -47,6 +78,7 @@ extension SequenceLabPlan {
         }
 
         func repeats(_ other:Self) -> Bool {
+            if let spread, let prior = other.spread, !spread.matches(prior) { return false }
             if id == other.id { return SequenceLabPlan.similar(crop,other.crop,threshold:0.76) }
             guard abs(id-other.id) <= 3, !cells.isEmpty, cells.count == other.cells.count,
                   theme != nil, theme == other.theme,
@@ -96,6 +128,7 @@ extension SequenceLabPlan {
                     cost += source.cropLoss(target,crop:crop,pixels:cell)*0.35
                     if detail == nil || crop.width < (detail?.crop.width ?? 0) {
                         detail = ViewPrint(id,shot:source,crop:crop,theme:themeKey(target,shot:source) ?? b.theme)
+                        detail?.spread = Spread(b,index:j,slot:rects[j])
                     }
                 }
             }
