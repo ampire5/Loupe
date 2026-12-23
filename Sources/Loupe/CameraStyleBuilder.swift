@@ -8,7 +8,7 @@ struct CameraRecipe: Decodable, Sendable {
     let values: [String: String]
     let priorities: Priorities?
 
-    struct Priorities: Decodable, Equatable, Sendable {
+    struct Priorities: Codable, Equatable, Sendable {
         let order: [SubjectKind]
         let weights: [String: Double]
 

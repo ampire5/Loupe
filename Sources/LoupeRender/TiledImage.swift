@@ -38,6 +38,28 @@ public final class TiledImage: @unchecked Sendable {
     }
 
     private let state: OSAllocatedUnfairLock<Levels>
+    // Set only before publishing a snapshot. Extra detail belongs to the
+    // cache and can disappear independently of the retained fallback.
+    private weak var backing: TiledImage?
+
+    package var availableSize: PixelSize {
+        guard let backing, let level = backing.finestResidentLevel else { return grid.imageSize }
+        let size = backing.grid.levelSize(level)
+        return size.width > grid.imageSize.width ? size : grid.imageSize
+    }
+
+    // Capture the source and its views together. An eviction after this
+    // read cannot change which levels this command buffer samples.
+    func montageSource() -> (image:TiledImage, resident:(views:[MTLTexture?],hasAlpha:Bool,curve:CurveTables?)) {
+        if let backing {
+            let levels = backing.residentState()
+            if !levels.hasAlpha, let level = levels.views.firstIndex(where:{ $0 != nil }),
+               backing.grid.levelSize(level).width > grid.imageSize.width {
+                return (backing,levels)
+            }
+        }
+        return (self,residentState())
+    }
     /// Serialises uploads to this image, so two uploads cannot swap their levels in the wrong order.
     private let uploads = AsyncGate()
     /// Test hook: runs after an upload's GPU work completes, just before its levels are published.
@@ -71,6 +93,26 @@ public final class TiledImage: @unchecked Sendable {
     /// Finest resident level, nil when nothing is resident. Resident levels are always a suffix finest...last.
     public var finestResidentLevel: Int? {
         state.withLockUnchecked { $0.views.firstIndex { $0 != nil } }
+    }
+
+    /// Share immutable texture levels with a short-lived composition. Rebase
+    /// the selected level to zero so its actual resolution drives refinement.
+    /// An eviction in the source cannot leave a displayed panel empty.
+    package func snapshot(maxEdge:Int) -> TiledImage? {
+        guard let level = (0..<grid.levelCount).first(where: {
+            let size = grid.levelSize($0)
+            return max(size.width,size.height) <= maxEdge
+        }) else { return nil }
+        let copy = TiledImage(grid:TileGrid(imageSize:grid.levelSize(level)),colorSpace:colorSpace)
+        let suffix = state.withLockUnchecked { levels -> Levels? in
+            guard levels.views[level] != nil else { return nil }
+            return Levels(textures:Array(levels.textures[level...]),views:Array(levels.views[level...]),
+                          revision:levels.revision,hasAlpha:levels.hasAlpha,curve:levels.curve)
+        }
+        guard let suffix else { return nil }
+        copy.state.withLockUnchecked { $0 = suffix }
+        if level > 0 { copy.backing = self }
+        return copy
     }
 
     /// Copy of the sampling views under the lock: nil for non-resident levels. The renderer reads it once per

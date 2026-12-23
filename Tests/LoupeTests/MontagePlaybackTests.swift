@@ -1,5 +1,6 @@
 import AppKit
 @testable import LoupeCore
+import LoupeRender
 import Testing
 @testable import Loupe
 
@@ -19,6 +20,37 @@ import Testing
         #expect(!MontageFrame(raw,transform:view).repeatsView(in:view.viewSize))
         let small = ViewTransform(imageSize:CGSize(width:1350,height:900),viewSize:view.viewSize)
         #expect(MontageFrame(raw,transform:small).repeatsView(in:view.viewSize))
+    }
+
+    @Test func insertsNeedDistinctContentOrMeaningfulChangeOfScale() {
+        var raw = Array(repeating: SIMD4<Float>.zero, count:11)
+        raw[0] = SIMD4(1200,800,0,2)
+        raw[1] = SIMD4(0,0,800,800)
+        raw[2] = SIMD4(800,0,400,800)
+        raw[6] = SIMD4(0,0,0.6,0.9)
+        // Same image density, with only 70% of the smaller crop inside the hero.
+        raw[7] = SIMD4(0.39,0.1,0.3,0.8)
+        #expect(MontageFrame(raw,transform:view).repeatsView(in:view.viewSize))
+        var scene = MontageEdit.Scene()
+        scene.targets = [CGRect(x:0.61,y:0.25,width:0.07,height:0.4)]
+        #expect(!MontageFrame(raw,transform:view).repeatsView(in:view.viewSize,scene:scene))
+        let member = scene.targets[0]
+        scene.targets = []
+        scene.interactions = [.init(name:"group",frame:CGRect(x:0.45,y:0.24,width:0.23,height:0.42),
+                                    members:[member],rank:1,finish:1,hold:1)]
+        #expect(!MontageFrame(raw,transform:view).repeatsView(in:view.viewSize,scene:scene))
+        // Genuine close-up and a separate region are both useful.
+        raw[7] = SIMD4(0.2,0.1,0.16,0.48)
+        #expect(!MontageFrame(raw,transform:view).repeatsView(in:view.viewSize))
+        raw[7] = SIMD4(0.7,0.1,0.25,0.75)
+        #expect(!MontageFrame(raw,transform:view).repeatsView(in:view.viewSize))
+        raw[1] = SIMD4(0,0,400,800)
+        raw[2] = SIMD4(400,0,400,800)
+        raw[6] = SIMD4(0.30,0.1,0.30,0.90)
+        raw[7] = SIMD4(0.39,0.1,0.30,0.90)
+        #expect(!MontageFrame(raw,transform:view).repeatsView(in:view.viewSize,scene:scene))
+        raw.swapAt(6,7)
+        #expect(!MontageFrame(raw,transform:view).repeatsView(in:view.viewSize,scene:scene))
     }
 
     @Test func smallerDuplicateBecomesOverviewButDistinctInsertStays() {
@@ -44,45 +76,128 @@ import Testing
         return player
     }
 
-    @Test func configuredZoomLimitAppliesToStaticAndMovingCollagePanels() throws {
-        var camera = CinematicController.Configuration()
-        camera.enabled = true
-        camera.maximumFitScale = 1.25
-        let face = CGRect(x:0.22,y:0.14,width:0.06,height:0.07)
-        let detail = CGRect(x:0.68,y:0.50,width:0.06,height:0.08)
-        var scene = MontageEdit.Scene()
-        scene.targets = [face,detail]
-        scene.roles = [.face,.detail]
-        scene.panelDetails = [detail]
-        scene.anchor = face
-        let player = MontagePlayback()
-        var options = MontageOptions(panels:3,flow:false)
-        options.tuning.zoom = 2
-        func configure() {
-            player.configure(url:url,view:view,smart:true,options:options,camera:camera,
-                             boxes:{.init(faces:[],people:[],objects:[],saliency:[])},analyze:{_ in scene})
-        }
-        func check(_ frame: MontageFrame) {
-            #expect(!frame.panels.isEmpty)
-            for tile in frame.panels {
-                let scale = max(tile.rect.width / view.imageSize.width / tile.source.width,
-                                tile.rect.height / view.imageSize.height / tile.source.height)
-                #expect(scale <= view.fitScale * camera.maximumFitScale + 0.000001)
+    @Test func manualCollageZoomUsesViewerLimitsForEveryAspect() throws {
+        for image in [CGSize(width:6000,height:4000), CGSize(width:800,height:600),
+                      CGSize(width:900,height:1600)] {
+            let transform = ViewTransform(imageSize:image,viewSize:view.viewSize)
+            for count in [2,3,5] {
+                let player = MontagePlayback()
+                player.configure(url:url,view:transform,smart:true,options:.init(panels:count),
+                                 camera:.init(),boxes:{nil},analyze:{_ in .init()})
+                let before = try #require(player.frame)
+                let panel = before.panels[0]
+                let point = CGPoint(x:panel.rect.midX,y:panel.rect.midY)
+                func scale(_ tile: MontageTile) -> CGFloat {
+                    max(tile.rect.width / image.width / tile.source.width,
+                        tile.rect.height / image.height / tile.source.height)
+                }
+                player.adjust(at:point,factor:0.01)
+                player.adjust(at:point,factor:0.01)
+                let after = try #require(player.frame)
+                #expect(abs(scale(after.panels[0]) - transform.scaleLimits.upperBound) < 0.001)
+                #expect(after.panels.dropFirst().elementsEqual(before.panels.dropFirst()))
+                player.adjust(at:point,factor:10000)
+                let wide = try #require(player.frame)
+                #expect(abs(scale(wide.panels[0]) - transform.scaleLimits.lowerBound) < 0.001)
             }
         }
-        configure()
-        check(try #require(player.frame))
-        options.flow = true
-        configure()
-        player.start()
-        let flight = try #require(player.flight)
-        for step in 0...32 {
-            check(flight.frame(at: flight.started + player.duration * Double(step) / 32))
+    }
+
+    @Test func cellDetentsUseItsOwnFitScalesAndHoldUntilBreakaway() throws {
+        for mode in [ZoomStopMode.fixed,.adaptive,.off] {
+            let player = make(flow:false)
+            let before = try #require(player.frame)
+            let tile = before.panels[0]
+            let point = CGPoint(x:tile.rect.midX,y:tile.rect.midY)
+            var gesture = try #require(player.beginZoom(at:point,stops:[.percent(100)],mode:mode,breakaway:0.04,timestamp:1))
+            #expect(gesture.startScale < 1)
+            gesture.proposed = 1
+            let atStop = try #require(player.applyZoom(&gesture,at:1.2))
+            #expect(atStop.scale == 1)
+            #expect(atStop.justHit == (mode != .off))
+            gesture.proposed *= 1.01
+            let held = try #require(player.applyZoom(&gesture,at:1.4))
+            #expect(mode == .off ? held.scale > 1 : held.scale == 1)
+            gesture.proposed = 1.06
+            let released = try #require(player.applyZoom(&gesture,at:1.6))
+            #expect(mode == .fixed ? released.scale == 1 : released.scale > 1)
+            #expect((player.frame?.panels.dropFirst())?.elementsEqual(before.panels.dropFirst()) == true)
+            let fit = try #require(player.beginZoom(at:point,stops:[.fitWidth,.fitHeight],mode:.adaptive,breakaway:0.04,timestamp:2))
+            #expect(fit.marks.contains { abs($0.scale-tile.rect.width/view.imageSize.width) < 1e-10 })
+            #expect(fit.marks.contains { abs($0.scale-tile.rect.height/view.imageSize.height) < 1e-10 })
         }
-        player.pause()
-        player.seek(player.duration + 0.01)
-        check(try #require(player.frame))
-        player.reset()
+    }
+
+    @Test func thumbWheelRoutesNativeStopToTheSelectedCollageCell() throws {
+        let player = make(flow:false)
+        let before = try #require(player.frame)
+        let tile = before.panels[1]
+        let point = CGPoint(x:tile.rect.midX,y:tile.rect.midY)
+        var gesture = try #require(player.beginZoom(at:point,stops:[.percent(100)],mode:.fixed,breakaway:0.04,timestamp:1))
+        var thumb = ThumbZoom(startScale:gesture.startScale,stops:gesture.marks,limits:gesture.limits,mode:.halt,fixed:true)
+        let first = thumb.turn(doublings:log2(1/gesture.startScale),at:1.2)
+        #expect(first.scale == 1 && first.bump == .stop)
+        #expect(player.applyZoomScale(&gesture,scale:first.scale))
+        let held = thumb.turn(doublings:0.2,at:1.4)
+        #expect(held.scale == 1)
+        #expect(player.applyZoomScale(&gesture,scale:held.scale))
+        let after = try #require(player.frame)
+        #expect(after.panels[0] == before.panels[0] && after.panels[2] == before.panels[2])
+        #expect(abs(after.panels[1].rect.width/view.imageSize.width/after.panels[1].source.width-1) < 1e-8)
+    }
+
+    @Test func pairedLowerDetailOccupiesAWholeCellInsteadOfTwoSeparateInserts() throws {
+        let left = CGRect(x:0.20,y:0.78,width:0.10,height:0.10)
+        let right = CGRect(x:0.72,y:0.68,width:0.13,height:0.12)
+        let pair = CGRect(x:0.18,y:0.46,width:0.69,height:0.45)
+        let face = CGRect(x:0.40,y:0.06,width:0.16,height:0.18)
+        let object = CGRect(x:0.77,y:0.08,width:0.16,height:0.15)
+        var scene = MontageEdit.Scene()
+        scene.targets = [face,pair,object]
+        scene.roles = [.face,.detail,.detail]
+        scene.semantic = face
+        scene.panelDetails = [pair,object]
+        scene.paired = [pair]
+        let boxes = SubjectBoxes(faces:[face],people:[],objects:[object],saliency:[])
+        for count in [0,3] {
+            let player = MontagePlayback()
+            player.configure(url:url,view:view,smart:true,options:.init(panels:count),
+                             camera:.init(),boxes:{boxes},analyze:{_ in scene})
+            let frame = try #require(player.frame)
+            #expect(frame.panels.contains { $0.source.insetBy(dx:-0.0001,dy:-0.0001).contains(pair) })
+            for tile in frame.panels where tile.source.width*tile.source.height < pair.width*pair.height {
+                #expect(tile.source.contains(left) == tile.source.contains(right))
+            }
+        }
+    }
+
+    @Test func automaticCollageKeepsAnExistingCloseUpWhenAnInsertOnlyRepeatsIt() throws {
+        let source = CGSize(width:1200,height:800)
+        let transform = ViewTransform(imageSize:source,viewSize:view.viewSize)
+        let lead = CGRect(x:0.08,y:0.12,width:0.84,height:0.76)
+        let detail = CGRect(x:0.43,y:0.33,width:0.14,height:0.17)
+        var scene = MontageEdit.Scene()
+        scene.semantic = lead
+        scene.targets = [lead,detail]
+        scene.panelDetails = [detail]
+        scene.body = lead
+        let player = MontagePlayback()
+        let boxes = SubjectBoxes(faces:[],people:[],objects:scene.targets,saliency:[])
+        player.configure(url:url,view:transform,smart:true,options:.init(panels:0),
+                         camera:.init(),boxes:{boxes},analyze:{_ in scene})
+        let frame = try #require(player.frame)
+        #expect(frame.panels.count == 1)
+        #expect(frame.panels[0].source.insetBy(dx:-0.0001,dy:-0.0001).contains(lead))
+        player.configure(url:url,view:transform,smart:true,options:.init(panels:2),
+                         camera:.init(),boxes:{boxes},analyze:{_ in scene})
+        #expect(player.frame?.panels.count == 2)
+        let large = ViewTransform(imageSize:CGSize(width:6000,height:4000),viewSize:view.viewSize)
+        player.configure(url:url,view:large,smart:true,options:.init(panels:0),
+                         camera:.init(),boxes:{boxes},analyze:{_ in scene})
+        #expect((player.frame?.panels.count ?? 0) > 1)
+        player.configure(url:url,view:large,smart:true,options:.init(panels:0,extraCloseUps:false),
+                         camera:.init(),boxes:{boxes},analyze:{_ in scene})
+        #expect(player.frame?.panels.count == 1)
     }
 
     @Test func switchingFromCinemaToStillKeepsTheGridAndStopsTheClock() {
@@ -100,6 +215,69 @@ import Testing
             #expect(!player.playing && !player.pending && !player.timeline)
             #expect(player.frame?.panels.count == 3)
         }
+    }
+
+    @Test func directorUsesActualCellBoundsForPageGeometry() {
+        func tile(_ x: Int, _ y: Int, _ w: Int, _ h: Int) -> MontageTile {
+            MontageTile(rect: CGRect(x: x, y: y, width: w, height: h), source: .zero)
+        }
+        let top = tile(0,0,600,200)
+        #expect(DirectorCaption.form(.standard, tiles: [top, tile(0,200,600,200)]) == "Rows")
+        #expect(DirectorCaption.form(.standard, tiles: [top, tile(0,200,300,200), tile(300,200,300,200)]) == "Grid")
+        #expect(DirectorCaption.form(.standard, tiles: [tile(0,0,200,400), tile(200,0,200,400), tile(400,0,200,400)]) == "Columns")
+    }
+
+    @Test func captionsDescribeThePresentedLayoutAndKeepTheOriginalPlanInTheHint() {
+        let rect = CGRect(x: 0, y: 0, width: 1, height: 1)
+        var beat = SequenceLabPlan.Beat(lead: 0, panels: [0,1], seconds: 2, chapter: "Portrait")
+        beat.layout = .lens
+        beat.chapterRole = "Return"
+        let event = SequenceLabPlan.Event(scene: 1, role: "Peak", score: 1)
+        let caption = DirectorCaption.context(beat, event: event, layout: .standard,
+            tiles: [.init(rect: rect, source: rect)], seconds: 2)
+        #expect(caption.title == "Arc 2 · Return · Single")
+        #expect(caption.plannedLayout == "lens · 2 panels")
+        beat.replay = true
+        #expect(DirectorCaption.context(beat, event: event, layout: .standard,
+            tiles: [.init(rect: rect, source: rect)], seconds: 2).stage == "Replay")
+    }
+
+    @Test func transportFollowsPresentationPauseSeekAndPending() throws {
+        let player = make(flow: true)
+        var changes = 0
+        player.onTransportChange = { changes += 1 }
+        player.start()
+        let leg = try #require(player.flight)
+        let start = player.readout(at: leg.started)
+        let time = leg.started + start.span / 2
+        let middle = player.readout(at: time)
+        #expect(start.playing && start.advancing && start.span > 0)
+        #expect(abs(middle.fraction - 0.5) < 0.001)
+        #expect(changes > 0)
+        leg.presentation.record(leg.sample(at: time), at: time)
+        changes = 0
+        player.pause()
+        let held = player.readout(at: time + 30)
+        #expect(!held.playing && !held.advancing)
+        #expect(held.seconds == middle.seconds)
+        #expect(changes > 0)
+        changes = 0
+        player.seek(-start.span / 4)
+        #expect(changes > 0)
+        #expect(abs(player.readout(at: time).fraction - 0.25) < 0.001)
+        player.pending = true
+        let waiting = player.readout(at: time)
+        #expect(waiting.playing && !waiting.advancing && waiting.seconds == nil)
+        player.reset()
+        #expect(!player.readout(at: time).visible)
+    }
+
+    @Test func cutClockUsesWallSecondsAndNeverShowsAnIdleSinglePhoto() {
+        let clock = MontageReadout(playing: true, panels: 3, elapsed: 1, span: 4, rate: 1.5, advancing: true)
+        #expect(clock.seconds == 2)
+        #expect(clock.fraction == 0.25)
+        #expect(MontageReadout(playing: false, panels: 2).visible)
+        #expect(!MontageReadout(playing: false, panels: 1).visible)
     }
 
     @Test func pauseUsesPresentationAndReleaseDoesNotRetainFlight() throws {
@@ -188,12 +366,27 @@ extension MontagePlaybackTests {
         #expect(menu.indexOfSelectedItem == MontageOptions.Reflection.allCases.count && sharp.state == .off)
         var saved: MontageOptions?
         popover.onChange = { saved = $0 }
+        let margins = try #require(controls.arrangedSubviews.first { $0.identifier?.rawValue == "montage.mirrorContextMargins" } as? NSButton)
+        #expect(margins.state == .off)
+        margins.state = .on
+        _ = margins.sendAction(margins.action,to:margins.target)
+        #expect(saved?.mirrorContextMargins == true && saved?.sharpReflections == nil)
         menu.selectItem(at: 1)
         _ = menu.sendAction(menu.action, to:menu.target)
         sharp.state = .on
         _ = sharp.sendAction(sharp.action, to:sharp.target)
         #expect(saved?.reflection == .automatic && saved?.sharpReflections == true)
         #expect(saved?.panels == 3 && saved?.flipped == true)
+        let extra = try #require(controls.arrangedSubviews.first { $0.identifier?.rawValue == "montage.extraCloseUps" } as? NSPopUpButton)
+        #expect(!extra.isEnabled)
+        popover.update(.init(panels:0),available:true)
+        #expect(extra.isEnabled && extra.indexOfSelectedItem == 0)
+        extra.selectItem(at:2)
+        _ = extra.sendAction(extra.action,to:extra.target)
+        #expect(saved?.preferCloseUps == true)
+        extra.selectItem(at:3)
+        _ = extra.sendAction(extra.action,to:extra.target)
+        #expect(saved?.extraCloseUps == false)
     }
 
     @Test func revisionInvalidatesSmartRequestsWithoutMovingPanels() {
@@ -247,8 +440,8 @@ extension MontagePlaybackTests {
         #expect(left.fold == .quad && left.sharpReflections)
         #expect(left.panels == before.panels)
         var right = left
-        left.adjust(at:CGPoint(x:first.midX-20,y:first.midY),delta:CGPoint(x:5,y:0),factor:0.9,image:view.imageSize)
-        right.adjust(at:CGPoint(x:first.midX+20,y:first.midY),delta:CGPoint(x:-5,y:0),factor:0.9,image:view.imageSize)
+        left.adjust(at:CGPoint(x:first.midX-20,y:first.midY),delta:CGPoint(x:5,y:0),factor:0.9,view:view)
+        right.adjust(at:CGPoint(x:first.midX+20,y:first.midY),delta:CGPoint(x:-5,y:0),factor:0.9,view:view)
         #expect(left.panels == right.panels)
     }
 
@@ -257,7 +450,7 @@ extension MontagePlaybackTests {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let options = MontageOptions(tuning:.init(speed:1.8,dwell:2.2,zoom:1.4),panels:5,softness:110,
-                                     curved:false,flipped:true,pose:false,context:false,flow:true,keepLayout:true,sharpReflections:true,reflection:.automatic)
+                                     curved:false,flipped:true,pose:false,context:false,flow:true,keepLayout:true,sharpReflections:true,reflection:.automatic,extraCloseUps:false)
         options.save(to:defaults)
         let next = try #require(UserDefaults(suiteName:suite))
         #expect(MontageOptions.load(from:next) == options)
@@ -515,7 +708,7 @@ extension MontagePlaybackTests {
         raw[1] = SIMD4(0,0,1600,900)
         raw[6] = SIMD4(0,0,1.333333,1)
         var manual = MontageFrame(raw,transform:transform)
-        manual.adjust(at:CGPoint(x:800,y:450),delta:.zero,factor:0.75,image:photo)
+        manual.adjust(at:CGPoint(x:800,y:450),delta:.zero,factor:0.75,view:transform)
         #expect(abs(manual.panels[0].source.width - 1) < 0.001)
     }
 
@@ -546,5 +739,113 @@ extension MontagePlaybackTests {
         scene.panelDetails = []
         scene.skeletons[1][1] = CGPoint(x:0.75,y:0.7)
         #expect(options.movingFold(for:scene) == .none)
+    }
+}
+
+extension MontagePlaybackTests {
+    @Test func nearNativeLandscapeOpensAtWidthAndAvoidsFragmentedOverviews() throws {
+        let source = CGSize(width:5500,height:3668)
+        let screen = CGSize(width:6144,height:3456)
+        let transform = ViewTransform(imageSize:source,viewSize:screen)
+        #expect(transform.fitScale < 1)
+        #expect(MontageEdit.pixelAllowance(source,screen) >= screen.width/source.width)
+        let face = CGRect(x:0.65,y:0.04,width:0.12,height:0.19)
+        let body = CGRect(x:0.08,y:0.02,width:0.83,height:0.96)
+        var scene = MontageEdit.Scene()
+        scene.body = body
+        scene.targets = [face, CGRect(x:0.14,y:0.61,width:0.2,height:0.15)]
+        let boxes = SubjectBoxes(faces:[face],people:[body],objects:[],saliency:[])
+        let player = MontagePlayback()
+        player.configure(url:url,view:transform,smart:true,options:.init(panels:0,flow:true),
+                         camera:.init(),boxes:{boxes},analyze:{_ in scene})
+        player.start()
+        let flight = try #require(player.flight)
+        let first = try #require(flight.frame(at:flight.started).panels.first)
+        #expect(abs(first.source.width-1) < 0.001)
+        #expect(first.source.contains(face))
+        player.reset()
+    }
+
+    @Test func adjoiningEqualScaleSlicesDoNotCountAsThreeViews() {
+        let screen = CGSize(width:6144,height:3456)
+        var panels = [MontageTile]()
+        for index in 0..<3 {
+            let rect = CGRect(x:CGFloat(index)*2048,y:0,width:2048,height:3456)
+            let crop = CGRect(x:CGFloat(index)*0.31,y:0.015*CGFloat(index),width:0.37,height:0.94)
+            panels.append(MontageTile(rect:rect,source:crop))
+        }
+        let sliced = MontageFrame(panels:panels,softness:85,curved:true)
+        #expect(sliced.repeatsView(in:screen))
+    }
+}
+
+extension MontagePlaybackTests {
+    @Test func singleStudyPreservesPhotographAndReversesWithinTheVisit() throws {
+        let unit = CGRect(x:0,y:0,width:1,height:1)
+        var scene = MontageEdit.Scene()
+        scene.targets = [0.15,0.5,0.85].map { CGRect(x:$0-0.05,y:$0-0.06,width:0.1,height:0.12) }
+        let boxes = SubjectBoxes(faces:[],people:[],objects:scene.targets,saliency:[])
+        let player = MontagePlayback()
+        for size in [CGSize(width:6000,height:4000),CGSize(width:4000,height:6000)] {
+            let screen = ViewTransform(imageSize:size,viewSize:CGSize(width:3072,height:1728))
+            player.configure(url:url,view:screen,smart:true,options:.init(panels:0),
+                             camera:.init(),detail:.study,boxes:{ boxes },analyze:{ _ in scene })
+            let first = try #require(player.frame)
+            #expect(first.panels.count > 1)
+            for page in player.singleFrames {
+                #expect(page.panels[0].source.contains(unit))
+                #expect(!page.repeatsView(in:screen.viewSize,scene:scene))
+            }
+            #expect(player.stepSingle(1))
+            #expect(player.stepSingle(-1))
+            #expect(player.frame?.panels.map(\.source) == first.panels.map(\.source))
+            #expect(!player.stepSingle(-1))
+            player.configure(url:url,view:screen,smart:true,options:.init(panels:0),
+                             camera:.init(),detail:.quick,boxes:{ boxes },analyze:{ _ in scene })
+            #expect(player.frame?.panels.count == 1)
+            #expect(!player.stepSingle(1))
+        }
+    }
+}
+
+extension MontagePlaybackTests {
+    @Test func automaticOverviewReframesWhenCenteredInsertWouldSplitAPair() throws {
+        let screen = ViewTransform(imageSize:CGSize(width:12000,height:9000),viewSize:CGSize(width:6144,height:3456))
+        let face = CGRect(x:0.54,y:0.20,width:0.09,height:0.12)
+        let pair = CGRect(x:0.39,y:0.39,width:0.18,height:0.11)
+        let boxes = SubjectBoxes(faces:[face],people:[],objects:[],saliency:[])
+        var scene = MontageEdit.Scene()
+        scene.paired = [pair,CGRect(x:0.2,y:0.32,width:0.51,height:0.48)]
+        let unit = CGRect(x:0,y:0,width:1,height:1)
+        for detail in [ContextSettings.Detail.balanced,.study] {
+            let frames = SequenceLabPlan.singleFrames(url:url,view:screen,scene:scene,boxes:boxes,
+                                                       options:.init(panels:0),detail:detail)
+            let first = try #require(frames.first)
+            #expect(first.panels[0].source.contains(unit))
+            #expect(first.panels.dropFirst().contains { $0.source.contains(face) })
+            for tile in first.panels.dropFirst() {
+                #expect(tile.rect.width/tile.source.width <= screen.imageSize.width+0.001)
+                for region in scene.paired {
+                    let overlap = tile.source.intersection(region)
+                    #expect(overlap.isNull || overlap.width*overlap.height <= region.width*region.height*0.2 ||
+                            tile.source.contains(region))
+                }
+            }
+        }
+    }
+}
+
+extension MontagePlaybackTests {
+    @Test func cinemaFlowTakesPrecedenceOverStaticDetailStops() {
+        let screen = ViewTransform(imageSize:CGSize(width:9000,height:6000),viewSize:CGSize(width:3072,height:1728))
+        for level in [ContextSettings.Detail.detailed,.study] {
+            let player = MontagePlayback()
+            var options = MontageOptions(panels:0)
+            options.flow = true
+            player.configure(url:url,view:screen,smart:true,options:options,camera:.init(enabled:true),
+                             detail:level,boxes:{ nil },analyze:{ _ in .init() })
+            #expect(player.pending || player.playing)
+            #expect(player.singleFrames.isEmpty)
+        }
     }
 }

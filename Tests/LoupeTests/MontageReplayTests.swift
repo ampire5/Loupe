@@ -82,7 +82,7 @@ import Testing
                                     if (0.05...0.95).contains(fraction) { stats[tag+"-fold",default:0] += 1 }
                                 }
                             }
-                            if frame.repeatsView(in:size) { stats[tag+"-dup",default:0] += 1 }
+                            if frame.repeatsView(in:size,scene:scene) { stats[tag+"-dup",default:0] += 1 }
                             let fit = min(size.width/image.width,size.height/image.height)
                             if let first = tiles.first {
                                 let scale = first.rect.width/first.source.width/image.width/fit

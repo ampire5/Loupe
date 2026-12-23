@@ -20,6 +20,8 @@ import LoupeCore
     /// The strip's height: two rows of text, or one.
     static func height(rows: Int) -> CGFloat { rows == 1 ? 26 : 42 }
     private static let inset: CGFloat = 12
+    private let cutClock = CutClockView()
+    func updateTransport(_ sample: MontageReadout) { cutClock.update(sample) }
     private static let columnGap: CGFloat = 16
     /// The room the names keep in the middle of one row before the ends give up slots.
     private static let namesRoom: CGFloat = 240
@@ -99,6 +101,8 @@ import LoupeCore
         nameSeparator.isHidden = true
         addSubview(factsRow)
         addSubview(rightFactsRow)
+        cutClock.monochrome = options.monochrome
+        addSubview(cutClock)
         factsRow.onGreyedChange = { [weak self] in self?.refreshDetail() }
         heightConstraint = heightAnchor.constraint(equalToConstant: Self.height(rows: rows))
         heightConstraint.isActive = true
@@ -139,6 +143,7 @@ import LoupeCore
         if options.icons != config.statsIcons || options.monochrome != config.statsMonochrome {
             options.icons = config.statsIcons
             options.monochrome = config.statsMonochrome
+            cutClock.monochrome = options.monochrome
             factsRow.style.options = options
             rightFactsRow.style.options = options
             measureFullZoom()
@@ -179,11 +184,14 @@ import LoupeCore
     }
 
     /// The status to show. A pan or anything else that does not change it costs nothing.
-    func update(_ new: ImageStatus) {
-        guard new != status else { return }
+    private var director: DirectorStatus?
+    func update(_ new: ImageStatus, director: DirectorStatus? = nil) {
+        let hintChanged = self.director != director
+        self.director = director
+        guard new != status || hintChanged else { return }
         let old = status
         status = new
-        if new.title != old.title || new.titleTone != old.titleTone || new.folder != old.folder
+        if hintChanged || new.title != old.title || new.titleTone != old.titleTone || new.folder != old.folder
             || new.note != old.note || new.noteTone != old.noteTone { refreshNames() }
         if new.value(.zoom) != old.value(.zoom) { measureFullZoom() }
         if new.facts != old.facts || new.upscale != old.upscale || new.compactZoom != old.compactZoom
@@ -227,6 +235,12 @@ import LoupeCore
 
     /// The folder's name, or the news about the folder in its place.
     private var folderText: (text: String, color: NSColor) {
+        if let director {
+            let caption = director.caption
+            let theme = caption.theme.flatMap { $0.isEmpty ? nil : String($0.prefix(28)) }
+            let text = [caption.title, theme, caption.purpose, director.position].compactMap { $0 }.joined(separator: " · ")
+            return (text, ProCameraStyle.color(.normal, monochrome: options.monochrome))
+        }
         if let note = status.note {
             return (note, ProCameraStyle.color(status.noteTone, monochrome: options.monochrome))
         }
@@ -243,7 +257,7 @@ import LoupeCore
         folderLabel.attributedStringValue = Self.aligned(
             ProCameraStyle.name(folder.text, size: 12, weight: .regular, color: folder.color),
             rows == 1 ? .left : .right, .byTruncatingMiddle)
-        folderLabel.toolTip = folder.text.isEmpty ? nil : (status.note ?? status.folder?.path)
+        folderLabel.toolTip = folder.text.isEmpty ? nil : (director?.hint ?? status.note ?? status.folder?.path)
         titleWidth = status.title.isEmpty ? 0 : ceil(titleLabel.cell!.cellSize.width)
         folderWidth = folder.text.isEmpty ? 0 : ceil(folderLabel.cell!.cellSize.width)
         needsLayout = true
@@ -370,8 +384,9 @@ import LoupeCore
         let inlineWidth = titleWidth + Self.nameSeparatorWidth + folderWidth
         let shortNamesRoom = folderWidth > 0 && inlineWidth <= 160 ? inlineWidth : 0
         let noticeRoom = status.note == nil ? 0 : min(Self.namesRoom, folderWidth + 64)
-        let namesBudget = rows == 1 && hasNames
-            ? min(Self.namesRoom, max(Self.compactNamesRoom, available * 0.24, shortNamesRoom, noticeRoom)) : 0
+        let directorBudget = director == nil ? 0 : min(available * 0.62, titleWidth + folderWidth + Self.nameSeparatorWidth + 4)
+        let namesBudget = (rows == 1 || director != nil) && hasNames
+            ? max(directorBudget, min(Self.namesRoom, max(Self.compactNamesRoom, available * 0.24, shortNamesRoom, noticeRoom))) : 0
         let gaps = namesBudget > 0 ? 2 * Self.columnGap : Self.columnGap
         let factsRoom = max(0, available - namesBudget - gaps)
         let side = floor(factsRoom / 2)
@@ -403,7 +418,8 @@ import LoupeCore
         // The rows reserve a few points around each fact. Return unused slot space to the names.
         let left = max(0, factsRow.fittingWidth(in: leftRoom + 12) - 12)
         let rightFacts = max(0, rightFactsRow.fittingWidth(in: rightFactRoom + 12) - 12)
-        let rightEnd = detail + rightFacts + (detail > 0 && rightFacts > 0 ? Self.columnGap : 0)
+        let clockWidth = cutClock.isHidden ? 0 : min(212, max(0, available - left - Self.columnGap))
+        let rightEnd = cutClock.isHidden ? detail + rightFacts + (detail > 0 && rightFacts > 0 ? Self.columnGap : 0) : clockWidth
         let heights = Self.rowHeights
         let padding = (Self.height(rows: 2) - heights.top - heights.bottom) / 2
         let y = rows == 1 ? (Self.height(rows: 1) - rowHeight) / 2 : padding + heights.bottom
@@ -416,7 +432,30 @@ import LoupeCore
                                                         width: rightFacts + 12, height: height),
                                                  options: .alignAllEdgesNearest)
         placeDetail(y: y, height: height, date: date, decode: decode)
-        if rows == 1 {
+        if !cutClock.isHidden {
+            rightFactsRow.isHidden = true
+            dateLabel.isHidden = true
+            decodeLabel.isHidden = true
+            cutClock.frame = NSRect(x: bounds.width - Self.inset - clockWidth, y: y, width: clockWidth, height: height)
+        }
+        if let director {
+            let start = Self.inset + left + Self.columnGap
+            let room = max(0, bounds.width - start - Self.inset - rightEnd - Self.columnGap)
+            let width = min(room, folderWidth + 4)
+            let x = min(start + room - width, max(start, bounds.midX - width/2))
+            folderLabel.isHidden = width < 1
+            nameSeparator.isHidden = true
+            place(folderLabel, x: x, y: y, width: width, height: height)
+            folderLabel.toolTip = director.hint
+            if rows == 1 {
+                let space = max(0, x - start - Self.columnGap)
+                titleLabel.isHidden = space < 56
+                place(titleLabel, x: start, y: y, width: min(titleWidth,space), height: height)
+            } else {
+                titleLabel.isHidden = false
+                place(titleLabel, x: Self.inset, y: padding, width: available, height: heights.bottom)
+            }
+        } else if rows == 1 {
             let middleStart = Self.inset + (left > 0 ? left + Self.columnGap : 0)
             let middleEnd = bounds.width - Self.inset - rightEnd - (rightEnd > 0 ? Self.columnGap : 0)
             layoutInlineNames(x: middleStart, y: y, room: max(0, middleEnd - middleStart), height: rowHeight)

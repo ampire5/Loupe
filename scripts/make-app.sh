@@ -127,6 +127,9 @@ done
 plist="$app/Contents/Info.plist"
 plutil -replace LoupeNavigationRC -bool true "$plist"
 plutil -replace LoupeZoomLab -bool true "$plist"
+if [[ ${LOUPE_CONTEXT_EDITOR:-1} == 1 ]]; then
+    plutil -replace LoupeContextEditor -bool true "$plist"
+fi
 if [[ ${LOUPE_ZOOM_LAB:-0} == 1 ]]; then
     plutil -replace LoupeNavigationRC -bool false "$plist"
     plutil -replace CFBundleIdentifier -string local.loupe.zoom763 "$plist"

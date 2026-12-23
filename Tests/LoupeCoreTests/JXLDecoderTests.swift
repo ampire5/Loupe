@@ -430,3 +430,22 @@ private let dcOff = JXLDecoder(options: JXLOptions(dcPreview: false))
     #expect(decoder.previewNeedsFullDecode(data, info: info, level: 2))
     #expect(!decoder.previewNeedsFullDecode(data, info: info, level: 3))
 }
+
+@Test(.enabled(if:haveCjxl)) func jxlRegionMatchesFullFrame() throws {
+    let data = try cjxl(gradientPNG(width:1101,height:773))
+    let info = try jxl.probe(data)
+    let full = try jxl.decodeFull(data,info:info)
+    for rect in [CGRect(x:255.4,y:63.8,width:434,height:345),CGRect(x:905,y:611,width:196,height:162)] {
+        let (tile,box) = try jxl.region(data,size:info.pixelSize,rect:rect)
+        #expect(box.contains(rect))
+        #expect(tile.pixelSize.width < 450)
+        for x in stride(from:0,to:tile.pixelSize.width,by:17) {
+            for y in stride(from:0,to:tile.pixelSize.height,by:31) {
+                #expect(channels(tile,x:x,y:y) == channels(full,x:x+Int(box.minX),y:y+Int(box.minY)))
+            }
+        }
+    }
+    #expect(throws:DecodeError.self) {
+        try jxl.region(data,size:info.pixelSize,rect:CGRect(x:-1,y:0,width:11,height:10))
+    }
+}

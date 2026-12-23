@@ -1,0 +1,964 @@
+import Foundation
+import Testing
+import LoupeRender
+@testable import LoupeCore
+@testable import Loupe
+
+/// Optional read-only audit. Keep missing annotations in the edit and report only aggregate counts.
+@MainActor struct ContextReplayTests {
+    @Test func compositions() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let path = env["LOUPE_REPLAY_CATALOG"], let name = env["LOUPE_REPLAY_PROFILE"],
+              let selection = env["LOUPE_REPLAY_FOLDERS"] else { return }
+        let folders = selection.split(separator:",").compactMap { Int64($0) }
+        try #require(!folders.isEmpty)
+        let db = try SQLiteConnection(path:path,pragmas:[],readOnly:true)
+        let setup = DetectorSetup.load().0
+        let profile = try #require(setup.modes.first { $0.name == name })
+        let actions = await CameraAction.rules.value
+        var config = Config.load().0
+        config.detectorSetup = setup
+        config.detector = true
+        config.detectorMode = name
+        for (key,value) in profile.camera { _ = config.set(key,value) }
+        let camera = ViewerWindowController.cinematicConfiguration(config)
+        let rules = ZoomRules(config:config,editingProfile:true)
+        let size = CGSize(width:6144,height:3456)
+        for (n,folder) in folders.enumerated() {
+            var rows = [(Int64,String,CGSize,SubjectBoxes?)]()
+            try db.query("""
+                SELECT f.id,f.name,f.width,f.height,s.boxes FROM files f LEFT JOIN file_subjects s ON s.file_id=f.id
+                WHERE f.folder=? AND f.width>0 AND f.height>0
+                """,[.int(folder)]) { row in
+                rows.append((row.int(0),row.text(1),CGSize(width:row.double(2),height:row.double(3)),
+                             try? JSONDecoder().decode(SubjectBoxes.self,from:row.blob(4))))
+            }
+            rows.sort { $0.1.localizedStandardCompare($1.1) == .orderedAscending }
+            let index = SubjectIndex(db)
+            var boxes = [Int64:SubjectBoxes]()
+            for start in stride(from:0,to:rows.count,by:32) {
+                let chunk = rows[start...].prefix(32)
+                let full = Dictionary(uniqueKeysWithValues:chunk.compactMap { row in row.3.map { (row.0,$0) } })
+                let found = try index.compositionSubjects(chunk.map { $0.0 },full:full,setup:setup)
+                boxes.merge(found,uniquingKeysWith:{ a,_ in a })
+            }
+            print("COVERAGE",n+1,rows.count,rows.filter { $0.3 != nil }.count,boxes.count)
+            let maps = (try? index.qualityMaps(rows.map { $0.0 })) ?? [:]
+            var shots = [SequenceLabPlan.Shot]()
+            for (i,row) in rows.enumerated() {
+                var cues = [CameraAction]()
+                try db.query("SELECT provider,label,score FROM library_scores WHERE file_id=? AND score>=0.5 ORDER BY score DESC,label,provider",[.int(row.0)]) { r in
+                    if let action = actions.first(where:{ $0.provider == r.text(0) && $0.label == r.text(1) }) {
+                        cues += CameraAction.cues(action,score:r.double(2))
+                    }
+                }
+                shots.append(SequenceLabPlan.plannedShot(quality:maps[row.0],url:URL(fileURLWithPath:"/sample/\(i)").appendingPathExtension((row.1 as NSString).pathExtension),gridIndex:i,
+                    dimensions:row.2,boxes:boxes[row.0],cues:cues,rules:rules,maximum:camera.maximumFitScale,
+                    intensity:camera.intensity,viewport:size,framing:DetectorFraming(setup)))
+            }
+            try #require(!shots.isEmpty)
+            for i in shots.indices { shots[i].setQuality(maps[rows[i].0]) }
+            SequenceLabPlan.blendReferences(&shots)
+            var changed = 0, improved = 0, strong = 0
+            let cell = CGSize(width:2048,height:3456)
+            for shot in shots where !shot.lenses.isEmpty {
+                let targets = shot.lenses
+                let ranked = shot.ranked(targets,in:cell,zoom:3.8,pixels:cell)
+                if let chosen = ranked.first, chosen != 0 {
+                    changed += 1
+                    if shot.legibilityLoss(targets[chosen]) < shot.legibilityLoss(targets[0]) { improved += 1 }
+                }
+                if shot.legibilityLoss(targets[0]) > 0.3 { strong += 1 }
+            }
+            print("QUALITY",n+1,maps.count,changed,improved,strong)
+            var plan = SequenceLabPlan(shots:shots)
+            plan.screenPixels = size
+            plan.viewport = CGSize(width:size.width/2,height:size.height/2)
+            plan.emphasis = camera.emphasis
+            plan.zoom = max(1,camera.maximumFitScale)
+            plan.prefersDetail = camera.emphasis == .detail
+            plan.events = plan.eventMap()
+            let changes = try await SequenceEvidence.changes(path:path,seed:rows[0].0,setup:setup)
+            var saved = [Int64:Set<String>]()
+            try db.query("""
+                SELECT file_id,label FROM library_scores JOIN files ON files.id=file_id
+                WHERE folder=? AND provider='sequence-v1'
+                """,[.int(folder)]) { r in saved[r.int(0),default:[]].insert(r.text(1)) }
+            for change in changes { saved[change.id] = Set(change.scores.keys) }
+            let near = Set(saved.filter { $0.value.contains("event:sequence-proximity") }.keys)
+            let grounded = Set(saved.filter { $0.value.contains("event:sequence-interaction") }.keys)
+            print("OVERLAP",n+1,near.count,grounded.count,near.intersection(grounded).count)
+            print("PHASES",n+1,shots.filter { $0.accentConfidence > 0 }.count,plan.events.values.filter { $0.phase == .peak }.count,
+                  grounded.count,boxes.values.filter { !($0.poses ?? []).isEmpty }.count)
+            print("SET",n+1,shots.count,shots.filter { $0.focus != nil }.count,shots.filter { $0.interaction != nil }.count)
+            for width in [3,5,7,11] {
+                let themes = shots.indices.compactMap { plan.theme(at:$0,reach:width) }
+                print("THEMES",n+1,width,shots.count,themes.count,themes.filter { $0.companion != nil }.count)
+            }
+            var baseline = [String:Set<String>]()
+            for detail in [ContextSettings.Detail.detailed,.study] {
+                var window = [SequenceLabPlan.Beat]()
+                var changed = [Int]()
+                var concentration = [Double]()
+                for start in stride(from:0,to:shots.count,by:5) {
+                    let anchors = start..<min(start+5,shots.count)
+                    let script = plan.reel(anchors:anchors,width:0,limit:0,detail:detail)
+                    if env["LOUPE_REPLAY_EDITOR"] != nil {
+                        var before = plan
+                        before.mix = .profile
+                        let old = before.reel(anchors:anchors,width:0,limit:0,detail:detail)
+                        for i in anchors where script[i] != old[i] { changed.append(i+1) }
+                        func topShare(_ script:[Int:[SequenceLabPlan.Beat]]) -> Double? {
+                            var totals = [String:Double]()
+                            for i in anchors {
+                                for beat in script[i] ?? [] {
+                                    for (key,t) in plan.exposure(beat,story:false).seconds { totals[key,default:0] += t }
+                                }
+                            }
+                            guard totals.count > 1, let largest = totals.values.max() else { return nil }
+                            return largest / totals.values.reduce(0,+)
+                        }
+                        if let a = topShare(old), let b = topShare(script) { concentration.append(b-a) }
+                    }
+                    for i in anchors {
+                        var steps = try #require(script[i])
+                        if let event = plan.events[i+1] { plan.directEvent(event,at:i,steps:&steps,limit:0,detail:detail) }
+                        if let requested = env["LOUPE_REPLAY_ANCHOR"], let center = Int(requested), abs(center-i-1) <= 3 {
+                            func box(_ rect:CGRect) -> [Int] {
+                                [rect.minX,rect.minY,rect.width,rect.height].map { Int(($0*100).rounded()) }
+                            }
+                            for (k,beat) in steps.enumerated() {
+                                print("PAGE",n+1,detail.title,i+1,k+1,beat.layout.rawValue,beat.panels,beat.inspection,beat.studyExtra,
+                                      beat.choices,beat.matched.keys.sorted(),beat.leadShare,beat.overview,beat.pageCrops.mapValues(box))
+                            }
+                            for (k,beat) in steps.enumerated() where beat.inspection {
+                                guard let j = beat.panels.firstIndex(of:~i), let pick = beat.choices[i],
+                                      shots[i].lenses.indices.contains(pick) else { continue }
+                                let slots = SequenceLab.slots(count:beat.panels.count,size:plan.viewport,share:beat.leadShare,
+                                                              fraction:1,nested:false,columns:beat.columns)
+                                let box = shots[i].lenses[pick]
+                                let crop = shots[i].detailCrop(box,in:slots[j].size,zoom:beat.detailCeilings[~i] ?? plan.zoom)
+                                let gain = slots[j].width/crop.width/min(slots[0].width,slots[0].height*shots[i].aspect)
+                                print("INSERT",n+1,detail.title,k+1,steps.count,beat.columns,beat.leadShare,gain,crop)
+                            }
+                        }
+                        window += steps
+                    }
+                }
+                let runs = window.indices.filter { k in
+                    let page = window[k]
+                    return page.panels.count >= 3 && page.layout != .standard && !page.layout.overlay
+                }
+                let echoes = runs.filter { k in
+                    guard k+1 < window.count else { return false }
+                    let next = window[k+1]
+                    return next.panels.count > 1 && Set(next.panels.map(SequenceLabPlan.source)).isSubset(of:Set(window[k].panels.map(SequenceLabPlan.source)))
+                }
+                print("AFTER",n+1,detail.title,runs.count,echoes.count,echoes.prefix(15).map { window[$0].lead+1 })
+                let spreads = window.filter { $0.pageCrops.count >= 2 }
+                let rail = spreads.filter { $0.panels.count >= 3 }
+                let occupied = spreads.map { beat -> CGFloat in
+                    let cells = beat.layout.slots(beat.panels,size:size) ??
+                        SequenceLab.slots(count:beat.panels.count,size:size,share:beat.leadShare,
+                                          fraction:1,nested:false,columns:beat.columns)
+                    return zip(cells,beat.panels).reduce(CGFloat.zero) { sum,pair in
+                        guard let crop = beat.pageCrops[pair.1] else { return sum }
+                        let weight = beat.layout == .diagonal ? 0.5 : pair.0.width*pair.0.height/(size.width*size.height)
+                        return sum + weight*min(1,1/crop.width)*min(1,1/crop.height)
+                    }
+                }
+                if let key = env["LOUPE_REPLAY_SUBJECT"] {
+                    let ids = shots.indices.filter { shots[$0].subjects[key] != nil }
+                    let readable = ids.filter { SequenceLabPlan.readable(shots[$0].subjects[key]!,on:shots[$0].quality,local:true) }
+                    let viable = readable.filter { id in
+                        let shot = shots[id], target = shot.subjects[key]!
+                        guard let native = shot.nativeSize else { return false }
+                        let cell = CGSize(width:size.width*(shot.aspect < 1 ? 0.61:0.46),height:size.height)
+                        let fit = min(cell.width/native.width,cell.height/native.height)
+                        let cap = min(1,8192/max(native.width,native.height),plan.zoom*min(size.width/native.width,size.height/native.height))/fit
+                        let crop = shot.detailCrop(target,in:cell,zoom:cap)
+                        return target.width*target.height >= 0.14*crop.width*crop.height
+                    }
+                    let selected = window.filter { beat in
+                        guard let box = shots[beat.lead].subjects[key] else { return false }
+                        return beat.matched[~beat.lead] == box
+                    }
+                    let compact = selected.filter { $0.panels.count == 3 && $0.inspection }
+                    print("SUBJECT",n+1,detail.title,ids.count,readable.count,viable.count,selected.count,
+                          compact.map { $0.lead+1 },selected.map { $0.lead+1 })
+                }
+                if env["LOUPE_REPLAY_EDITOR"] != nil { print("EDITOR",n+1,detail.title,changed.count,changed)
+                    print("MIX",n+1,detail.title,concentration.count,concentration.reduce(0,+),concentration.filter { $0 < -0.01 }.count,concentration.filter { $0 > 0.01 }.count) }
+                for (name,pages) in [("window",window)] {
+                    let roles = pages.compactMap(\.sceneRole)
+                    print("SCENES",n+1,detail.title,name,roles.count,roles.filter{$0 == .accent}.count,
+                          roles.filter{$0 == .release}.count,pages.filter{$0.settled}.count)
+                }
+                print("FOLIO",n+1,detail.title,window.filter{$0.layout == .folio}.count)
+                let native = window.filter { $0.nativeCell != nil }
+                print("NATIVE",n+1,detail.title,native.count,native.map { $0.lead+1 })
+                if !native.isEmpty {
+                    for beat in native.prefix(Int(env["LOUPE_REPLAY_SAMPLES"] ?? "") ?? native.count) {
+                        let slot = try #require(beat.nativeCell), id = beat.panels[slot]
+                        let row = rows[SequenceLabPlan.source(id)], dim = row.2
+                        let crop = try #require(beat.pageCrops[id])
+                        let cell = SequenceLab.slots(count:beat.panels.count,size:size,share:beat.leadShare,
+                                                     fraction:1,nested:false,columns:beat.columns)[slot]
+                        let rect = crop.applying(.init(scaleX:dim.width,y:dim.height))
+                        print("TARGET",n+1,detail.title,beat.lead+1,beat.panels.count,Int(cell.width),Int(cell.height),
+                              Int((100*cell.width/rect.width).rounded()))
+                        guard let path = env["LOUPE_REPLAY_REGION_PATH"],
+                              env["LOUPE_REPLAY_REGION_FOLDER"] == String(folder) else { continue }
+                        let url = URL(fileURLWithPath:path,isDirectory:true).appendingPathComponent(row.1)
+                        let full = env["LOUPE_REPLAY_FULL"] != nil && detail == .detailed
+                        let elapsed = try await Task.detached(priority:.utility) {
+                            let begin = ProcessInfo.processInfo.systemUptime
+                            let data = try Data(contentsOf:url)
+                            let start = ProcessInfo.processInfo.systemUptime
+                            let size = PixelSize(width:Int(dim.width),height:Int(dim.height))
+                            let (pixels,box) = try url.pathExtension.lowercased() == "jxl"
+                                ? JXLDecoder(role:.other).region(data,size:size,rect:rect)
+                                : TurboJPEGDecoder().region(data,size:size,rect:rect)
+                            guard box.contains(rect),pixels.pixelSize.width == Int(box.width) else { throw DecodeError.unreadable }
+                            let done = ProcessInfo.processInfo.systemUptime
+                            _ = try await TiledImage.make(from:pixels)
+                            let uploaded = ProcessInfo.processInfo.systemUptime
+                            var timings = [data.count,Int((start-begin)*1000),Int((done-start)*1000),
+                                           Int((uploaded-done)*1000),Int((uploaded-begin)*1000)]
+                            if full {
+                                let decoder:any ImageDecoder = url.pathExtension.lowercased() == "jxl" ? JXLDecoder() : TurboJPEGDecoder()
+                                let t = ProcessInfo.processInfo.systemUptime
+                                let source = try decoder.decodeFull(data,info:decoder.probe(data))
+                                let decoded = ProcessInfo.processInfo.systemUptime
+                                _ = try await TiledImage.make(from:source)
+                                let ready = ProcessInfo.processInfo.systemUptime
+                                timings += [Int((decoded-t)*1000),Int((ready-decoded)*1000),Int((ready-t)*1000)]
+                            }
+                            return timings
+                        }.value
+                        print("REGION",detail.title,beat.lead+1,SequenceLabPlan.source(id)+1,Int(rect.minX),Int(rect.minY),Int(cell.width),Int(cell.height),
+                              Int((100*cell.width/rect.width).rounded()),elapsed)
+                    }
+                }
+                print("SPREADS",n+1,detail.title,spreads.count,rail.count,occupied.reduce(0,+)/CGFloat(max(1,occupied.count)))
+                if env["LOUPE_REPLAY_ANCHOR"] != nil {
+                    print("SPREAD EXAMPLES",n+1,detail.title,spreads.prefix(5).map { $0.lead+1 })
+                    print("SEAMS",n+1,detail.title,window.filter { $0.layout == .diagonal }.map { $0.lead+1 })
+                    print("RHYTHM",n+1,detail.title,window.filter { $0.layout == .filmSurround }.map { "\($0.lead+1)/\($0.overview ? "wide":"close")" })
+                    let faces = window.filter { beat in
+                        guard let area = beat.matched[~beat.lead] else { return false }
+                        return shots[beat.lead].faces.contains(area)
+                    }
+                    print("PORTRAITS",n+1,detail.title,faces.map { $0.lead+1 })
+                    print("ROWS",n+1,detail.title,window.filter { $0.layout.isFilm }.map { "\($0.lead+1)/\($0.layout.rawValue)/\($0.panels.count)" })
+                    print("FILM",n+1,detail.title,window.filter { $0.layout.isFilm }.map { $0.lead+1 })
+                }
+                var pairs = 0, longestPairRun = 0
+                for page in window {
+                    pairs = page.panels.count == 2 && page.layout == .standard ? pairs+1 : 0
+                    longestPairRun = max(longestPairRun,pairs)
+                }
+                let accents = window.filter { $0.layout == .bands || $0.layout == .strip }
+                print("ACCENTS",n+1,detail.title,accents.map { ($0.lead+1,$0.panels.count) })
+                print("CADENCE",n+1,detail.title,plan.zoom,longestPairRun,
+                      window.filter { $0.destination != nil }.count,
+                      Dictionary(grouping:window,by:{ $0.layout.rawValue }).mapValues { $0.count })
+                if let raw = env["LOUPE_REPLAY_ANCHOR"], let anchor = Int(raw) {
+                    for i in shots.indices where abs(i+1-anchor) <= 3 {
+                        let shot = shots[i]
+                        print("RANGE",n+1,detail.title,i+1,plan.reach(i,width:0),shot.standalone,
+                              shot.faces.count,shot.subjects.count,shot.lenses.count,
+                              Int((shot.interaction?.width ?? 0)*100),Int((shot.interaction?.height ?? 0)*100),
+                              window.filter { $0.lead == i }.map { $0.panels.count })
+                    }
+                }
+                let story = plan.timeline(stages:[],limit:0,detail:detail,replayWidth:nil)
+                if env["LOUPE_REPLAY_RATES"] == String(folder), detail == .study {
+                    for (close,extreme) in [(ContextSettings.CloseRate.fewer,ContextSettings.NativeRate.normal),
+                        (.normal,.off),(.normal,.rare),(.normal,.normal),(.normal,.often),(.more,.normal)] {
+                        var variant = plan
+                        variant.closeRate = close
+                        variant.nativeRate = extreme
+                        var pages = [SequenceLabPlan.Beat]()
+                        for start in stride(from:0,to:shots.count,by:5) {
+                            let ids = start..<min(start+5,shots.count)
+                            let block = variant.reel(anchors:ids,width:0,limit:0,detail:detail)
+                            for id in ids { pages += block[id] ?? [] }
+                        }
+                        let movie = variant.timeline(stages:[],limit:0,detail:detail,replayWidth:nil)
+                        for (mode,list) in [("window",pages),("story",movie)] {
+                            let pairs = list.filter { $0.panels == [$0.lead,~$0.lead] }.count
+                            print("RATES",mode,close.rawValue,extreme.rawValue,list.count,pairs,list.filter{$0.nativeCell != nil}.count)
+                        }
+                    }
+                }
+                print("NATIVE-STORY",n+1,detail.title,story.filter{$0.nativeCell != nil}.count,story.count)
+                for (mode,beats) in [("window",window),("story",story)] {
+                    var solo = 0, narrow = 0, extras = 0, overlays = 0, run = 0, longest = 0, repeats = 0
+                    var prior:SequenceLabPlan.Beat?
+                    var lastRects = [CGRect]()
+                    var detailCells = 0, pairedInspections = 0
+                    var narrowWithFocus = 0, strips = 0, narrowWithLenses = 0
+                    for beat in beats {
+                        let shot = shots[beat.lead]
+                        if beat.panels.count == 1 {
+                            solo += 1
+                            if shot.aspect < 1 && beat.overview && beat.matched.isEmpty {
+                                narrow += 1
+                                if shot.focus != nil { narrowWithFocus += 1 }
+                                if shot.lenses.count > 1 { narrowWithLenses += 1 }
+                            }
+                        }
+                        if beat.inspection {
+                            extras += 1
+                            detailCells += beat.panels.count - 1
+                            if beat.panels.count >= 3 { pairedInspections += 1 }
+                        }
+                        if beat.layout.overlay { overlays += 1 }
+                        let ids = beat.panels
+                        let layout = beat.layout.styled(.automatic,count:ids.count)
+                        let rects:[CGRect]
+                        if let custom = layout.slots(ids,size:plan.viewport) {
+                            rects = custom
+                        } else if case .series = beat.cut {
+                            rects = SequenceLabPlan.Layout.strip.slots(ids,size:plan.viewport) ?? []
+                        } else if mode == "story", !beat.inspection, (2...3).contains(ids.count), beat.cut == nil {
+                            let aspects = ids.map { shots[SequenceLabPlan.source($0)].aspect }
+                            rects = SequenceLab.storySlots(aspects:aspects,size:plan.viewport,share:beat.leadShare)
+                        } else {
+                            rects = SequenceLab.slots(count:ids.count,size:plan.viewport,share:beat.leadShare,
+                                                      fraction:1,nested:mode == "story" && !beat.inspection,columns:beat.columns)
+                        }
+                        if rects.count >= 3 && rects.allSatisfy({ $0.height == plan.viewport.height }) { strips += 1 }
+                        if let prev = prior {
+                            if prev.layout == beat.layout && rects == lastRects { run += 1 }
+                            else { run = 1 }
+                            if rects == lastRects && prev.layout == beat.layout && prev.panels == beat.panels && prev.matched == beat.matched
+                                && prev.choices == beat.choices && prev.overview == beat.overview { repeats += 1 }
+                        } else { run = 1 }
+                        longest = max(longest,run)
+                        lastRects = rects
+                        prior = beat
+                    }
+                    let lenses = Set(beats.filter(\.inspection).flatMap { beat in
+                        beat.choices.map { "\($0.key)/\($0.value)" }
+                    })
+                    if detail == .detailed { baseline[mode] = lenses }
+                    else if let earlier = baseline[mode] {
+                        #expect(earlier.isSubset(of:lenses))
+                        print("LENSES",n+1,mode,earlier.count,lenses.count,earlier.subtracting(lenses).count)
+                    }
+                    print("EDIT",n+1,mode,detail.title,beats.count,solo,narrow,extras,overlays,longest,repeats,narrowWithFocus,narrowWithLenses,strips,detailCells,pairedInspections)
+                    #expect(Set(beats.map(\.lead)).count == shots.count)
+                }
+            }
+        }
+    }
+}
+
+extension ContextReplayTests {
+    @Test func detailPrefersReadableSubjectAndKeepsAnInteractionInsideTheCrop() throws {
+        var bytes = Data()
+        for _ in 0..<CropQuality.side {
+            for x in 0..<CropQuality.side {
+                bytes.append(contentsOf:x < CropQuality.side/2 ? [20,3,15] : [120,21,75])
+            }
+        }
+        let map = try #require(CropQuality(data:bytes))
+        let weak = CGRect(x:0.20,y:0.4,width:0.1,height:0.1)
+        let clear = CGRect(x:0.7,y:0.4,width:0.1,height:0.1)
+        var shot = SequenceLabPlan.Shot(url:URL(fileURLWithPath:"/sample.jpg"),tags:[],
+            focus:weak,pace:1,alternatives:[clear])
+        let cell = CGSize(width:1000,height:1000)
+        #expect(shot.ranked(shot.targets,in:cell,zoom:4,pixels:cell) == [0,1])
+        shot.setQuality(map)
+        #expect(shot.ranked(shot.targets,in:cell,zoom:4,pixels:cell) == [1,0])
+        let wide = shot.detailCrop(weak,in:cell,zoom:4)
+        let tight = shot.detailCrop(clear,in:cell,zoom:4)
+        #expect(wide.width > tight.width)
+        #expect(wide.contains(weak))
+        let pair = CGRect(x:0.59,y:0.4,width:0.21,height:0.1)
+        shot.actionSubject = "pair"
+        shot.subjects["pair"] = pair
+        let joint = shot.detailCrop(clear,in:cell,zoom:4)
+        #expect(joint.contains(pair))
+        #expect(joint.width == tight.width)
+        shot.nativeSize = CGSize(width:1200,height:1200)
+        #expect(shot.cropLoss(clear,crop:joint,pixels:cell) > shot.cropLoss(clear,crop:joint,pixels:CGSize(width:250,height:250)))
+    }
+}
+
+extension ContextReplayTests {
+    @Test func optionalStudyViewsCompareAcrossFilesButPreserveScaleChanges() throws {
+        var data = Data()
+        for _ in 0..<CropQuality.side {
+            for x in 0..<CropQuality.side {
+                data.append(contentsOf:[UInt8(x*19),20,72])
+            }
+        }
+        let map = try #require(CropQuality(data:data))
+        let box = CGRect(x:0.42,y:0.42,width:0.16,height:0.16)
+        var shots = (0...2).map {
+            SequenceLabPlan.Shot(url:URL(fileURLWithPath:"/\($0).jpg"),tags:[],focus:box,pace:1)
+        }
+        for i in shots.indices { shots[i].setQuality(map) }
+        let plan = SequenceLabPlan(shots:shots)
+        let frame = CGRect(x:0.25,y:0.25,width:0.50,height:0.50)
+        let view = SequenceLabPlan.ProjectedView(source:0,crop:frame,scale:900)
+        #expect(plan.repeats(view,.init(source:1,crop:frame,scale:940)))
+        #expect(!plan.repeats(view,.init(source:1,crop:frame,scale:1800)))
+        #expect(!plan.repeats(view,.init(source:1,crop:frame.offsetBy(dx:0.24,dy:0),scale:900)))
+        var steps = [1,2].map { index in
+            SequenceLabPlan.Beat(lead:0,panels:[0,index],seconds:1,chapter:"",
+                                 choices:[index:0],leadShare:0.52,inspection:true,studyExtra:index == 2)
+        }
+        var history = SequenceLabPlan.EditMemory()
+        plan.vary(&steps,memory:&history)
+        #expect(steps.count == 1)
+        #expect(steps.first?.panels == [0,1])
+    }
+}
+
+extension ContextReplayTests {
+    @Test func visibilityNeedsLightContrastAndEdges() throws {
+        let rect = CGRect(x:0.4,y:0.4,width:0.2,height:0.2)
+        func visible(_ sample:[UInt8]) -> Bool {
+            let data = Data(Array(repeating:sample,count:144).flatMap { $0 })
+            return SequenceLabPlan.readable(rect,on:CropQuality(data:data))
+        }
+        #expect(!SequenceLabPlan.readable(rect,on:nil))
+        #expect(!visible([22,48,100]))
+        #expect(!visible([128,3,100]))
+        #expect(!visible([128,48,12]))
+        #expect(visible([128,48,100]))
+    }
+
+    @Test func portraitUsesNearbyCompanion() throws {
+        let face = CGRect(x:0.4,y:0.2,width:0.13,height:0.15)
+        let near = CGRect(x:0.34,y:0.4,width:0.25,height:0.18)
+        let far = CGRect(x:0.78,y:0.37,width:0.12,height:0.15)
+        let joint = try #require(SequenceLabPlan.portraitGroup(face:face,parts:[far,near],poses:[]))
+        #expect(joint.contains(face) && joint.contains(near))
+        #expect(!joint.intersects(far))
+        #expect(SequenceLabPlan.portraitGroup(face:face,parts:[far],poses:[]) == nil)
+    }
+
+    @Test func subjectSeriesRespectsWindowAndResolution() throws {
+        let size = CGSize(width:6144,height:3456)
+        var shots = [SequenceLabPlan.Shot]()
+        for i in 0..<5 {
+            let x = 0.16 + Double(i)*0.09
+            let cat = CGRect(x:x,y:0.18,width:0.12,height:0.32)
+            let ball = CGRect(x:x,y:0.64,width:0.24,height:0.15)
+            shots.append(.init(url:URL(fileURLWithPath:"/sample/\(i).jpg"),tags:[],focus:cat,pace:1,
+                               gridNumber:i+1,aspect:1.5,nativeSize:CGSize(width:12000,height:8000),
+                               subjects:["cat":cat,"ball":ball]))
+        }
+        var plan = SequenceLabPlan(shots:shots)
+        plan.screenPixels = size
+        let narrow = try #require(plan.comparison(2,reach:3,detail:.detailed))
+        #expect(narrow.layout == .strip && Set(narrow.panels) == [1,2,3])
+        let wide = try #require(plan.comparison(2,reach:5,detail:.detailed))
+        #expect(wide.layout == .bands && wide.matched.count == 5)
+        #expect(wide == plan.comparison(2,reach:5,detail:.detailed))
+        let cells = try #require(wide.layout.slots(wide.panels,size:size))
+        #expect(abs(cells.reduce(0) { $0+$1.width*$1.height } - size.width*size.height) < 1)
+        for i in cells.indices {
+            #expect(cells.prefix(i).allSatisfy { $0.intersection(cells[i]).isEmpty })
+        }
+        plan.zoom = 1
+        #expect(plan.comparison(2,reach:5,detail:.detailed) == nil)
+    }
+
+    @Test func cameraRestsOnTarget() {
+        let start = CGRect(x:0,y:0,width:1,height:1)
+        let end = CGRect(x:0.25,y:0.25,width:0.5,height:0.5)
+        let beat = SequenceLabPlan.Beat(lead:0,panels:[0],seconds:3,chapter:"",destination:end)
+        #expect(beat.cameraCrop(from:start,phase:0.05) == start)
+        #expect(beat.cameraCrop(from:start,phase:0.8) == end)
+        #expect(beat.cameraCrop(from:start,phase:1) == end)
+    }
+}
+
+extension ContextReplayTests {
+    @Test func contextPairKeepsActionAndProtectedMargins() throws {
+        let group = CGRect(x:0.55,y:0.23,width:0.30,height:0.45)
+        let other = CGRect(x:0.04,y:0.3,width:0.14,height:0.20)
+        var shot = SequenceLabPlan.Shot(url:URL(fileURLWithPath:"/sample/1.jpg"),tags:[],focus:group,pace:1,
+            aspect:1.5,actionSubject:"group",nativeSize:CGSize(width:12000,height:8000),
+            subjects:["group":group,"ball":other])
+        let cell = CGSize(width:2800,height:3456)
+        let crop = try #require(shot.contextOverview(in:cell,aspect:1.5))
+        #expect(crop.contains(group) && crop.width < 1 && crop.height > 1)
+        shot.faces = [other]
+        let safe = try #require(shot.contextOverview(in:cell,aspect:1.5))
+        #expect(safe.contains(group) && safe.contains(other))
+        var plan = SequenceLabPlan(shots:[shot])
+        plan.screenPixels = CGSize(width:6144,height:3456)
+        #expect(plan.studyView(0,key:"ball",cell:cell) == nil)
+    }
+}
+
+extension ContextReplayTests {
+    private func landscapePlan() -> SequenceLabPlan {
+        var frames = [SequenceLabPlan.Shot]()
+        for i in 0..<5 {
+            let box = CGRect(x:0.25+Double(i)*0.09,y:0.37,width:0.18,height:0.23)
+            let head = CGRect(x:box.minX,y:0.24,width:0.16,height:0.20)
+            frames.append(.init(url:URL(fileURLWithPath:"/samples/\(i).jpg"),tags:[],focus:box,pace:1,
+                                gridNumber:i+1,faces:[head],portraitBounds:[head],aspect:1.50,
+                                actionSubject:"play",nativeSize:CGSize(width:10800,height:7200),subjects:["play":box]))
+        }
+        var plan = SequenceLabPlan(shots:frames)
+        plan.screenPixels = CGSize(width:6144,height:3456)
+        return plan
+    }
+
+    @Test func landscapeSpreadProtectsBothHeadsAndUsesTheRail() throws {
+        let plan = landscapePlan(), screen = try #require(plan.screenPixels)
+        let original = SequenceLabPlan.Beat(lead:2,panels:[2,1],seconds:0,chapter:"",overview:true,reach:3)
+        let spread = plan.composePage(original,screen:screen,allowRail:true,allowSeam:false)
+        #expect(spread == plan.composePage(original,screen:screen,allowRail:true,allowSeam:false))
+        #expect(Set(spread.panels) == [1,2,3])
+        for id in spread.panels {
+            let crop = try #require(spread.pageCrops[id])
+            #expect(crop.contains(plan.shots[id].faces[0]))
+            let target = try #require(plan.shots[id].interaction)
+            #expect(crop.contains(target))
+            #expect(min(1,1/crop.width)*min(1,1/crop.height) >= 0.88)
+        }
+        let pair = plan.composePage(original,screen:screen,allowRail:false,allowSeam:false)
+        #expect(pair.panels == original.panels)
+        let peer = try #require(pair.pageCrops[1])
+        #expect(peer.width < 1)
+    }
+
+    @Test func pageDoesNotExpandSingleSourceOrAnExplicitCount() throws {
+        let plan = landscapePlan(), screen = try #require(plan.screenPixels)
+        let original = SequenceLabPlan.Beat(lead:2,panels:[2,~2],seconds:0,chapter:"",inspection:true,reach:1)
+        let page = plan.composePage(original,screen:screen,allowRail:true,allowSeam:true)
+        #expect(page.panels == original.panels)
+        let manual = plan.reel(anchors:0..<5,width:3,limit:2,detail:.study)
+        #expect(manual.values.flatMap { $0 }.allSatisfy { $0.pageCrops.isEmpty && $0.panels.count <= 2 })
+    }
+
+    @Test func rejectedInsertCanKeepTheContextOnASinglePage() throws {
+        let plan = landscapePlan(), screen = try #require(plan.screenPixels)
+        let beat = SequenceLabPlan.Beat(lead:2,panels:[2,~2],seconds:0,chapter:"",inspection:true,reach:5)
+        let rail = try #require(plan.contactPage(beat,screen:screen))
+        #expect(rail.panels.first == 2 && rail.panels.count >= 3)
+        #expect(Set(rail.panels).count == rail.panels.count)
+        #expect(rail.pageCrops.count == rail.panels.count)
+        #expect(!rail.panels.contains(~2))
+        let single = try #require(plan.shots[2].wideCrop(in:screen,zoom:plan.zoom))
+        #expect(single.width <= 1 && single.height <= 1)
+    }
+}
+
+extension ContextReplayTests {
+    @Test func filmIsOrderedAndRespectsHistory() throws {
+        let plan = landscapePlan()
+        let beat = try #require(plan.filmPage(2,reach:5))
+        #expect(beat.isCollection)
+        #expect(beat.panels[0] == 2)
+        #expect(Array(beat.panels.suffix(3)) == beat.panels.suffix(3).sorted())
+        #expect(beat.pageCrops.count == beat.panels.count)
+        #expect(plan.filmPage(2,reach:3) == nil)
+        #expect(plan.filmPage(2,reach:5,history:0...2) == nil)
+        #expect(beat == plan.filmPage(2,reach:5))
+        for id in beat.panels {
+            let crop = try #require(beat.pageCrops[id])
+            let subject = try #require(plan.shots[id].interaction)
+            #expect(crop.insetBy(dx:-0.001,dy:-0.001).contains(subject))
+        }
+        var split = plan.shots
+        split[2].action = "run"
+        split[1].action = "rest"
+        var limited = SequenceLabPlan(shots:split)
+        limited.screenPixels = plan.screenPixels
+        #expect(limited.filmPage(2,reach:5) == nil)
+    }
+
+    @Test func filmExitHasOneRestAndNoDuplicatePair() throws {
+        let plan = landscapePlan()
+        let film = try #require(plan.filmPage(2,reach:5))
+        let duplicate = try #require(film.matched[2])
+        let pair = SequenceLabPlan.Beat(lead:2,panels:[2,~2],seconds:0,chapter:"",overview:true,matched:[~2:duplicate])
+        let close = SequenceLabPlan.Beat(lead:2,panels:[2],seconds:0,chapter:"",overview:true)
+        var sequence = [film,pair,close]
+        plan.finishSeries(&sequence,story:false)
+        #expect(sequence.count == 2)
+        let last = try #require(sequence.last)
+        #expect(last.panels == [2] && last.settled && last.destination == nil)
+        var next = [film,SequenceLabPlan.Beat(lead:3,panels:[3,2],seconds:3,chapter:"")]
+        let original = next
+        plan.finishSeries(&next,story:true)
+        #expect(next == original)
+    }
+
+    @Test func filmCellsCoverTheCanvasWithoutOverlap() throws {
+        let size = CGSize(width:6144,height:3456)
+        for layout in [SequenceLabPlan.Layout.filmColumn,.filmPair,.filmSurround] {
+            let counts = layout == .filmSurround ? 6...8 : layout == .filmPair ? 4...8 : 5...5
+            for count in counts {
+                let rects = try #require(layout.slots(Array(0..<count),size:size))
+                #expect(rects.count == count)
+                #expect(abs(rects.reduce(0) { $0+$1.width*$1.height } - size.width*size.height) < 0.01)
+                for (j,r) in rects.enumerated() {
+                    #expect(!r.isEmpty && CGRect(origin:.zero,size:size).contains(r.insetBy(dx:0.01,dy:0.01)))
+                    #expect(rects.prefix(j).allSatisfy { $0.intersection(r.insetBy(dx:0.01,dy:0.01)).isEmpty })
+                }
+            }
+        }
+    }
+
+    @Test func layeredFilmKeepsOrderAndStoryBounds() throws {
+        var frames = [SequenceLabPlan.Shot]()
+        for i in 0..<11 {
+            let box = CGRect(x:0.08+Double(i)*0.07,y:0.35,width:0.14,height:0.18)
+            frames.append(.init(url:URL(fileURLWithPath:"/samples/\(i).jpg"),tags:[],focus:box,pace:1,
+                                gridNumber:i+1,aspect:1.50,actionSubject:"play",
+                                nativeSize:CGSize(width:12000,height:8000),subjects:["play":box]))
+        }
+        var plan = SequenceLabPlan(shots:frames)
+        plan.screenPixels = CGSize(width:6144,height:3456)
+        plan.zoom = 2.7
+        let page = try #require(plan.filmPage(5,reach:11))
+        #expect(page == plan.filmPage(5,reach:11))
+        #expect(page.panels.count == 8 && page.sourceSet.count == 8)
+        #expect(page.pageCrops.count == 8)
+        #expect(Array(page.panels.dropFirst(2)) == page.panels.dropFirst(2).sorted())
+        #expect(!page.detailCeilings.isEmpty && page.detailCeilings.count < 8)
+        let story = try #require(plan.filmPage(8,reach:8,history:1...8))
+        #expect(story.panels.allSatisfy { (1...8).contains($0) })
+    }
+}
+
+extension ContextReplayTests {
+    @Test func companionNeedsRepeatedSpatialEvidenceWithinReach() throws {
+        var shots = landscapePlan().shots
+        for id in shots.indices {
+            let focus = try #require(shots[id].interaction)
+            shots[id].subjects["background"] = CGRect(x:0,y:0,width:0.08,height:0.08)
+            shots[id].attention["background"] = 50
+            if id == 0 || id == 4 {
+                shots[id].subjects["ball"] = focus.insetBy(dx:0.05,dy:0.05)
+            }
+        }
+        let plan = SequenceLabPlan(shots:shots)
+        let narrow = try #require(plan.theme(at:2,reach:3))
+        let broad = try #require(plan.theme(at:2,reach:5))
+        #expect(narrow.subject == "play" && narrow.companion == nil)
+        #expect(broad.subject == "play" && broad.companion == "ball")
+        #expect(plan.theme(at:2,reach:5,history:0...2)?.companion == nil)
+        let source = SequenceLabPlan.Beat(lead:2,panels:[2,1],seconds:2,chapter:"",inspection:true)
+        var edit = [source]
+        plan.develop(&edit,theme:broad,detail:.study)
+        #expect(edit.count == 1 && edit[0].panels == source.panels && edit[0].companion == "ball")
+    }
+}
+
+extension ContextReplayTests {
+    @Test func spotlightNeedsReadablePixelsAndCanLeaveTheGroup() throws {
+        var shot = landscapePlan().shots[0]
+        let face = CGRect(x:0.35,y:0.27,width:0.22,height:0.24)
+        shot.faces = [face]
+        shot.portraitBounds = [face]
+        shot.subjects = [SubjectKind.face.rawValue:face,SequenceLabPlan.portraitKey:face.union(CGRect(x:0.25,y:0.6,width:0.4,height:0.2))]
+        shot.actionSubject = nil
+        func feature(_ pixel:[UInt8], width:CGFloat = 12000) -> SequenceLabPlan.Beat? {
+            shot.nativeSize = CGSize(width:width,height:width/1.5)
+            shot.setQuality(CropQuality(data:Data(Array(repeating:pixel,count:144).flatMap { $0 })))
+            var plan = SequenceLabPlan(shots:[shot])
+            plan.screenPixels = CGSize(width:6144,height:3456)
+            return plan.spotlight([0],excluding:[])
+        }
+        let clear:[UInt8] = [135,42,99]
+        #expect(feature(clear)?.matched[~0] == face)
+        #expect(feature([12,42,99]) == nil)
+        #expect(feature([135,42,8]) == nil)
+        #expect(feature(clear,width:1800) == nil)
+    }
+
+    @Test func filmRejectsReturningToFirstCropEvenAfterADifferentView() {
+        var frames = landscapePlan().shots
+        let box = CGRect(x:0.2,y:0.3,width:0.15,height:0.12)
+        let crop = CGRect(x:0.1,y:0.15,width:0.45,height:0.45)
+        let ids = [0,1,2]
+        let page = SequenceLabPlan.Beat(lead:0,panels:ids,seconds:0,chapter:"",
+            matched:[0:box,1:box.offsetBy(dx:0.4,dy:0)],pageCrops:[0:crop,1:crop.offsetBy(dx:0.4,dy:0)])
+        #expect(landscapePlan().repeatsFilmView(2,target:box,crop:crop,in:page,against:ids[..<2]))
+        let pixels = Data((0..<144).flatMap { [UInt8(($0%12)*18),45,80] })
+        for i in [0,2] { frames[i].setQuality(CropQuality(data:pixels)) }
+        let plan = SequenceLabPlan(shots:frames)
+        #expect(plan.repeatsFilmView(2,target:box.offsetBy(dx:0.15,dy:0),crop:crop,in:page,against:ids[..<2]))
+        #expect(!plan.repeatsFilmView(2,target:box,crop:crop.insetBy(dx:0.12,dy:0.12),in:page,against:ids[..<2]))
+    }
+}
+
+extension ContextReplayTests {
+    @Test func texturedBackgroundDoesNotDisqualifyReadableDetail() throws {
+        var bytes = [UInt8]()
+        for y in 0..<12 {
+            for x in 0..<12 {
+                let inside = (3...8).contains(x) && (3...8).contains(y)
+                bytes += [125,34,inside ? 65 : 125]
+            }
+        }
+        let map = try #require(CropQuality(data:Data(bytes)))
+        let box = CGRect(x:0.43,y:0.42,width:0.14,height:0.16)
+        #expect(!SequenceLabPlan.readable(box,on:map))
+        #expect(SequenceLabPlan.readable(box,on:map,local:true))
+        var shot = SequenceLabPlan.Shot(url:URL(fileURLWithPath:"/samples/0.jpg"),tags:[],focus:box,pace:1,
+                                        gridNumber:1,aspect:1.5,actionSubject:"play",nativeSize:CGSize(width:10800,height:7200),
+                                        subjects:["play":box],featureKeys:["play"])
+        shot.setQuality(map)
+        var plan = SequenceLabPlan(shots:[shot,landscapePlan().shots[1]])
+        plan.screenPixels = CGSize(width:6144,height:3456)
+        let beat = SequenceLabPlan.Beat(lead:0,panels:[0,~0,1],seconds:3,chapter:"",choices:[0:0,1:0],
+                                        leadShare:0.55,inspection:true)
+        var steps = [beat]
+        plan.promoteDetail(&steps,avoiding:box)
+        #expect(steps == [beat])
+        plan.promoteDetail(&steps,avoiding:nil)
+        #expect(steps[0].matched[~0] == box)
+        #expect(steps[0].panels == beat.panels)
+        let cap = try #require(steps[0].detailCeilings[~0])
+        #expect(cap > plan.zoom)
+        #expect(cap * (6144*(1-steps[0].leadShare)) <= 8192.01)
+    }
+}
+
+extension ContextReplayTests {
+    @Test func editorWeightsVisibleAreaAndRespectsChapterBoundary() throws {
+        let ball = CGRect(x:0.1,y:0.2,width:0.20,height:0.24)
+        let kite = ball.offsetBy(dx:0.50,dy:0.18)
+        var shot = SequenceLabPlan.Shot(url:URL(fileURLWithPath:"/example.jpg"),tags:[],focus:ball,pace:1,
+                                       gridNumber:1,aspect:1.5,nativeSize:CGSize(width:12000,height:8000),
+                                       subjects:["ball":ball,"kite":kite])
+        shot.setQuality(CropQuality(data:Data(Array(repeating:[UInt8(120),40,85],count:144).flatMap { $0 })))
+        var plan = SequenceLabPlan(shots:[shot])
+        plan.screenPixels = CGSize(width:6144,height:3456)
+        func page(_ chapter:String) -> SequenceLabPlan.Beat {
+            .init(lead:0,panels:[0,~0],seconds:4,chapter:chapter,leadShare:0.5,inspection:true,matched:[~0:ball])
+        }
+        let view = plan.exposure(page("A"),story:true)
+        #expect(view.seconds["ball"] == 2)
+        var edit = [page("A"),page("A"),page("B")]
+        let baseline = edit
+        plan.editExposure(&edit,story:true,detail:.study)
+        #expect(edit[1].matched[~0] == kite)
+        #expect(edit[2] == baseline[2])
+        var again = baseline
+        plan.editExposure(&again,story:true,detail:.study)
+        #expect(again == edit)
+        plan.mix = .profile
+        var control = baseline
+        plan.editExposure(&control,story:true,detail:.study)
+        #expect(control == baseline)
+        #expect(plan.readingTime(control[0],story:true,hold:.long) > plan.readingTime(control[0],story:true))
+    }
+
+    @Test func editorPreferencesRoundTrip() throws {
+        let key = "test.editor."+UUID().uuidString
+        let store = try #require(UserDefaults(suiteName:key))
+        defer { store.removePersistentDomain(forName:key) }
+        var settings = ContextSettings()
+        settings.closeRate = .more
+        settings.nativeRate = .rare
+        settings.mix = .explore
+        settings.accent = .action
+        settings.hold = .long
+        settings.save(to:store)
+        #expect(ContextSettings.load(from:store) == settings)
+    }
+}
+
+extension ContextReplayTests {
+    @Test func editorReleasesMirroredBridgeWithoutDroppingAnchor() {
+        let plan = landscapePlan()
+        let opening = SequenceLabPlan.Beat(lead:1,panels:[1,0],seconds:0,chapter:"")
+        let exit = SequenceLabPlan.Beat(lead:1,panels:[1,2],seconds:0,chapter:"")
+        let entry = SequenceLabPlan.Beat(lead:2,panels:[2,1],seconds:0,chapter:"")
+        var beats = [opening,exit,entry]
+        plan.editExposure(&beats,story:false,detail:.study)
+        #expect(beats[1].panels == [1] && beats[1].settled)
+        #expect(beats[0] == opening && beats[2] == entry)
+        var preview = exit
+        preview.cut = .preview("event")
+        var authored = [opening,preview,entry]
+        plan.editExposure(&authored,story:false,detail:.study)
+        #expect(authored == [opening,preview,entry])
+    }
+}
+
+extension ContextReplayTests {
+    @Test func nativeAccentKeepsSubjectAndReadingOrder() throws {
+        let box = CGRect(x:0.46,y:0.44,width:0.105,height:0.14)
+        var shot = SequenceLabPlan.Shot(url:URL(fileURLWithPath:"/sample.jpg"),tags:[],focus:box,pace:1,
+            gridNumber:1,aspect:1.4,actionSubject:"ball",nativeSize:CGSize(width:14000,height:10000),
+            subjects:["ball":box],featureKeys:["ball"])
+        let screen = CGSize(width:6144,height:3456)
+        let beat = SequenceLabPlan.Beat(lead:0,panels:[0,~0],seconds:3,chapter:"",leadShare:0.52,
+                                        inspection:true,overview:true,matched:[~0:box])
+        let original = Array(repeating:beat,count:5)
+        var steps = original
+        var missing = SequenceLabPlan(shots:[shot])
+        missing.screenPixels = screen
+        missing.nativeAccents(&steps,story:false,detail:.study)
+        #expect(steps == original)
+        let clear = Data(Array(repeating:[UInt8(130),48,90],count:144).flatMap{$0})
+        shot.setQuality(CropQuality(data:clear))
+        var plan = SequenceLabPlan(shots:[shot])
+        plan.screenPixels = screen
+        plan.nativeAccents(&steps,story:false,detail:.balanced)
+        #expect(steps == original)
+        plan.nativeAccents(&steps,story:false,detail:.study)
+        #expect(steps.map(\.panels) == original.map(\.panels))
+        #expect(steps.compactMap(\.nativeCell) == [1])
+        let crop = try #require(steps[0].pageCrops[~0])
+        let cell = SequenceLab.slots(count:2,size:screen,share:0.52,fraction:1,nested:false,columns:false)[1]
+        #expect(abs(crop.width*14000-cell.width) < 0.01)
+        #expect(abs(crop.height*10000-cell.height) < 0.01)
+        #expect(crop.contains(box.insetBy(dx:-0.007,dy:-0.01)))
+        var replay = original
+        plan.nativeAccents(&replay,story:false,detail:.study)
+        #expect(steps == replay)
+        plan.nativeRate = .off
+        replay = original
+        plan.nativeAccents(&replay,story:false,detail:.study)
+        #expect(replay == original)
+        plan.nativeRate = .normal
+        plan.mix = .profile
+        replay = original
+        plan.nativeAccents(&replay,story:false,detail:.study)
+        #expect(replay == original)
+        plan.mix = .balanced
+        shot.setQuality(CropQuality(data:Data(repeating:1,count:clear.count)))
+        plan = SequenceLabPlan(shots:[shot])
+        plan.screenPixels = screen
+        plan.nativeAccents(&replay,story:false,detail:.study)
+        #expect(replay == original)
+        shot.setQuality(CropQuality(data:clear))
+        plan = SequenceLabPlan(shots:[shot])
+        plan.screenPixels = screen
+        var chapter = Array(repeating:beat,count:25)
+        plan.nativeAccents(&chapter,story:true,detail:.detailed)
+        #expect(chapter.indices.filter { chapter[$0].nativeCell != nil } == [0,12,24])
+    }
+}
+
+extension ContextReplayTests {
+    @Test func screenShapedOutlierKeepsItsEdges() throws {
+        var frames = landscapePlan().shots
+        frames[3].nativeSize = CGSize(width:3840,height:2161)
+        frames[3].aspect = 3840.0/2161
+        var plan = SequenceLabPlan(shots:frames)
+        plan.screenPixels = CGSize(width:6144,height:3456)
+        #expect(plan.fullPage(3))
+        #expect(!plan.fullPage(2))
+        frames[2].standalone = true
+        var protected = SequenceLabPlan(shots:frames)
+        protected.screenPixels = plan.screenPixels
+        #expect(protected.fullPage(2))
+        let reel = plan.reel(anchors:0..<5,width:0,limit:0,detail:.study)
+        let steps = try #require(reel[3])
+        #expect(steps.map(\.panels) == [[3]])
+        #expect(steps.first?.pageCrops[3] == CGRect(x:0,y:0,width:1,height:1))
+        #expect(!plan.window(2,size:5,limit:0).panels.contains(3))
+        #expect(plan.window(2,size:5,limit:5).panels.contains(3))
+        let story = plan.timeline(stages:[],limit:0,detail:.study,replayWidth:nil)
+        #expect(story.filter{$0.lead == 3}.map(\.panels) == [[3]])
+    }
+
+    @Test func wideOverviewCanShareAColumn() throws {
+        let plan = landscapePlan(), screen = try #require(plan.screenPixels)
+        let source = SequenceLabPlan.Beat(lead:2,panels:[2,1,3],seconds:3,chapter:"",leadShare:0.48,inspection:true)
+        let page = try #require(plan.quadrant(source,screen:screen))
+        #expect(page.sourceSet == source.sourceSet)
+        let cells = try #require(page.layout.slots(page.panels,size:screen))
+        #expect(cells[0].size == CGSize(width:3072,height:1728))
+        #expect(cells[1].height == screen.height)
+        #expect(cells[0].intersection(cells[2]).isEmpty)
+        #expect(page.pageCrops.count == 3)
+    }
+}
+
+extension ContextReplayTests {
+    @Test func circleAlwaysOverlaysRealPixels() throws {
+        var shot = landscapePlan().shots[2]
+        let screen = CGSize(width:1600,height:900)
+        let crop = CGRect(x:-1,y:0,width:3,height:1)
+        let photo = CGRect(x:1600.0/3,y:0,width:1600.0/3,height:900)
+        for right in [false,true] {
+            let box = try #require(shot.lensFrame(crop:crop,screen:screen,preferRight:right))
+            #expect(photo.contains(box))
+            #expect(box.width == box.height)
+            #expect((box.midX > photo.midX) == right)
+        }
+        shot.faces = [CGRect(x:0,y:0,width:1,height:1)]
+        #expect(shot.lensFrame(crop:crop,screen:screen,preferRight:false) == nil)
+    }
+}
+
+extension ContextReplayTests {
+    @Test func forecastCrossesShortPassagesInBothDirections() {
+        let frames = (0..<5).map { SequenceLabPlan.Beat(lead:$0,panels:[$0],seconds:2,chapter:"") }
+        let scripts = Dictionary(grouping:frames,by: \.lead)
+        for delta in [-1,1] {
+            let lead = 2-delta
+            let next = SequenceLabPlan.upcoming([frames[lead]],at:0,direction:delta,count:3,scripts:scripts)
+            #expect(next.map(\.lead) == [2,2+delta,2+2*delta])
+            #expect(SequenceLabPlan.upcoming([frames[lead]],at:0,direction:delta,count:3,scripts:[:]).isEmpty)
+        }
+    }
+
+    @Test func sceneEditKeepsRequiredAnglesAndIsReplayable() {
+        let plan = landscapePlan()
+        let original = plan.shots.indices.map { i in
+            SequenceLabPlan.Beat(lead:i,panels:[i,~i],seconds:2,chapter:"A",choices:[i:0],inspection:true)
+        }
+        var first = original, replay = original
+        plan.directScenes(&first,story:true,detail:.study)
+        plan.directScenes(&replay,story:true,detail:.study)
+        #expect(first == replay)
+        #expect(first.map(\.panels) == original.map(\.panels))
+        #expect(first.map(\.choices) == original.map(\.choices))
+        #expect(first.first?.sceneRole == .establish)
+        #expect(first.last?.sceneRole == .release)
+        #expect(first.filter { $0.sceneRole == .accent }.count == 1)
+        var locked = plan
+        locked.mix = .profile
+        var unedited = original
+        locked.directScenes(&unedited,story:true,detail:.study)
+        #expect(unedited == original)
+    }
+
+    @Test func printMatchesOnlyComparableCrops() {
+        var shot = landscapePlan().shots[0]
+        let crop = CGRect(x:0.2,y:0.2,width:0.3,height:0.3)
+        shot.setQuality(CropQuality(data:Data(repeating:110,count:432)))
+        let first = SequenceLabPlan.ViewPrint(2,shot:shot,crop:crop,theme:"cat")
+        #expect(first.repeats(.init(3,shot:shot,crop:crop,theme:"cat")))
+        #expect(!first.repeats(.init(3,shot:shot,crop:crop,theme:"dog")))
+        #expect(!first.repeats(.init(3,shot:shot,crop:crop.insetBy(dx:-0.1,dy:-0.1),theme:"cat")))
+        shot.setQuality(CropQuality(data:Data(repeating:170,count:432)))
+        #expect(!first.repeats(.init(3,shot:shot,crop:crop,theme:"cat")))
+    }
+}
+
+extension ContextReplayTests {
+    @Test func collapseOnlyIdenticalStaticViews() {
+        let plan = landscapePlan()
+        let a = SequenceLabPlan.Beat(lead:1,panels:[1],seconds:2,chapter:"A",overview:true)
+        var moving = a
+        moving.destination = CGRect(x:0.1,y:0.1,width:0.5,height:0.5)
+        var steps = [a,a,moving]
+        plan.directScenes(&steps,story:true,detail:.study)
+        #expect(steps.count == 2)
+        #expect(steps.last?.destination == moving.destination)
+        var crop = a
+        crop.pageCrops[1] = moving.destination
+        #expect(!crop.sameView(as:a))
+    }
+}

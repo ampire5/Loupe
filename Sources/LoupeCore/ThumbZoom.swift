@@ -23,13 +23,19 @@ public struct ThumbZoom: Sendable {
 
     public init(transform: ViewTransform, stops: [ZoomStop], mode: ThumbZoomStops, fixed: Bool = false,
                 breakaway: Double = ZoomStopGesture.defaultBreakaway) {
+        self.init(startScale:transform.scale,stops:ZoomStops.scales(of:stops,for:transform),limits:transform.scaleLimits,
+                  mode:mode,fixed:fixed,breakaway:breakaway)
+    }
+
+    public init(startScale:Double, stops:[ZoomStopScale], limits:ClosedRange<Double>, mode:ThumbZoomStops,
+                fixed:Bool = false, breakaway:Double = ZoomStopGesture.defaultBreakaway) {
         self.mode = fixed ? .halt : mode
-        self.stops = ZoomStops.scales(of: stops, for: transform)
-        limits = transform.scaleLimits
-        halting = ZoomStopGesture(startScale: transform.scale, stops: self.stops, limits: limits, fixed: fixed, breakaway: breakaway)
-        proposed = transform.scale
-        current = transform.scale
-        atLimit = Self.onLimit(transform.scale, limits)
+        self.stops = stops
+        self.limits = limits
+        halting = ZoomStopGesture(startScale:startScale,stops:stops,limits:limits,fixed:fixed,breakaway:breakaway)
+        proposed = startScale
+        current = startScale
+        atLimit = Self.onLimit(startScale,limits)
     }
 
     /// Doublings of the scale for `delta` wheel units of `stepsPerRevolution` per turn (right = positive) at `speed`

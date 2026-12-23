@@ -8,11 +8,11 @@ struct PhotoTransitionPolicyTests {
         #expect(!step(1, 1))
         #expect(step(1.06, 1))
         #expect(!step(1.12, -1))
-        #expect(cadence.durationMS(limit: 500) == 36)
+        #expect(cadence.durationMS(limit: 500) == 160)
         #expect(cadence.cameraRapid)
         #expect(step(1.18, -1))
         #expect(!step(1.24, 1))
-        #expect(cadence.durationMS(limit: 500) == 36)
+        #expect(cadence.durationMS(limit: 500) == 160)
     }
 
     @Test func flowWheelKeepsTimeForTheEffect() {

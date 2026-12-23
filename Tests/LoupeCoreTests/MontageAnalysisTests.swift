@@ -100,14 +100,15 @@ struct MontageAnalysisTests {
         let url = folder.appendingPathComponent("detector.conf")
         try Data("[classes]\nCAT=cat\nBALL=ball\nTOY=toy\n".utf8).write(to: url)
         let setup = DetectorSetup.load(from: url).0
-        try Data(#"{"detail":["ball"],"reserve":["toy"],"person":["cat"],"paired":["wheel"],"inset":["hub"],"contact":["ball"]}"#.utf8)
+        try Data(#"{"detail":["ball"],"reserve":["toy"],"person":["cat"],"paired":["wheel"],"paired-lower-limbs":["shoe","boot"],"inset":["hub"],"contact":["ball"]}"#.utf8)
             .write(to: folder.appendingPathComponent("panel-priorities.json"))
         let configured = DetectorSetup.load(from: url).0
         let framing = DetectorFraming(configured)
         #expect(framing.panelDetails == [SubjectKind(rawValue: "ball")!])
         #expect(framing.panelReserve == [SubjectKind(rawValue: "toy")!])
         #expect(framing.panelPeople == [SubjectKind(rawValue: "cat")!])
-        #expect(framing.pairedKinds == [SubjectKind(rawValue:"wheel")!])
+        #expect(framing.pairedKinds == [SubjectKind(rawValue:"wheel")!,SubjectKind(rawValue:"shoe")!,SubjectKind(rawValue:"boot")!])
+        #expect(framing.lowerBodyPairKinds == [SubjectKind(rawValue:"shoe")!,SubjectKind(rawValue:"boot")!])
         #expect(framing.insetKinds == [SubjectKind(rawValue:"hub")!])
         #expect(framing.contactKinds == [SubjectKind(rawValue:"ball")!])
         #expect(setup.analysisID == configured.analysisID)
@@ -115,6 +116,37 @@ struct MontageAnalysisTests {
 }
 
 extension MontageAnalysisTests {
+    @Test func lowerLimbPairUsesTwoVariantsAndTheVisiblePose() throws {
+        let shoe = try #require(SubjectKind(rawValue:"shoe"))
+        let boot = try #require(SubjectKind(rawValue:"boot"))
+        var rules = DetectorFraming()
+        rules.pairedKinds = [shoe,boot]
+        rules.lowerBodyPairKinds = [shoe,boot]
+        rules.panelDetails = [shoe,boot]
+        let left = CGRect(x:0.16,y:0.75,width:0.08,height:0.1)
+        let right = CGRect(x:0.73,y:0.54,width:0.14,height:0.11)
+        let person = CGRect(x:0.10,y:0.10,width:0.80,height:0.85)
+        var boxes = SubjectBoxes(faces:[],people:[person],objects:[],saliency:[],detections:[
+            .init(kind:shoe,rect:left,score:0.95),.init(kind:boot,rect:right,score:0.93)])
+        boxes.poses = [[9:.init(x:0.40,y:0.33),10:.init(x:0.52,y:0.32),
+                        11:.init(x:0.31,y:0.59),12:.init(x:0.68,y:0.44),
+                        13:.init(x:0.20,y:0.80),14:.init(x:0.80,y:0.59)]]
+        let paired = boxes.pairedForFraming(rules)
+        #expect(paired.detections.count == 1)
+        let combined = try #require(paired.detections.first?.rect)
+        #expect(combined.contains(left.union(right)))
+        #expect(combined.contains(CGPoint(x:0.52,y:0.32)))
+        let scene = MontageEdit.analyze(boxes:boxes,plans:[left,right],options:.init(),pose:true,framing:rules)
+        #expect(scene.paired == [combined])
+        #expect(scene.panelDetails == [combined])
+        #expect(!scene.targets.contains(left) && !scene.targets.contains(right))
+        boxes.poses = nil
+        boxes.people = [CGRect(x:0,y:0,width:0.45,height:1),CGRect(x:0.55,y:0,width:0.45,height:1)]
+        #expect(boxes.pairedForFraming(rules).detections.count == 2)
+        boxes.people = []
+        #expect(boxes.pairedForFraming(rules).detections.first?.rect == left.union(right))
+    }
+
     @Test func nearbyDetailAndSingleFaceCanShareAPortrait() {
         let ball = SubjectKind(rawValue:"ball")!
         let face = CGRect(x:0.42,y:0.12,width:0.16,height:0.14)

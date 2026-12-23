@@ -19,6 +19,7 @@ package typealias PreviewClassifier = @Sendable ([PassivePreview]) async throws 
 
 struct PassiveLibrary {
     var enabled = false
+    var cropQuality = false
     var requiredProviders = Set<String>()
     var fast: PriorityPreview?
     var focus = [PriorityPreview.Item]()
@@ -30,6 +31,7 @@ struct PassiveLibrary {
         let directory: URL
         let location: ThumbnailLocation
     }
+    var sequenceSetup = DetectorSetup()
     var passes = [PassiveDetection]()
     var cursor: Int64?
     var hasWork: Bool { cursor != nil || !pending.isEmpty || !light.isEmpty }
@@ -53,15 +55,17 @@ extension ThumbnailStore {
     }
 
     package func enablePassiveLibrary(_ classifier: PreviewClassifier?, providers: Set<String> = [], detector: DetectorSetup = .init(),
-                                      priority: PriorityPreview? = nil) {
+                                      priority: PriorityPreview? = nil, cropQuality: Bool = false) {
         let fast = priority.flatMap { classifier != nil && providers.contains($0.provider) ? $0 : nil }
         let passes = detector.passes.map { PassiveDetection($0, combined: detector.analysisID) }
-        if passive.enabled, passive.fast?.provider == fast?.provider, passive.requiredProviders == providers,
+        if passive.enabled, passive.cropQuality == cropQuality, passive.fast?.provider == fast?.provider, passive.requiredProviders == providers,
            passive.passes.map(\.key) == passes.map(\.key),
            (passive.classifier == nil) == (classifier == nil) { return }
         passive.worker?.cancel()
         passive.fast = fast
+        passive.cropQuality = cropQuality
         passive.focus = []
+        passive.sequenceSetup = detector
         passive.passes = passes
         passive.cursor = !passes.isEmpty || (classifier != nil && !providers.isEmpty) ? 0 : nil
         passive.deadline = .now + PassiveLibrary.delay
@@ -260,6 +264,22 @@ extension ThumbnailStore {
                 }
                 if !batch.isEmpty, let classifier { try await importPreviews(batch, classifier, db, folder: visit?.directory) }
                 try Task.checkCancellation()
+                if !(await CameraAction.rules.value).isEmpty || !passive.passes.isEmpty {
+                    let changes = try await SequenceEvidence.changes(path:db.subjectIndex.db.path,seed:seed,setup:passive.sequenceSetup)
+                    for offset in stride(from:0,to:changes.count,by:32) {
+                        await Task.yield()
+                        try Task.checkCancellation()
+                        guard activity == .idle, jobs.isEmpty, uncommitted.isEmpty, database() === db else { return }
+                        try db.subjectIndex.applySequence(changes[offset...].prefix(32))
+                        passive.revision &+= 1
+                    }
+                    if !changes.isEmpty, let visit {
+                        NotificationCenter.default.post(name:Self.passiveLabelsChanged,object:visit.directory)
+                    }
+                }
+                if passive.cropQuality {
+                    guard try await measureCrops(seed:seed,db:db) else { return }
+                }
                 if let next { passive.cursor = next }
             } catch {
                 if Task.isCancelled { return }
@@ -358,7 +378,7 @@ extension ThumbnailStore {
               (SELECT json_group_array(analysis) FROM subject_scans WHERE file_id=f.id
                 AND version=\(SubjectBoxes.version) AND applied=1),
               CASE WHEN ?='[]' THEN NOT EXISTS(SELECT 1 FROM library_scores
-                  WHERE file_id=f.id AND provider<>'objects-v1') ELSE 0 END
+                  WHERE file_id=f.id AND provider NOT IN ('objects-v1','sequence-v1')) ELSE 0 END
             FROM files f WHERE folder=(SELECT folder FROM files WHERE id=?)
             """, [.text(required), .text(required), .int(seed)]) { row in
             try Task.checkCancellation()

@@ -81,6 +81,40 @@ public struct JXLDecoder: ImageDecoder {
         }
     }
 
+    /// libjxl still decodes the frame. Keep only the requested output rows
+    /// and columns instead of allocating and uploading a second full image.
+    package func region(_ data:Data, size:PixelSize, rect:CGRect) throws -> (DecodedImage,CGRect) {
+        let bounds = CGRect(x:0,y:0,width:size.width,height:size.height)
+        guard !rect.isEmpty, bounds.contains(rect) else { throw DecodeError.unreadable }
+        let info = try probe(data)
+        guard info.pixelSize == size, info.orientation == .up else { throw DecodeError.unreadable }
+        let box = rect.insetBy(dx:-2,dy:-2).integral.intersection(bounds)
+        let output = PixelSize(width:Int(box.width),height:Int(box.height))
+        return try Session.run(data,forPixels:true,threads:threads) { session in
+            let header = try session.readHeader()
+            guard !header.hasAlpha else { throw DecodeError.unreadable }
+            let (buffer,stride) = try ImageIODecoder.allocateBGRA(width:output.width,height:output.height)
+            let region = OutputRegion(buffer,stride,box)
+            try session.decode(region)
+            return (Self.finish(buffer,bytesPerRow:stride,size:output,header:header,info:info,workers:threads),box)
+        }
+    }
+
+    // Callback spans do not overlap. Only disjoint bytes are written by
+    // concurrent workers. The immutable descriptor lives until FULL_IMAGE.
+    fileprivate final class OutputRegion {
+        let buffer:PageAlignedBuffer
+        let stride:Int, left:Int, top:Int, right:Int, bottom:Int
+        init(_ buffer:PageAlignedBuffer,_ stride:Int,_ box:CGRect) {
+            self.buffer = buffer
+            self.stride = stride
+            left = Int(box.minX)
+            top = Int(box.minY)
+            right = Int(box.maxX)
+            bottom = Int(box.maxY)
+        }
+    }
+
     /// RGBA8 from libjxl in `buffer` to the viewer's premultiplied BGRA, as a `DecodedImage` of `size`, on `workers`
     /// threads at once (the decode's own).
     static func finish(_ buffer: PageAlignedBuffer, bytesPerRow: Int, size: PixelSize, header: Header,
@@ -207,6 +241,29 @@ public struct JXLDecoder: ImageDecoder {
                     return false
                 default:
                     throw DecodeError.unreadable
+                }
+            }
+        }
+
+        fileprivate func decode(_ region:OutputRegion) throws {
+            var format = JxlPixelFormat(num_channels:4,data_type:JXL_TYPE_UINT8,endianness:JXL_NATIVE_ENDIAN,align:0)
+            try withExtendedLifetime(region) {
+                while true {
+                    switch JxlDecoderProcessInput(decoder) {
+                    case JXL_DEC_NEED_IMAGE_OUT_BUFFER:
+                        let status = JxlDecoderSetImageOutCallback(decoder,&format,{ opaque,x,y,count,raw in
+                            guard let opaque, let raw else { return }
+                            let out = Unmanaged<OutputRegion>.fromOpaque(opaque).takeUnretainedValue()
+                            guard y >= out.top, y < out.bottom else { return }
+                            let a = max(x,out.left), b = min(x+count,out.right)
+                            guard a < b else { return }
+                            let offset = (y-out.top)*out.stride + (a-out.left)*4
+                            out.buffer.bytes.advanced(by:offset).copyMemory(from:raw.advanced(by:(a-x)*4),byteCount:(b-a)*4)
+                        },Unmanaged.passUnretained(region).toOpaque())
+                        guard status == JXL_DEC_SUCCESS else { throw DecodeError.unreadable }
+                    case JXL_DEC_FULL_IMAGE: return
+                    default: throw DecodeError.unreadable
+                    }
                 }
             }
         }

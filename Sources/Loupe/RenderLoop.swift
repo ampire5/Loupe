@@ -290,6 +290,8 @@ struct RenderPages: @unchecked Sendable {
     var first: RenderPage
     var second: RenderPage?
     var montage: MontageFrame?
+    var montageImages: [TiledImage]?
+    var montageColors: [ShownColor<ColorLUT>]?
 
     init(first: RenderPage, second: RenderPage? = nil, montage: MontageFrame? = nil) {
         self.first = first
@@ -306,13 +308,17 @@ struct RenderPages: @unchecked Sendable {
 
     /// Whether two page sets show the same images (by identity), page for page.
     func samePictures(as other: RenderPages) -> Bool {
-        first.image === other.first.image && (second == nil) == (other.second == nil)
+        if montageImages != nil || other.montageImages != nil {
+            guard let a = montageImages, let b = other.montageImages,
+                  a.elementsEqual(b, by: { $0 === $1 }) else { return false }
+        }
+        return first.image === other.first.image && (second == nil) == (other.second == nil)
             && second?.image === other.second?.image
     }
 
     /// Whether either page's colour fade is still running at `now`.
     func colorRunning(at now: Double) -> Bool {
-        (first.color?.isRunning(at: now) ?? false) || (second?.color?.isRunning(at: now) ?? false)
+        (montageColors?.contains { $0.isRunning(at: now) } ?? false) || (first.color?.isRunning(at: now) ?? false) || (second?.color?.isRunning(at: now) ?? false)
     }
 }
 
@@ -349,6 +355,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         let shift: Int
         let visible: Bool
         let sharp: Bool
+        let montagePanels: Int
     }
 
     typealias PhotoBenchPresentation = @Sendable (PhotoBenchFrame, PhotoTransitionPresentation.Outcome) -> Void
@@ -572,9 +579,10 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         }
     }
 
-    func clearViewerMotion(_ flight: any ViewerMotion) {
+    func clearViewerMotion(_ flight: any ViewerMotion, keeping montage: MontageFrame? = nil) {
         changeIfNeeded { s in
             guard s.viewerMotion === flight else { return false }
+            if let montage { s.pages.montage = montage }
             s.viewerMotion = nil
             s.inputPhase = InputPhase()
             return true
@@ -844,15 +852,16 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
     /// `isSharp` of every page with an image, each at its own scale.
     private static func isSharp(_ pages: RenderPages, _ transform: ViewTransform) -> Bool {
         if pages.second == nil, let montage = pages.montage, let image = pages.first.image {
-            let oriented = pages.first.orientation.orientedSize(image.grid.imageSize)
-            let size = CGSize(width: oriented.width, height: oriented.height)
-            let finest = image.finestResidentLevel
-            return montage.panels.allSatisfy { tile in
+            return montage.panels.enumerated().allSatisfy { index, tile in
+                let source = pages.montageImages?[index] ?? image
+                let oriented = pages.first.orientation.orientedSize(source.grid.imageSize)
+                let size = CGSize(width: oriented.width, height: oriented.height)
+                let finest = source.finestResidentLevel
                 guard tile.source.width > 0, tile.source.height > 0 else { return true }
                 let scale = max(tile.rect.width / (tile.source.width * size.width),
                                 tile.rect.height / (tile.source.height * size.height))
                 let local = ViewTransform(imageSize: size, viewSize: tile.rect.size, mode: .actual(scale))
-                return local.hasPhotoDetail(finest: finest, levels: image.grid.levelCount,
+                return local.hasPhotoDetail(finest: finest, levels: source.grid.levelCount,
                                             orientedThumbnail: pages.first.orientedThumbnail)
             }
         }
@@ -1376,13 +1385,13 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         }
         let shouldAnimate = snapshot.transitionRetries == 0 && intent?.style == snapshot.transitionStyle
         var motion = photoTransitions?.frame(through: shouldAnimate ? intent : nil,
-                                            owner: snapshot.photoOwner, output: output, at: clock)
+                                            owner: snapshot.photoOwner, output: output, at: clock, commands: commands)
         if motion != nil, !hasCurrentTransition(snapshot) {
             photoTransitions?.interrupt()
             motion = nil
         }
         let transform = motion?.transform(snapshot.transform) ?? snapshot.transform
-        let pictures = motion?.frozenPictures ?? drawPages(snapshot, transform: transform, pair: pair, at: drawTime,
+        let pictures = motion?.frozenPictures ?? drawPages(snapshot, transform: transform, pair: pair, at: drawTime, fraction: motion?.fraction ?? 1,
                                                              into: commands, target: motion?.incoming ?? target)
         if let frame = motion, let intent {
             let clip = frame.transitionClip
@@ -1392,7 +1401,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
             let expectedSecond = frame.fraction > 0 && photoPixelsVisible(snapshot.pages.second, pictureDrawn: true,
                                                                          transform: transform, within: clip)
             let lostPictures = (expectedFirst && !pictures.first) || (expectedSecond && !pictures.second)
-            let flowNeedsPixels = frame.fraction > 0 && frame.fraction < 1 && frame.flow != nil
+            let flowNeedsPixels = (frame.fraction > 0 || frame.prewarmFlow) && frame.fraction < 1 && frame.flow != nil
                 && frame.frozenPictures == nil && !pictures.first && !pictures.second
             if lostPictures || flowNeedsPixels {
                 retryWithoutComposite(commands, generation: intent.generation, retries: snapshot.transitionRetries)
@@ -1407,6 +1416,14 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
                 photoTransitions?.interrupt()
             } else if pictures.first || pictures.second {
                 frame.freeze(pictures: pictures, transform: transform)
+                if let flow = frame.flow, frame.prewarmFlow, frame.fraction == 0, flow.result != nil,
+                   flow.preparation.proof.outcome == nil || flow.preparation.proof.outcome == .skipped,
+                   let duplicate = flow.preparation.registerFrame() {
+                    let proof = flow.preparation.proof
+                    _ = PhotoTransitionPresentation(commands:commands,drawable:drawable) { outcome in
+                        proof.completed(outcome,duplicate:duplicate)
+                    }
+                }
                 if let flow = frame.flow, frame.fraction > 0, intent.scrub == nil,
                    flow.presentation.outcome == nil || flow.presentation.outcome == .skipped {
                     let proof = flow.presentation
@@ -1425,7 +1442,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
                               montage: snapshot.pages.montage)
             || photoPixelsVisible(snapshot.pages.second, pictureDrawn: pictures.second, transform: transform, within: nil) {
             captured = photoTransitions?.record(owner: owner, output: output, generation: snapshot.generation,
-                                                stable: snapshot.opening == nil && !snapshot.pages.colorRunning(at: drawTime),
+                                                stable: snapshot.opening == nil && viewerMotion == nil && !snapshot.pages.colorRunning(at: drawTime),
                                                 target: target, commands: commands, drawable: drawable) == true
         } else {
             captured = false
@@ -1497,7 +1514,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         if let observe = snapshot.photoBench {
             let frame = PhotoBenchFrame(owner: snapshot.photoOwner, encodedAt: drawTime, size: viewSize, captured: captured,
                 fraction: motion?.fraction, shift: motion?.shift ?? 0, visible: painted,
-                sharp: painted && pictures.detail)
+                sharp: painted && pictures.detail, montagePanels: snapshot.pages.montage?.panels.count ?? 0)
             _ = PhotoTransitionPresentation(commands: commands, drawable: drawable) { observe(frame, $0) }
         }
         if allowTransition, motion == nil, transform == snapshot.transform,
@@ -1612,7 +1629,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
               PhotoTransitionRenderer.canCapture(target) else { return nil }
         var output = PhotoTransitionRenderer.Output(epoch: snapshot.transitionEpoch,
             width: target.width, height: target.height, space: space)
-        if snapshot.transitionStyle.blends, space.name != CGColorSpace.sRGB, space.name != CGColorSpace.displayP3 {
+        if space.name != CGColorSpace.sRGB, space.name != CGColorSpace.displayP3 {
             guard let image = snapshot.pages.leadImage, image.colorSpace == space, let curve = image.curve else { return nil }
             if case .table = curve {
                 guard let transfer = image.photoTransfer else { return nil }
@@ -1769,7 +1786,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
     /// page off screen or without an image leaves its part to the background (the first page off screen only clears).
     /// A single page draws as it always has. No pages, or held: just the background.
     private func drawPages(_ snapshot: Snapshot, transform: ViewTransform, pair: PairColorSpace,
-                           at now: Double, into commands: MTLCommandBuffer,
+                           at now: Double, fraction: Double, into commands: MTLCommandBuffer,
                            target: MTLTexture) -> (first: Bool, second: Bool, detail: Bool) {
         guard let renderer else { return (false, false, false) }
         guard !snapshot.held else {
@@ -1786,16 +1803,20 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
             // The slide transition translates the incoming photo in drawable coordinates.
             let original = snapshot.transform.viewPoint(forImage: .zero)
             let moved = transform.viewPoint(forImage: .zero)
-            let tiles = moved == original ? montage.panels : montage.panels.map {
+            let tiles = moved == original ? montage.presentation(fraction) : montage.panels.map {
                 MontageTile(rect: $0.rect.offsetBy(dx: moved.x - original.x, dy: moved.y - original.y),
                             source: $0.source)
             }
             if let levels = renderer.encodeMontage(image: image, orientation: page.orientation, panels: tiles,
                                                    softness: montage.softness, curved: montage.curved,
-                                                   sharpReflections: montage.sharpReflections, fold: montage.fold, foldOpacity: montage.foldOpacity,
+                                                   panelImages: snapshot.pages.montageImages,
+                                                   panelColors: snapshot.bypassColour ? nil : snapshot.pages.montageColors?.map { colorFrame($0,at:now) },
+                                                   mirrorContextMargins: montage.mirrorContextMargins,
+                                                   sharpReflections: montage.sharpReflections, fold: montage.fold, foldOpacity: montage.foldOpacity, layout: montage.layoutMask,
                                                    into: commands, target: target) {
-                let detail = levels.allSatisfy {
-                    $0.transform.hasPhotoDetail(finest: $0.level, levels: image.grid.levelCount,
+                let detail = levels.enumerated().allSatisfy { index, level in
+                    let source = snapshot.pages.montageImages?[index] ?? image
+                    return level.transform.hasPhotoDetail(finest: level.level, levels: source.grid.levelCount,
                                                 orientedThumbnail: page.orientedThumbnail)
                 }
                 return (true, false, detail)

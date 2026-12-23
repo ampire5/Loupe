@@ -42,6 +42,28 @@ enum ViewerMontageAction: Equatable {
     private var tuningPage: MontageQuickTuningPanel?
     private var tuningPopover: NSPopover?
     private let tuningButton = NSButton()
+    var onContext: ((Int) -> Void)?
+    var onDetail: ((ContextSettings.Detail) -> Void)?
+    private let depth = NSSlider(value:1,minValue:0,maxValue:3,target:nil,action:nil)
+    private let depthLabel = NSTextField(labelWithString:"Balanced")
+
+    @objc private func detailChanged(_ sender: NSSlider) {
+        guard let value = ContextSettings.Detail(rawValue:sender.integerValue) else { return }
+        onDetail?(value)
+    }
+
+    func updateDetail(_ value: ContextSettings.Detail) {
+        if depth.integerValue != value.rawValue { depth.integerValue = value.rawValue }
+        depthLabel.stringValue = value.title
+        depth.setAccessibilityValueDescription(value.title)
+        depth.toolTip = "Detail · " + value.title + " — Explore more angles before the next photo"
+    }
+
+    @objc private func contextClicked(_ sender: NSToolbarItemGroup) {
+        onContext?(sender.selectedIndex)
+    }
+    func updateContext(_ index: Int) { select(index, in: .context) }
+    func updateTransport(_ sample: MontageReadout) { statusView.updateTransport(sample) }
     var onCollageChange: ((MontageOptions) -> Void)?
     private var collageOptions = MontageOptions()
     private var collageAvailable = false
@@ -54,7 +76,7 @@ enum ViewerMontageAction: Equatable {
 
     private enum Item: String, CaseIterable {
         case back, navigation, zoom, zoomSet, zoomModes, smartModes, cinemaModes, keepZoom, smartZoom, status, comparison, layout, transitions
-        case collage, quickTuning, autoColour, strength, vibranceSwitch, vibrance, neighbors, strip, stats, scaling
+        case context, detail, collage, quickTuning, autoColour, strength, vibranceSwitch, vibrance, neighbors, strip, stats, scaling
 
         var identifier: NSToolbarItem.Identifier { .init("viewer.\(rawValue)") }
         var priority: Int {
@@ -63,6 +85,8 @@ enum ViewerMontageAction: Equatable {
             case .back: 120
             case .zoomSet: 110
             case .zoom: 100
+            case .context: 105
+            case .detail: 104
             case .collage: 96
             case .navigation: 90
             case .zoomModes, .smartModes, .cinemaModes: 80
@@ -105,7 +129,7 @@ enum ViewerMontageAction: Equatable {
     /// AppKit centres the status relative to the window when space allows;
     /// its compact layout and visibility priority handle narrower windows.
     private static let order: [NSToolbarItem.Identifier] = [
-        Item.back, .navigation, .comparison, .zoom, .zoomSet, .zoomModes, .collage, .keepZoom, .smartZoom,
+        Item.back, .navigation, .comparison, .zoom, .zoomSet, .zoomModes, .context, .detail, .collage, .keepZoom, .smartZoom,
     ].map(\.identifier) + [Item.status.identifier, .flexibleSpace] + [
         Item.layout, .transitions, .quickTuning, .autoColour, .strength, .vibranceSwitch, .vibrance, .neighbors, .strip, .stats, .scaling,
     ].map(\.identifier)
@@ -190,6 +214,32 @@ enum ViewerMontageAction: Equatable {
                                  action: #selector(cinemaClicked(_:)))
             controls.label = "Cinema controls"
             return controls
+        case .context:
+            let control = group(item, [("photo", "Single", "Context · Current photo"),
+                ("rectangle.stack", "Window", "Context · Scroll through neighbors, set window size in SmartZoom → Collage"),
+                ("film", "Story / Compilation", "One folder keeps grid order. Several folders form themed chapters. Choose themes and effects in SmartZoom → Collage.")],
+                mode: .selectOne, action: #selector(contextClicked(_:)))
+            control.selectedIndex = 0
+            return control
+        case .detail:
+            depth.controlSize = .small
+            depth.numberOfTickMarks = ContextSettings.Detail.allCases.count
+            depth.allowsTickMarkValuesOnly = true
+            depth.target = self
+            depth.action = #selector(detailChanged(_:))
+            depth.setAccessibilityLabel("Viewing detail")
+            depth.identifier = .init("context.toolbar.detail")
+            depthLabel.font = .systemFont(ofSize:11,weight:.medium)
+            depthLabel.alignment = .center
+            let row = NSStackView(views:[depth,depthLabel])
+            row.spacing = 4
+            depth.widthAnchor.constraint(equalToConstant:72).isActive = true
+            depthLabel.widthAnchor.constraint(equalToConstant:54).isActive = true
+            let control = NSToolbarItem(itemIdentifier:item.identifier)
+            control.label = "Viewing detail"
+            control.isBordered = false
+            control.view = row
+            return control
         case .collage:
             let name = "Collage"
             collageButton.image = image("rectangle.split.2x2", name)
@@ -357,7 +407,8 @@ enum ViewerMontageAction: Equatable {
 
     private var toolbarOrder: [NSToolbarItem.Identifier] {
         Self.order.filter {
-            ($0 != Item.neighbors.identifier || actions.neighbors != nil)
+            (![Item.context.identifier,Item.detail.identifier].contains($0) || (MissionWorkspace.contextEditorEnabled && actions.montage != nil))
+                && ($0 != Item.neighbors.identifier || actions.neighbors != nil)
                 && (actions.montage != nil || ($0 != Item.layout.identifier && $0 != Item.transitions.identifier && $0 != Item.quickTuning.identifier && $0 != Item.collage.identifier))
         }
     }
@@ -402,9 +453,9 @@ enum ViewerMontageAction: Equatable {
         if abs(slider.doubleValue - value) > 0.004, NSApp.currentEvent?.type != .leftMouseDragged { slider.doubleValue = value }
     }
 
-    func updateStatus(_ status: ImageStatus, zoomMode: ZoomMode? = nil) {
+    func updateStatus(_ status: ImageStatus, zoomMode: ZoomMode? = nil, director: DirectorStatus? = nil) {
         updateZoomControls(status, zoomMode: zoomMode)
-        statusView.update(status, zoomMode: zoomMode)
+        statusView.update(status, zoomMode: zoomMode, director: director)
         if let item = items[Item.status.identifier], item.maxSize.width != statusView.preferredWidth {
             updateWidthBudget()
             item.maxSize = NSSize(width: statusView.preferredWidth, height: ViewerToolbarStatusView.height)
@@ -415,7 +466,8 @@ enum ViewerMontageAction: Equatable {
         let smartMode = status.zoomDetails?.mode ?? .off
         let hasPhoto = status.photo != nil
         if !hasPhoto { collagePopover?.performClose(nil) }
-        for item in [Item.zoom, .zoomSet, .zoomModes, .smartModes, .cinemaModes, .keepZoom, .smartZoom, .neighbors, .layout, .transitions] {
+        depth.isEnabled = hasPhoto
+        for item in [Item.zoom, .context, .zoomSet, .zoomModes, .smartModes, .cinemaModes, .keepZoom, .smartZoom, .neighbors, .layout, .transitions] {
             if let control = items[item.identifier], control.isEnabled != hasPhoto { control.isEnabled = hasPhoto }
         }
         select(ZoomWorkflow(mode: smartMode, cinematic: status.zoomDetails?.cinematic == true).rawValue, in: .zoomSet)
@@ -426,7 +478,8 @@ enum ViewerMontageAction: Equatable {
             keep.setSelected(keeping, at: 0)
         }
         let workflow = ZoomWorkflow(mode: smartMode, cinematic: status.zoomDetails?.cinematic == true)
-        showZoomModes(workflow == .manual ? .zoomModes : workflow == .cinema && actions.montage != nil ? .cinemaModes : .smartModes)
+        let transport = actions.montage != nil && workflow == .cinema
+        showZoomModes(transport ? .cinemaModes : workflow == .manual ? .zoomModes : .smartModes)
         if let control = items[Item.quickTuning.identifier] {
             let hidden = workflow == .manual || !hasPhoto
             if control.isHidden != hidden {
@@ -437,11 +490,17 @@ enum ViewerMontageAction: Equatable {
     }
 
     func updateMontage(playing: Bool, transitions: Bool) {
-        if let button = (items[Item.cinemaModes.identifier] as? NSToolbarItemGroup)?.subitems.first {
+        if let group = items[Item.cinemaModes.identifier] as? NSToolbarItemGroup,
+           let button = group.subitems.first {
             let label = playing ? "Pause" : "Play"
             if button.label != label {
                 button.label = label
                 button.image = image(playing ? "pause.fill" : "play.fill", label)
+                button.toolTip = label + " montage"
+                if let segments = group.view as? NSSegmentedControl, segments.segmentCount > 0 {
+                    segments.setImage(button.image, forSegment: 0)
+                    segments.setToolTip(button.toolTip, forSegment: 0)
+                }
             }
         }
         if let toggle = items[Item.transitions.identifier] as? NSToolbarItemGroup,
@@ -813,7 +872,7 @@ enum ViewerMontageAction: Equatable {
     func popoverDidClose(_ notification: Notification) { onClose?() }
 
     override func loadView() {
-        let size = NSSize(width: 300, height: 485)
+        let size = NSSize(width: 300, height: 510)
         view = NSView(frame: NSRect(origin: .zero, size: size))
         preferredContentSize = size
         controls.translatesAutoresizingMaskIntoConstraints = false

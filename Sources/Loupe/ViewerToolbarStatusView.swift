@@ -52,6 +52,12 @@ struct ViewerStatusChoices {
     private let groupLabel = NSTextField(labelWithString: "Group")
     private let dividers = [NSView(), NSView()]
     private let progress = NSView()
+    private let cutClock = CutClockView()
+    func updateTransport(_ sample: MontageReadout) {
+        let hidden = cutClock.isHidden
+        cutClock.update(sample)
+        if hidden != cutClock.isHidden { needsLayout = true }
+    }
     private var status = ImageStatus()
     private var zoomTitle = "100%"
     private var percentTitle = "100%"
@@ -105,6 +111,7 @@ struct ViewerStatusChoices {
         progress.wantsLayer = true
         progress.layer?.backgroundColor = ProCameraStyle.secondary.cgColor
         glass.contentView.addSubview(progress)
+        glass.contentView.addSubview(cutClock)
         heightAnchor.constraint(equalToConstant: Self.height).isActive = true
         toolTip = "Current photo, EXIF and zoom controls"
     }
@@ -139,8 +146,10 @@ struct ViewerStatusChoices {
         if window == nil { dismissPopover() }
     }
 
-    func update(_ new: ImageStatus, zoomMode: ZoomMode? = nil) {
-        guard !hasStatus || new != status || zoomMode != shownZoomMode else { return }
+    private var director: DirectorStatus?
+    func update(_ new: ImageStatus, zoomMode: ZoomMode? = nil, director: DirectorStatus? = nil) {
+        guard !hasStatus || new != status || zoomMode != shownZoomMode || self.director != director else { return }
+        self.director = director
         shownZoomMode = zoomMode
         hasStatus = true
         if new.photo != status.photo {
@@ -157,15 +166,15 @@ struct ViewerStatusChoices {
         set(titleLabel, new.title.isEmpty ? "Loupe" : new.title)
         titleLabel.textColor = ProCameraStyle.color(new.titleTone, monochrome: false)
         // A root-volume display-name lookup would perform synchronous I/O. The pure path label suffices here.
-        set(folderLabel, new.note ?? new.folder.map { StatsLine.folderName(of: $0, volumeName: nil) } ?? "")
+        set(folderLabel, director?.position ?? new.note ?? new.folder.map { StatsLine.folderName(of: $0, volumeName: nil) } ?? "")
         folderLabel.textColor = ProCameraStyle.color(new.note == nil ? .quiet : new.noteTone, monochrome: false)
-        folderLabel.toolTip = new.note ?? new.folder?.path
+        folderLabel.toolTip = director?.hint ?? new.note ?? new.folder?.path
         set(positionButton, new.value(.position) ?? "—")
         positionButton.toolTip = new.value(.position).map { "Go to Photo (\($0))" } ?? "Go to Photo"
         positionButton.setAccessibilityValue(new.value(.position))
         let metadata = ([new.resolutionText] + [ImageStatus.Kind.megapixels, .format, .fileSize].map { new.value($0) })
             .compactMap { $0 }.joined(separator: " · ")
-        set(metadataButton, metadata.isEmpty ? "Photo info" : metadata)
+        set(metadataButton, director?.caption.title ?? (metadata.isEmpty ? "Photo info" : metadata))
         metadataButton.contentTintColor = new.stale ? ProCameraStyle.secondary : ProCameraStyle.primary
         let timings = [new.decodeMilliseconds.map { "Decode \($0) ms" }, new.upscale?.milliseconds.map { "Upscale \($0) ms" }]
             .compactMap { $0 }.joined(separator: " · ")
@@ -178,7 +187,7 @@ struct ViewerStatusChoices {
             set(exposureLabels[i], i < parts.count ? parts[i] : "")
             exposureLabels[i].textColor = new.stale ? ProCameraStyle.secondary : ProCameraStyle.primary
         }
-        set(noExposure, exposure.map { $0.parts.isEmpty ? $0.value : "" }
+        set(noExposure, director?.caption.description ?? exposure.map { $0.parts.isEmpty ? $0.value : "" }
             ?? (new.photo == nil ? "—" : (new.pending.contains(.exposure) || (metadata.isEmpty && new.titleTone != .warning)) ? "Reading EXIF…" : "No EXIF"))
         if let zoom = zoomDetails {
             set(profileButton, zoom.profile)
@@ -269,6 +278,11 @@ struct ViewerStatusChoices {
         super.layout()
         let preferred = preferredSections
         let width = min(bounds.width, preferredWidth)
+        if let director {
+            let compact = width < 550 || zoomDetails?.mode ?? .off == .off
+            set(folderLabel, compact ? director.compact : director.position)
+            folderLabel.toolTip = director.hint
+        }
         glass.frame = NSRect(x: 0, y: 0, width: width, height: Self.height)
         for label in exposureLabels { label.isHidden = exposure?.parts.isEmpty != false || label.stringValue.isEmpty }
         noExposure.isHidden = exposure?.parts.isEmpty == false
@@ -301,7 +315,14 @@ struct ViewerStatusChoices {
         metadataButton.isHidden = false
         metadataButton.frame = NSRect(x: captureRect.minX + 8, y: top, width: captureWidth - 16, height: row)
         noExposure.frame = NSRect(x: captureRect.minX + 8, y: bottom, width: captureWidth - 16, height: row)
-        layoutExposure(x: captureRect.minX + 8, width: captureWidth - 16, gap: 8)
+        if let director {
+            for label in exposureLabels { label.isHidden = true }
+            noExposure.isHidden = false
+            noExposure.toolTip = director.hint
+        } else {
+            noExposure.toolTip = nil
+            layoutExposure(x: captureRect.minX + 8, width: captureWidth - 16, gap: 8)
+        }
         let left = zoomRect.minX + 8, right = zoomRect.maxX - 8
         let inner = max(0, right - left)
         let labelled = inner >= 200
@@ -310,6 +331,14 @@ struct ViewerStatusChoices {
         let valueX = left + caption
         profileLabel.frame = NSRect(x: left, y: top, width: caption, height: row)
         groupLabel.frame = NSRect(x: left, y: bottom, width: caption, height: row)
+        zoomButton.isHidden = !cutClock.isHidden
+        if !cutClock.isHidden {
+            groupLabel.isHidden = true
+            groupButton.isHidden = true
+            profileButton.frame = NSRect(x: valueX, y: top, width: inner - caption, height: row)
+            cutClock.frame = NSRect(x: left, y: bottom, width: inner, height: row)
+            return
+        }
         let percentWidth = min(preferredZoomWidth, inner * 0.70)
         set(zoomButton, percentWidth < preferredZoomWidth ? percentTitle : zoomTitle)
         zoomButton.frame = NSRect(x: right - percentWidth, y: top, width: percentWidth, height: row)
@@ -329,7 +358,9 @@ struct ViewerStatusChoices {
         labelsButton.isHidden = !labelsButton.isEnabled || width < 180
         labelsButton.frame = NSRect(x: compactInfo.frame.maxX + 3, y: top, width: 18, height: row)
         let titleX = (labelsButton.isHidden ? compactInfo : labelsButton).frame.maxX + 3
-        let zoomWidth = min(preferredZoomWidth, width * 0.42)
+        zoomButton.isHidden = !cutClock.isHidden
+        let zoomWidth = cutClock.isHidden ? min(preferredZoomWidth, width * 0.42) : min(185, width * 0.62)
+        cutClock.frame = NSRect(x: right - zoomWidth, y: top, width: zoomWidth, height: row)
         set(zoomButton, zoomWidth < preferredZoomWidth ? percentTitle : zoomTitle)
         zoomButton.frame = NSRect(x: right - zoomWidth, y: top, width: zoomWidth, height: row)
         titleLabel.frame = NSRect(x: titleX, y: top, width: max(0, zoomButton.frame.minX - gap - titleX), height: row)

@@ -171,9 +171,12 @@ package struct MontageEdit: Sendable {
   // room for a useful nested detail (1.4x plus framing margin) or width fit.
   // Keep the native ceiling on large files and bound extreme window ratios.
   package static func landscapeAllowance(_ source: CGSize, _ pixels: CGSize) -> CGFloat? {
-    guard source.width > source.height, source.height > 0, pixels.height >= source.height,
+    guard source.width > source.height, source.height > 0, pixels.height > 0,
           pixels.width >= source.width else { return nil }
     let fit = min(pixels.width / source.width, pixels.height / source.height)
+    // A width fit may require enlargement even when the image is slightly
+    // taller than the display. Preserve native resolution on large originals.
+    guard fit * 1.55 > 1 else { return nil }
     return min(1.8 * fit, max(1.55 * fit, pixels.width / source.width))
   }
 
@@ -184,8 +187,7 @@ package struct MontageEdit: Sendable {
   }
 
   package static func limitPixels(
-    _ frame: consuming [SIMD4<Float>], source: CGSize, pixels: CGSize, manual: Bool = false,
-    maximumScale: CGFloat? = nil
+    _ frame: consuming [SIMD4<Float>], source: CGSize, pixels: CGSize, manual: Bool = false
   ) -> [SIMD4<Float>] {
     var f = consume frame
     guard source.width > 0, source.height > 0, pixels.width > 0, pixels.height > 0,
@@ -195,7 +197,7 @@ package struct MontageEdit: Sendable {
     // Small files may already be enlarged by Fit. Do not force them
     // into a tiny inset. Explicit inspection stays available for them.
     if manual && room < 1 { return f }
-    let allowance = min(pixelAllowance(source,pixels), maximumScale ?? .infinity)
+    let allowance = pixelAllowance(source,pixels)
     let x = Float(pixels.width / source.width / allowance) / f[0].x
     let y = Float(pixels.height / source.height / allowance) / f[0].y
     for i in 1...Int(f[0].w) {
@@ -224,15 +226,14 @@ package struct MontageEdit: Sendable {
       }
     }
     package var pixelRoom: CGFloat?
-    package var maximumFitScale: CGFloat?
+    package var widthOpening: CGRect?
     package func ceiling(_ nominal: CGFloat) -> CGFloat {
-      let limit = maximumFitScale ?? .infinity
-      if emphasis == .wide { return min(limit, 1.36, max(1, pixelRoom ?? 1.36)) }
-      guard let room = pixelRoom else { return min(limit, nominal) }
-      if room < 1 { return min(limit, 1.16) }
+      if emphasis == .wide { return min(1.36, max(1, pixelRoom ?? 1.36)) }
+      guard let room = pixelRoom else { return nominal }
+      if room < 1 { return 1.16 }
       // Use native detail for large files. The subject and the per-panel pixel
       // clamp still set the actual crop. Keep the pace boost bounded separately.
-      return min(limit, room, nominal + 0.88 * max(0, room - nominal))
+      return min(room, nominal + 0.88 * max(0, room - nominal))
     }
     package var boost: CGFloat { min(2.5, max(1, ceiling(2.35) / 2.35)) }
     package func isDetail(_ r: CGRect) -> Bool {
@@ -294,6 +295,13 @@ package struct MontageEdit: Sendable {
       }
     }
     package var panelDetails = [CGRect]()
+
+    /// A subject which already fills most of the original photo is a strong standalone shot.
+    package var dominantCloseUp: CGRect? {
+      guard let subject = semantic ?? targets.first,
+            subject.width >= 0.65, subject.height >= 0.65 else { return nil }
+      return subject
+    }
 
     /// Compare useful magnification with a full-screen fit. The leading
     /// subject is independent of which side the supporting cells occupy.
@@ -438,6 +446,7 @@ package struct MontageEdit: Sendable {
     package var members: [CGRect] = []
     package var body: CGRect?
     package var targets: [CGRect] = []
+    package var eventTarget: CGRect?
     package var roles: [Role] = []
     package func role(_ r: CGRect) -> Role {
       guard let i = targets.firstIndex(of: r) else { return .detail }
@@ -683,14 +692,14 @@ package struct MontageEdit: Sendable {
     }
     let first = path.first!
     let group = path.reduce(first) { $0.union($1) }
-    let start = crop(group, 1)
+    let start = scene.widthOpening ?? crop(group, 1)
     var current = start
     func add(
       _ kind: Kind, _ end: CGRect, _ seconds: Double, _ target: CGRect,
       from: CGRect? = nil, vertical: Bool = false, reverse: Bool = false, extra: CGRect? = nil
     ) {
       let time = cuts.last!
-      let origin = beats.isEmpty ? (from ?? current) : current
+      let origin = beats.isEmpty ? (scene.widthOpening ?? from ?? current) : current
       let hold: Double = scene.role(target) == .link ? 1.16 : 1
       let nominal =
         seconds * hold * (style == 0 ? sqrt(profilePace) : 1)
@@ -731,7 +740,7 @@ package struct MontageEdit: Sendable {
         2.0 + min(1.8, Double(distance(start, intro)) * 2.3)
           + Double(log(start.width / intro.width)), first)
     case .reveal:
-      add(.establish, start, 3.1, first, from: detail)
+      add(.establish, scene.widthOpening == nil ? start : detail, 3.1, first, from: detail)
     case .cascade:
       let sidePoint = CGRect(
         x: first.midX < 0.5 ? 0.86 : 0.14, y: first.midY < 0.5 ? 0.8 : 0.2, width: 0, height: 0)
@@ -1315,6 +1324,31 @@ package struct MontageEdit: Sendable {
     return amount <= 48
       ? min(amount, original) : min(height * 0.105, original + (amount - 48) * 0.65)
   }
+
+  /// The mask samples beyond internal seams, including the curved displacement.
+  /// Remove discretionary padding before that region exposes reflected pixels.
+  package static func panelCrop(_ subject: CGRect, width requested: CGFloat, minimum: CGFloat = 0,
+                                panel: CGRect, viewport: CGSize, aspect: CGFloat, feather: CGFloat) -> CGRect {
+    let q = panel.width/panel.height/aspect
+    let edge = min(abs(feather),min(viewport.width,viewport.height)*0.12) * (feather < 0 ? 1.64 : 1)
+    let left = panel.minX > 0.01 ? edge/panel.width : 0
+    let right = panel.maxX < viewport.width-0.01 ? edge/panel.width : 0
+    let top = panel.minY > 0.01 ? edge/panel.height : 0
+    let bottom = panel.maxY < viewport.height-0.01 ? edge/panel.height : 0
+    let cover = min(1/(1+left+right),q/(1+top+bottom))
+    let fit = max(subject.width,subject.height*q)
+    let w = max(minimum,min(requested,max(cover,fit))), h = w/q
+    func origin(_ center: CGFloat, _ length: CGFloat, _ subjectMin: CGFloat, _ subjectMax: CGFloat,
+                _ near: CGFloat, _ far: CGFloat) -> CGFloat {
+      guard length < 1 else { return (1-length)/2 }
+      let lo = max(near*length, min(subjectMax-length, subjectMin))
+      let hi = min(1-length-far*length, max(subjectMax-length, subjectMin))
+      if lo <= hi { return min(hi,max(lo,center-length/2)) }
+      return min(1-length,max(0,center-length/2))
+    }
+    return CGRect(x:origin(subject.midX,w,subject.minX,subject.maxX,left,right),
+                  y:origin(subject.midY,h,subject.minY,subject.maxY,top,bottom),width:w,height:h)
+  }
   package static func autoCount(_ s: Scene, aspect: CGFloat) -> Int {
     let lead =
       s.anchor ?? s.interactions.first?.frame ?? s.body
@@ -1460,7 +1494,13 @@ package struct MontageEdit: Sendable {
       u[n] = V(
         Float(b.minX * size.width), Float(b.minY * size.height), Float(b.width * size.width),
         Float(b.height * size.height))
-      u[n + 5] = V(Float(origin(c.midX, cw)), Float(origin(c.midY, ch)), Float(cw), Float(ch))
+      if main == nil && count > 1 {
+        let pixels = CGRect(x:b.minX*size.width,y:b.minY*size.height,width:b.width*size.width,height:b.height*size.height)
+        let crop = panelCrop(c,width:cw,panel:pixels,viewport:size,aspect:aspect,feather:feather)
+        u[n+5] = V(Float(crop.minX),Float(crop.minY),Float(crop.width),Float(crop.height))
+      } else {
+        u[n + 5] = V(Float(origin(c.midX, cw)), Float(origin(c.midY, ch)), Float(cw), Float(ch))
+      }
     }
     cell(0, 0, 1 - rail, 1, lead, true)
     if fine && pts.count < count - 1 {

@@ -479,6 +479,7 @@ enum Shaders {
         uint mirror; // 0 background, 1 soft margins, 2 sharp margins
         float2 axes;
         float foldOpacity;
+        int layout;
     };
     struct MontagePanelUniforms {
         float4 rect;
@@ -535,7 +536,12 @@ enum Shaders {
         }
         float2 nearest = clamp(uv, 0.0, 1.0);
         float overscan = length((uv - nearest) * panel.rect.zw / panel.source.zw);
-        if (overscan > 0.0 && info.mirror != 0) {
+        // A narrow feather into a neutral matte. No reflected subjects,
+        // additional texture taps, or dependence on the resident mip level.
+        float feather = clamp(min(panel.rect.z, panel.rect.w) * 0.018, 1.0, 24.0);
+        const float4 matte = float4(0.018, 0.018, 0.018, 1.0);
+        if (info.mirror == 3 && overscan >= feather) return matte;
+        if (overscan > 0.0 && (info.mirror == 1 || info.mirror == 2)) {
             uv = 1.0 - abs(fract(uv * 0.5) * 2.0 - 1.0);
         } else uv = nearest;
         float2 p = orientedToStored(panel.orient, panel.shift, uv * panel.extent);
@@ -561,6 +567,7 @@ enum Shaders {
         float alpha = kAlpha ? c.a : 1.0;
         if (kAlpha) c = composite(c, panel.backdrop, position);
         c = displayGrain(c, alpha, p, position, grainTexture, panel.grain);
+        if (info.mirror == 3) c = mix(c, matte, smoothstep(0.0, feather, overscan));
         if (info.mirror == 1) c.rgb *= 1.0 - 0.32 * smoothstep(0.0, 44.0, overscan);
         return c;
     }
@@ -576,17 +583,13 @@ enum Shaders {
     fragment float4 montageFragment(MontageVarying in [[stage_in]],
                                      constant MontageUniforms& info [[buffer(0)]],
                                      constant MontagePanelUniforms* panels [[buffer(1)]],
-                                     constant ColorLUTParams& cube [[buffer(2), function_constant(kColorLUT)]],
+                                     constant ColorLUTParams* cubes [[buffer(2), function_constant(kColorLUT)]],
                                      constant float4& background [[buffer(3)]],
-                                     texture2d_array<float, access::sample> first [[texture(0)]],
-                                     texture2d_array<float, access::sample> second [[texture(1)]],
-                                     texture2d_array<float, access::sample> third [[texture(2)]],
                                      texture1d<float, access::sample> inverse [[texture(3), function_constant(kCurveTable)]],
-                                     texture3d<float, access::sample> lut [[texture(4), function_constant(kColorLUT)]],
-                                     texture3d<float, access::sample> from [[texture(5), function_constant(kColorLUT)]],
+                                     array<texture3d<float, access::sample>, 8> luts [[texture(15), function_constant(kColorLUT)]],
+                                     array<texture3d<float, access::sample>, 8> previous [[texture(23), function_constant(kColorLUT)]],
                                      texture2d_array<float, access::sample> grainTexture [[texture(6)]],
-                                     texture2d_array<float, access::sample> fourth [[texture(7)]],
-                                     texture2d_array<float, access::sample> fifth [[texture(8)]]) {
+                                     array<texture2d_array<float, access::sample>, 8> photos [[texture(7)]]) {
         if (info.mirror == 0) {
             float2 uv = panels[0].source.xy + (in.position.xy - panels[0].rect.xy)
                         * (panels[0].source.zw / panels[0].rect.zw);
@@ -595,21 +598,53 @@ enum Shaders {
         float3 sum = 0.0;
         float weight = 0.0;
         for (uint i = 0; i < info.count; i++) {
-            float w = montageMask(in.position.xy, panels[i], info);
+            float w;
+            if ((abs(info.layout) == 1 || abs(info.layout) == 3) && info.count == 2) {
+                // The two panels overlap by 16% of the canvas. The seam
+                // stays inside that overlap, including its feather.
+                float2 uv = in.position.xy / info.viewSize;
+                float y = uv.y - 0.5;
+                float seam = abs(info.layout) == 3 ? 0.055 - 0.44*y*y : y*0.12;
+                float offset = (uv.x - 0.5) * sign(float(info.layout)) + seam;
+                float edge = clamp(info.softness / info.viewSize.x, 0.0001, 0.02);
+                float lead = smoothstep(-edge,edge,offset);
+                w = i == 0 ? lead : 1.0-lead;
+            } else if (info.layout == 5 && info.count == 2) {
+                float4 r = panels[1].rect;
+                float radius = min(r.z,r.w)*0.12;
+                float2 q = abs(in.position.xy-r.xy-r.zw*0.5)-r.zw*0.5+radius;
+                float d = length(max(q,float2(0.0)))+min(max(q.x,q.y),0.0)-radius;
+                float inset = 1.0-smoothstep(-clamp(info.softness,1.0,max(1.0,radius*0.22)),0.0,d);
+                w = i == 0 ? 1.0-inset : inset;
+            } else if (info.layout == 4 && info.count == 2) {
+                float4 r = panels[1].rect;
+                float radius = r.z*0.5;
+                float d = distance(in.position.xy, r.xy+r.zw*0.5);
+                float inset = 1.0-smoothstep(radius-clamp(info.softness,1.0,radius*0.10),radius,d);
+                w = i == 0 ? 1.0-inset : inset;
+            } else if (info.layout >= 16 && info.layout < 32 && info.count == 2) {
+                // Inward-only blend. Preserve the entire base outside the
+                // insert and keep protected edges close to pixel sharp.
+                float4 r = panels[1].rect;
+                float2 p = in.position.xy - r.xy;
+                float4 distances = float4(p, r.zw-p);
+                float spread = max(1.0, min(info.softness, min(r.z,r.w)*0.12));
+                float4 widths = select(float4(spread), float4(min(spread,2.0)),
+                                       (int4(info.layout) & int4(1,2,4,8)) != int4(0));
+                float4 a = smoothstep(float4(0.0),widths,distances);
+                float inset = a.x*a.y*a.z*a.w;
+                w = i == 0 ? 1.0-inset : inset;
+            } else if (info.layout == 2 && info.count == 2) {
+                float inset = montageMask(in.position.xy,panels[1],info);
+                w = i == 0 ? 1.0-inset : inset;
+            } else {
+                w = montageMask(in.position.xy, panels[i], info);
+            }
             if (w <= 0.0) continue;
-            float4 c;
-            switch (i) {
-            case 0:
-                c = montageSample(in.position.xy, panels[i], info, true, first, lut, from, cube, grainTexture);
-                if (info.foldOpacity < 1.0) {
-                    float4 original = montageSample(in.position.xy, panels[i], info, false, first, lut, from, cube, grainTexture);
-                    c = mix(original, c, info.foldOpacity);
-                }
-                break;
-            case 1: c = montageSample(in.position.xy, panels[i], info, false, second, lut, from, cube, grainTexture); break;
-            case 2: c = montageSample(in.position.xy, panels[i], info, false, third, lut, from, cube, grainTexture); break;
-            case 3: c = montageSample(in.position.xy, panels[i], info, false, fourth, lut, from, cube, grainTexture); break;
-            default: c = montageSample(in.position.xy, panels[i], info, false, fifth, lut, from, cube, grainTexture); break;
+            float4 c = montageSample(in.position.xy, panels[i], info, i == 0, photos[i], luts[i], previous[i], cubes[i], grainTexture);
+            if (i == 0 && info.foldOpacity < 1.0) {
+                float4 original = montageSample(in.position.xy, panels[i], info, false, photos[0], luts[i], previous[i], cubes[i], grainTexture);
+                c = mix(original, c, info.foldOpacity);
             }
             sum += w * c.rgb;
             weight += w;

@@ -17,6 +17,14 @@ public struct Playlist: Equatable, Sendable {
     public var usesFolderListing: Bool { !isSourceOrdered && recursiveRoot == nil }
     /// `model`'s URLs, kept: the cache and the strip read them on every step.
     public private(set) var files: [URL]
+    /// A navigation step retains the ordered listing. A new listing or
+    /// resort gets a new token even when it has the same selected URL.
+    package private(set) var listingID = UUID()
+
+    public static func == (lhs:Self, rhs:Self) -> Bool {
+        lhs.model == rhs.model && lhs.sourceIndex == rhs.sourceIndex &&
+        lhs.recursiveRoot == rhs.recursiveRoot && lhs.files == rhs.files && lhs.stamps == rhs.stamps
+    }
     public var index: Int { sourceIndex ?? model.index }
     public var sort: BrowserSort { model.sort }
     /// Size and mtime of the files, as the folder listing reported them (empty when the playlist was
@@ -206,6 +214,7 @@ public struct Playlist: Equatable, Sendable {
         var result = self
         result.model.resort(sort)
         result.files = result.model.urls
+        result.listingID = UUID()
         return result
     }
 

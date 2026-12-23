@@ -35,6 +35,101 @@ import LoupeRender
         let first = folder.appendingPathComponent("001." + ext)
         controller.open(first)
         await wait { session.entry?.url == first && session.playlist?.files.count == 2 && session.transform.imageSize.width > 0 }
+        if ProcessInfo.processInfo.environment["LOUPE_BENCH_TRANSPORT"] == "1" {
+            guard MissionWorkspace.contextEditorEnabled, Settings.detectorPreferences !== UserDefaults.standard,
+                  Settings.effectPreferences !== UserDefaults.standard, let window = controller.window else { exit(2) }
+            let viewer = controller.viewerView
+            let panel = controller.makeSmartZoomPanel()
+            func controls() -> NSToolbarItemGroup? {
+                window.toolbar?.items.first { $0.itemIdentifier.rawValue == "viewer.cinemaModes" } as? NSToolbarItemGroup
+            }
+            func check(_ playing: Bool) async -> Bool {
+                try? await Task.sleep(for: .milliseconds(200))
+                let sample = viewer.montageReadout(at: CACurrentMediaTime())
+                let label = controls()?.subitems.first?.label
+                let cue = window.contentView?.subviews.compactMap { $0 as? MontageCue }.first
+                print("TRANSPORT", viewer.contextSettings.mode, label ?? "missing", sample.playing, sample.advancing,
+                      sample.seconds ?? -1, cue?.isHidden == false)
+                return label == (playing ? "Pause" : "Play") && sample.playing == playing
+                    && panel.source?().montagePlaying == playing && cue?.isHidden == false
+            }
+            panel.chooseWorkflow?(.cinema)
+            for mode in [1, 2] {
+                viewer.setPhotoContext(mode)
+                await wait { viewer.contextReport != nil }
+                if viewer.cameraPlaying { viewer.toggleMontagePlayback() }
+                try? await Task.sleep(for: .milliseconds(300))
+                guard let group = controls(), let action = group.action else { exit(3) }
+                group.selectedIndex = 0
+                guard NSApp.sendAction(action, to: group.target, from: group), await check(true) else { exit(4) }
+                viewer.toggleMontagePlayback()
+                guard await check(false) else { exit(5) }
+                try? await Task.sleep(for: .milliseconds(650))
+                guard window.contentView?.subviews.compactMap({ $0 as? MontageCue }).first?.isHidden == true else { exit(6) }
+            }
+            panel.chooseWorkflow?(.smart)
+            try? await Task.sleep(for: .milliseconds(150))
+            viewer.toggleMontagePlayback()
+            guard controls() == nil, !viewer.cameraPlaying else { exit(7) }
+            print("TRANSPORT_OK")
+            session.close()
+            exit(0)
+        }
+        if ProcessInfo.processInfo.environment["LOUPE_BENCH_VIEWING_PROFILES"] == "1" {
+            guard MissionWorkspace.contextEditorEnabled, Settings.detectorPreferences !== UserDefaults.standard,
+                  Settings.effectPreferences !== UserDefaults.standard else { exit(2) }
+            let other = ViewerWindowController(cache: cache, thumbnails: thumbs, thumbnailsReady: nil,
+                positions: FolderPositions(database: nil), folderSettings: folderSettings, recent: nil)
+            other.open(first)
+            await wait { other.session.entry?.url == first && other.session.playlist?.files.count == 2 }
+            let a = controller.makeSmartZoomPanel(), b = other.makeSmartZoomPanel()
+            let names = Settings.shared.config.detectorSetup.modes.map(\.name)
+            guard names.count > 1 else { exit(3) }
+            func activateOther() {
+                other.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification))
+            }
+            for round in 1...3 {
+                for (index, name) in names.enumerated() {
+                    let start = cpu()
+                    a.chooseProfile?(name)
+                    let cost = (cpu() - start) * 1000
+                    activateOther()
+                    guard let left = a.source?(), let right = b.source?(), left.profile == name, right.profile == name,
+                          left.mode == right.mode, left.camera == right.camera, left.montage == right.montage,
+                          controller.viewerView.contextSettings == other.viewerView.contextSettings else { exit(4) }
+                    let context = controller.viewerView.contextSettings
+                    print("PROFILE", round, index, cost, context.mode, context.width, context.detail.rawValue,
+                          left.montage.panels, left.camera.enabled, left.mode.rawValue)
+                }
+            }
+            let original = controller.viewerView.contextSettings
+            var edit = original
+            edit.width = original.width == 3 ? 11 : 3
+            a.changeContext?(edit)
+            var layout = controller.viewerView.montageOptions
+            layout.panels = 3
+            a.applyMontage?(layout)
+            a.chooseWorkflow?(.manual)
+            a.chooseProfile?(names[0])
+            a.chooseProfile?(names.last!)
+            activateOther()
+            guard other.viewerView.contextSettings.width == edit.width, other.viewerView.montageOptions.panels == 3,
+                  b.source?().mode == .off, b.source?().profileEdited == true else { exit(5) }
+            a.restoreSetup?()
+            activateOther()
+            guard other.viewerView.contextSettings == original, b.source?().profileEdited == false else { exit(6) }
+            a.chooseProfile?("Vision")
+            a.editCamera?("cinematic-pause-duration", "1234")
+            a.commitSetup?()
+            a.chooseProfile?(names[0])
+            a.chooseProfile?("Vision")
+            activateOther()
+            guard b.source?().camera.pauseMS == 1234, b.source?().profileEdited == false else { exit(7) }
+            print("PROFILE_OK")
+            other.session.close()
+            session.close()
+            exit(0)
+        }
         if ProcessInfo.processInfo.environment["LOUPE_BENCH_PHOTO_SCRUB"] == "1" {
             await wait { session.cinematicVisit != nil }
             let ok = await SmartZoomProfileBench.scrub(controller: controller)

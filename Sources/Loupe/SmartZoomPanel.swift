@@ -26,6 +26,8 @@ import LoupeCore
         var followed: SubjectKind?
         var modelUnavailable = false
         var cameraEdited = false
+        var sharingSetup = false
+        var profileEdited = false
         var savingProfile = false
         var directorProfiles: Set<String> = []
         var effectiveCrop: Int?
@@ -44,6 +46,12 @@ import LoupeCore
     let view = NSScrollView()
     private let body = SmartZoomDocumentView()
     private let workflow = NSSegmentedControl(labels: ZoomWorkflow.allCases.map(\.title), trackingMode: .selectOne, target: nil, action: nil)
+    var commitSetup: (() -> Void)?
+    var restoreSetup: (() -> Void)?
+    private lazy var saveSetup = SmartZoomButton("Save profile") { [weak self] _ in self?.commitSetup?() }
+    private lazy var resetSetup = SmartZoomButton("Revert") { [weak self] _ in self?.restoreSetup?() }
+    private let profileActions = NSStackView()
+    private let scopeHint = NSTextField(wrappingLabelWithString: "")
     private let workflowHelp = NSTextField(wrappingLabelWithString: "")
     private let mode = NSSegmentedControl(labels: ["Auto framing", "Pan only"], trackingMode: .selectOne, target: nil, action: nil)
     private let overflow = NSSegmentedControl(labels: ["Zoom out to fit group", "Keep zoom"], trackingMode: .selectOne, target: nil, action: nil)
@@ -65,7 +73,8 @@ import LoupeCore
     private let timing = NSStackView()
     private let timingButton = NSButton()
     private let motionValue = NSTextField(labelWithString: "")
-    private let section = NSSegmentedControl(labels: ["Camera", "Framing", "Tools", "Collage", "Behavior"], trackingMode: .selectOne, target: nil, action: nil)
+    private let setup = NSStackView()
+    private let section = SmartZoomTabs(labels: ["Camera", "Framing", "Tools", "Collage", "Behavior"], trackingMode: .selectOne, target: nil, action: nil)
     private let cameraPage = NSStackView()
     private let framingPage = NSStackView()
     private let toolsPage = NSStackView()
@@ -179,22 +188,9 @@ import LoupeCore
         boxesButton.identifier = .init("smartzoom.overlay")
         boxesButton.setButtonType(.toggle)
         wide(NSStackView(views: [title, NSView(), boxesButton, play]), in: body)
-        workflow.identifier = .init("smartzoom.workflow")
-        workflow.target = self; workflow.action = #selector(workflowChanged)
-        workflow.setAccessibilityLabel("Zoom mode")
-        workflow.toolTip = "⌥S switches between Manual and your last active setup."
-        wide(workflow, in: body)
-        workflowHelp.font = .systemFont(ofSize: 11)
-        workflowHelp.textColor = .secondaryLabelColor
-        wide(workflowHelp, in: body)
-        mode.identifier = .init("smartzoom.mode")
-        mode.target = self; mode.action = #selector(modeChanged)
-        mode.toolTip = "Auto framing can zoom in. Pan only keeps your scale. ⇧Z reapplies framing."
-        mode.setAccessibilityLabel("SmartZoom mode")
-        wide(mode, in: body)
         profile.identifier = .init("smartzoom.profile")
         profile.target = self; profile.action = #selector(profileChanged)
-        profile.setAccessibilityLabel("Composition profile")
+        profile.setAccessibilityLabel("Viewing profile")
         profile.menu?.delegate = self
         let newButton = NSButton()
         icon(newButton, symbol: "plus", title: "New profile…", action: #selector(newProfileClicked))
@@ -202,34 +198,67 @@ import LoupeCore
         editProfileButton.identifier = .init("smartzoom.edit-profile")
         newButton.identifier = .init("smartzoom.new-profile")
         wide(row("Profile", profile, actions: [editProfileButton, newButton]), in: body)
+        profileActions.addArrangedSubview(saveSetup)
+        profileActions.addArrangedSubview(resetSetup)
+        profileActions.distribution = .fillEqually
+        saveSetup.toolTip = "Make the current settings the saved version of this profile."
+        resetSetup.toolTip = "Discard changes since the last save, including context and collage."
+        wide(profileActions, in: body)
+        scopeHint.font = .systemFont(ofSize: 11)
+        scopeHint.textColor = .secondaryLabelColor
+        wide(scopeHint, in: body)
+        section.identifier = .init("smartzoom.section")
+        section.target = self; section.action = #selector(sectionChanged)
+        section.selectedSegment = 0
+        section.controlSize = .small
+        section.setAccessibilityLabel("SmartZoom controls")
+        wide(section, in: body)
+        section.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        setup.orientation = .vertical
+        setup.alignment = .leading
+        setup.spacing = 9
+        wide(setup, in: body)
+        workflow.identifier = .init("smartzoom.workflow")
+        workflow.target = self; workflow.action = #selector(workflowChanged)
+        workflow.setAccessibilityLabel("Zoom mode")
+        workflow.toolTip = "⌥S switches between Manual and your last active setup."
+        wide(workflow, in: setup)
+        workflowHelp.font = .systemFont(ofSize: 11)
+        workflowHelp.textColor = .secondaryLabelColor
+        wide(workflowHelp, in: setup)
+        mode.identifier = .init("smartzoom.mode")
+        mode.target = self; mode.action = #selector(modeChanged)
+        mode.toolTip = "Auto framing can zoom in. Pan only keeps your scale. ⇧Z reapplies framing."
+        mode.setAccessibilityLabel("SmartZoom mode")
+        wide(mode, in: setup)
         let summary = heading("Profile settings", "chart.bar.xaxis")
         summary.addArrangedSubview(NSView())
         chartSummary.font = .systemFont(ofSize: 11)
         chartSummary.textColor = .secondaryLabelColor
         chartSummary.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         summary.addArrangedSubview(chartSummary)
-        wide(summary, in: body)
+        wide(summary, in: setup)
         chart.identifier = .init("smartzoom.chart")
         chart.setAccessibilityElement(true)
         chart.setAccessibilityRole(.group)
         chart.editPriority = { [weak self] in self?.editPriority?($0, $1, $2) }
         chart.setAccessibilityLabel("Camera settings")
         chart.toolTip = "Configured values within each slider’s range. Actual framing and timing depend on the photo."
-        wide(chart, in: body)
+        wide(chart, in: setup)
         subjectSort.selectedSegment = 0
         subjectSort.identifier = .init("smartzoom.subject-sort")
         subjectSort.setAccessibilityLabel("Order subjects by")
         subjectSort.isHidden = true
         subjectSort.target = self
         subjectSort.action = #selector(sortSubjects)
-        wide(subjectSort, in: body)
+        wide(subjectSort, in: setup)
         showSubjects.isBordered = false
         showSubjects.contentTintColor = .systemTeal
         showSubjects.font = .systemFont(ofSize: 11, weight: .medium)
         showSubjects.isHidden = true
         showSubjects.target = self
         showSubjects.action = #selector(toggleSubjects)
-        body.addArrangedSubview(showSubjects)
+        setup.addArrangedSubview(showSubjects)
         buildButton.isHidden = true
         buildButton.identifier = .init("smartzoom.builder")
         buildButton.target = self
@@ -238,12 +267,12 @@ import LoupeCore
         buildButton.imagePosition = .imageLeading
         buildButton.image = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)
         buildButton.setAccessibilityExpanded(false)
-        body.addArrangedSubview(buildButton)
+        setup.addArrangedSubview(buildButton)
         builder.orientation = .vertical
         builder.alignment = .leading
         builder.spacing = 6
         builder.isHidden = true
-        wide(builder, in: body)
+        wide(builder, in: setup)
         compare.identifier = .init("smartzoom.compare")
         compare.target = self; compare.action = #selector(toggleComparison)
         compare.isBordered = false
@@ -252,12 +281,12 @@ import LoupeCore
         compare.image = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)
         compare.imagePosition = .imageLeading
         compare.setAccessibilityExpanded(false)
-        body.addArrangedSubview(compare)
+        setup.addArrangedSubview(compare)
         comparisons.orientation = .vertical
         comparisons.alignment = .leading
         comparisons.spacing = 4
         comparisons.isHidden = true
-        wide(comparisons, in: body)
+        wide(comparisons, in: setup)
         let legend = NSTextField(wrappingLabelWithString: "Left · Typical reference framing, face frequency and edge gaps. Right · Auto crop on this photo, relative to Fit.")
         legend.font = .systemFont(ofSize: 11)
         legend.textColor = .secondaryLabelColor
@@ -270,16 +299,10 @@ import LoupeCore
         icon(nextGroup, symbol: "chevron.right", title: "Next subject", action: #selector(stepGroup(_:)))
         previousGroup.identifier = .init("smartzoom.previous-group")
         nextGroup.identifier = .init("smartzoom.next-group")
-        wide(row("Subject", groups, actions: [previousGroup, nextGroup]), in: body)
+        wide(row("Subject", groups, actions: [previousGroup, nextGroup]), in: setup)
         let divider = NSBox()
         divider.boxType = .separator
-        wide(divider, in: body)
-        section.identifier = .init("smartzoom.section")
-        section.target = self; section.action = #selector(sectionChanged)
-        section.selectedSegment = 0
-        section.controlSize = .small
-        section.setAccessibilityLabel("SmartZoom controls")
-        wide(section, in: body)
+        wide(divider, in: setup)
         for page in pages {
             page.orientation = .vertical; page.alignment = .leading; page.spacing = 10
             page.isHidden = page !== cameraPage
@@ -291,7 +314,207 @@ import LoupeCore
         buildBehavior()
     }
 
+    weak var contextViewer: ViewerView?
+    var changeContext: ((ContextSettings) -> Void)?
+    private let contextGroup = NSStackView()
+    private let contextMode = NSPopUpButton()
+    private let widthMenu = NSPopUpButton()
+    private let mixMenu = NSPopUpButton()
+    private let accentMenu = NSPopUpButton()
+    private let closeRateMenu = NSPopUpButton()
+    private let nativeRateMenu = NSPopUpButton()
+    private let holdMenu = NSPopUpButton()
+    private lazy var mixRow = row("Mix",mixMenu)
+    private lazy var accentRow = row("Focus",accentMenu)
+    private lazy var closeRateRow = row("Close-ups",closeRateMenu)
+    private lazy var nativeRateRow = row("Extreme",nativeRateMenu)
+    private lazy var holdRow = row("Hold",holdMenu)
+    private let shapeMenu = NSPopUpButton()
+    private lazy var shapeRow = row("Two panels",shapeMenu)
+    private let theme = NSPopUpButton()
+    private let widths = ContextSettings.widths
+    private let depth = NSSlider(value: 1, minValue: 0, maxValue: 3, target: nil, action: nil)
+    private let level = NSTextField(labelWithString: "")
+    private let debugShots = NSButton(checkboxWithTitle: "Show shot details", target: nil, action: nil)
+    private let replay = NSButton(checkboxWithTitle:"End with Best Moments",target:nil,action:nil)
+    private let playHighlights = NSButton(title:"Play Best Moments",target:nil,action:nil)
+    private let contextHint = NSTextField(wrappingLabelWithString:"")
+    private let shotInfo = NSTextField(wrappingLabelWithString: "")
+    private lazy var widthRow = row("Window", widthMenu)
+    private lazy var themeRow = row("Themes", theme)
+    private lazy var depthRow = NSStackView(views: [label("Detail", size: 12), depth, level])
+
+    private func buildContext() {
+        contextGroup.orientation = .vertical
+        contextGroup.alignment = .leading
+        contextGroup.spacing = 8
+        contextGroup.isHidden = true
+        wide(contextGroup, in: collagePage)
+        contextGroup.addArrangedSubview(heading("Editor · Lab", "slider.horizontal.3"))
+        contextMode.addItems(withTitles: ["Single photo", "Window", "Compilation"])
+        mixMenu.addItems(withTitles:ContextSettings.Mix.allCases.map(\.rawValue))
+        accentMenu.addItems(withTitles:ContextSettings.Accent.allCases.map(\.rawValue))
+        closeRateMenu.addItems(withTitles:ContextSettings.CloseRate.allCases.map(\.rawValue))
+        nativeRateMenu.addItems(withTitles:ContextSettings.NativeRate.allCases.map(\.rawValue))
+        holdMenu.addItems(withTitles:ContextSettings.Hold.allCases.map(\.rawValue))
+        mixMenu.toolTip = "Balance screen area and viewing time across themes in Detailed and Study. Profile only keeps the original edit."
+        accentMenu.toolTip = "Prefer this subject when replacing a repeated angle. Quality and framing still apply."
+        closeRateMenu.toolTip = "Frequency of extra detail views in Automatic layouts, Detailed or Study. Requires extra close-ups and an editor mix."
+        nativeRateMenu.toolTip = "Frequency of near-100% inserts. Requires a clear protected subject and enough original pixels. Off keeps ordinary close-ups."
+        holdMenu.toolTip = "Automatic playback only. Brisk shortens holds by 20%. Linger adds 45%. Dense layouts retain reading time."
+        shapeMenu.addItems(withTitles:ContextSettings.Shape.allCases.map(\.rawValue))
+        shapeMenu.toolTip = "Static composition for two panels. Changes the current layout even when playback is paused."
+        widthMenu.addItems(withTitles: widths.map { $0 == 0 ? "Adaptive" : "\($0) photos" })
+        theme.menu?.delegate = self
+        depth.numberOfTickMarks = ContextSettings.Detail.allCases.count
+        depth.allowsTickMarkValuesOnly = true
+        depth.toolTip = "Quick keeps one stop per photo. Balanced adds a second view. Detailed shares close-ups across photos. Study explores more angles before moving on."
+        level.font = .systemFont(ofSize: 11)
+        level.alignment = .right
+        level.widthAnchor.constraint(equalToConstant: 60).isActive = true
+        depth.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        for (control, name) in [(contextMode as NSControl, "Context"), (widthMenu, "Window size"), (shapeMenu, "Two panels"),
+                                (theme, "Themes"), (mixMenu, "Mix"), (accentMenu, "Focus"), (closeRateMenu, "Close-ups"), (nativeRateMenu, "Extreme"), (holdMenu, "Hold"), (depth, "Detail"), (debugShots, "Show shot details")] {
+            control.identifier = .init("context." + name.lowercased().replacingOccurrences(of: " ", with: "-"))
+            control.setAccessibilityLabel(name)
+            control.target = self
+            control.action = #selector(contextAction(_:))
+        }
+        wide(row("Mode", contextMode), in: contextGroup)
+        wide(widthRow, in: contextGroup)
+        wide(themeRow, in: contextGroup)
+        wide(depthRow, in: contextGroup)
+        wide(mixRow,in:contextGroup)
+        wide(accentRow,in:contextGroup)
+        wide(closeRateRow,in:contextGroup)
+        wide(nativeRateRow,in:contextGroup)
+        wide(holdRow,in:contextGroup)
+        wide(shapeRow, in: contextGroup)
+        contextHint.font = .systemFont(ofSize:11)
+        contextHint.textColor = .secondaryLabelColor
+        contextHint.maximumNumberOfLines = 0
+        wide(contextHint,in:contextGroup)
+        replay.toolTip = "After Story or Compilation, revisit a selection from the current edit and stop."
+        playHighlights.toolTip = "Play a slow selection now. Window size sets the maximum number of photos."
+        for button in [replay,playHighlights] {
+            button.target = self
+            button.action = #selector(contextAction(_:))
+        }
+        replay.identifier = .init("context.replay")
+        playHighlights.identifier = .init("context.play-highlights")
+        contextGroup.addArrangedSubview(replay)
+        wide(playHighlights,in:contextGroup)
+        contextGroup.addArrangedSubview(debugShots)
+        shotInfo.font = .monospacedSystemFont(ofSize: 10, weight: .regular)
+        shotInfo.maximumNumberOfLines = 0
+        wide(shotInfo, in: contextGroup)
+        let line = NSBox()
+        line.boxType = .separator
+        wide(line, in: contextGroup)
+    }
+
+    @objc private func contextAction(_ sender: NSControl) {
+        guard let viewer = contextViewer else { return }
+        var settings = viewer.contextSettings
+        if sender === playHighlights { viewer.playBestMoments(); refreshContext(); return }
+        if sender === replay { settings.bestMoments = replay.state == .on }
+        if sender === contextMode { settings.mode = contextMode.indexOfSelectedItem }
+        if sender === mixMenu { settings.mix = ContextSettings.Mix.allCases[mixMenu.indexOfSelectedItem] }
+        if sender === accentMenu { settings.accent = ContextSettings.Accent.allCases[accentMenu.indexOfSelectedItem] }
+        if sender === closeRateMenu { settings.closeRate = ContextSettings.CloseRate.allCases[closeRateMenu.indexOfSelectedItem] }
+        if sender === nativeRateMenu { settings.nativeRate = ContextSettings.NativeRate.allCases[nativeRateMenu.indexOfSelectedItem] }
+        if sender === holdMenu { settings.hold = ContextSettings.Hold.allCases[holdMenu.indexOfSelectedItem] }
+        if sender === shapeMenu { settings.shape = ContextSettings.Shape.allCases[shapeMenu.indexOfSelectedItem] }
+        if sender === widthMenu { settings.width = widths[widthMenu.indexOfSelectedItem] }
+        if sender === depth { settings.detail = ContextSettings.Detail(rawValue: depth.integerValue) ?? .balanced }
+        if sender === theme {
+            if let tag = theme.selectedItem?.representedObject as? String {
+                if settings.stages.contains(tag) { settings.stages.removeAll { $0 == tag } }
+                else { settings.stages.append(tag) }
+            } else { settings.stages.removeAll() }
+        }
+        if sender === debugShots { viewer.contextDebug = debugShots.state == .on }
+        else { changeContext?(settings) }
+        refreshContext()
+    }
+
+    func refreshContext() {
+        if visible, let snapshot { refreshScope(snapshot) }
+        guard section.selectedSegment == 3, let viewer = contextViewer else { return }
+        let settings = viewer.contextSettings
+        contextGroup.isHidden = false
+        replay.state = settings.bestMoments ? .on : .off
+        replay.isHidden = settings.mode != 2
+        playHighlights.isEnabled = viewer.session.playlist != nil && viewer.contextCinemaEnabled
+        for row in [mixRow,accentRow,closeRateRow,nativeRateRow,holdRow,shapeRow] { row.isHidden = settings.mode == 0 }
+        mixMenu.selectItem(withTitle:settings.mix.rawValue)
+        accentMenu.selectItem(withTitle:settings.accent.rawValue)
+        closeRateMenu.selectItem(withTitle:settings.closeRate.rawValue)
+        nativeRateMenu.selectItem(withTitle:settings.nativeRate.rawValue)
+        holdMenu.selectItem(withTitle:settings.hold.rawValue)
+        mixMenu.isEnabled = settings.detail.explores
+        accentMenu.isEnabled = mixMenu.isEnabled && settings.mix != .profile
+        let ratesEnabled = accentMenu.isEnabled && viewer.montageOptions.panels <= 1 && viewer.montageOptions.addsCloseUps
+        closeRateMenu.isEnabled = ratesEnabled
+        nativeRateMenu.isEnabled = ratesEnabled
+        shapeMenu.selectItem(withTitle:settings.shape.rawValue)
+        contextMode.item(at:2)?.title = settings.mode == 2 ? viewer.contextEditTitle : "Story / Compilation"
+        contextMode.selectItem(at: settings.mode)
+        widthRow.isHidden = settings.mode == 0
+        widthMenu.selectItem(at: widths.firstIndex(of: settings.width) ?? 2)
+        themeRow.isHidden = settings.mode != 2
+        theme.removeAllItems()
+        let anthology = viewer.contextMultipleSets
+        theme.toolTip = anthology ? "Select themes in chapter order." : "Filter this story while keeping the grid order."
+        let title = anthology ? "Automatic chapters" : "All photos in order"
+        theme.addItem(withTitle: settings.stages.isEmpty ? title : settings.stages.joined(separator: anthology ? " → " : " + "))
+        depth.integerValue = settings.detail.rawValue
+        level.stringValue = settings.detail.title
+        depth.setAccessibilityValueDescription(level.stringValue)
+        contextHint.isHidden = settings.mode == 0
+        if settings.mode == 2 {
+            let pace = switch settings.detail {
+            case .quick: "Short shots and pairs."
+            case .balanced: "Longer shots with scene overviews."
+            case .detailed: "Adds close-ups and matched series."
+            case .study: "Slower holds and extra angles when available."
+            }
+            widthMenu.toolTip = "Maximum photos in Best Moments. The main timeline uses the whole selection."
+            contextHint.stringValue = (anthology ? "Several folders · Themes form chapters. " : "One folder · Themes filter in grid order. ") + pace
+        }
+        if settings.mode == 1 {
+            widthMenu.toolTip = "Photos considered around the current image"
+            let count = settings.detail.windowStops(settings.width)
+            let extra = switch settings.detail {
+            case .quick: "One step per photo."
+            case .balanced: "Up to \(count) base steps per photo."
+            case .detailed: "Up to \(count) base steps plus shared details."
+            case .study: "Up to \(count) base steps plus distinct angles with a partner."
+            }
+            let reach = switch settings.width {
+            case 3: "Adjacent moments."
+            case 5: "Short sequences and galleries."
+            case 7: "Scenes and parallel views."
+            case 11: "Long sequences and recaps."
+            default: "Adaptive · 3–11 photos per scene."
+            }
+            contextHint.stringValue = reach + " " + extra + " Width selects photos. Detail selects views."
+        }
+        debugShots.state = viewer.contextDebug ? .on : .off
+        refreshContextReadout(viewer.contextReport)
+    }
+
+    func refreshContextReadout(_ report: ContextReadout?) {
+        guard section.selectedSegment == 3 else { return }
+        let rows = report?.panels ?? []
+        shotInfo.isHidden = debugShots.state != .on || rows.isEmpty
+        if !shotInfo.isHidden {
+            shotInfo.stringValue = (["Cell  Photo  View  Zoom  ·  Center"] + rows).joined(separator: "\n")
+        }
+    }
+
     private func buildCollage() {
+        buildContext()
         collageControls.onChange = { [weak self] options in
             self?.snapshot?.montage = options
             self?.applyMontage?(options)
@@ -384,7 +607,7 @@ import LoupeCore
         transitionDuration.set(Double(next.transitionDuration))
         flow.state = next.montage.flow ? .on : .off
         flow.isEnabled = next.montageAvailable
-        montagePlay.isEnabled = next.montageAvailable
+        montagePlay.isEnabled = next.montageAvailable && next.camera.enabled && next.mode != .off
         nextMontage.isEnabled = next.montageAvailable
         montagePlay.title = next.montagePlaying ? "Pause" : "Play"
     }
@@ -415,7 +638,7 @@ import LoupeCore
         addSlider("protection-margin", title: "Padding", range: 0...50, step: 1)
         protection.target = self; protection.action = #selector(protectionChanged)
         framingPage.addArrangedSubview(steady); steady.target = self; steady.action = #selector(steadyChanged)
-        wide(save, in: framingPage)
+        if !MissionWorkspace.contextEditorEnabled { wide(save, in: framingPage) }
     }
 
     private func buildTools() {
@@ -680,7 +903,33 @@ import LoupeCore
         chooseGroup?(snapshot.groups[index])
     }
 
+    private func refreshScope(_ state: Snapshot) {
+        profileActions.isHidden = !state.sharingSetup
+        scopeHint.isHidden = !state.sharingSetup
+        guard state.sharingSetup else { return }
+        saveSetup.isEnabled = state.profileEdited && !state.savingProfile
+        resetSetup.isEnabled = saveSetup.isEnabled
+        let status = state.profileEdited ? "Draft kept after restart" : "Saved"
+        let hint: String
+        if section.selectedSegment == 2 {
+            hint = "Models apply to the app. The current subject and playback position stay in this window."
+        } else if let viewer = contextViewer {
+            let context = viewer.contextSettings
+            let width = context.width == 0 ? "Adaptive" : String(context.width)
+            let mode = context.mode == 0 ? "Single" : context.mode == 1 ? "Window · " + width : viewer.contextEditTitle
+            let layout = state.montage.panels == 0 ? "Auto layout" : state.montage.panels == 1 ? "One panel" : String(state.montage.panels) + " panels"
+            hint = status + " · All windows" + "\n" + mode + " · " + context.detail.title + " · " + layout
+        } else { hint = status + " · All windows" }
+        if scopeHint.stringValue != hint { scopeHint.stringValue = hint }
+    }
+
     @objc private func sectionChanged() {
+        if let snapshot { refreshScope(snapshot) }
+        setup.isHidden = section.selectedSegment >= 3
+        setup.setAccessibilityHidden(setup.isHidden)
+        if section.selectedSegment == 3 { refreshContext() }
+        view.contentView.scroll(to: .zero)
+
         if section.selectedSegment == 1, framingPage.arrangedSubviews.isEmpty { buildFraming() }
         if section.selectedSegment == 2, toolsPage.arrangedSubviews.isEmpty { buildTools() }
         for (index, page) in pages.enumerated() {
@@ -720,15 +969,16 @@ import LoupeCore
         tryStyle.isEnabled = next.canEditProfile && !next.savingProfile && !next.modelUnavailable
         tryStyle.toolTip = next.canEditProfile ? "Preview without saving" : "Choose a named profile to try a draft."
         copyStyle.isEnabled = !next.savingProfile
-        cameraActions.isHidden = !next.canEditProfile
+        cameraActions.isHidden = next.sharingSetup || !next.canEditProfile
         cameraSave.isEnabled = !next.savingProfile
         cameraRevert.isEnabled = next.cameraEdited && !next.savingProfile
         motionValue.stringValue = String(format: "%g s move  ·  %g s pause", Double(c.movementMS) / 1000, Double(c.pauseMS) / 1000)
         cameraScope.textColor = next.cameraEdited ? .systemOrange : .secondaryLabelColor
         let cameraName = next.directorProfiles.contains(next.profile) ? Self.directorTitle(next.profile) : next.profile
         cameraScope.stringValue = next.canEditProfile
-            ? (next.cameraEdited ? "Unsaved camera changes for " : "Camera settings · ") + cameraName
+            ? (next.cameraEdited ? (next.sharingSetup ? "Shared edits · Profile unchanged · " : "Window edits · Not saved to ") : "Camera settings · ") + cameraName
             : "Vision uses the global camera settings."
+        cameraScope.isHidden = next.sharingSetup
         attention.state = c.attention ? .on : .off
         closeUps.state = c.closeUps ? .on : .off
         closeUps.isEnabled = next.mode == .frame
@@ -886,6 +1136,7 @@ import LoupeCore
         let updateHint = snapshot?.profile != next.profile || snapshot?.profileChain != next.profileChain
         if snapshot?.profile != next.profile { matchRecipe(next) }
         snapshot = next
+        refreshScope(next)
         if updateHint { showPriorities() }
         refreshComparison()
         refreshCamera(next)
@@ -977,6 +1228,20 @@ import LoupeCore
         menuTracking = false; interactionChanged?()
     }
     func menuNeedsUpdate(_ menu: NSMenu) {
+        if menu === theme.menu, let viewer = contextViewer {
+            menu.removeAllItems()
+            theme.addItem(withTitle: viewer.contextMultipleSets ? "Automatic chapters" : "All photos in order")
+            let chosen = viewer.contextSettings.stages
+            theme.lastItem?.state = chosen.isEmpty ? .on : .off
+            for tag in chosen + viewer.contextTags.filter({ !chosen.contains($0) }) {
+                let item = NSMenuItem(title: tag, action: nil, keyEquivalent: "")
+                item.representedObject = tag
+                item.state = chosen.contains(tag) ? .on : .off
+                menu.addItem(item)
+            }
+            return
+        }
+
         guard let snapshot else { return }
         if menu === transitionStyle.menu {
             transitionStyle.removeAllItems()
@@ -1072,6 +1337,8 @@ import LoupeCore
                                             target: nil, action: nil)
     private let regenerate = NSButton(title: "New layout", target: nil, action: nil)
     private let keep = NSButton(checkboxWithTitle: "Keep layout across photos", target: nil, action: nil)
+    private let extraCloseUps = NSPopUpButton(frame:.zero,pullsDown:false)
+    private let mirrorMargins = NSButton(checkboxWithTitle: "Mirror context margins", target: nil, action: nil)
     private let sharp = NSButton(checkboxWithTitle: "Sharp reflections", target: nil, action: nil)
     private let reflection = NSPopUpButton()
     private let flip = NSButton(checkboxWithTitle: "Mirror layout", target: nil, action: nil)
@@ -1106,6 +1373,12 @@ import LoupeCore
         keep.toolTip = "Keep panel sizes and positions when browsing. Reframe subjects for each photo. New layout replaces the grid."
         keep.target = self; keep.action = #selector(keepChanged)
         addArrangedSubview(keep)
+        extraCloseUps.identifier = .init("montage.extraCloseUps")
+        extraCloseUps.addItems(withTitles:["Close-ups · Follow profile","Close-ups · Balanced","Close-ups · Prefer close","Extra close-ups · Off"])
+        extraCloseUps.setAccessibilityLabel("Extra close-ups")
+        extraCloseUps.toolTip = "Prefer close gives a distinct detail more room in Detailed and Study. Keeps the same context width and native resolution limits."
+        extraCloseUps.target = self; extraCloseUps.action = #selector(extraCloseUpsChanged)
+        wide(extraCloseUps)
         flip.identifier = .init("montage.flipped")
         flip.target = self; flip.action = #selector(flipChanged)
         addArrangedSubview(flip)
@@ -1117,6 +1390,11 @@ import LoupeCore
         reflection.target = self
         reflection.action = #selector(reflectionChanged)
         wide(reflection)
+        mirrorMargins.identifier = .init("montage.mirrorContextMargins")
+        mirrorMargins.toolTip = "Fill empty space in Window and Story with reflected image edges."
+        mirrorMargins.target = self
+        mirrorMargins.action = #selector(marginsChanged)
+        addArrangedSubview(mirrorMargins)
         sharp.identifier = .init("montage.sharpReflections")
         sharp.toolTip = "Keep reflected margins at full brightness and sharpness."
         sharp.target = self
@@ -1147,7 +1425,10 @@ import LoupeCore
         count.isEnabled = available
         regenerate.isEnabled = available
         keep.state = next.keepLayout == true ? .on : .off
+        extraCloseUps.selectItem(at: next.addsCloseUps ? (next.preferCloseUps.map { $0 ? 2 : 1 } ?? 0) : 3)
+        extraCloseUps.isEnabled = available && next.panels <= 1
         reflection.selectItem(at: next.reflection.flatMap { MontageOptions.Reflection.allCases.firstIndex(of: $0) } ?? MontageOptions.Reflection.allCases.count)
+        mirrorMargins.state = next.mirrorContextMargins == true ? .on : .off
         sharp.state = next.sharpReflections == true ? .on : .off
         flip.state = next.flipped ? .on : .off
         curved.state = next.curved ? .on : .off
@@ -1176,12 +1457,20 @@ import LoupeCore
     }
     @objc private func countChanged() { change { $0.panels = count.selectedSegment } }
     @objc private func keepChanged() { change { $0.keepLayout = keep.state == .on } }
+    @objc private func extraCloseUpsChanged() {
+        let index = extraCloseUps.indexOfSelectedItem
+        change {
+            $0.extraCloseUps = index != 3
+            $0.preferCloseUps = index == 0 || index == 3 ? nil : index == 2
+        }
+    }
     @objc private func reflectionChanged() {
         let modes = MontageOptions.Reflection.allCases
         let index = reflection.indexOfSelectedItem
         guard (0...modes.count).contains(index) else { return }
         change { $0.reflection = index == modes.count ? nil : modes[index] }
     }
+    @objc private func marginsChanged() { change { $0.mirrorContextMargins = mirrorMargins.state == .on } }
     @objc private func sharpChanged() { change { $0.sharpReflections = sharp.state == .on } }
     @objc private func flipChanged() { change { $0.flipped = flip.state == .on } }
     @objc private func curvedChanged() { change { $0.curved = curved.state == .on } }
@@ -1256,4 +1545,24 @@ private extension CinematicEnding {
 
 @MainActor private final class SmartZoomPopUp: NSPopUpButton {
     override var acceptsFirstResponder: Bool { true }
+}
+
+private final class SmartZoomTabs: NSSegmentedControl {
+    override func draw(_ dirtyRect: NSRect) {
+        guard segmentCount > 0 else { return }
+        let width = bounds.width / CGFloat(segmentCount)
+        for i in 0..<segmentCount {
+            let selected = i == selectedSegment
+            let text = NSAttributedString(string: label(forSegment: i) ?? "", attributes: [
+                .font: NSFont.systemFont(ofSize: 11, weight: selected ? .semibold : .regular),
+                .foregroundColor: selected ? NSColor.labelColor : NSColor.secondaryLabelColor
+            ])
+            let x = CGFloat(i) * width
+            text.draw(at: CGPoint(x: x + (width-text.size().width)/2, y: (bounds.height-text.size().height)/2))
+            if selected {
+                NSColor.systemTeal.setFill()
+                NSRect(x: x+3, y: isFlipped ? bounds.height-2 : 0, width: width-6, height: 2).fill()
+            }
+        }
+    }
 }

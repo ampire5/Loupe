@@ -1,4 +1,6 @@
+import CoreGraphics
 import Foundation
+import UniformTypeIdentifiers
 import Testing
 @testable import LoupeCore
 
@@ -60,7 +62,7 @@ extension PassiveLibraryTests {
                                   provider: provider, scores: [provider == "test" ? "garden" : "old": 1])
                 }
             }
-        }, providers: ["test"])
+        }, providers: ["test"], cropQuality:true)
         let request = ThumbnailRequest(files: files, current: -1, visible: [], isKey: true, isHome: true, visibleOnly: true)
         await store.setRequest(window: 1, request, stamps: reader.stamps)
         let boxes = SubjectBoxes(faces: [CGRect(x: 0, y: 0, width: 1, height: 1)], people: [], objects: [], saliency: [])
@@ -83,6 +85,10 @@ extension PassiveLibraryTests {
         let set = try #require(try await store.collectionSets().first)
         let map = try await store.collectionMap(set)
         #expect(try db.hasThumbnail(map.ids).count == 5)
+        while try db.subjectIndex.qualityMaps(Array(map.ids)).count < 5, ContinuousClock.now < deadline {
+            try await Task.sleep(for:.milliseconds(30))
+        }
+        #expect(try db.subjectIndex.qualityMaps(Array(map.ids)).count == 5)
     }
 }
 
@@ -193,6 +199,20 @@ extension PassiveLibraryTests {
         _ = try db.addFile(location, stamp: FileStamp(modified: stamp.modified, size: 101))
         try db.subjectIndex.savePreview(file, results: [(passes[1], [hit])])
         #expect(try db.subjectIndex.primaryHits(id, pass: passes[1]) == nil)
+        let scan = try #require(try await ThumbnailStore.missingPreviews(path,seed:id,providers:[],passes:passes,classify:false).first)
+        let region = CGRect(x:0.1,y:0.1,width:0.2,height:0.25)
+        let cat = SubjectBoxes.Detection(kind:setup.kinds[0],rect:region,score:0.9)
+        let dog = SubjectBoxes.Detection(kind:setup.kinds[1],rect:region,score:0.75)
+        try db.subjectIndex.savePreview(scan,results:[(passes[0],[cat]),(passes[1],[dog])])
+        let recovered = try db.subjectIndex.compositionSubjects([id],full:[:],setup:setup)
+        #expect(recovered[id]?.detections == [cat,dog])
+        #expect(try db.subjects([id]).isEmpty)
+        #expect(try db.subjectIndex.compositionSubjects([id],full:[id:boxes],setup:setup)[id]?.detections == [hit,dog])
+        boxes.analysisID = setup.analysisID
+        #expect(try db.subjectIndex.compositionSubjects([id],full:[id:boxes],setup:setup)[id] == boxes)
+        var other = setup
+        other.lookPeople.toggle()
+        #expect(try db.subjectIndex.compositionSubjects([id],full:[:],setup:other).isEmpty)
     }
 }
 
@@ -262,5 +282,96 @@ extension PassiveLibraryTests {
         #expect(await trace.cancelled == 1)
         #expect(await trace.batches.dropFirst().first?.first == 2)
         #expect(try await store.libraryLabels(minimum:0.5)["running"] == 5)
+    }
+}
+
+extension PassiveLibraryTests {
+    @Test func derivedEventsAreSearchableButNeverCompleteClassification() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:dir) }
+        let db = try ThumbnailDatabase(directory:dir,thumbSize:320)
+        let stamp = FileStamp(modified:Date(timeIntervalSinceReferenceDate:100),size:100)
+        let id = try db.addFile(.init(volume:"test",folder:"/Set",name:"1.jpg"),stamp:stamp)
+        let index = db.subjectIndex
+        let rows = try await ThumbnailStore.missingPreviews(index.db.path,seed:id,providers:[])
+        let catalog = try #require(rows.first?.catalog)
+        let key = "event:sequence-peak"
+        func change(_ scores:[String:Double],size:Int64 = 100) -> SequenceEvidence.Change {
+            .init(id:id,size:size,modified:100,catalog:catalog,scores:scores)
+        }
+        try index.applySequence([change([key:1])])
+        #expect(try index.labels(minimum:0.5)[key] == 1)
+        let pending = try await ThumbnailStore.missingPreviews(index.db.path,seed:id,providers:[])
+        #expect(pending.count == 1)
+        let record = LibraryScores(catalog:catalog,file:id,size:100,modified:100,provider:"model",scores:["cat":1])
+        #expect(try index.importScores([record]) == 1)
+        try index.applySequence([change([:],size:101)])
+        #expect(try index.labels(minimum:0.5)[key] == 1)
+        try index.applySequence([change([:])])
+        #expect(try index.labels(minimum:0.5) == ["cat":1])
+    }
+}
+
+extension PassiveLibraryTests {
+    @Test func qualitySamplesClampProjectedMarginsAndDistinguishLowKeyFromMuddyShadows() throws {
+        let map = try #require(CropQuality.measure(TestJPEGs.gradient(width:384,height:256)))
+        let all = map.sample(CGRect(x:0,y:0,width:1,height:1))
+        let larger = map.sample(CGRect(x:-0.2,y:-0.3,width:1.6,height:1.5))
+        #expect(all.light == larger.light)
+        #expect(map.sample(CGRect(x:1.1,y:1.1,width:0.2,height:0.2)).edge.isFinite)
+        #expect(CropQuality(data:Data([0])) == nil)
+        let normal = CropQuality.Sample(light:120,contrast:20,edge:70)
+        let dark = CropQuality.Sample(light:36,contrast:21,edge:68)
+        let muddy = CropQuality.Sample(light:36,contrast:3,edge:22)
+        let soft = CropQuality.Sample(light:120,contrast:20,edge:28)
+        #expect(normal.penalty(relativeTo:normal) == 0)
+        #expect(soft.penalty(relativeTo:normal) > 0.2)
+        #expect(dark.penalty(relativeTo:normal) > 0)
+        #expect(muddy.penalty(relativeTo:normal) > dark.penalty(relativeTo:normal))
+        #expect(dark.penalty(relativeTo:dark) == 0)
+    }
+}
+
+extension PassiveLibraryTests {
+    @Test func measuredQualityRespectsOrientationAndFileReplacement() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:dir) }
+        let db = try ThumbnailDatabase(directory:dir,thumbSize:320)
+        let location = ThumbnailLocation(volume:"test",folder:"/A",name:"1.jpg")
+        let stamp = FileStamp(modified:Date(timeIntervalSinceReferenceDate:1),size:150)
+        let id = try db.addFile(location,stamp:stamp)
+        let jpeg = TestJPEGs.halves(width:384,height:256,orientation:6)
+        let map = try #require(CropQuality.measure(jpeg))
+        let top = map.sample(CGRect(x:0,y:0,width:1,height:0.4))
+        let bottom = map.sample(CGRect(x:0,y:0.6,width:1,height:0.4))
+        #expect(top.light > bottom.light)
+        let index = db.subjectIndex
+        try index.db.run("INSERT INTO crop_quality VALUES(?,?)",[.int(id),.blob(Data(map.bytes))])
+        #expect(try index.qualityMaps([id])[id]?.bytes == map.bytes)
+        _ = try db.addFile(location,stamp:FileStamp(modified:stamp.modified,size:151))
+        #expect(try index.qualityMaps([id]).isEmpty)
+    }
+}
+
+extension PassiveLibraryTests {
+    @Test func qualityDistinguishesHardEdgesFromSoftGradientsAtSimilarBrightness() throws {
+        let size = CropQuality.side*12
+        let ctx = try #require(CGContext(data:nil,width:size,height:size,bitsPerComponent:8,bytesPerRow:size,
+            space:CGColorSpaceCreateDeviceGray(),bitmapInfo:CGImageAlphaInfo.none.rawValue))
+        let p = try #require(ctx.data).assumingMemoryBound(to:UInt8.self)
+        for y in 0..<size {
+            for x in 0..<size {
+                let wave = sin(2*Double.pi*(Double(x)+0.5)/12)
+                let v = x < size/2 ? (wave < 0 ? -1.0 : 1.0) : wave
+                p[y*size+x] = UInt8(120+80*v)
+            }
+        }
+        let jpeg = TestJPEGs.encode(try #require(ctx.makeImage()),type:.jpeg)
+        let map = try #require(CropQuality.measure(jpeg))
+        let sharp = map.sample(CGRect(x:0,y:0,width:0.49,height:1))
+        let soft = map.sample(CGRect(x:0.51,y:0,width:0.49,height:1))
+        #expect(abs(sharp.light-soft.light) < 5)
+        #expect(soft.edge < sharp.edge)
+        #expect(soft.penalty(relativeTo:sharp) > 0.1)
     }
 }

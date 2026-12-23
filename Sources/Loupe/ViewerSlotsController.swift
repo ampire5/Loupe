@@ -53,7 +53,7 @@ import HomeScreenModel
             guard let self else { return nil }
             let panel = smartPanel ?? makeSmartZoom()
             smartPanel = panel
-            let page = SlotPage(view: panel.view, visibilityChanged: { [weak panel, weak area] shown in
+            let page = SlotPage(view: panel.view, visibilityChanged: { [weak panel, weak area = self.area] shown in
                 panel?.setVisible(shown && area?.isHidden == false)
             })
             page.isTyping = { [weak panel] in panel?.isInteracting == true }
@@ -61,7 +61,7 @@ import HomeScreenModel
             return page
         })
         host.register(SlotTabDescriptor(id: FolderSlotSettings.upscale, title: "Neural Upscale",
-                                        symbol: "arrow.up.left.and.arrow.down.right", singleton: true) { _ in
+                                        symbol: "arrow.up.left.and.arrow.down.right", singleton: true) { [weak self] _ in
             let panel = UpscaleSlotPanel(upscale: upscale)
             let page = SlotPage(view: panel, visibilityChanged: { [weak panel] shown in
                 panel?.setVisible(shown)
@@ -99,7 +99,7 @@ import HomeScreenModel
                 if let index = target.listIndex { onGallerySelected?(galleryID, target.folder, index) }
                 self.galleryID = galleryID; galleryFolder = target.folder.standardizedFileURL
             }
-            session.openFolderStripTarget(target, isWanted: { [weak folders] in folders?.isWanted(id, generation: generation) ?? false }) { [weak self] opened in
+            session.openFolderStripTarget(target, isWanted: { [weak folders = self.folders] in folders?.isWanted(id, generation: generation) ?? false }) { [weak self] opened in
                 guard let self else { return }
                 if opened {
                     preview.show(title: nil, image: nil)
@@ -217,6 +217,8 @@ import HomeScreenModel
         if area.frame != frame { area.frame = frame; host.refreshLayout() }
     }
     func refreshSmartZoom() { smartPanel?.refresh() }
+    func refreshContext() { smartPanel?.refreshContext() }
+    func refreshContextReadout(_ report: ContextReadout?) { smartPanel?.refreshContextReadout(report) }
     func refreshObjectFeedbackBinding() { smartPanel?.refreshObjectFeedbackBinding() }
     func setSmartZoomEditing(_ editing: Bool) { smartPanel?.setProfileEditing(editing) }
     func showSmartZoom() {

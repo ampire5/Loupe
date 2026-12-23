@@ -22,6 +22,14 @@ public enum LibraryObjects {
     public static func title(_ key: String, terms: [String: LibraryTerm], russian: Bool) -> String {
         if let term = terms[key] { return russian ? term.ru : term.en }
         if key.hasPrefix("person:") { return String(key.dropFirst(7)) }
+        switch key {
+        case "event:sequence-proximity": return russian ? "Эвристика · Объекты рядом" : "Heuristic · Proximity"
+        case "event:sequence-interaction": return russian ? "Эвристика · Взаимодействие" : "Heuristic · Interaction"
+        case "event:sequence-onset": return russian ? "Эвристика · Начало" : "Heuristic · Onset"
+        case "event:sequence-peak": return russian ? "Эвристика · Акцент" : "Heuristic · Peak"
+        case "event:sequence-release": return russian ? "Эвристика · Завершение" : "Heuristic · Release"
+        default: break
+        }
         if key.hasPrefix("event:") { return String(key.dropFirst(6)) }
         guard let family = family(key) else { return key }
         let kind = String(family.dropFirst(7))

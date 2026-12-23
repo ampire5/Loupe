@@ -102,3 +102,65 @@ extension SubjectIndex {
         }
     }
 }
+
+extension SubjectIndex {
+    /// Read-only composition evidence. Keep the full detector cache separate:
+    /// preview scans have no pose data and cannot satisfy a full analysis request.
+    func compositionSubjects(_ files:[Int64], full:[Int64:SubjectBoxes], setup:DetectorSetup) throws -> [Int64:SubjectBoxes] {
+        let identity = setup.analysisID
+        let passes = setup.passes.map { PassiveDetection($0,combined:identity) }
+        guard !passes.isEmpty else { return full }
+        var result = full
+        let missing = files.filter { id in
+            guard let b = full[id], b.applied, b.version == SubjectBoxes.version else {
+                result[id] = nil
+                return true
+            }
+            if b.analysisID == identity { return false }
+            // Retain ordinary Vision rectangles across detector changes.
+            if b.analysisID != passes.first?.full { result[id]?.detections = [] }
+            return true
+        }
+        guard !missing.isEmpty else { return result }
+        let decoder = JSONDecoder()
+        let keys = passes.map(\.key)
+        let marks = keys.map { _ in "?" }.joined(separator:",")
+        var hits = [Int64:[SubjectBoxes.Detection]]()
+        try db.query("""
+            SELECT s.file_id,s.analysis,h.kind,h.score,h.rect
+            FROM subject_scans s JOIN subject_hits h ON h.scan=s.id
+            WHERE s.file_id IN (SELECT value FROM json_each(?)) AND s.version=? AND s.applied=1
+            AND s.analysis IN (\(marks)) ORDER BY s.file_id,s.id,h.rowid
+            """,[.text(String(decoding:try JSONEncoder().encode(missing),as:UTF8.self)),
+                 .int(Int64(SubjectBoxes.version))] + keys.map(SQLiteValue.text)) { row in
+            let id = row.int(0)
+            if row.text(1) == keys[0], result[id]?.analysisID == passes[0].full { return }
+            guard let kind = SubjectKind(rawValue:row.text(2)), kind.isCustom,
+                  let rect = try? decoder.decode(CGRect.self,from:Data(row.text(4).utf8)),
+                  !rect.isEmpty, CGRect(x:0,y:0,width:1,height:1).intersects(rect) else { return }
+            hits[id,default:[]].append(.init(kind:kind,rect:rect,score:row.double(3)))
+        }
+        for (id,found) in hits {
+            var boxes = result[id] ?? SubjectBoxes(faces:[],people:[],objects:[],saliency:[],searched:[],proxySide:0)
+            let precise = Set(boxes.detections.map(\.kind))
+            boxes.detections += ModelDetector.merged(found.filter { !precise.contains($0.kind) })
+            result[id] = boxes
+        }
+        return result
+    }
+}
+
+extension ThumbnailStore {
+    package func compositionSubjects(_ urls:[URL], setup:DetectorSetup?) -> [URL:SubjectBoxes] {
+        guard let setup else { return subjects(urls) }
+        let byID = Dictionary(urls.compactMap { url in ids[url].map { ($0,url) } },uniquingKeysWith:{ a,_ in a })
+        guard !byID.isEmpty else { return [:] }
+        let files = Array(byID.keys)
+        let rows = perform("composition subjects") { db in
+            let full = try db.subjects(files)
+            return try db.subjectIndex.compositionSubjects(files,full:full,setup:setup)
+        }
+        guard let rows else { return subjects(urls) }
+        return Dictionary(uniqueKeysWithValues:rows.compactMap { id,boxes in byID[id].map { ($0,boxes) } })
+    }
+}

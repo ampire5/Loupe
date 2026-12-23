@@ -52,6 +52,7 @@ struct PhotoTransitionIntent: Equatable, Sendable {
     let from: URL
     let to: URL
     var flow = PhotoOpticalFlowOptions()
+    var fromSubmission = false
     var scrub: PhotoScrub? = nil
 }
 

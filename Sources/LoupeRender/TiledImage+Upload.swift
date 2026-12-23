@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import LoupeCore
 import Metal
@@ -97,6 +98,32 @@ extension TiledImage {
     static func pieces(of count: Int, size: Int) -> [Range<Int>] {
         let size = max(1, size)
         return stride(from: 0, to: count, by: size).map { $0..<min(count, $0 + size) }
+    }
+
+    /// Ordered local selections have no catalog thumbnails. Read only the last
+    /// level (one tile), without its apron, on the normal background upload queue.
+    @concurrent package func colorThumbnail() async -> CGImage? {
+        let context = MetalContext.shared
+        let level = grid.levelCount-1, size = grid.levelSize(level)
+        let row = (size.width*4+255) & ~255
+        let bytes = row*size.height
+        guard let texture = residentViews()[level],
+              let buffer = context.device.makeBuffer(length:bytes,options:.storageModeShared) else { return nil }
+        do {
+            _ = try await Self.run(context,label:"Context colour thumbnail") { commands in
+                guard let blit = commands.makeBlitCommandEncoder() else { throw DecodeError.outOfMemory }
+                blit.copy(from:texture,sourceSlice:0,sourceLevel:0,
+                          sourceOrigin:MTLOrigin(x:TileGrid.apron,y:TileGrid.apron,z:0),
+                          sourceSize:MTLSize(width:size.width,height:size.height,depth:1),
+                          to:buffer,destinationOffset:0,destinationBytesPerRow:row,destinationBytesPerImage:bytes)
+                blit.endEncoding()
+            }
+        } catch { return nil }
+        guard let provider = CGDataProvider(data:Data(bytes:buffer.contents(),count:bytes) as CFData) else { return nil }
+        let info = CGBitmapInfo.byteOrder32Little.union(CGBitmapInfo(rawValue:CGImageAlphaInfo.premultipliedFirst.rawValue))
+        return CGImage(width:size.width,height:size.height,bitsPerComponent:8,bitsPerPixel:32,
+                       bytesPerRow:row,space:colorSpace,bitmapInfo:info,provider:provider,
+                       decode:nil,shouldInterpolate:false,intent:.defaultIntent)
     }
 
     /// Once no frame is in flight (`FrameTraffic.quiet`), encodes one command buffer on `context.uploadQueue` with

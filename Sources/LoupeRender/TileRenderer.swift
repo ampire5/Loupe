@@ -322,25 +322,36 @@ public final class TileRenderer {
         if !drewPhoto { lastMode = nil }
     }
 
-    /// Draws a collage of one image in a single render pass. Each panel selects its own pyramid level,
+    /// Draws a collage in a single pass. Optional panel images are pre-oriented in the same
+    /// working color space as the lead. Each panel selects its own pyramid level,
     /// so a large establishing view and an inset close-up need no extra decode or resampling surface.
     /// Returns the selected scales and levels to the view's normal presentation/detail accounting.
     public func encodeMontage(image: TiledImage, orientation: ImageOrientation,
                               panels: [MontageTile], softness: Double, curved: Bool,
-                              sharpReflections: Bool = false, fold: MontageFold = .none, foldOpacity: Float = 1,
+                              panelImages: [TiledImage]? = nil, panelColors: [ColorFrame?]? = nil,
+                              mirrorContextMargins: Bool = false, sharpReflections: Bool = false, fold: MontageFold = .none, foldOpacity: Float = 1, layout: Int32 = 0,
                               into commands: MTLCommandBuffer, target: MTLTexture)
         -> [(transform: ViewTransform, level: Int)]? {
-        guard !panels.isEmpty, panels.count <= 5 else { return nil }
-        let size = orientation.orientedSize(image.grid.imageSize)
-        let imageSize = CGSize(width: size.width, height: size.height)
+        guard !panels.isEmpty, panels.count <= 8 else { return nil }
+        if let panelImages {
+            guard panelImages.count == panels.count, panelImages.first === image, orientation == .up,
+                  panelImages.allSatisfy({ $0.colorSpace == image.colorSpace }) else { return nil }
+        }
         let viewSize = CGSize(width: target.width, height: target.height)
-        let resident = image.residentState()
+        let leadResident = image.montageSource()
         var frames: [LevelFrame] = []
         var uniforms: [MontagePanelUniforms] = []
         frames.reserveCapacity(panels.count)
         uniforms.reserveCapacity(panels.count)
         var grainTexture = context.emptyGrain
-        for panel in panels {
+        for (index,panel) in panels.enumerated() {
+            let panelSource = panelImages?[index] ?? image
+            var sampled = leadResident
+            if panelSource !== image { sampled = panelSource.montageSource() }
+            let source = sampled.image
+            let resident = sampled.resident
+            let size = orientation.orientedSize(source.grid.imageSize)
+            let imageSize = CGSize(width: size.width, height: size.height)
             let rect = panel.rect, crop = panel.source
             guard rect.width > 0, rect.height > 0, crop.width > 0, crop.height > 0,
                   [rect.minX, rect.minY, rect.width, rect.height, crop.minX, crop.minY, crop.width, crop.height]
@@ -354,7 +365,7 @@ public final class TileRenderer {
                                  y: rect.minY - crop.minY / crop.height * rect.height)
             let currentOrigin = transform.viewPoint(forImage: .zero)
             transform.offset = CGVector(dx: origin.x - currentOrigin.x, dy: origin.y - currentOrigin.y)
-            guard var frame = LevelFrame(image: image, transform: transform, orientation: orientation,
+            guard var frame = LevelFrame(image: source, transform: transform, orientation: orientation,
                                          resident: resident) else { return nil }
             if conversion != nil { frame.dropCurve() }
             let levelSize = frame.grid.levelSize(frame.level)
@@ -370,9 +381,13 @@ public final class TileRenderer {
             frames.append(frame)
         }
         guard let frame = frames.first else { return nil }
-        let corrected: ColorFrame?
-        if let conversion { corrected = convertedFrame(color, conversion, commandBuffer: commands) }
-        else { corrected = color.flatMap { $0.isIdentity ? nil : $0 } }
+        if let panelColors, panelColors.count != panels.count { return nil }
+        func correction(_ value: ColorFrame?) -> ColorFrame? {
+            if let conversion { return convertedFrame(value, conversion, commandBuffer: commands) }
+            return value.flatMap { $0.isIdentity ? nil : $0 }
+        }
+        let colors = panelColors?.map(correction) ?? [correction(color)]
+        let usesColor = colors.contains { $0 != nil }
 
         var output = target
         if frame.inverseCurve != nil {
@@ -380,8 +395,8 @@ public final class TileRenderer {
                   let raw = target.makeTextureView(pixelFormat: format) else { return nil }
             output = raw
         }
-        guard let pipeline = context.montagePipeline(pixelFormat: output.pixelFormat, alpha: frame.hasAlpha,
-                                                     curveTable: frame.inverseCurve != nil, colorLUT: corrected != nil)
+        guard let pipeline = context.montagePipeline(pixelFormat: output.pixelFormat, alpha: frames.contains(where: { $0.hasAlpha }),
+                                                     curveTable: frame.inverseCurve != nil, colorLUT: usesColor)
         else { return nil }
 
         let attachment = pass.colorAttachments[0]!
@@ -392,24 +407,41 @@ public final class TileRenderer {
         guard let encoder = made else { return nil }
         encoder.label = "montage"
         encoder.setRenderPipelineState(pipeline)
+        let reflection:UInt32 = sharpReflections ? 2 : 1
+        let margins:UInt32
+        if panelImages != nil && mirrorContextMargins { margins = reflection }
+        else if panels.count == 1 { margins = 0 }
+        else { margins = panelImages == nil ? reflection : 3 }
         var info = MontageUniforms(viewSize: SIMD2(Float(viewSize.width), Float(viewSize.height)),
                                    softness: Float(max(0, min(softness, min(viewSize.width, viewSize.height) * 0.12))),
                                    count: UInt32(panels.count), curved: curved ? 1 : 0,
-                                   mirror: panels.count > 1 ? (sharpReflections ? 2 : 1) : 0,
+                                   mirror: margins,
                                    axes: panels.count > 1 ? fold.axes(in: panels[0].source) : .zero,
-                                   foldOpacity: min(1,max(0,foldOpacity)))
+                                   foldOpacity: min(1,max(0,foldOpacity)), layout: layout)
         encoder.setFragmentBytes(&info, length: MemoryLayout<MontageUniforms>.stride, index: 0)
         uniforms.withUnsafeBytes { bytes in
             encoder.setFragmentBytes(bytes.baseAddress!, length: bytes.count, index: 1)
         }
         var backdrop = background(for: output)
         encoder.setFragmentBytes(&backdrop, length: MemoryLayout<SIMD4<Float>>.stride, index: 3)
-        // All five resources must be bound, regardless of the actual panel count in this frame.
-        for (i, binding) in [0, 1, 2, 7, 8].enumerated() {
+        // All eight resources must be bound, regardless of the actual panel count in this frame.
+        for (i, binding) in (7...14).enumerated() {
             encoder.setFragmentTexture(frames[min(i, frames.count - 1)].view, index: binding)
         }
         if let inverse = frame.inverseCurve { encoder.setFragmentTexture(inverse, index: 3) }
-        if let corrected { setFragmentColorCube(corrected, on: encoder) }
+        if usesColor {
+            // Bind a complete pair of arrays even when only one panel is fading.
+            let identity = ColorFrame(lut: ColorLUT.identity(context: context))
+            var parameters = [ColorLUTParams]()
+            for i in 0..<8 {
+                let value = colors[min(i,colors.count-1)] ?? identity
+                let params = ColorLUTParams(mix:value.mix)
+                parameters.append(params)
+                encoder.setFragmentTexture(value.lut.texture,index:15+i)
+                encoder.setFragmentTexture(fromTexture(value,params),index:23+i)
+            }
+            parameters.withUnsafeBytes { encoder.setFragmentBytes($0.baseAddress!,length:$0.count,index:2) }
+        }
         encoder.setFragmentTexture(grainTexture, index: 6)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()
@@ -420,9 +452,9 @@ public final class TileRenderer {
         debandFailures.removeAll()
         lastMode = .bilinear
         lastLevel = frames.lazy.map(\.level).max()
-        lastHasAlpha = frame.hasAlpha
+        lastHasAlpha = frames.contains(where: { $0.hasAlpha })
         lastCurveTable = frame.inverseCurve != nil
-        lastColorLUT = corrected != nil
+        lastColorLUT = usesColor
         lastDebandApplied = false
         return frames.map { ($0.transform, $0.level) }
     }

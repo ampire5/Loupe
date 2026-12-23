@@ -210,6 +210,14 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
    protected regions → `SubjectComposition.resolve` → feasible pan before minimum outzoom. `BrowseFraming` owns
    cross-photo centre memory; current-photo constraints always win. The profile editor owns only its draft;
    `DetectorProfileFiles` serializes profile writes, and tab/folder options use the existing config layering.
+   When the context editor is enabled, `ViewingProfile` gives each detector profile and Vision a saved
+   version and a persistent working copy in detector preferences. `ViewerWindowController` selects one
+   working copy for the app, layers its framing and transition keys over folder values, and applies camera
+   overrides to the underlying profile. Context and montage preferences mirror that selection for the
+   existing viewer controls. A different window reconciles on activation, avoiding background replanning
+   during a drag. Story filters, replay position, manual pan and zoom stay local. The explicit profile
+   editor still writes the underlying detector rules. See `ViewingProfileTests` and the two-window
+   `LOUPE_BENCH_VIEWING_PROFILES` path in `ZoomCarryBench` (isolated preferences only).
    `ThumbnailStore` also exposes category counts and paged all-of queries through `SubjectIndex`
    in Catalog.db. A file_subjects insert projects Vision and mapped detector boxes into subject_hits
    in the same transaction. Each subject_scans row retains analysis identity, orientation, version
@@ -314,6 +322,18 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
    and writes revision-checked preview hits without replacing file_subjects. Preview keys
    hash the single pass identity. The external manifest includes missingProviders, existingScores
    from required providers and available primary hits. Reset, pause and input cancel inference.
+   SequenceEvidence reads existing scores and current subject scans in natural folder order
+   after a passive pass, including already classified folders. It computes proximity separately
+   from classifier cues with two spatial matches. Two observations within three images
+   confirm an accent run. A bridged gap can carry a phase without a direct model score.
+   The passive worker applies only changed sequence-v1 rows in revision-checked batches
+   and yields to navigation. These binary event facets feed collection maps and search.
+   They never satisfy a missing classifier. See PassiveLibraryTests.
+   In Zoom Lab the passive worker also measures one cached thumbnail at a time
+   after classification. CropQuality decodes off the store actor. The catalog
+   stores the 12 × 12 descriptor in crop_quality, separate from searchable
+   labels. Stamp changes and deletion invalidate it. Input cancels the pass.
+   A missing thumbnail is skipped without requesting source bytes.
    With LibraryPreviewExecutable configured it retains
    a bounded queue of folder identities after navigation, resolves missing unclassified
    previews one at a time through ThumbnailStore.generate at cover priority, and checks
@@ -365,6 +385,19 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
    attaches timing to the winning interaction. MontagePlayback stages late results
    for the next new phrase or rebuild, preserving paused views and scrub history.
    See CameraActionTests and MontagePlaybackTests.
+   `SequenceLab`, `MontagePlayback` and `CinematicController` signal transport changes to
+   `ViewerView`. It coalesces synchronous stop/start pairs and samples only the active engine.
+   `ViewerWindowController` binds that state to the toolbar, sidebar and short transport cue.
+   The readouts in `StatsBar` and `ViewerToolbarStatusView` sample the running clock at 10 Hz
+   without calling the image status, framing or layout planners. Holds use elapsed wall time.
+   Pause, an unavailable clock, loss of visibility and teardown stop the sampling task.
+   See `MontagePlaybackTests`, `ViewerToolbarWorkflowTests`, `ViewerToolbarStatusTests` and
+   the isolated `LOUPE_BENCH_TRANSPORT` path in `ZoomCarryBench`.
+   `DirectorCaption` combines the event map and beat with the layout actually presented.
+   `SequenceLab` attaches it to `ContextReadout` after fallback and crop decisions.
+   The single-photo transport uses the active montage segment and current event.
+   `DirectorStatus` feeds the compact and expanded toolbar, stats line and tooltips.
+   The stored plan and its duration remain independent of status visibility.
    See PassiveLibraryTests and the debug --passive-bench.
    AnalysisMenu in LibraryBrowser controls the same LibraryCommands job as the File menu and can
    rerun the selected set. LibraryRequiredProviders lists the local classifier revisions expected
@@ -758,6 +791,10 @@ releases on a stop. The minimum and maximum zoom remain limits, with the existin
 `ViewerView` discards stop state on cancellation, when a different photo replaces the current one, or when
 the window loses key status or changes fullscreen state.
 Pinch and thumb-wheel end events discard their state. Right-button release can hand its state to mouse inertia.
+For a montage, right-drag, pinch and thumb-wheel gestures own the panel under
+the pointer. Stops use that panel's Fit Width and Fit Height and the same
+physical-pixel percent landmarks as the normal viewer. Manual zoom retains
+the chosen scale on release; horizontal Cinema scrubbing still resumes playback.
 See the [Soft Detents / Semantic Stops](../AGENTS.md#soft-detents--semantic-stops) interaction guidelines.
 
 `SubjectPanController` is optional and defaults off. `ViewerView` snapshots the current photo's cached subject boxes
@@ -858,6 +895,8 @@ the selected destination, pinned order, and available viewer state.
 Only a successful file change commits the timing sample. The first step plays immediately.
 By default, intervals below 160 ms suppress motion until a gap of 240 ms.
 A change of direction resets rapid-step suppression while retaining effect pacing.
+A reversal inside the debounce interval gets at least that interval for its effect,
+bounded by the configured duration.
 Interface → Photo Transitions sets Debounce and Resume after in milliseconds.
 Zero debounce disables rapid-step suppression for transitions. The resume threshold
 is at least the debounce interval. Input is never queued. The camera keeps its
@@ -883,8 +922,12 @@ A pending photo blend or slide retains its source instead of inserting a thumbna
 Test first visits with `--photo-transition-bench --cold-pair` and two matching inputs first.
 `ViewerSession` owns one generation from input to the first renderable replacement. A newer intent or scrub
 retires the prior effect immediately. Renderer handoff occurs once with the replaced photo and the new
-snapshot. `RenderLoop` uses one bounded GPU copy of an earlier positively presented photo in compatible
-output geometry and color. A static generation keeps its capture during presentation retries.
+snapshot. `RenderLoop` retains the last positively presented photo in compatible
+output geometry and color while a newer capture awaits its presentation receipt.
+Two reusable capture surfaces at most preserve that source across skipped refinements.
+A static generation keeps its capture during presentation retries.
+Moving snapshots wait for an outstanding capture receipt before recycling its texture;
+a bounded refresh brings the stored source up to date when the camera stops.
 The last forward grid-opening frame can supply that capture once the live photo
 fills its final geometry. Thumbnail, mixed grid and reverse frames never qualify.
 Check the first arrow and subsequent paused steps with Zoom Lab's
@@ -892,7 +935,7 @@ Check the first arrow and subsequent paused steps with Zoom Lab's
 An identical redraw can confirm visibility if the original blit succeeded but its drawable
 was skipped. Receipts never cross a generation, owner, or output change.
 If a replacement arrives before the outgoing presentation callback, the render thread can
-defer up to two display ticks without blocking. The single BGRA8 surface is capped at 81 MiB
+defer up to two display ticks without blocking. Each BGRA8 capture surface is capped at 81 MiB
 for a 6144 × 3456 backing store. Use `--photo-transition-bench --configured-step` with
 an isolated configuration and Cinematic Motion off for manual steps. Add `--wheel-step`
 for a discrete notch or \`--paused-step\` to wait one second after the outgoing capture.
@@ -901,8 +944,12 @@ and adds a 256-entry forward table. Optical Flow analyzes profile-decoded sample
 All blends use UNORM views and the profile's transfer tables for linear mixing.
 Table-curve Dissolve uses a second bounded surface like Morph. Hardware sRGB
 Dissolve keeps its single-surface path. On retag the layer still defers one frame.
-Only an equivalent RGB matrix profile with matching primaries, curves and white
-and black points can retain the previous capture across the tag change.
+Equivalent RGB matrix profiles with matching primaries, curves and white and
+black points retain their capture without conversion. For differing matrix RGB
+profiles, a single GPU pass converts the previous capture to the incoming
+space in linear light before blending or estimating motion. Unsupported colour
+transforms still cut directly to the new photo.
+The unconverted texture lives only until that command buffer completes.
 The layer composites the next photo in linear light for Dissolve, or moves
 both photo frames for Short Slide. The current photo can register a presentation once its pixels appear.
 Morph, Dreamy and CrossWarp use the MIT-licensed MTTransitions fragments in
@@ -915,6 +962,9 @@ directly to the new picture.
 Optical Flow Smooth is the default. Optical Flow Raw shares the estimator and uses iterative inverse warping. `LoupeRender/PhotoOpticalFlow.swift` compiles its Metal pipelines off the render path.
 On the first valid replacement draw it estimates motion in both directions on an aspect-preserving preview,
 refines the finest block estimates, applies optional image-guided smoothing and estimates visibility from consistency.
+An ordinary optical-flow effect prepares that analysis under the outgoing frame and starts
+its animation clock from the positive presentation receipt, so preparation time cannot
+skip the first part of the motion. Held scrubs continue to defer analysis until movement.
 Analysis and compositing use the same ordered GPU command queue. The incoming surface and its flow maps remain
 immutable for the generation; later display ticks reuse its draw receipts and only composite both surfaces.
 Cancellation, output changes, failed encoding and memory pressure retire the pair. The ordinary final draw resumes
@@ -924,6 +974,449 @@ See `PhotoPortTests` for endpoint, alpha and midpoint pixel checks.
 The saved style and duration are in Interface. Duration accepts 0–1500 ms and defaults to 600 ms. Off and Reduce Motion keep the direct rendering path.
 See `PhotoTransitionPolicyTests`, `PhotoTransitionCompositeTests`, `--photo-transition-bench` and
 `--file-view-history-bench --during-photo-transition`.
+Use `--photo-transition-bench --configured-step --collage-check` for six
+deliberate alternating steps with a three-panel SmartZoom collage. Add
+`--wheel-step` to exercise the wheel path.
+
+## Context editor
+
+Standard and distribution app bundles include the editor. To compare a local
+build without it, set `LOUPE_CONTEXT_EDITOR=0` when running scripts/make-app.sh.
+Zoom Lab always enables it. MissionWorkspace.contextEditorEnabled gates the
+controls, editor preferences, single-image detail mode and crop-quality collection.
+The workspace profile still selects windows, catalog and session persistence.
+
+ContextSettings.swift owns context preferences and the readout. ViewerEventIndex.swift
+owns the cancellable metadata snapshot. SequenceLabPlan.swift builds the shared plan
+and Story chapters. SequenceWindow.swift owns Window geometry, planning and frozen
+detail decisions. SequenceSingle.swift creates single-photo pages. SequenceLab.swift
+owns the canvas, playback, prefetch and texture delivery.
+
+The viewer toolbar offers Single, Window and Story / Compilation. Single leaves
+ViewerView in charge. The other two mount a click-through SequenceLab subview.
+ViewerView owns per-viewer ContextSettings. The toolbar and SmartZoom’s
+Collage page share mode and detail. The page also sets window width and ordered
+themes. Lab preferences restore width and detail. A separate key remembers the explicit
+mode at the first eligible multi-file photo visit in a new viewer. The initial
+default is Single. A restored canvas starts paused. Temporary replay and
+automatic fallback leave the saved choice alone. For static Smart Zoom Auto, SequenceLabPlan.singleFrames keeps a
+full overview and tests projected inserts against earlier views. MontagePlayback
+holds only geometry for the current image. Detailed and Study consume up to
+three and six stops respectively before normal navigation. A fixed single
+cell starts with the overview and can show individual crops on later stops.
+Locked layouts and explicit playback retain their own composition rules.
+SequenceLab publishes a ContextReadout from drawable tiles.
+ViewerWindowController overlays the unique one-based grid numbers and step
+on the ordinary status. Optional per-cell crop diagnostics go to the sidebar.
+ViewerView resolves button chords, wheel direction and key actions before
+sending steps, scrubs and panel adjustments to the visible canvas. Window
+uses one composition per anchor in Quick and up to two regular steps in Balanced.
+New preferences default to seven. Adaptive (width zero) resolves to three,
+five, seven or eleven from changes in action, subject overlap and focus.
+For annotated windows the opening pairs a complete lead with a neighboring
+view. The last composition can introduce the next source. Auto carries the
+previous grid item into the opening and previews the final item before its
+own visit. Close shots keep their full frame in a bridge. Balanced and
+higher levels also give those shots a dedicated stop.
+Detailed distributes projected details across stable groups of up to three
+grid anchors. A two-cell limit keeps details with their own anchor. Portrait
+inserts can use full-height columns. SequenceLabPlan checks actual slot
+geometry, magnification and repeated views before emitting inspection steps.
+The draw pass protects detected faces again at the current window dimensions.
+ViewerThumbnailQueue publishes the registration task so cold window and whole-set
+planning can await stamped IDs. SubjectIndex.compositionSubjects reads matching
+preview scans when full annotations are missing. It never promotes a preview to a
+full analysis. The planner uses a snapshot of detector framing and the same
+SequenceEvidence run detector as the catalog, breaking at folder and grid gaps.
+A global cue can time a shot without supplying a spatial target.
+Study extends the Detailed pass. EditMemory considers the last four beats of a
+fixed window phrase or story, drops redundant extra inspections and varies repeated
+automatic pages. Manual panel counts bypass it. Replay uses the recorded beats.
+The planning pass compares projected scale, overlap and a 4×4 sample
+of the existing CropQuality maps. It may exchange a repeated support
+target or omit a redundant Study extension. Detailed coverage, explicit
+series and anchor visits survive. Projected views live only in EditMemory.
+For automatic Window pages SequencePage.swift compares landscape splits,
+a protected diagonal seam and an optional column of related photographs.
+The phrase worker projects heads and the shared subject into each cell.
+A weak repeated insert may become a short strip or a horizontal comparison
+within reach. Beat.pageCrops records normalized crops for the chosen slots.
+The detail history drops a precomputed crop when it substitutes a target
+or reduces its ceiling. The renderer uses these crops only for matching
+slots and aspect ratios. Manual framing retains priority. A rejected
+insert can fall back to a planned solo crop. Warmup includes the projected
+scale without increasing the texture budget.
+
+Independent context panels normally fade overscan to a neutral matte in
+montageSample. MontageOptions.mirrorContextMargins opts Window and Story
+into reflected overscan, including solo frames. MontageFrame carries the
+flag through RenderLoop to TileRenderer. Sharpness and the first-panel
+fold remain independent. Switching the margin treatment only redraws.
+Ordinary single-source montage reflection settings retain their original
+meaning. Neither path uses texture readiness to choose geometry.
+Portrait targets use a separate framing envelope derived from face, ear, nose and
+neck positions. Raw face rectangles stay available for masks and adjacent crops.
+SequenceLabPlan reads quality maps in the same bounded batches as subject data.
+It compares local detail with other candidate regions and adjacent shots with
+matching action in the same folder. Inspection ordering, prominent close-ups and
+highlight selection use the resulting penalty and projected pixel budget.
+ViewerMontage takes the available map from the single-image event snapshot
+when configuring a visit. Late analysis leaves displayed pages alone.
+When a descriptor is absent the planner can still use geometry and native size.
+See ContextReplayTests for the optional local ranking audit.
+
+NativeDetail in LoupeRender inspects a resident level-zero image only when
+its dimensions match the oriented source. It waits for frame traffic to
+subside and issues a single small asynchronous blit on the upload queue.
+It never initiates file reads, pyramid upgrades or synchronous GPU waits.
+One probe is admitted across windows. The caller keeps only region scores.
+ViewerEventIndex checks neighbors for Single. SequenceLab checks the
+displayed and upcoming cached sources for Window and Story. A reset or
+close cancels the corresponding work. The first visit to an inspection
+freezes even a missing measurement. DetailHistory identifies a stop by
+grid number and script position, storing overrides by panel slot because
+the window can rebase its indices. A later score has no render callback.
+An optional insert can use a sharper target. A mandatory inspection can
+reduce its zoom. Explicit zoom and panel framing retain priority.
+
+SequenceLab prepares the next composition at its estimated pixel demand
+using the same aggregate budget as refinement. New sources take precedence
+over upgrades to retained sources. Stale private copies yield first.
+Foreground presentation never awaits this work. A completed refinement
+resubmits the existing MontageFrame with replacement textures, preserving
+the resolved geometry, camera phase and masks. Only a timeline tick or
+an explicit edit should move the camera. See NativeDetailTests,
+SequenceLabTests and the paced photo transition bench.
+Session updates cancel pending refinements satisfied by newly resident levels.
+The quality worker checks again around texture upload to avoid replacing a sharper
+cache entry with a smaller private copy. See ContextReplayTests and SequenceLabTests.
+The inspection pass compares the opening partner and later targets in a
+common full-height cell. A changed cell shape cannot justify the same
+detail. Contact sheets use a common fill crop and reject large reflected
+margins or clipped subjects. Dense rows limit seam spread to preserve the
+boundaries between photographs.
+Manual zoom and pan override automatic framing. SequenceLab stores the visible
+tile in backing pixels. Both SequenceLab and MontagePlayback implement
+PanelZoomTarget, whose shared methods create and advance MontageZoomGesture
+for the selected image and cell. Pinch, right drag and thumb wheel resolve stops from this geometry.
+Zoom steps use the same cell with ViewTransform.zoomStepped. A change of
+owner, panel bounds or image size invalidates the gesture.
+In Window, SequenceLabPlan indexes the leading action separately from tags
+and keeps localized subject boxes by kind. With five or more candidates,
+Balanced and higher can reserve the exit for a confirmed change and the
+opening for its arrival. Detailed and Study can add chronological strips of
+matching crops at local peaks in subject movement. Beat.cut records the
+decision and Beat.matched carries the normalized targets into drawBeat.
+These decisions use cached metadata and do not request extra analysis.
+SequenceLabPlan.direct can frame a confirmed arrival with the previous
+and following states, or emphasize the middle of a matched three-shot
+series. A local peak in subject movement can use a curved split. A
+photo can host a circular insert if the subject and intersecting
+faces fit inside the circle. Shot.lensFrame projects the actual visible
+image and protected regions to a corner in top-left coordinates. Both
+automatic and user-selected circles stay within the photo. An unsafe
+placement falls back to the plain pair without moving the main image
+into a side column to make room for a detached circle. Window plans one
+optional forward move on the opening overview, with at least 1.35× gain.
+Beat.cameraCrop eases toward the protected destination and holds until
+the cut. Comparisons and supporting details get a static dwell. The
+clock sleeps through static holds and samples elapsed time on interruption.
+Study holds the lead for successive compositions, with up to four extra
+candidate regions per source. The lead and partner use staggered targets
+and different magnification budgets. Final slot projections are compared
+with the partner and previously shown regions before committing a stop.
+Compilation applies the same extra coverage within chapters. Compilation adds inspections inside chapter boundaries
+and restores the lead by identity when the detail level changes.
+Backward entry restores the previous anchor's last composition. Panel count
+and neighborhood size are separate. An insert can share the lead's decoded
+image with an independent crop. Compilation keeps the grid selection and
+steps to a readable point of each shot. Precise travel seeks continuously.
+In Cinema, ViewerView sends horizontal right drags to SequenceLab.scrub
+at 145 points per second. Release resumes with the same velocity decay as
+MontageFlight. A vertical drag keeps the ordinary panel zoom gesture.
+SequenceLab separates playback intent from its cancellable clock. A cut
+stops the clock until the composition is drawable. Refinement belongs to
+that composition and survives motion ticks. Hiding, Reduce Motion or an
+explicit pause stops playback. With Flow disabled, Window previews one beat.
+Story and Compilation play through the last beat and stop. Play at the end
+restarts the timeline. ViewerView records playback intent before pausing on
+right press. A click checks gesture ownership before button release. Cinema
+and the Story or Compilation timeline use this click for playback. Chords,
+scrubs and vertical zoom do not complete a click.
+With Cinema and Flow enabled, Window cycles through the current anchor's
+planned steps without changing grid selection. Compilation waits for Play
+and cycles its timeline when Flow is active. Static Single detail stops
+yield to MontagePlayback when Cinema starts.
+
+The composition profile supplies emphasis and camera constraints. Changing
+camera emphasis, intensity or maximum zoom invalidates the Window scripts
+and their pinned shot metadata. Matching image textures remain reusable.
+The overlay editor uses MontageOptions.preferCloseUps to override the
+profile's detail preference independently of Window width and Detail.
+Detailed can use reserve regions when close-ups are preferred. Timing
+applies the same emphasis factors as MontageTiming and adds the camera
+pause to preferred detail holds. The playback clock, seeks and readout
+use the same duration function.
+
+SequenceLabPlan reads catalog subjects and camera actions in cancellable batches.
+Window prepares the current five-anchor block and both adjacent blocks off
+the main thread. Indexing adds up to width minus one on each side for edge
+windows. SequenceLabPlan.reel ranks at most one dense series per block,
+anchored to grid order. SequenceLab keeps the scripts for navigation and
+prefetch, pins overlapping shot metadata by URL across nearby reloads and
+remaps preview pyramids when local indices shift. The same grid, metadata,
+settings and viewport reproduce the same composition in either direction.
+When two dense candidates have the same number of cells, movement of shared
+subjects within the scene breaks the tie in Detailed and Study. In Auto,
+SequenceLabPlan.paceInspections writes a per-cell zoom ceiling into the
+beat after selecting the accent. This preserves the targets and the cell
+assignments. A single insert keeps its full scale. In Detailed and Study,
+closePair can add one large detail next to a smaller overview if the
+backing pixel budget and projected gain justify it. This decision runs in
+the same off-main reel pass. Matched series, locked counts and manual zoom retain their
+own rules. Compilation indexes the current local playlist. ThumbnailStore.headerFacts
+supplies oriented source sizes in batches. CinematicPath uses those dimensions
+and the viewer's backing pixel size at indexing to choose candidate subjects. SequenceDirector chooses a route over up to four candidates
+per photo using cumulative screen distance, scale changes and the per-photo
+ranking. Missing geometry breaks continuity. Each beat stores target indices.
+Growing compilation layouts subdivide the previous composition, with the
+previous slots restored at zero progress.
+
+ViewerView owns one ViewerEventIndex per viewing surface. Playlist.listingID
+is stable across moves, changes on replacement or resort, and is excluded
+from value equality. A utility task reads metadata in cancellable batches
+of 32 and constructs an immutable SequenceLabPlan with event roles, scores
+and a grid-number index. It holds metadata only. The viewer cancels work
+on replacement, analysis refresh, relevant camera changes and teardown.
+A new context canvas reuses this task and its result. Window can open from
+a bounded local query while the full index is still cold. It adopts the
+map on subsequent anchors and keeps cold anchors stable within the canvas.
+Story waits for the shared result. Single uses the same roles to prioritize
+static montage targets and adjust cinematic holds and automatic endings.
+The viewer leaves existing visits intact when the background scan finishes.
+
+Window → Story enters at the current grid photo when the chosen themes
+include it. Exiting a timeline explicitly selects its lead grid position
+through ViewerSession.selectContextLead. This requires a matching listingID.
+Timeline travel itself does not navigate the grid.
+
+SequenceLabPlan.index applies ZoomRules.applyActions separately to each
+photo using catalog candidates and detected regions. A grounded cue exposes
+the union of its members through CameraAction.interactionBounds. A localized
+pair from MontageEdit.analyze can propose a shared crop without naming an
+action. Unverified catalog tags remain searchable. Face boxes still protect
+crop edges. A grounded track takes priority over unrelated face tracks.
+
+SequenceAccents.swift scores matched subjects using backing-pixel cell
+sizes, profile weights and the catalog quality map. Optional detector
+owner roles in panel-priorities.json are portrait-companion, featured-detail
+and visibility-required. The last role requires light, contrast and edge
+evidence for standalone inserts. Detection geometry remains available to
+the interaction resolver. An unambiguous portrait can include a nearby
+companion when no grounded action takes precedence. The existing bounded
+native probe shares its eight samples between ordinary and series targets.
+DetailHistory freezes each displayed decision on first use.
+SequenceAccents also ranks one optional close view per Window phrase
+and spaced inserts at Story inspection boundaries. The face track and
+profile-selected subjects compete on projected size, legibility and
+sampling budget. A single portrait needs no thematic tag. A multi-face
+frame can use a unique spatial association with a portrait companion.
+A matched overview stays beside the insert for scene continuity.
+A spotlight can revisit a subject already established by an action.
+For this optional insert and compact inspections, the edge comparison
+uses the lower of the local and whole-frame references. Absolute light,
+contrast and sharpness floors still apply. Visibility-required subjects
+retain their original eligibility check at indexing. An existing three-cell
+inspection may spend more of the screen sampling budget on one small
+feature before closePair checks for duplicate coverage.
+
+Adaptive Window can interrupt repeated pairs within a fixed five-anchor
+phrase. A vertical series uses one subject across photos. A second row
+requires another matched subject and two unused photos. Story restricts
+these comparisons to already introduced sources in the current chapter.
+
+SequenceTheme.swift infers a recurring subject within the bounded,
+contiguous reach. A grounded action or portrait takes precedence. At
+width five and above, a second subject needs repeated spatial association
+and legibility. The theme weights comparisons and orders adjacent inspection
+beats, preserving cuts and source membership. Debug readouts expose the
+selected subject and companion. The peak uses immutable shot evidence so
+a late event-index result cannot change the order.
+
+SequenceExposure.swift is the optional final metadata pass for automatic
+Detailed and Study layouts. Window forecasts each immutable five-anchor
+phrase. Story accounts for up to twelve preceding beats within the chapter.
+The planning worker weights inferred themes by normalized panel area and
+nominal reading seconds. A wide event receives partial credit. Exact
+region aliases share one key. For Automatic focus a replacement must
+reduce the sum of squared screen seconds after reprojecting the candidate.
+An explicit preferred focus may override that balance. Subject visibility,
+sampling and crop protection still apply. A plain outgoing bridge may
+become a settled overview if the next page repeats the pair in reverse.
+The pass leaves no navigation history, starts no image requests and
+does not depend on texture arrival or time spent paused.
+
+SequencePage.swift identifies screen-shaped resolution outliers against
+adjacent originals in the same folder. Automatic Window and Story reserve
+a whole page for these. Protected wide shots also skip the smaller
+bridge when a fitted lead would use less than 78% of the cell. Fixed
+counts keep their existing source selection. If a two-column split leaves
+a cell below 75% fill, a distinct detail may join the same two sources.
+A three-panel Window inspection may allocate two stacked landscape views
+beside a tall detail (folio). The planner checks protected crops and fill
+before committing the slots. The renderer and prefetcher share that geometry.
+
+SequenceScene.swift runs on the planning worker after exposure balancing
+in automatic Detailed and Study edits. Within the frozen Window phrase
+or Story chapter it assigns scene roles in runs of up to eight stops.
+Scene changes and folder boundaries break the run. A bounded dynamic
+program compares protected page alternatives, fill, legibility, repeated
+geometry, thematic continuity and normalized detail samples from the
+catalog quality map. It keeps up to six recent detail descriptors within
+one planning call. The first Window anchors can also compare a homologous
+area on the preceding source without reading navigation history. Static
+duplicates may coalesce within one anchor. Required inspection choices,
+explicit cuts and camera moves stay separate. Debug mode shows the role.
+Reading floors for accents and releases influence the playback clock.
+
+SequenceNative.swift follows scene selection. It can tighten one
+supporting card in a Window phrase or a rate-dependent group of
+Story beats. Only readable, protected subjects qualify. The planner
+stores the crop in original coordinates and extends the reading hold.
+For large upright JPEGs and opaque JPEG XL images SequenceLab requests
+one padded region through TurboJPEGDecoder or JXLDecoder on the decode
+pool. The latter streams disjoint output spans to the clipped buffer
+through libjxl. It still processes the first frame. A resident pyramid
+can serve the region through a bounded snapshot with weak backing.
+Speculation prefers cached bytes. An upcoming source with a preview
+and no pending visible refinements can read cold within two stops.
+Navigation retains a matching upcoming request through intermediate
+steps and cancels a request outside the forecast. Only the
+matching submitted crop can use the tile, with UVs remapped on a copy
+of the frame. Manual framing and decode failures retain normal textures.
+
+SequenceRhymes.swift finishes the same immutable plan after native accents.
+It compares consecutive two-panel inspections and can hold a common wide
+crop while a related detail changes. Native accents and camera moves keep
+their framing. A short history of six stops in Detailed or ten in Study
+identifies a changed motif after a contrasting insert. Scene and folder
+changes reset the history, as do chapter boundaries in Story. The pass
+preserves source order and panel count. SequenceExposure uses the resulting
+role for reading time and DirectorCaption carries it to the viewer.
+The toolbar and StatsBar share DirectorStatus. Cinema owns playback controls
+in every context. Smart Zoom keeps manual navigation in Window and Story.
+
+The Collage page hosts the context editor. ContextSettings persists mix,
+accent, hold and both shot frequencies. Changing mix, focus or frequency
+rebuilds the plan through the existing cancellable path. In Window and
+Story, Close-ups thins optional same-source pairs or adds distinct
+readable inspections before exposure ranking. Extreme independently
+controls the eligibility of existing slots for near-native accents.
+Off disables those promotions. Rare visits alternate Window phrases,
+Normal visits each phrase and Often can use two parts of a phrase.
+Story uses chapter groups of 24, 12 or 7 beats with a minimum separation
+of 12, 6 or 4 beats. Profile only bypasses both edits. Hold affects playback timing directly without
+replanning. The nominal score does not include user pauses, transition
+time or playback overrides. Profile only bypasses the exposure pass.
+Best Moments keeps its own timing.
+
+SequenceFilm.swift compares two leads with a strip of two to six details
+and a three-row page with two leads between strips of two or three.
+The middle can carry the details or establish the scene. Two detail rows
+require distinct related subjects. The planner tests metadata only, within
+the eight-source render budget. It retains the shorter panorama and column
+fallbacks. It checks projected crops, resolution, shared subject visibility
+and scale differences. Film strips compare each projected detail with
+all earlier cells in its row, falling back to box and crop overlap for
+small regions. Wide windows can sample the start,
+strongest change and end. Story supplies a history range in its own chapter.
+finishSeries resolves redundant returns, promotes a readable related detail
+or leaves one still overview. Playback allows time for the configured
+transition before the reading interval. Manual steps remain discrete.
+ContextReplayTests audits reach, layout cadence and immediate source reuse.
+
+SequenceLabPlan uses the existing playlist. One parent folder selects
+Story. Themes filter in playlist order. A gap or confirmed change of action
+or motif starts a scene. The director can emphasize an interior change using
+motion and pace. A linear pass compares interior changes across the
+story for the strongest hold. Repeated motifs reopen in chronological
+order. Three-frame strips are limited to one per chapter with at least
+eight edit positions between them. In Window automatic comparisons and
+dense features compete within a fixed five-anchor phrase. Extra detail revisits material already introduced in that
+scene. Multiple parents select Compilation. Selected themes form ordered
+chapters with first-match ownership. With no selection, chapters follow
+first motif appearance. Detail changes time and inspection coverage in both.
+
+SequenceLab.Resident consults the session ImageCache for each visible source
+and during lookahead. A compatible upright opaque RGB pyramid shares
+textures in the context working space chosen from the viewer or sRGB.
+TiledImage.snapshot retains a bounded suffix of levels and a weak link to
+the original. TileRenderer resolves montageSource at encoding so a resident
+original can supply finer levels even beyond the 8192 decode cap. The
+snapshot remains usable after eviction. Matching complete compressed bytes
+also bypass the cold refinement delay. Fallback decoding applies orientation
+and converts to the common color space. Cached thumbnail proxies can go
+straight to refinement. Missing proxies get a 1920-pixel navigation preview.
+
+SequenceLab.refine combines the resolution needs of repeated crops by source.
+Matching jobs survive partial cuts. Obsolete jobs are cancelled and may not
+publish after ImageIO returns. Sharp images remain available for reversal
+within the existing pixel budget. Reindexing cancels jobs and remaps both
+quality tiers by URL and revision. Quality redraws preserve normalized crops
+and skip transitions. Preview, refinement and proxy conversion share a
+DecodePool with one to three workers based on a quarter of physical cores,
+reserving foreground capacity when possible. Blocking ImageIO operations
+run outside the Swift cooperative executor.
+A bounded ten-image preview cache covers eight slots
+and two nearby images. After a foreground presentation, a utility task looks
+up to two steps ahead, or three if the nominal remaining step budget
+at entry is at least two seconds. SequenceLabPlan.upcoming crosses
+already planned Window passages in either direction. At most two
+ordinary sources are prepared serially at their first upcoming demand.
+A new visit cancels the ordinary warm task. Reindex and close also
+cancel the native region task. Index changes remap retained sources
+by URL. During initial indexing the most recent wheel step or accumulated
+timeline travel can be applied when the plan arrives. Geometric hit regions
+are computed from the final displayed crops. Loading, errors and progress remain AppKit overlays.
+ViewerView.presentContext submits an immutable RenderPages snapshot to the
+existing RenderLoop. Its optional montageImages array follows panel order
+and can reference the same pyramid twice. ViewerSession prioritises visible
+sources in the existing thumbnail and ColorCorrector queues. For photos
+without listing stamps, ColorCorrector takes the coarsest resident tile
+through the background upload queue, keeping results local to visible panels.
+RenderPages.montageColors carries independent fades into the Metal pass,
+which applies the cubes before blending the seams. Window and timeline
+steps use the configured photo transition. Story scores full-size slot
+arrangements by usable area and lead share. Jumps across multiple beats
+during scrubbing skip the transition. For Window dissolves PhotoTransitionRenderer includes
+submission time up to a quarter of the transition. RenderLoop interpolates
+compatible full-height panel boundaries. MontageFrame.layoutMask carries
+diagonal or curved seam direction and rectangular or circular inset
+ordering into the eight-source Metal pass. For rectangular inserts with
+softness enabled, bit 4 selects an inward feather. Bits 0 through 3 narrow
+the left, top, right and bottom edges near faces or localized subjects. Panel hit testing uses the
+same boundary equations as the shader.
+ContextSettings.Shape overrides the static two-panel geometry in Window
+and both timeline modes. Shape changes redraw the same beat without a
+new script or transition. Rounded overlays use layout 5 with a signed
+distance mask in Metal and matching corner hit tests. Circle and diagonal
+masks are also independent of animation. Same-image inserts that lose
+detail at overlay size retry the regular split before being removed.
+Best Moments is an optional suffix of the timeline. SequenceLabPlan.highlights
+scores primary shots from the filtered edit, prioritizes scene diversity
+and rejects nearby repeats. Its fixed pool is bounded by the selected
+Window width. Adaptive picks the smallest supported size covering the
+selected scenes, up to eleven. The playback clock and scrubbing use the
+same beats. A separate replay count appears in the status bar. The last
+replay stops even with Flow enabled. Play Best Moments can enter the suffix
+without changing the persistent end preference. A size-limited protected
+camera move is evaluated against the current panel, with its endpoint
+included in visible refinement demand.
+Story and Compilation scrubs drive panel geometry directly. Optional
+Context playback and individual steps share the viewer transition settings and Reduce Motion policy.
+Leaving Context cancels its pending work and invalidates the ordinary viewer
+snapshot so Single redraws even when the selection never moved. See
+SequenceLabTests, MontageRendererTests and the [window benchmark](bench/2026-12-22-montage.md).
 
 ## Collages and Flow
 
@@ -973,6 +1466,8 @@ filter taps and attenuation. One-panel frames bypass both effects.
 
 `ViewerView.prepareMontage` checks `ViewerSession.cinematicVisit` and discards
 geometry on a new visit, including a replacement image at the same URL.
+While an eligible photo transition waits for its destination, the outgoing collage
+keeps its published snapshot until the incoming photo can replace it.
 A pan can invalidate a camera request without invalidating the current composition.
 Late detections can complete a pending start. During interaction, manual
 framing or an established timeline, ViewerMontage retains new inputs for
@@ -998,6 +1493,9 @@ independent of the inference cache. The optional `paired` list in
 `panel-priorities.json` identifies categories whose adjacent, similarly sized
 detections may form one framing region. `SubjectBoxes.pairedForFraming` works
 on a copy for SmartZoom and Cinema. Different known owners cannot be paired.
+The optional `paired-lower-limbs` list groups variants of one detected distal
+limb category even when the two detections have different positions and sizes.
+Matching ankle landmarks let the pair's crop include visible knees and hips.
 The overlay still has the source detections. Optional `inset` categories
 supply one simultaneous insert per parent. `SubjectBoxes.inspectionRoute`
 retains up to two distinct detections for successive shots of a single subject.
@@ -1008,14 +1506,22 @@ inserts or route stops. A wrist close to a configured `contact` category
 can propose a joint frame. This geometric cue cannot establish an action.
 `MontageEdit` plans phrases, fits panel
 geometry to the scene and limits enlargement using source and drawable pixels.
-Automatic collage crops also obey the configured camera zoom limit relative to Fit,
-including static assignments, tuned crops and samples of moving panels.
+Automatic collage crops adapt to the available source pixels, including larger
+photos that can exceed the camera's nominal magnification without exceeding native
+resolution. Manual adjustments use the normal viewer's scale limits. Automatic
+layouts keep a dominant close-up when an added panel cannot reveal a distinct
+subject or enlarge a detail beyond its size in the original photo.
+Panel framing accounts for the soft mask at internal seams and removes
+discretionary crop padding before exposing reflected margins. A subject's
+required bounds and the native pixel budget can still require overscan.
 For multi-panel candidates `CompositionOptions.layoutOptions` excludes type,
 hold and ending weights. The ordinary camera retains its framing preferences.
 Group rank uses confidence and proximity. Hold and ending preferences remain
 available to playback. `MontageFrame.distribute` runs once per proposed grid
 during a rebuild. It checks projected size and overlap after native limiting,
-reserves at most one overview and rejects redundant inserts. Auto can retry
+reserves at most one overview and rejects redundant inserts. The same comparison
+validates the static grid and sampled moving splits: overlapping panels at comparable
+image density require a distinct visible subject or meaningful wider coverage. Auto can retry
 with fewer panels. Figure sequences reuse the planned inserts. Keep layout
 retains normalized cell geometry per viewer across visits. New Layout discards
 that template. No photo pixels or subjects are stored in the template. `MontageTiming`
@@ -1026,17 +1532,23 @@ one phrase. `MontageEdit.frame` applies zoom and region protection to the
 two endpoints before interpolating scale in log space. During playback the
 viewer only applies the pixel limit, without reassigning an overview
 based on a moving seam. Pausing captures the latest presented time, removes the motion and
-preserves the panel geometry. Flow keeps up to six earlier phrases for reverse
+publishes the sampled panel geometry atomically with motion removal. Flow keeps up to six earlier phrases for reverse
 scrubbing and a bounded record of recent transitions and sequences. View teardown,
 a change of owner or an input interruption cancels the outstanding wake.
 `MontageEdit.landscapeAllowance` supplies a shared exception to the native
-limit when a landscape photo already fits inside the display at 1:1.
+limit when a landscape photo fits the display width at 1:1 and a native
+crop would leave less than 1.55× magnification over Fit. The photo can be
+slightly taller than the display. A Smart Auto opening can fit the width
+when the face band fits and the width fit stays within the pixel budget.
+The split validator also checks combined coverage at similar magnifications
+to catch adjoining slices that individually have little overlap.
 Smart framing, the camera path, panel allocation, manual panel zoom and the
 last pixel clamp use the same scale budget. Actual source headroom still
 governs inset eligibility. A crop must still pass the protection solver.
 `RenderLoop` samples immutable `MontageFlight` on its presentation clock.
-`TileRenderer.encodeMontage` selects a resident level for each panel of one
-pyramid. One Metal pass combines the panels and seams before the ordinary
+`TileRenderer.encodeMontage` selects a resident level per panel. Ordinary
+collages share a pyramid. Zoom Lab can supply one pre-oriented pyramid per
+panel in a common color space. One Metal pass combines the panels and seams before the ordinary
 transition. Pipeline compilation runs at utility QoS on first use. Direct
 bilinear sampling skips per-panel MetalFX and deband passes. See
 [montage measurements](bench/2026-12-22-montage.md), `MontageAnalysisTests`,

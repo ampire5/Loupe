@@ -191,3 +191,55 @@ struct CinemaDirector {
         return shortlist[max(0, variation) % shortlist.count].map { views[$0] }
     }
 }
+
+/// Pick a path through ordered candidate crops. Each row starts with the
+/// single-photo director's preferred target. A missing row breaks continuity.
+/// A tag supports a visual match but never establishes subject identity.
+package enum SequenceDirector {
+    package struct Shot: Sendable {
+        let targets: [CGRect]
+        let motif: String
+
+        package init(targets: [CGRect], motif: String) {
+            self.targets = Array(targets.prefix(4))
+            self.motif = motif
+        }
+    }
+
+    /// Dynamic programming keeps one predecessor per candidate instead of
+    /// enumerating complete paths. Equal costs preserve detector order.
+    package static func route(_ shots: [Shot]) -> [Int] {
+        var path = Array(repeating: 0, count: shots.count)
+        var parents = [SIMD4<Int32>]()
+        var previous = SIMD4<Double>.zero
+        var end = 0
+        for (i,shot) in shots.enumerated() {
+            if Task.isCancelled { return [] }
+            let prior = i > 0 ? shots[i-1] : nil
+            var row = SIMD4<Int32>(repeating: Int32(end))
+            var costs = SIMD4<Double>.zero
+            end = 0
+            for (k,b) in shot.targets.enumerated() {
+                var best = Double.infinity
+                if let prior, !prior.targets.isEmpty {
+                    let continuity = prior.motif == shot.motif && !shot.motif.isEmpty ? 1.0 : 0.45
+                    for (j,a) in prior.targets.enumerated() {
+                        let distance = hypot(a.midX-b.midX, a.midY-b.midY)
+                        let scale = abs(log2(max(0.001,a.width*a.height) / max(0.001,b.width*b.height)))
+                        let cost = previous[j] + continuity * (distance + 0.055*scale)
+                        if cost < best { best = cost; row[k] = Int32(j) }
+                    }
+                }
+                costs[k] = (best.isFinite ? best : 0) + 0.14*Double(k)
+                if costs[k] < costs[end] { end = k }
+            }
+            parents.append(row)
+            previous = costs
+        }
+        for i in shots.indices.reversed() {
+            path[i] = end
+            end = Int(parents[i][end])
+        }
+        return path
+    }
+}

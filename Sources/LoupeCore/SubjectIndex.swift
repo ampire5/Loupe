@@ -47,6 +47,7 @@ public final class SubjectIndex {
             return "SELECT NEW.id, '\(kind.rawValue)', 1.0, value FROM source, json_each(payload,'$.\(key)')"
         }.joined(separator: " UNION ALL ")
         return """
+        \(qualitySchema)
         CREATE TABLE IF NOT EXISTS library_review(
             file_id INTEGER NOT NULL, provider TEXT NOT NULL, label TEXT NOT NULL, present INTEGER NOT NULL,
             PRIMARY KEY(file_id,provider,label));

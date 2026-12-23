@@ -15,6 +15,10 @@ import QuartzCore
         let files = arguments.filter { !$0.hasPrefix("--") }.map { URL(fileURLWithPath: $0).standardizedFileURL }
         do {
             try require(files.count >= 3, "pass JPEG, JXL and alpha PNG fixtures, plus any same-profile fixtures")
+            if arguments.contains("--decode-settle") {
+                try await SequenceLab.measureDecodes(files)
+                exit(0)
+            }
             try await exercise(files, sixK: arguments.contains("--six-k"))
             print("photo transition bench passed")
             exit(0)
@@ -58,8 +62,27 @@ import QuartzCore
         Settings.shared.reloadInBackground()
         await Settings.shared.waitForFileWork()
         let reader = FileReader(threads: 1)
-        let cache = ImageCache(loader: MetalPyramidLoader(), reader: reader)
-        let thumbs = ThumbnailStore(directory: nil, reader: reader, thumbSize: 320, limitBytes: 0)
+        let audit = CommandLine.arguments.contains("--context-audit")
+        var limits = CacheLimits(config:Config())
+        if audit {
+            limits.memory = 5 << 30
+            limits.files = 40
+            limits.previews = 20
+            if CommandLine.arguments.contains("--small-cache") {
+                limits.memory = 512 << 20
+                limits.files = 4
+                limits.previews = 2
+            }
+        }
+        let cache = ImageCache(loader: MetalPyramidLoader(), reader: reader, limits:limits)
+        let listed = audit && CommandLine.arguments.contains("--listed-colour")
+        let thumbs = ThumbnailStore(directory:nil,reader:reader,thumbSize:320,limitBytes:0,
+                                    cachedBytes:{ await cache.cachedBytes($0,stamp:$1) })
+        if listed {
+            await thumbs.setOnThumbnail { url in
+                Task { @MainActor in NotificationCenter.default.post(name:.thumbnailChanged,object:url) }
+            }
+        }
         let folders = FolderSettings(database: nil)
         Settings.shared.folderSettings = folders
         let controller = ViewerWindowController(cache: cache, thumbnails: thumbs, thumbnailsReady: nil,
@@ -67,6 +90,227 @@ import QuartzCore
         guard let window = controller.window else { throw Failure(description: "viewer window") }
         let view = controller.viewerView, session = controller.session
         defer { window.close() }
+        if audit {
+            // Offscreen replay measures readiness for submission. Presentation
+            // and wheel latency are measured separately in a visible window.
+            window.setContentSize(NSSize(width:3072,height:1728))
+            window.contentView?.layoutSubtreeIfNeeded()
+            session.resizeViewport(to:CGSize(width:6144,height:3456))
+            session.setActivity(active:true,visible:true,lastActive:1)
+            if listed {
+                session.open(files[0])
+                try await wait("stamped folder") {
+                    session.playlist?.files == files && session.playlist?.stamps.count == files.count
+                }
+            } else { session.openSource(files,current:files[0]) }
+            try await wait("playlist") { session.playlist?.current == files[0] }
+            for i in [0,1,2,1,0] {
+                if let current = session.playlist?.index, current != i { session.go(by:i-current) }
+                let start = CACurrentMediaTime()
+                try await wait("single") { session.entry?.url == files[i] && session.entry?.pyramid?.finestResidentLevel != nil }
+                print("audit single",i,"ms",Int((CACurrentMediaTime()-start)*1000),"level",session.entry?.pyramid?.finestResidentLevel ?? -1)
+                try await Task.sleep(for:.milliseconds(240))
+            }
+            view.montageOptions.panels = 2
+            view.configureContext(.init(mode:1,width:5,detail:.quick))
+            guard let canvas = view.subviews.compactMap({ $0 as? SequenceLab }).first else {
+                throw Failure(description:"no canvas")
+            }
+            var settled = [Int:Int]()
+            var misses = 0
+            for i in [0,1,2,1,0] {
+                if session.playlist?.index != i { canvas.step(i > (session.playlist?.index ?? 0) ? 1 : -1) }
+                try await wait("missing pair") { canvas.auditReady && view.contextReport?.numbers.first == i+1 }
+                let start = CACurrentMediaTime()
+                canvas.setZoom(.actual(1))
+                let initialFrame = canvas.auditFrame
+                let first = canvas.displayedLeadWidth
+                let cold = canvas.auditPending > 0
+                try await wait("pair did not settle") { canvas.auditPending == 0 }
+                let settledMS = Int((CACurrentMediaTime()-start)*1000)
+                try require(canvas.auditFrame == initialFrame,"quality completion changed an existing page")
+                if CommandLine.arguments.contains("--context-paced"), let image = session.entry?.pyramid, image.finestResidentLevel == 0 {
+                    let dim = image.grid.imageSize
+                    let targets = (0..<8).map { CGRect(x:0.10+Double($0)*0.08,y:0.30,width:0.15,height:0.25) }
+                    let t = CACurrentMediaTime()
+                    let losses = await NativeDetail.shared.losses(image,native:CGSize(width:dim.width,height:dim.height),targets:targets)
+                    print("native probe",losses?.count ?? 0,Int((CACurrentMediaTime()-t)*1000))
+                }
+                print("audit pair",i,"initial",first,"final",canvas.displayedLeadWidth,
+                      "ms",settledMS,"MiB",canvas.auditRetained >> 20)
+                if let before = settled[i], first < before || cold { misses += 1 }
+                settled[i] = canvas.displayedLeadWidth
+            }
+            if CommandLine.arguments.contains("--panel-colour") {
+                var profile = ColorSettings.off
+                profile.autoColor = true
+                profile.vibrance = true
+                session.setColor(profile,reach:1)
+                let visible = Set((view.contextReport?.numbers ?? []).map { files[$0-1] })
+                try require(visible.count >= 2,"missing colour pair")
+                try await wait("visible cubes") { Set(view.auditCorrectedURLs) == visible }
+                try require(visible.allSatisfy { session.colorStatus(for:$0) != .analysing },"panel analysis")
+                session.setColor(.off,reach:1)
+                try await wait("fading out") { view.auditCorrectedURLs.isEmpty }
+                print("panel colour passed",visible.count)
+                view.photoTransitionReduceMotionForBench = false
+                view.photoTransitionConfiguration = .init(style:.dissolve,durationMS:240)
+            }
+            let study = CommandLine.arguments.contains("--context-study")
+            if study { view.montageOptions.panels = 0 }
+            for mode in [1,2] {
+                view.configureContext(.init(mode:mode,width:study ? 0 : 11,detail:study ? .study : .quick))
+                guard let active = view.subviews.compactMap({ $0 as? SequenceLab }).first else { throw Failure(description:"canvas") }
+                try await wait("ready") { active.auditReady }
+                var ready = 0
+                for step in 1...min(7,files.count-1) {
+                    let generation = view.auditContextGeneration
+                    let before = view.contextReport?.step
+                    let slow = CommandLine.arguments.contains("--context-paced")
+                    if slow { try await Task.sleep(for:.milliseconds(960)) }
+                    let startCPU = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                    active.step(1)
+                    let cpu = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)-startCPU)/1e6
+                    let frame = active.auditReady ? active.auditFrame : nil
+                    if study { print("study CPU ms",mode,step,cpu,active.auditReady) }
+                    if slow { print("at cut",mode,step,active.auditReady,active.auditPending,active.auditNative) }
+                    try await Task.sleep(for:.milliseconds(240))
+                    if study, let frame {
+                        try require(active.auditFrame == frame,"refinement changed a Study frame")
+                    }
+                    if mode == 2, CommandLine.arguments.contains("--panel-colour"), before != view.contextReport?.step {
+                        try require(generation != view.auditContextGeneration,"Story transition missing")
+                    }
+                    if active.auditReady && active.auditPending == 0 { ready += 1 }
+                    print("audit cadence",mode,step,active.auditReady,active.auditPending,active.auditRetained >> 20)
+                }
+                if ready == 0 { misses += 1 }
+                try await Task.sleep(for:.milliseconds(600))
+            }
+            if CommandLine.arguments.contains("--event-map") {
+                guard let story = view.subviews.compactMap({ $0 as? SequenceLab }).first,
+                      let lead = story.displayedURL, let prior = view.eventIndex.snapshot else {
+                    throw Failure(description:"missing event map")
+                }
+                let builds = view.eventIndex.builds
+                view.setPhotoContext(1)
+                try await wait("Window lost the Story lead") { session.playlist?.current == lead && view.contextReport != nil }
+                view.setPhotoContext(2)
+                try await wait("Story lost the Window lead") {
+                    view.subviews.compactMap({ $0 as? SequenceLab }).first?.displayedURL == lead
+                }
+                try require(view.eventIndex.builds == builds && view.eventIndex.snapshot?.offsets == prior.offsets,"map mismatch")
+                view.playBestMoments()
+                try await wait("Best Moments did not open") { view.contextReport?.replay == true }
+                let count = view.contextReport?.total ?? 0
+                try require(count > 0 && count <= 11 && view.contextReport?.step == 1,"bad highlights")
+                guard let recap = view.subviews.compactMap({ $0 as? SequenceLab }).first else { throw Failure(description:"no replay") }
+                recap.step(-1)
+                try await wait("lost main story") { view.contextReport?.replay == false }
+                recap.step(1)
+                try await wait("lost replay on reversal") { view.contextReport?.replay == true }
+                let last = recap.displayedURL
+                view.setPhotoContext(0)
+                try require(session.playlist?.current == last,"Single lost replay lead")
+                try require(view.eventIndex.builds == builds,"mode switch reindexed the set")
+                print("events, mode switches and replay passed",count)
+                if !MissionWorkspace.usesReleaseProfile, CommandLine.arguments.contains("--panel-colour") {
+                    view.setPhotoContext(1)
+                    defer { view.setPhotoContext(0) }
+                    view.playBestMoments()
+                    try await wait("one-off replay") { view.contextReport?.replay == true }
+                    let other = ViewerWindowController(cache:cache,thumbnails:thumbs,thumbnailsReady:nil,
+                        positions:FolderPositions(database:nil),folderSettings:folders,recent:nil)
+                    guard let next = other.window else { throw Failure(description:"second window") }
+                    defer { next.close() }
+                    next.setContentSize(NSSize(width:1000,height:700))
+                    next.contentView?.layoutSubtreeIfNeeded()
+                    other.session.resizeViewport(to:CGSize(width:1000,height:700))
+                    other.session.setActivity(active:true,visible:true,lastActive:2)
+                    other.session.openSource(files,current:files[0])
+                    try await wait("remember Window after replay") {
+                        other.viewerView.contextSettings.mode == 1 && other.viewerView.contextReport != nil
+                    }
+                    try require(!other.viewerView.cameraPlaying,"restored playback")
+                    print("paused context restore passed")
+                }
+            }
+            try require(misses == 0,"warm reversal or cadence failure count \(misses)")
+            return
+        }
+        if CommandLine.arguments.contains("--context-sidebar") {
+            session.openSource(files, current: files[0])
+            view.setPhotoContext(1)
+            let panel = controller.makeSmartZoomPanel()
+            panel.contextViewer = view
+            panel.changeContext = { [weak view] in view?.configureContext($0) }
+            let host = NSWindow(contentRect: NSRect(x: 50, y: 50, width: 340, height: 780),
+                                styleMask: [.titled], backing: .buffered, defer: false)
+            host.isReleasedWhenClosed = false
+            host.appearance = NSAppearance(named: .darkAqua)
+            host.contentView = panel.view
+            host.orderFront(nil)
+            panel.setVisible(true)
+            defer { panel.setVisible(false); host.close() }
+            func find(_ root: NSView, _ name: String) -> NSView? {
+                if root.identifier?.rawValue == name { return root }
+                for child in root.subviews {
+                    if let hit = find(child, name) { return hit }
+                }
+                return nil
+            }
+            guard let tabs = find(panel.view, "smartzoom.section") as? NSSegmentedControl else {
+                throw Failure(description: "missing section tabs")
+            }
+            func measure(_ control: NSControl) -> Double {
+                let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                control.sendAction(control.action, to: control.target)
+                panel.view.layoutSubtreeIfNeeded()
+                return Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)-start)/1e6
+            }
+            panel.view.layoutSubtreeIfNeeded()
+            for round in 1...3 {
+                tabs.selectedSegment = 3
+                let enter = measure(tabs)
+                guard let depth = find(panel.view,"context.detail") as? NSSlider, !depth.isHiddenOrHasHiddenAncestor else {
+                    throw Failure(description: "missing context detail")
+                }
+                depth.integerValue = round == 2 ? 0 : 2
+                let adjust = measure(depth)
+                try require(view.contextSettings.detail.rawValue == depth.integerValue, "depth change")
+                guard let shape = find(panel.view,"context.two-panels") as? NSPopUpButton else {
+                    throw Failure(description:"missing static shape selector")
+                }
+                let choice: ContextSettings.Shape = round == 1 ? .rounded : round == 2 ? .diagonal : .automatic
+                let priorTransition = view.photoTransitionConfiguration
+                shape.selectItem(withTitle:choice.rawValue)
+                let shapeCPU = measure(shape)
+                try require(view.contextSettings.shape == choice && view.photoTransitionConfiguration == priorTransition,
+                            "static shape must not change transition")
+                print("shape CPU ms",round,shapeCPU)
+                for name in ["mix","focus","close-ups","extreme","hold"] {
+                    guard let menu = find(panel.view,"context."+name) as? NSPopUpButton else {
+                        throw Failure(description:"missing editor menu "+name)
+                    }
+                    guard menu.isEnabled else { continue }
+                    menu.selectItem(at:round == 1 ? 2 : 1)
+                    let cost = measure(menu)
+                    let settings = view.contextSettings
+                    let current = ["close-ups":settings.closeRate.rawValue,"extreme":settings.nativeRate.rawValue,
+                                   "mix":settings.mix.rawValue,"focus":settings.accent.rawValue,"hold":settings.hold.rawValue]
+                    try require(menu.titleOfSelectedItem == current[name], "editor setting "+name)
+                    print("editor CPU ms",round,name,cost)
+                }
+                try require(find(panel.view,"context.director-effects") == nil,"obsolete director control")
+                if round == 1, let rep = panel.view.bitmapImageRepForCachingDisplay(in: panel.view.bounds) {
+                    panel.view.cacheDisplay(in: panel.view.bounds, to: rep)
+                    try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: ".build/sidebar.png"))
+                }
+                tabs.selectedSegment = 0
+                print("sidebar CPU ms", round, "collage", enter, "detail", adjust, "camera", measure(tabs))
+            }
+            return
+        }
         let scale = window.backingScaleFactor
         let contentSize = sixK ? NSSize(width: 6144 / scale, height: 3456 / scale) : NSSize(width: 940, height: 660)
         window.setContentSize(contentSize)
@@ -155,6 +399,243 @@ import QuartzCore
             }
         }
         try await ensureForeground()
+        if CommandLine.arguments.contains("--context-cinema") {
+            try await open(files)
+            _ = session.smartZoom.select(.frame)
+            view.cinematicConfiguration.enabled = true
+            view.montageOptions.panels = 0
+            view.montageOptions.flow = true
+            view.configureContext(.init(mode:1,width:0,detail:.detailed))
+            try await wait("initial cinema composition") { view.contextReport?.numbers.first == 1 }
+            guard let canvas = view.subviews.compactMap({ $0 as? SequenceLab }).first else {
+                throw Failure(description:"missing context canvas")
+            }
+            func mouse(_ type:NSEvent.EventType,_ x:Double) -> NSEvent {
+                let p = view.convert(CGPoint(x:view.bounds.midX+x,y:view.bounds.midY),to:nil)
+                return NSEvent.mouseEvent(with:type,location:p,modifierFlags:[],
+                    timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,
+                    context:nil,eventNumber:1,clickCount:1,pressure:1)!
+            }
+            func rightClick() {
+                view.rightMouseDown(with:mouse(.rightMouseDown,0))
+                view.rightMouseUp(with:mouse(.rightMouseUp,0))
+            }
+            try require(view.cameraPlaying,"flow did not start")
+            rightClick()
+            try require(!view.cameraPlaying,"right click must pause Window")
+            rightClick()
+            try require(view.cameraPlaying,"right click must restart Window")
+            view.rightMouseDown(with:mouse(.rightMouseDown,0))
+            let initial = canvas.auditElapsed
+            view.rightMouseDragged(with:mouse(.rightMouseDragged,40))
+            try require(!view.cameraPlaying && canvas.auditElapsed > initial && !canvas.displayedTiles.isEmpty && view.contextReport?.step == 1,
+                        "short drag must scrub within composition")
+            view.rightMouseUp(with:mouse(.rightMouseUp,40))
+            try require(view.cameraPlaying,"release did not resume")
+            if CommandLine.arguments.contains("--click-only") {
+                view.montageOptions.flow = false
+                view.cinematicConfiguration.enabled = false
+                view.configureContext(.init(mode:2,detail:.detailed))
+                try await wait("timeline ready") { view.contextReport != nil }
+                try require(!view.cameraPlaying,"timeline starts paused")
+                rightClick()
+                try require(view.cameraPlaying,"click starts timeline without Cinema")
+                rightClick()
+                try require(!view.cameraPlaying,"click pauses timeline")
+                view.configureContext(.init(mode:0,detail:.detailed))
+                view.cinematicConfiguration.enabled = true
+                try await wait("Single ready") { view.canPreviewCinematicRoute }
+                rightClick()
+                try require(view.cameraPlaying,"click starts Single")
+                rightClick()
+                try require(!view.cameraPlaying,"click pauses Single")
+                print("Single, Window and timeline clicks passed")
+                return
+            }
+            let count = view.contextReport?.total ?? 0
+            try require(count > 1,"pass a multi-step fixture")
+            for step in Array(2...count)+[1] {
+                do { try await wait("flow stopped before step \(step)") { view.contextReport?.step == step } }
+                catch {
+                    print("flow diagnostics",canvas.playing,canvas.auditElapsed,canvas.auditReady,view.contextReport?.step ?? -1,count,window.isKeyWindow,window.occlusionState.rawValue,view.montageOptions.tuning)
+                    throw error
+                }
+                try require(view.cameraPlaying && session.playlist?.index == 0,"lost flow or anchor")
+            }
+            view.toggleMontagePlayback()
+            try require(!view.cameraPlaying,"pause")
+            view.toggleMontagePlayback()
+            try require(view.cameraPlaying,"restart")
+            view.rightMouseDown(with:mouse(.rightMouseDown,0))
+            view.rightMouseDragged(with:mouse(.rightMouseDragged,-50))
+            try await wait("backward scrub across start") { view.contextReport?.step == count }
+            view.rightMouseUp(with:mouse(.rightMouseUp,-50))
+            try require(view.cameraPlaying,"backward release")
+            view.montageOptions.flow = false
+            try require(!view.cameraPlaying,"flow disabled")
+            view.toggleMontagePlayback()
+            try await wait("one-shot preview did not stop") { !view.cameraPlaying }
+            view.toggleMontagePlayback()
+            try require(view.cameraPlaying,"replay after end")
+            view.cinematicConfiguration.enabled = false
+            view.configureContext(.init(mode:2,detail:.detailed))
+            try await wait("story ready") { view.contextReport != nil }
+            try require(!view.cameraPlaying,"story starts paused")
+            rightClick()
+            try require(view.cameraPlaying,"right click must play Story without Cinema")
+            try await wait("story stopped after first shot") { view.contextReport?.step == 2 }
+            try require(view.cameraPlaying,"story lost playback at second shot")
+            rightClick()
+            try require(!view.cameraPlaying,"right click must pause Story")
+            rightClick()
+            view.photoTransitionReduceMotionForBench = true
+            try await wait("reduce motion") { !view.cameraPlaying }
+            print("cinema scrub, release, loop, restart passed",count)
+            return
+        }
+        if CommandLine.arguments.contains("--context-resolution") {
+            try await open(files)
+            view.configureContext(.init(mode:1,width:0,detail:.detailed))
+            try await wait("initial composition") { view.contextReport?.numbers.first == 1 }
+            guard let canvas = view.subviews.compactMap({ $0 as? SequenceLab }).first else {
+                try require(false,"missing context canvas")
+                return
+            }
+            try await wait("preview") { canvas.displayedLeadWidth >= 1920 }
+            canvas.setZoom(.actual(1))
+            let tiles = canvas.displayedTiles
+            print("preview",canvas.displayedLeadWidth)
+            try await wait("preview never reached source resolution") { canvas.displayedLeadWidth >= 5500 }
+            print("settled",canvas.displayedLeadWidth)
+            try require(canvas.displayedTiles == tiles,"refinement changed composition")
+            return
+        }
+        if CommandLine.arguments.contains("--wheel-latency") {
+            try require(files.count >= 8, "pass eight local images")
+            _ = style(.dissolve, duration:180)
+            try await open(files)
+            let wide = CommandLine.arguments.contains("--wide-window")
+            for mode in (wide ? [1] : [0,1,2]) {
+                var shown = [Int:[MontageTile]]()
+                if mode > 0 {
+                    view.configureContext(.init(mode:mode,width:wide ? 11 : 5,detail:.quick))
+                    try await wait("initial composition") { view.contextReport?.numbers.first == 1 }
+                }
+                try await Task.sleep(for:.milliseconds(400))
+                var times = [Double]()
+                for index in Array(1...7) + Array((0...6).reversed()) {
+                    let wheel = CGEvent(scrollWheelEvent2Source:nil,units:.line,wheelCount:1,
+                        wheel1:times.count < 7 ? -1 : 1,wheel2:0,wheel3:0)!
+                    wheel.flags = []
+                    let event = NSEvent(cgEvent:wheel)!
+                    let start = CACurrentMediaTime()
+                    let cpu = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                    view.scrollWheel(with:event)
+                    let cost = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)-cpu)/1e6
+                    func receipt() -> Double? {
+                        visible(files[index],after:start).first {
+                            $0.frame.visible && $0.frame.encodedAt >= start &&
+                            (mode == 0 ? $0.frame.montagePanels == 0 : $0.frame.montagePanels > 0)
+                        }?.time
+                    }
+                    try await wait("wheel mode \(mode) missing \(index)") { receipt() != nil }
+                    let ms = (receipt()!-start)*1000
+                    times.append(ms)
+                    if mode == 1, let canvas = view.subviews.compactMap({ $0 as? SequenceLab }).first {
+                        let tiles = canvas.displayedTiles
+                        if let prior = shown[index] { try require(tiles == prior,"different composition on reverse at \(index)") }
+                        shown[index] = tiles
+                        print("tiles",index,tiles.count)
+                    }
+                    print("wheel",mode,index,"ms",ms,"CPU",cost)
+                    try await Task.sleep(for:.milliseconds(240))
+                }
+                let ordered = times.sorted()
+                if wide { try require(shown.values.contains { $0.count == 8 },"missing eight-cell recap") }
+                print("wheel median",mode,(ordered[6]+ordered[7])/2,"max",ordered.last!)
+            }
+            return
+        }
+        if CommandLine.arguments.contains("--context-check") {
+            try require(files.count >= 5, "pass five local images")
+            _ = style(.dissolve, duration:180)
+            try await open(files)
+            func checkCellZoom() throws {
+                let size = session.transform.viewSize
+                let point = CGPoint(x:size.width*0.25,y:size.height*0.5)
+                guard let canvas = view.subviews.compactMap({ $0 as? SequenceLab }).first else {
+                    try require(false,"missing context canvas")
+                    return
+                }
+                func begin() -> MontageZoomGesture? {
+                    canvas.beginZoom(at:point,stops:[.percent(100),.fitWidth,.fitHeight],
+                                     mode:.adaptive,breakaway:0.04,timestamp:1)
+                }
+                guard var gesture = begin() else { try require(false,"missing zoom cell"); return }
+                try require(gesture.marks.contains { $0.scale == 1 },"native stop missing")
+                let target = abs(gesture.startScale-1) < 0.01 ? 1.5 : 1.0
+                try require(canvas.applyZoomScale(&gesture,scale:target),"cell zoom rejected")
+                try require(abs((begin()?.startScale ?? 0)-target) < 1e-8,"cell scale drift")
+                try require(canvas.applyZoomScale(&gesture,scale:gesture.startScale),"cell zoom return failed")
+            }
+            func presented(_ index: Int, _ panels: Int, after time: Double) async throws {
+                try await wait("missing context frame at index \(index), expected \(panels) panels") {
+                    visible(files[index],after:time).contains {
+                        $0.frame.encodedAt >= time && $0.frame.visible && $0.frame.montagePanels == panels
+                    }
+                }
+            }
+            for round in 1...3 {
+                func cpu() -> Double { Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID))/1e6 }
+                var time = CACurrentMediaTime()
+                var start = cpu()
+                view.setPhotoContext(1)
+                let windowCPU = cpu()-start
+                try await presented(0,3,after:time)
+                let firstMS = (CACurrentMediaTime()-time)*1000
+                view.contextDebug = true
+                try require(view.contextReport?.numbers == [1,2,3] && view.contextReport?.panels.count == 3,
+                            "wrong grid numbers or missing shot details")
+                view.contextDebug = false
+                try checkCellZoom()
+                time = try key(1)
+                try await presented(0,2,after:time)
+                try require(session.playlist?.current == files[0],"premature grid step")
+                time = try key(1)
+                try await presented(1,3,after:time)
+                time = try key(-1)
+                try await presented(0,2,after:time)
+                time = CACurrentMediaTime()
+                start = cpu()
+                view.setPhotoContext(2)
+                let compilationCPU = cpu()-start
+                try await presented(0,1,after:time)
+                try checkCellZoom()
+                let wheel = CGEvent(scrollWheelEvent2Source:nil,units:.line,wheelCount:1,wheel1:-1,wheel2:0,wheel3:0)!
+                wheel.flags = []
+                time = CACurrentMediaTime()
+                view.scrollWheel(with:NSEvent(cgEvent:wheel)!)
+                try await presented(1,2,after:time)
+                try require(session.playlist?.current == files[0],"compilation moved grid")
+                try require(view.contextReport?.numbers == [2,1],"compilation numbers")
+                time = try key(1)
+                try await presented(2,3,after:time)
+                var settings = view.contextSettings
+                settings.detail = .quick
+                view.configureContext(settings)
+                try await wait("detail change lost compilation lead") {
+                    view.contextReport?.step == 3 && view.contextReport?.numbers == [3]
+                }
+                settings.detail = .balanced
+                view.configureContext(settings)
+                time = CACurrentMediaTime()
+                view.setPhotoContext(0)
+                try await presented(0,0,after:time)
+                try require(view.contextReport == nil, "stale context report in Single")
+                print("context round",round,"window CPU ms",windowCPU,"compilation CPU ms",compilationCPU,"window presentation ms",firstMS)
+            }
+            return
+        }
         if configured {
             let config = view.photoTransitionConfiguration
             try require(!view.cinematicConfiguration.enabled && config.style != .instant && config.durationMS > 0,
@@ -212,6 +693,38 @@ import QuartzCore
                 let input = CACurrentMediaTime()
                 view.scrollWheel(with: event)
                 return input
+            }
+            if CommandLine.arguments.contains("--collage-check") {
+                let changed = CACurrentMediaTime()
+                _ = session.smartZoom.select(.frame)
+                view.montageOptions = .init(panels:3)
+                view.sessionDidChange()
+                try await wait("collage outgoing frame did not present") { captured(files[0],after:changed) }
+                for index in 0..<6 {
+                    try await Task.sleep(for:.seconds(1.2))
+                    try await ensureForeground()
+                    let target = files[1-index%2], source = files[index%2]
+                    let outgoingRects = view.benchPanelRects
+                    try require(outgoingRects.count > 1, "missing outgoing collage at index \(index)")
+                    let input = try step(index.isMultiple(of:2) ? 1 : -1)
+                    try require(session.entry?.url == source && session.playlist?.current == target,
+                                "step did not enter the waiting phase at index \(index)")
+                    try require(view.benchPanelRects == outgoingRects,
+                                "outgoing collage reset while awaiting replacement at index \(index)")
+                    try await wait("collage transition did not finish") {
+                        visible(target,after:input).contains { $0.frame.visible && $0.frame.fraction == nil }
+                    }
+                    try require(!visible(source,after:input).contains { $0.frame.visible && $0.frame.montagePanels < 2 },
+                                "outgoing photo flashed without its collage at index \(index)")
+                    let presented = visible(target,after:input)
+                    guard let firstEffect = presented.firstIndex(where:{ ($0.frame.fraction ?? 0) > 0 && $0.frame.visible }) else {
+                        throw Failure(description:"collage step presented no effect at index \(index)")
+                    }
+                    try require(!presented[..<firstEffect].contains { $0.frame.visible && $0.frame.fraction == nil },
+                                "incoming collage flashed before its effect at index \(index)")
+                }
+                print("six paused collage transitions passed")
+                return
             }
             if CommandLine.arguments.contains("--cadence-check") {
                 var presented: [Bool] = []
@@ -363,8 +876,13 @@ import QuartzCore
 
         try await open([pair[0], different])
         let mixed = try key(1)
-        try await wait("mixed-profile step did not present") { visible(different, after: mixed).last?.frame.visible == true }
-        try require(visible(different, after: mixed).allSatisfy { $0.frame.fraction == nil }, "mixed-profile step animated")
+        try await wait("mixed-profile step did not finish") {
+            visible(different, after: mixed).contains { $0.frame.visible && $0.frame.fraction == nil }
+        }
+        if PairColorSpace.matrix(from:common,to:spaces.first(where:{ $0.file == different })!.space) != nil {
+            try require(visible(different, after: mixed).contains { ($0.frame.fraction ?? 0) > 0 && $0.frame.visible },
+                        "compatible mixed-profile step presented no effect")
+        }
 
         try await open(pair)
         let direct = CACurrentMediaTime()

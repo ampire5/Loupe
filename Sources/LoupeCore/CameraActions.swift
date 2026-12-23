@@ -14,11 +14,16 @@ package struct CameraAction: Equatable, Sendable {
     package let confidence: Double
     package var scale, speed, dwell: Double
     var grammar: Grammar?
+    package var signalsAccent:Bool { grammar == .accent }
     var stage = Stage.single
     var prevalence = Prevalence.unknown
     var support = 0, variation = 0, samples = 0, occurrences = 0
 
     var members = [SubjectComposition.Region]()
+    package var interactionBounds: CGRect? {
+        let bounds = members.reduce(CGRect.null) { $0.union($1.rect) }
+        return bounds.isEmpty ? nil : bounds
+    }
 
     // One read shared by all windows, independent of any one visit's cancellation.
     static let rules = Task(priority: .utility) { @concurrent () -> [Rule] in

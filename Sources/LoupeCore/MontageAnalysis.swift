@@ -168,6 +168,8 @@ extension MontageEdit {
         func add(_ rect: CGRect, _ role: Role) {
             guard let region = valid(rect), scene.targets.count < 7 else { return }
             if role == .detail && scene.isIsolatedHand(region) { return }
+            if role == .detail, !scene.insets.contains(region),
+               scene.paired.contains(where: { $0 != region && $0.contains(region) }) { return }
             for target in scene.targets {
                 let overlap = target.intersection(region)
                 let area = overlap.isNull ? 0 : overlap.width * overlap.height

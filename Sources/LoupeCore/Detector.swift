@@ -55,8 +55,12 @@ public struct DetectorSetup: Equatable, Sendable {
     package var panelReserve: Set<SubjectKind> = []
     package var panelPeople: Set<SubjectKind> = []
     package var pairedKinds: Set<SubjectKind> = []
+    package var lowerBodyPairKinds: Set<SubjectKind> = []
     package var insetKinds: Set<SubjectKind> = []
     package var contactKinds: Set<SubjectKind> = []
+    package var featuredDetails: Set<SubjectKind> = []
+    package var visibilityRequired: Set<SubjectKind> = []
+    package var portraitCompanions: Set<SubjectKind> = []
     /// `[classes]`: the model's labels that count, and the names the chains call them by, in the file's order.
     public var classes: [(label: String, kind: SubjectKind)] = []
     public var modes: [Mode] = []
@@ -73,8 +77,11 @@ public struct DetectorSetup: Equatable, Sendable {
             && a.margin == b.margin && a.composition == b.composition && a.heads == b.heads && a.directorRear == b.directorRear
             && a.directorContext == b.directorContext && a.directorGroupOnly == b.directorGroupOnly
             && a.panelDetails == b.panelDetails && a.panelReserve == b.panelReserve && a.panelPeople == b.panelPeople && a.pairedKinds == b.pairedKinds
-            && a.insetKinds == b.insetKinds && a.contactKinds == b.contactKinds
+            && a.lowerBodyPairKinds == b.lowerBodyPairKinds && a.insetKinds == b.insetKinds && a.contactKinds == b.contactKinds
             && a.classes.map(\.label) == b.classes.map(\.label)
+            && a.featuredDetails == b.featuredDetails
+            && a.visibilityRequired == b.visibilityRequired
+            && a.portraitCompanions == b.portraitCompanions
             && a.classes.map(\.kind) == b.classes.map(\.kind) && a.modes == b.modes && a.installed == b.installed
     }
 
@@ -166,8 +173,13 @@ public struct DetectorSetup: Equatable, Sendable {
                     setup.panelReserve = kinds("reserve")
                     setup.panelPeople = kinds("person")
                     setup.pairedKinds = kinds("paired")
+                    setup.lowerBodyPairKinds = kinds("paired-lower-limbs")
+                    setup.pairedKinds.formUnion(setup.lowerBodyPairKinds)
                     setup.insetKinds = kinds("inset")
                     setup.contactKinds = kinds("contact")
+                    setup.featuredDetails = kinds("featured-detail")
+                    setup.visibilityRequired = kinds("visibility-required")
+                    setup.portraitCompanions = kinds("portrait-companion")
                 } catch {
                     warnings.append("panel-priorities.json: invalid panel preferences")
                 }
@@ -417,8 +429,12 @@ public struct DetectorFraming: Equatable, Sendable {
     package var panelReserve: Set<SubjectKind> = []
     package var panelPeople: Set<SubjectKind> = []
     package var pairedKinds: Set<SubjectKind> = []
+    package var lowerBodyPairKinds: Set<SubjectKind> = []
     package var insetKinds: Set<SubjectKind> = []
     package var contactKinds: Set<SubjectKind> = []
+    package var featuredDetails: Set<SubjectKind> = []
+    package var visibilityRequired: Set<SubjectKind> = []
+    package var portraitCompanions: Set<SubjectKind> = []
     /// The detector's kinds in detector.conf's order (Show Subjects lists them so).
     public var kinds: [SubjectKind] = []
 
@@ -437,8 +453,12 @@ public struct DetectorFraming: Equatable, Sendable {
         panelReserve = setup.panelReserve
         panelPeople = setup.panelPeople
         pairedKinds = setup.pairedKinds
+        lowerBodyPairKinds = setup.lowerBodyPairKinds
         insetKinds = setup.insetKinds
         contactKinds = setup.contactKinds
+        featuredDetails = setup.featuredDetails
+        visibilityRequired = setup.visibilityRequired
+        portraitCompanions = setup.portraitCompanions
         kinds = setup.kinds
     }
 }

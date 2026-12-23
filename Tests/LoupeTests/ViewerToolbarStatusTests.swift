@@ -197,6 +197,84 @@ import Testing
         }
     }
 
+    @Test func directorIsVisibleInBothStatsBarModes() throws {
+        _ = NSApplication.shared
+        let view = StatsBar(frame: .zero)
+        let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 1250, height: 80),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        view.translatesAutoresizingMaskIntoConstraints = true
+        window.contentView?.addSubview(view)
+        let clock = try #require(descendants(view).compactMap { $0 as? CutClockView }.first)
+        let output = ProcessInfo.processInfo.environment["LOUPE_STATUS_SNAPSHOT_DIR"].map { URL(fileURLWithPath: $0) }
+        if let output {
+            try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+            window.orderFront(nil)
+        }
+        var status = sample(mode: .frame)
+        status.note = "Window · 3/5"
+        let caption = DirectorCaption(arc: 2, stage: "Peak", layout: "Triptych", theme: "Portraits",
+                                      purpose: "Series", panels: 3, seconds: 3.7)
+        let director = DirectorStatus(caption: caption, position: "Window · 3/5",
+                                      compact: caption.short + " · 3/5", hint: "Arc 2 · Peak")
+        for rows in [1, 2] {
+            var config = Config()
+            config.statsBarRows = rows
+            config.statsMonochrome = rows == 1
+            config.statsFolderName = false
+            view.apply(config)
+            view.frame = NSRect(x: 0, y: 0, width: 1250, height: StatsBar.height(rows: rows))
+            view.update(status, director: director)
+            view.updateTransport(.init(playing: true, panels: 3, elapsed: 1.3, span: 3.7, advancing: true))
+            view.layoutSubtreeIfNeeded()
+            let label = try #require(descendants(view).compactMap { $0 as? NSTextField }.first { $0.stringValue.contains("Peak") })
+            #expect(!label.isHidden && label.frame.width > 100)
+            #expect(!clock.isHidden && clock.monochrome == config.statsMonochrome)
+            #expect(!label.frame.intersects(clock.frame))
+            if let output { try snapshot(view, to: output.appendingPathComponent("stats-\(rows).png")) }
+        }
+    }
+
+    @Test func montageClockReplacesZoomAndGroupUntilReturningToSingle() throws {
+        _ = NSApplication.shared
+        let view = ViewerToolbarStatusView()
+        let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 950, height: 80),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        view.translatesAutoresizingMaskIntoConstraints = true
+        window.contentView?.addSubview(view)
+        let clock = try #require(descendants(view).compactMap { $0 as? CutClockView }.first)
+        let output = ProcessInfo.processInfo.environment["LOUPE_STATUS_SNAPSHOT_DIR"].map { URL(fileURLWithPath: $0) }
+        if let output {
+            try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+            window.orderFront(nil)
+        }
+        var status = sample(mode: .frame)
+        status.note = "Window · 3/5"
+        let caption = DirectorCaption(arc: 2, stage: "Peak", layout: "Triptych", theme: "Portraits",
+                                      purpose: "Series", panels: 3, seconds: 3.7)
+        let director = DirectorStatus(caption: caption, position: "Window · 3/5",
+                                      compact: caption.short + " · 3/5", hint: "Arc 2 · Peak")
+        for width: CGFloat in [320, 550, 900] {
+            view.frame = NSRect(x: 0, y: 0, width: width, height: ViewerToolbarStatusView.height)
+            view.update(status, director: director)
+            view.updateTransport(.init(playing: true, panels: 3, elapsed: 1.3, span: 3.7, advancing: true))
+            view.layout()
+            #expect(!clock.isHidden && clock.frame.width > 100)
+            #expect(view.metadataButton.title == caption.title)
+            #expect(view.zoomButton.isHidden && view.groupButton.isHidden)
+            if let output { try snapshot(view, to: output.appendingPathComponent("transport-\(Int(width)).png")) }
+            view.updateTransport(.init(playing: false, panels: 3))
+            view.layout()
+            #expect(!clock.isHidden && view.zoomButton.isHidden)
+            view.updateTransport(.init(playing: false, panels: 1))
+            view.layout()
+            #expect(clock.isHidden && !view.zoomButton.isHidden)
+        }
+    }
+
     @Test func captureFactsDoNotMoveThePositionOrZoomButtons() throws {
         let view = ViewerToolbarStatusView()
         let output = ProcessInfo.processInfo.environment["LOUPE_STATUS_SNAPSHOT_DIR"].map { URL(fileURLWithPath: $0) }

@@ -71,12 +71,101 @@ import Testing
         #expect(pixel(sharp,2,20) == pixel(plain,22,20))
         #expect(pixel(soft,2,20) != pixel(sharp,2,20))
         #expect(pixel(soft,40,20) == pixel(sharp,40,20))
+        let context = try await render(image,panels:shifted,softness:0,panelImages:[image,image],sharp:true)
+        let reflected = try await render(image,panels:shifted,softness:0,panelImages:[image,image],mirror:true,sharp:true)
+        let diffuse = try await render(image,panels:shifted,softness:0,panelImages:[image,image],mirror:true)
+        #expect(reflected == sharp)
+        #expect(diffuse == soft)
+        #expect(pixel(context,2,20) == pixel(context,17,35))
+        #expect(pixel(context,2,20) != pixel(sharp,2,20))
+        #expect(pixel(context,40,20) == pixel(sharp,40,20))
         let single = try await render(image,panels:[panels[0]],softness:0,sharp:true,fold:.quad)
         #expect(pixel(single,42,38) == pixel(plain,42,38))
     }
 
-    private func render(_ image: TiledImage, panels: [MontageTile], softness: Double,
-                        curved: Bool = false, sharp: Bool = false, fold: MontageFold = .none, opacity: Float = 1) async throws -> [UInt8] {
+    @Test func independentPyramidsKeepTheirOwnDimensionsAndBindings() async throws {
+        let a = try await TiledImage.make(from: TestImages.synthetic(160,40) { _,_ in (0,0,255,255) })
+        let b = try await TiledImage.make(from: TestImages.synthetic(40,160) { _,_ in (255,0,0,255) })
+        let images = [a,b,a,b,a]
+        let tiles = (0..<5).map { i in
+            MontageTile(rect: CGRect(x:i*20,y:0,width:20,height:50), source:CGRect(x:0,y:0,width:1,height:1))
+        }
+        let pixels = try await render(a, panels:tiles, softness:0, panelImages:images)
+        for i in 0..<5 {
+            let offset = (25*100 + 10 + 20*i)*4
+            #expect(pixels[offset] == (i.isMultiple(of:2) ? 0 : 255))
+            #expect(pixels[offset+2] == (i.isMultiple(of:2) ? 255 : 0))
+        }
+        let blended = try await render(a, panels:tiles, softness:5, panelImages:images)
+        let seam = (25*100+20)*4
+        #expect(blended[seam] > 100 && blended[seam+2] > 100)
+    }
+
+    @Test func snapshotRebasesLevelsAndSurvivesEviction() async throws {
+        let source = try await TiledImage.make(from:TestImages.synthetic(1025,601) { _,_ in (0,0,255,255) })
+        let preview = try #require(source.snapshot(maxEdge:600))
+        #expect(preview.grid.imageSize == PixelSize(width:513,height:301))
+        #expect(preview.residentViews()[0] === source.residentViews()[1])
+        #expect(preview.availableSize.width == 1025)
+        #expect(preview.montageSource().image === source)
+        source.evict(finerThan:2)
+        #expect(preview.montageSource().image === preview)
+        #expect(preview.availableSize.width == 513)
+        #expect(preview.finestResidentLevel == 0)
+        #expect(source.snapshot(maxEdge:600) == nil)
+    }
+
+    @Test func eightSourcesAndNonrectangularMasks() async throws {
+        let a = try await TiledImage.make(from:TestImages.synthetic(64,64) { _,_ in (0,0,255,255) })
+        let b = try await TiledImage.make(from:TestImages.synthetic(64,64) { _,_ in (255,0,0,255) })
+        let unit = CGRect(x:0,y:0,width:1,height:1)
+        var tiles = [MontageTile]()
+        for i in 0..<8 {
+            tiles.append(.init(rect:CGRect(x:i%4*25,y:i/4*25,width:25,height:25),source:unit))
+        }
+        let pixels = try await render(a,panels:tiles,softness:0,panelImages:[a,b,a,b,a,b,a,b])
+        for i in 0..<8 {
+            let offset = ((12+i/4*25)*100 + 12 + i%4*25)*4
+            #expect(pixels[offset] == (i.isMultiple(of:2) ? 0 : 255))
+        }
+        let background = MontageTile(rect:CGRect(x:0,y:0,width:100,height:50),source:unit)
+        let inset = MontageTile(rect:CGRect(x:10,y:10,width:25,height:25),source:unit)
+        let overlay = try await render(a,panels:[background,inset],softness:0,panelImages:[a,b],layout:2)
+        #expect(overlay[(20*100+20)*4] == 255 && overlay[(20*100+80)*4] == 0)
+        let soft = try await render(a,panels:[background,inset],softness:20,panelImages:[a,b],layout:17)
+        #expect(soft[(22*100+9)*4] == 0 && soft[(22*100+22)*4] == 255)
+        #expect(soft[(22*100+10)*4] > soft[(22*100+34)*4])
+        let card = try await render(a,panels:[background,inset],softness:0,panelImages:[a,b],layout:5)
+        #expect(card[(10*100+10)*4] == 0 && card[(12*100+12)*4] == 255)
+        #expect(card[(22*100+22)*4] == 255 && card[(22*100+35)*4] == 0)
+        let lens = try await render(a,panels:[background,inset],softness:0,panelImages:[a,b],layout:4)
+        #expect(lens[(22*100+22)*4] == 255 && lens[(11*100+11)*4] == 0)
+        for side:Int32 in [3,-3] {
+            let arc = try await render(a,panels:[background,background],softness:0,panelImages:[a,b],layout:side)
+            #expect(arc[(24*100+50)*4] == 0 && arc[(2*100+50)*4] == 255)
+        }
+        let diagonal = try await render(a,panels:[background,background],softness:0,panelImages:[a,b],layout:1)
+        #expect(diagonal[(5*100+50)*4] == 255 && diagonal[(45*100+50)*4] == 0)
+    }
+
+    @Test func independentPanelCorrectionsAndFades() async throws {
+        let image = try await TiledImage.make(from:TestImages.synthetic(50,50) { _,_ in (0,0,0,255) })
+        let n = ColorCube.dimension
+        let white = try #require(ColorLUT.make(ColorCube(values:[Half](repeating:1,count:n*n*n*4))))
+        let panels = [0,50].map { x in
+            MontageTile(rect:CGRect(x:x,y:0,width:50,height:50),source:CGRect(x:0,y:0,width:1,height:1))
+        }
+        let left = (25*100+20)*4, right = (25*100+80)*4
+        let bytes = try await render(image,panels:panels,softness:0,panelImages:[image,image],
+                                     colors:[nil,ColorFrame(lut:white)])
+        #expect(bytes[left] == 0 && bytes[right] == 255)
+        let fade = try await render(image,panels:panels,softness:0,panelImages:[image,image],
+                                    colors:[ColorFrame(lut:white,mix:0.5),nil])
+        #expect(fade[left] > 100 && fade[left] < 220 && fade[right] == 0)
+    }
+
+    private func render(_ image: TiledImage, panels: [MontageTile], softness: Double, panelImages: [TiledImage]? = nil, colors:[ColorFrame?]? = nil,
+                        curved: Bool = false, mirror: Bool = false, sharp: Bool = false, fold: MontageFold = .none, opacity: Float = 1, layout: Int32 = 0) async throws -> [UInt8] {
         let context = MetalContext.shared
         let target = TestImages.renderTarget(100, 50)
         await withCheckedContinuation { continuation in
@@ -87,7 +176,7 @@ import Testing
         let renderer = TileRenderer(context: context, pixelFormat: target.pixelFormat)
         let commands = try #require(context.queue.makeCommandBuffer())
         let levels = try #require(renderer.encodeMontage(image: image, orientation: .up, panels: panels,
-                                                           softness: softness, curved: curved, sharpReflections: sharp, fold: fold, foldOpacity: opacity,
+                                                           softness: softness, curved: curved, panelImages: panelImages, panelColors:colors, mirrorContextMargins:mirror, sharpReflections: sharp, fold: fold, foldOpacity: opacity, layout:layout,
                                                            into: commands, target: target))
         #expect(levels.count == panels.count)
         commands.commit()

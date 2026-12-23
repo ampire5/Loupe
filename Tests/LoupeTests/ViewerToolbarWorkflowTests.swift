@@ -126,6 +126,18 @@ import Testing
         #expect(transitions.isSelected(at: 0))
         #expect(NSApp.sendAction(try #require(transitions.action), to: transitions.target, from: transitions))
         #expect(received == [.layout, .play, .next, .transitions])
+        status.zoomDetails?.cinematic = false
+        for context in [2, 0, 1] {
+            source.updateContext(context)
+            source.updateStatus(status)
+            source.updateMontage(playing: false, transitions: true)
+            #expect(!source.nsToolbar.items.contains { $0 === cinema })
+            #expect(source.nsToolbar.items.contains { $0.itemIdentifier.rawValue == "viewer.smartModes" })
+        }
+        status.zoomDetails?.cinematic = true
+        source.updateStatus(status)
+        #expect(source.nsToolbar.items.contains { $0 === cinema })
+        #expect(cinema.subitems.first?.label == "Play")
     }
 
     @Test func quickTuningIsRetainedAndResetsToProfile() throws {

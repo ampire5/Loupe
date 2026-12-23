@@ -65,6 +65,43 @@ import UniformTypeIdentifiers
     /// False while the current photo's folder is still being listed after an open.
     var folderCounted: Bool { uncountedFolder == nil || uncountedFolder != playlist?.current.deletingLastPathComponent() }
 
+    private var contextIndices = [Int]()
+    private var contextSpace: CGColorSpace?
+    private var contextURLs = Set<URL>()
+
+    func syncSingleColorSource() {
+        if playlist?.isSourceOrdered == true, let url = entry?.url, url.isFileURL,
+           let image, image.finestResidentLevel != nil {
+            colorCorrector.setResidentPanels([url:image])
+        } else {
+            colorCorrector.setResidentPanels([:])
+        }
+    }
+
+    private var contextListing:UUID?
+    func setContextSources(_ indices: [Int], space:CGColorSpace?, images:[TiledImage] = []) {
+        let listing = indices.isEmpty ? nil : playlist?.listingID
+        guard indices != contextIndices || space != contextSpace || listing != contextListing else { return }
+        contextListing = listing
+        let urls = Set(indices.compactMap { i -> URL? in
+            guard let list = playlist, list.files.indices.contains(i) else { return nil }
+            return list.files[i]
+        })
+        var panels = [URL:TiledImage]()
+        if let list = playlist {
+            for (i,image) in zip(indices,images) where list.files.indices.contains(i) {
+                let url = list.files[i]
+                if list.stamps[url] == nil { panels[url] = image }
+            }
+        }
+        colorCorrector.setResidentPanels(panels)
+        contextIndices = indices
+        contextURLs = urls
+        contextSpace = space
+        sendColorPlan()
+        if playlist?.isSourceOrdered != true { sendThumbnailRequest() }
+    }
+
     /// The colour cube (auto colour, vibrance; M3c) of the photo at `url`, nil: none ready or none wanted. The view asks
     /// for the entry on screen on every change and hands it to the render loop with the image (`ShownColor`); a cube of
     /// that photo arriving or changing later is a change (`onChange`).
@@ -705,6 +742,10 @@ import UniformTypeIdentifiers
     private enum TransitionPhase { case waiting, ready, handedOff }
     private var photoTransition: (intent: PhotoTransitionIntent, phase: TransitionPhase)?
     var hasPhotoTransition: Bool { photoTransition != nil }
+    var awaitingPhotoTransitionDestination: Bool {
+        guard let transition = photoTransition, transition.phase == .waiting else { return false }
+        return transition.intent.from == entry?.url && transition.intent.to == playlist?.current
+    }
     /// The playlist index of the photo that was current before this one (spec §11.1.7: it keeps its full
     /// resolution if it has it); nil after opening a file or when the playlist was replaced. With two pages its pair's
     /// other page keeps it too, taken from the plan (`SpreadNavigation.previousCompanion`): for a strip scrub this is
@@ -844,6 +885,7 @@ import UniformTypeIdentifiers
     }
 
     private var sentStamps: [URL: FileStamp] = [:]
+    var catalogRegistration:Task<Void,Never>? { thumbnailQueue.registration }
     private let thumbnailQueue: ViewerThumbnailQueue
     private var refreshAfterRegistration = false
     /// Set by `close()`: the store has been told the window is gone, so no request may follow.
@@ -890,7 +932,7 @@ import UniformTypeIdentifiers
         })
         colorCorrector = ColorCorrector(thumbnails: thumbnails)
         colorCorrector.onChange = { [weak self] url in
-            guard let self, url == self.entry?.url || url == self.shownCompanion?.url else { return }
+            guard let self, url == self.entry?.url || url == self.shownCompanion?.url || self.contextURLs.contains(url) else { return }
             self.onChange?()
         }
         // A thumbnail the corrector waits for (spec §3.1: the file is never read for an analysis).
@@ -1604,6 +1646,12 @@ import UniformTypeIdentifiers
         if playlist?.current != from { navigate { _ = $0.move(to: from) } }
     }
 
+    func selectContextLead(_ index:Int) {
+        guard let list = playlist, list.files.indices.contains(index), list.index != index else { return }
+        cancelPhotoTransition()
+        navigate { _ = $0.move(by:index-$0.index) }
+    }
+
     func goFirst() {
         cancelPhotoTransition()
         guard let list = playlist, let target = spread.first(from: list.index, count: list.files.count) else { return }
@@ -1805,6 +1853,10 @@ import UniformTypeIdentifiers
                 visible.insert(list.index, at: 0)
             }
         }
+        if !contextIndices.isEmpty, !pilotLimitsThumbnails || requestedCacheVisible {
+            let panels = contextIndices.filter { list.files.indices.contains($0) && contextURLs.contains(list.files[$0]) }
+            visible = panels + visible.filter { !panels.contains($0) }
+        }
         let request = ThumbnailRequest(files: list.files, current: list.index, visible: visible,
                                        isKey: isKeyWindow, lastActive: lastActive, visibleOnly: pilotLimitsThumbnails)
         guard request != sentThumbnailRequest || list.stamps != sentStamps else { return }
@@ -1832,7 +1884,10 @@ import UniformTypeIdentifiers
             return
         }
         colorCorrector.update(files: list.files, current: list.index, direction: direction, stamps: list.stamps,
-                              settings: colorSettings, reach: colorReach, companion: companionIndex)
+                              settings: colorSettings, reach: colorReach, companion: companionIndex,
+                              visible:contextIndices.compactMap { i in
+                                  list.files.indices.contains(i) && contextURLs.contains(list.files[i]) ? list.files[i] : nil
+                              }, workingSpace:contextSpace)
     }
 
     /// The mode the current photo arrives in before its header is known: the saved one while a saved view waits
@@ -2773,6 +2828,7 @@ import UniformTypeIdentifiers
         dwellTask?.cancel()
         if let thumbnailObserver { NotificationCenter.default.removeObserver(thumbnailObserver) }
         colorCorrector.pinned = nil
+        colorCorrector.setResidentPanels([:])
         colorCorrector.update(files: [], current: 0, direction: 1, stamps: [:], settings: colorSettings, reach: 0)
         closed = true
         thumbnailQueue.onDrain = nil

@@ -4,6 +4,46 @@ The camera should lead the eye to a useful resting frame. A photo with one stron
 only one move. A photo with several subjects may benefit from a wider view, a detail and a final
 composition that explains how the subjects relate.
 
+## Editorial reference — a visual rhyme inside a scene
+
+Preserve this pattern when tuning Window and Story. A recurring subject gives the viewer a reason
+to compare different photographs. The sequence borrows a moment from the surrounding scene,
+then returns to it with a visible change. Judge the whole passage, including the pages on either side.
+
+1. **Introduce.** Establish the subject in a readable composition. A pair can connect the current
+   photo to a previous one before the closer comparison.
+2. **Compare.** Keep one visual cue stable, such as a gesture, gaze or silhouette. Align its scale
+   or position across sources. Each additional panel should reveal a change in expression, angle,
+   movement or context. Drop near-duplicates even when they come from different files.
+3. **Hold.** Give the viewer time to scan the page. A still comparison can carry the entire beat.
+   Increase detail by revealing a second relationship only when it adds information.
+4. **Resolve.** Carry one element into a wider composition or show the consequence of the gesture.
+   Avoid immediately reversing the pair, repeating the strip, or resetting to fit on the same photo.
+
+Review the same passage forward and backward. Check whether the subject is recognizable without
+reading the labels, what changes between the sources, and how the next page advances the scene.
+If no distinct comparison survives crop protection and quality checks, let the strongest photo stand alone.
+In Story, keep comparisons within material already introduced in the chapter. Wider context provides
+more candidates without imposing a panel count or a fixed number of steps.
+
+In automatic Detailed and Study edits, look for these combinations.
+
+- **Variation → Rhyme** holds the wide view while a detail changes angle across photographs.
+  **Response** uses a related second subject in the same setting. The pair uses existing stops.
+- **Double rhyme** places two related subjects in separate strips. Within a row, compare the
+  scale and legibility of the subjects. Check that the second row adds a different observation.
+- **Reprise** gives an existing return a longer reading interval when the subject has changed
+  after an intervening theme. **Resolution** holds an available wider view after the comparison.
+
+These choices depend on the available photographs. To review a change, compare the same passage
+in Window and Story, including a reverse pass. Check that switching to Smart Zoom during a hold
+stops the clock and leaves the current context available for manual navigation.
+
+For regressions, inspect theme selection in `SequenceTheme.swift`, comparison and release in
+`SequenceScene.swift`, screen time in `SequenceExposure.swift`, and the final submitted layout in
+`SequenceLab.swift`. Preserve this editorial outcome across planner changes. The sequence above is a
+review guide, not a mandatory four-step template.
+
 ## Try it
 
 Choose a workflow in the viewer toolbar or at the top of the SmartZoom sidebar.
@@ -345,6 +385,10 @@ Two-finger trackpad movement still pans, pinch still zooms, and the configured
 navigation gesture stays available.
 
 Enable **Keep layout across photos** to keep the current grid as you browse.
+**Extra close-ups in Auto** allows detail inserts even when the original is
+already a close-up, provided they reveal more at the available resolution.
+Turn it off to keep the existing close-up together unless the photo has a
+distinct additional subject.
 The viewer remembers its shape and panel sizes and finds subjects on each new
 photo. New Layout replaces the template. The preference persists across launches.
 Each window establishes its own template. Cinema can still open and close panels

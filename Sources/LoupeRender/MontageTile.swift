@@ -42,6 +42,7 @@ struct MontageUniforms {
     var mirror: UInt32
     var axes: SIMD2<Float>
     var foldOpacity: Float
+    var layout: Int32
 }
 
 struct MontagePanelUniforms {

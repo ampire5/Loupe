@@ -1,5 +1,8 @@
-import LoupeRender
+@testable import LoupeRender
+import LoupeCore
+import CoreGraphics
 import Metal
+import simd
 import Testing
 
 @Suite(.serialized) struct PhotoTransitionCompositeTests {
@@ -10,7 +13,7 @@ import Testing
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm_srgb,
             width: width, height: height, mipmapped: false)
         descriptor.storageMode = .private
-        descriptor.usage = [.renderTarget, .shaderRead]
+        descriptor.usage = [.renderTarget, .shaderRead, .pixelFormatView]
         let texture = try #require(context.device.makeTexture(descriptor: descriptor))
         let rowLength = width * 4
         let bytesPerRow = (rowLength + 255) & ~255
@@ -30,6 +33,35 @@ import Testing
         blit.endEncoding()
         commands.commit()
         return texture
+    }
+
+    @Test func differentICCProfilesConvertThePreviousPhotoInLinearLight() async throws {
+        let srgb = try #require(CGColorSpace(name:CGColorSpace.sRGB))
+        let p3 = try #require(CGColorSpace(name:CGColorSpace.displayP3))
+        let adobe = try #require(CGColorSpace(name:CGColorSpace.adobeRGB1998))
+        let code: [UInt8] = [45,120,200,255, 190,30,80,255, 128,128,128,255]
+        let converter = try PhotoTransitionComposite.ColorConversion(device:context.device)
+        for (from,to) in [(srgb,p3),(p3,srgb),(srgb,adobe),(adobe,p3)] {
+            let sourceCurve = ColorCurve.of(from), targetCurve = ColorCurve.of(to)
+            let sourceTables = try #require(CurveTables(curve:sourceCurve,device:context.device))
+            let targetTables = try #require(CurveTables(curve:targetCurve,device:context.device))
+            let a = try surface(code,width:3,height:1)
+            let b = try surface(Array(repeating:0,count:12),width:3,height:1)
+            let matrix = try #require(PairColorSpace.matrix(from:from,to:to))
+            let commands = try #require(context.queue.makeCommandBuffer())
+            try #require(converter.encode(source:a,target:b,matrix:matrix,from:sourceTables.photoTransfer,
+                                         to:targetTables.photoTransfer,commands:commands))
+            commands.commit()
+            let bytes = try await TestImages.readTexture(b,context:context)
+            for i in stride(from:0,to:code.count,by:4) {
+                let light = matrix * SIMD3(sourceCurve.decode(Float(code[i+2])/255),
+                                           sourceCurve.decode(Float(code[i+1])/255),
+                                           sourceCurve.decode(Float(code[i])/255))
+                let expected = [light.z,light.y,light.x].map { Int((targetCurve.encode($0)*255).rounded()) }
+                #expect(bytes[i+3] == 255)
+                for j in 0..<3 { #expect(abs(Int(bytes[i+j])-expected[j]) <= 2) }
+            }
+        }
     }
 
     @Test func dissolveIsLinearAndKeepsBothEndpoints() async throws {
@@ -63,6 +95,34 @@ import Testing
                 #expect(bytes == expected)
             }
         }
+    }
+
+    @Test func ordinaryDissolveIsUniformAcrossLinearAndICCFrames() async throws {
+        let w = 96, h = 48
+        let history = try surface(Array(repeating:255,count:w*h*4),width:w,height:h)
+        let pipeline = try PhotoTransitionComposite.makeDissolvePipeline(device:context.device,pixelFormat:.bgra8Unorm_srgb)
+        let dark = Array(repeating:[UInt8](arrayLiteral:0,0,0,255),count:w*h).flatMap { $0 }
+        let ordinary = try surface(dark,width:w,height:h)
+        let blend = try #require(context.queue.makeCommandBuffer())
+        try #require(PhotoTransitionComposite.encodeDissolve(outgoing:history,target:ordinary,
+            fraction:0.5,pipeline:pipeline,commands:blend))
+        blend.commit()
+        let linear = try await TestImages.readTexture(ordinary,context:context)
+        #expect((180...195).contains(linear[0]))
+        #expect(stride(from:0,to:linear.count,by:4).allSatisfy { linear[$0] == linear[0] })
+        let adobe = try #require(CGColorSpace(name:CGColorSpace.adobeRGB1998))
+        let tables = try #require(CurveTables(curve:ColorCurve.of(adobe),device:context.device))
+        let transfer = try #require(tables.photoTransfer)
+        let icc = try PhotoPort.makeTableDissolve(device:context.device)
+        let target = try surface(dark,width:w,height:h)
+        let incoming = try surface(dark,width:w,height:h)
+        let commands = try #require(context.queue.makeCommandBuffer())
+        try #require(PhotoPort.encode(outgoing:history,incoming:incoming,target:target,
+            fraction:0.5,transfer:transfer,pipeline:icc,commands:commands))
+        commands.commit()
+        let pixels = try await TestImages.readTexture(target,context:context)
+        #expect((180...195).contains(pixels[0]))
+        #expect(stride(from:0,to:pixels.count,by:4).allSatisfy { pixels[$0] == pixels[0] })
     }
 
     @Test func slideReplacesOnlyTheOutgoingSideInBothDirections() async throws {

@@ -105,7 +105,25 @@ final class CinematicFlight: ViewerMotion {
     }
 
     private var sequence: UInt64 = 0
-    private var route: Route?
+    var onTransportChange: (() -> Void)?
+    private var route: Route? {
+        didSet {
+            if route?.id != oldValue?.id || route?.leg !== oldValue?.leg {
+                pauseClock = nil
+                onTransportChange?()
+            }
+        }
+    }
+    private var pauseClock: (start: Double, span: Double)?
+    func readout(at now: Double) -> MontageReadout {
+        if let flight {
+            return .init(playing: true, panels: 1, elapsed: now - flight.started, span: flight.move.duration, advancing: true)
+        }
+        if let pauseClock, route != nil {
+            return .init(playing: true, panels: 1, elapsed: now - pauseClock.start, span: pauseClock.span, advancing: true)
+        }
+        return .init(playing: route != nil, panels: 1)
+    }
     // At most one one-shot wait for an appearance, late subjects, or the pause at the first composition.
     private var wait: Task<Void, Never>?
     var onTransform: ((ViewTransform) -> Void)?
@@ -207,7 +225,11 @@ final class CinematicFlight: ViewerMotion {
         }
         let pause = Double(current.configuration.pauseMS) / 1_000 * current.beat.hold
         if pause == 0 { advance(after: leg.to) }
-        else { schedule(after: pause, id: current.id) { $0.advance(after: leg.to) } }
+        else {
+            pauseClock = (CACurrentMediaTime(), pause)
+            onTransportChange?()
+            schedule(after: pause, id: current.id) { $0.advance(after: leg.to) }
+        }
     }
 
     /// A running camera can be adopted by the slideshow. Let its current leg finish,

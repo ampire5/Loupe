@@ -77,7 +77,7 @@ struct AnalysisMenu: View {
                             disabled = !enabled
                             Task {
                                 if enabled {
-                                    await store.enablePassiveLibrary(LibraryCommands.passiveClassifier, providers: LibraryCommands.providers, detector: Settings.shared.config.detectorSetup, priority: LibraryCommands.priorityPreview)
+                                    await store.enablePassiveLibrary(LibraryCommands.passiveClassifier, providers: LibraryCommands.providers, detector: Settings.shared.config.detectorSetup, priority: LibraryCommands.priorityPreview, cropQuality: MissionWorkspace.contextEditorEnabled)
                                 } else { await store.disablePassiveLibrary() }
                             }
                         }))

@@ -49,6 +49,7 @@ import LoupeRender
         let settings: ColorSettings
         let lut: ColorLUT?
         let fingerprint: Int?
+        var workingSpace: CGColorSpace? = nil
     }
 
     private struct Job: Sendable {
@@ -61,6 +62,7 @@ import LoupeRender
         let space: CGColorSpace?
         /// The photo was stale when the job started: only then does its analysis clear that (`ColorRestamps`).
         let wasStale: Bool
+        let workingSpace: CGColorSpace?
     }
 
     private struct Result: Sendable {
@@ -83,6 +85,7 @@ import LoupeRender
     private let queue = DispatchQueue(label: "local.loupe.color", qos: .utility)
 
     /// The order's URLs, current first, and as a set.
+    private var workingSpace: CGColorSpace?
     private var plan: [URL] = []
     private var planned: Set<URL> = []
     private var stamps: [URL: FileStamp] = [:]
@@ -108,13 +111,53 @@ import LoupeRender
 
     /// The photo at `url`'s cube; nil while none is built, when nothing applies and for a file changed since its cube
     /// was built (new pixels never pair with a stale cube).
-    func cube(for url: URL) -> ColorLUT? { built[url]?.lut }
+    func cube(for url: URL) -> ColorLUT? { residentColors[url]?.lut ?? built[url]?.lut }
+
+    // A selection without listing stamps cannot populate the shared analysis cache.
+    // Keep only visible results and use the same serial pump as stamped work.
+    private struct ResidentColor {
+        let settings: ColorSettings
+        let analysis: AutoColorAnalysis?
+        let lut: ColorLUT?
+    }
+    private var residentColors = [URL:ResidentColor]()
+    private var residentPanels = [URL:TiledImage]()
+
+    func setResidentPanels(_ images:[URL:TiledImage]) {
+        guard images.count != residentPanels.count || images.contains(where:{ residentPanels[$0.key] !== $0.value }) else { return }
+        residentColors = residentColors.filter { images[$0.key] === residentPanels[$0.key] }
+        residentPanels = images
+        pump()
+    }
+
+    private func startResident(_ url:URL, _ image:TiledImage) {
+        running = url
+        let profile = settings
+        let cached = residentColors[url]?.analysis
+        Task(priority:.utility) { [weak self, queue] in
+            let thumbnail = profile.autoColor && cached == nil ? await image.colorThumbnail() : nil
+            guard let self else { return }
+            defer { running = nil; pump() }
+            guard residentPanels[url] === image, profile == settings, !isPaused else { return }
+            let result:ResidentColor = await withCheckedContinuation { done in
+                queue.async {
+                    let analysis = cached ?? thumbnail.map { AutoColorAnalyzer.analyse($0) }
+                    let cube = ColorLUTBuilder.cube(analysis:analysis,settings:profile,colorSpace:image.colorSpace)
+                    done.resume(returning:ResidentColor(settings:profile,analysis:analysis,lut:cube.flatMap { ColorLUT.make($0) }))
+                }
+            }
+            guard residentPanels[url] === image, profile == settings else { return }
+            residentColors[url] = result
+            onChange?(url)
+        }
+    }
 
     /// What the stats line says about `url`'s colour: `.analysing` while auto colour is on and its analysis is not
     /// there yet, `.noThumbnail` when it cannot be made, and `.nothingToApply` when the photo's cube came out nil
     /// although a share applies (its colour space takes no cube).
     func status(for url: URL) -> ColorStatus {
         guard settings.autoColor else { return .off }
+        if let analysis = residentColors[url]?.analysis { return ColorLUTBuilder.status(analysis,settings:settings) }
         guard let stamp = stamps[url] else { return .analysing }
         if noThumbnail.contains(url) { return .noThumbnail }
         guard !restamps.isStale(url), let analysis = analyses.analysis(for: url, stamp: stamp) else { return .analysing }
@@ -129,11 +172,16 @@ import LoupeRender
     /// The window's playlist, position and colour keys, on every change of any. Cubes of photos outside the new order
     /// (but the pinned one) and of files with another stamp are dropped.
     func update(files: [URL], current: Int, direction: Int, stamps: [URL: FileStamp], settings: ColorSettings,
-                reach: Int, companion: Int? = nil) {
+                reach: Int, companion: Int? = nil, visible:[URL] = [], workingSpace:CGColorSpace? = nil) {
+        self.workingSpace = workingSpace
         plan = ColorOrder.order(count: files.count, current: current, direction: direction, reach: reach,
                                 companion: companion)
             .map { files[$0] }
             .filter { PlaybackMedia.candidate($0) != .video }
+        if !visible.isEmpty {
+            var seen = Set<URL>()
+            plan = (visible + plan).filter { seen.insert($0).inserted }
+        }
         planned = Set(plan)
         for url in plan {
             if let old = self.stamps[url], let new = stamps[url], old != new {
@@ -182,20 +230,28 @@ import LoupeRender
     private func startNext() {
         scheduled = false
         guard !isPaused, running == nil else { return }
+        for (url,image) in residentPanels where residentColors[url]?.settings != settings {
+            guard settings.autoColor || settings.vibrance else {
+                if residentColors.removeValue(forKey:url) != nil { onChange?(url) }
+                continue
+            }
+            startResident(url,image)
+            return
+        }
         for url in plan where !waiting.contains(url) && !noThumbnail.contains(url) {
             guard let stamp = stamps[url] else { continue }   // no stamp, no key: the listing brings it
             // A stale analysis matters only while one is wanted (it stops being stale when one is made).
             let wasStale = restamps.isStale(url)
             let isStale = settings.autoColor && wasStale
-            if !isStale, let b = built[url], b.stamp == stamp, b.settings == settings { continue }
+            if !isStale, let b = built[url], b.stamp == stamp, b.settings == settings, b.workingSpace == workingSpace { continue }
             let analysis = settings.autoColor && !isStale ? analyses.analysis(for: url, stamp: stamp) : nil
             let needsAnalysis = settings.autoColor && analysis == nil
             if !needsAnalysis, !settings.vibrance, ColorLUTBuilder.share(analysis, settings: settings) == 0 {
-                if settle(url, Built(stamp: stamp, settings: settings, lut: nil, fingerprint: nil)) { onChange?(url) }
+                if settle(url, Built(stamp: stamp, settings: settings, lut: nil, fingerprint: nil, workingSpace:workingSpace)) { onChange?(url) }
                 continue
             }
             let space = needsAnalysis ? nil : spaces[url].flatMap { $0.stamp == stamp ? $0.space : nil }
-            start(Job(url: url, stamp: stamp, settings: settings, analysis: analysis, space: space, wasStale: wasStale))
+            start(Job(url: url, stamp: stamp, settings: settings, analysis: analysis, space: space, wasStale: wasStale, workingSpace:workingSpace))
             return
         }
     }
@@ -240,7 +296,7 @@ import LoupeRender
         }
         let space = job.space ?? image?.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!
         let start = clock.now
-        let cube = ColorLUTBuilder.cube(analysis: analysis, settings: job.settings, colorSpace: space)
+        let cube = ColorLUTBuilder.cube(analysis: analysis, settings: job.settings, colorSpace: job.workingSpace ?? space)
         let lut = cube.flatMap { ColorLUT.make($0) }
         let cubeTime = clock.now - start
         let name = job.url.lastPathComponent
@@ -278,11 +334,11 @@ import LoupeRender
         if result.analysed { restamps.analysed(job.url, startedStale: job.wasStale) }
         spaces[job.url] = (job.stamp, result.space)
         var changed = result.analysed
-        if job.settings == settings {
+        if job.settings == settings, job.workingSpace == workingSpace {
             let old = built[job.url]
             let same = result.fingerprint != nil && old?.stamp == job.stamp && old?.fingerprint == result.fingerprint
             changed = settle(job.url, Built(stamp: job.stamp, settings: job.settings, lut: same ? old?.lut : result.lut,
-                                            fingerprint: result.fingerprint)) || changed
+                                            fingerprint: result.fingerprint, workingSpace:job.workingSpace)) || changed
         }
         if changed { onChange?(job.url) }
     }

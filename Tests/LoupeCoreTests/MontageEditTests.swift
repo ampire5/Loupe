@@ -5,6 +5,22 @@ import Testing
 @testable import LoupeCore
 
 struct MontageEditTests {
+  @Test func softPanelSeamsDoNotRequireUnnecessaryReflectedPadding() {
+    let view = CGSize(width:1200,height:800)
+    let panel = CGRect(x:0,y:0,width:600,height:800)
+    let subject = CGRect(x:0.10,y:0.10,width:0.70,height:0.72)
+    let crop = MontageEdit.panelCrop(subject,width:1.15,panel:panel,viewport:view,aspect:0.75,feather:-48)
+    #expect(crop.contains(subject))
+    #expect(crop.width < 1)
+    #expect(crop.maxX + 48*1.64*crop.width/panel.width <= 1.000001)
+    let needed = CGRect(x:0.02,y:0.1,width:0.96,height:0.80)
+    let protected = MontageEdit.panelCrop(needed,width:1.15,panel:panel,viewport:view,aspect:0.75,feather:-48)
+    #expect(protected.insetBy(dx:-0.000001,dy:-0.000001).contains(needed))
+    #expect(abs(protected.width-0.96) < 0.000001)
+    let limited = MontageEdit.panelCrop(subject,width:1.15,minimum:1.1,panel:panel,viewport:view,aspect:0.75,feather:-48)
+    #expect(abs(limited.width-1.1) < 0.000001)
+  }
+
   @Test func emphasisTravelsWithProfileAndChangesLeadWithoutRenamingIt() throws {
     var options = CompositionOptions()
     #expect(options.emphasis == .narrative)

@@ -265,7 +265,7 @@ import UniformTypeIdentifiers
         let (activities, sink) = AsyncStream.makeStream(of: CacheActivity.self)
         return Task {
             if LibraryCommands.usesPreviewWorker || (detector.detects && !UserDefaults.standard.bool(forKey: "DisablePassiveLibrary")) {
-                await store.enablePassiveLibrary(LibraryCommands.passiveClassifier, providers: LibraryCommands.providers, detector: detector, priority: LibraryCommands.priorityPreview)
+                await store.enablePassiveLibrary(LibraryCommands.passiveClassifier, providers: LibraryCommands.providers, detector: detector, priority: LibraryCommands.priorityPreview, cropQuality: MissionWorkspace.contextEditorEnabled)
             }
             await store.setOnThumbnail { url in
                 Task { @MainActor in NotificationCenter.default.post(name: .thumbnailChanged, object: url) }
@@ -932,7 +932,7 @@ import UniformTypeIdentifiers
                     Task {
                         if detector.detects || LibraryCommands.usesPreviewWorker {
                             await store.enablePassiveLibrary(LibraryCommands.passiveClassifier,
-                                providers: LibraryCommands.providers, detector: detector, priority: LibraryCommands.priorityPreview)
+                                providers: LibraryCommands.providers, detector: detector, priority: LibraryCommands.priorityPreview, cropQuality: MissionWorkspace.contextEditorEnabled)
                         } else { await store.disablePassiveLibrary() }
                     }
                 }
