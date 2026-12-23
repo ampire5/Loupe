@@ -1,6 +1,32 @@
 import Foundation
 import LoupeCore
 
+extension ForegroundMap {
+    // Bridge small holes inside a cutout in two directions. Leave the
+    // outside contour and the original detector plane intact.
+    func insetMatte() -> ForegroundMap {
+        guard count == 1 else { return self }
+        var data = bits
+        let stride = Self.side/8
+        data.withUnsafeMutableBytes { (p:UnsafeMutableRawBufferPointer) in
+            for y in 0..<Self.side {
+                var last = -1
+                for x in 0..<Self.side {
+                    guard p[y*stride+x/8] & (1 << (x%8)) != 0 else { continue }
+                    if last >= 0, x-last > 1, x-last <= 5 {
+                        for k in (last+1)..<x { p[y*stride+k/8] |= 1 << (k%8) }
+                    }
+                    last = x
+                }
+            }
+            for i in stride..<(p.count-stride) {
+                p[i] |= p[i-stride] & p[i+stride]
+            }
+        }
+        return ForegroundMap(data) ?? self
+    }
+}
+
 extension SequenceLabPlan.Shot {
     var previewRegions:[CGRect] {
         var result = [CGRect]()
@@ -147,9 +173,9 @@ extension SequenceLabPlan {
         guard ids.count == 2, main.width <= 1.20, main.height <= 1.002 else { return nil }
         let side = shots[ids[1]]
         guard let target = side.subjects[theme], let instances = side.instances,
-              let owner = instances.owner(of:target), let matte = instances.instance(owner),
+              let owner = instances.owner(of:target), let original = instances.instance(owner),
               side.instanceBands.indices.contains(owner) else { return nil }
-        let bands = matte.bands
+        let bands = original.bands
         let bounds = bands.reduce(CGRect.null) { $0.union($1) }
         let area = bands.reduce(CGFloat.zero) { $0+$1.width*$1.height }
         guard !bounds.isEmpty, area > 0.06, area < 0.78, bounds.height > 0.38,
@@ -166,6 +192,7 @@ extension SequenceLabPlan {
             if Task.isCancelled { return nil }
             evaluate(main)
         }
+        if best != nil { best?.matte = original.insetMatte() }
         return best
 
         func evaluate(_ main:CGRect) {
@@ -211,11 +238,11 @@ extension SequenceLabPlan {
                         let edge = right ? (1-main.minX)/main.width : -main.minX/main.width
                         let reach = right ? edge-x-bounds.minX*width : x+bounds.maxX*width-edge
                         guard reach >= bounds.width*width*0.75 else { continue }
-                        let value = min(0.17,width*height*area)-overlap*2
+                        let value = min(0.17,width*height*area)-overlap*2-0.25*max(0,main.width-1)
                         if clear, value > score {
                             score = value
                             best = CardSpread(aspect:aspect,boxes:[unit,card],crops:[ids[0]:main,ids[1]:trim],
-                                              mask:37,reason:"Framing · isolated foreground",matte:matte,matteCrop:trim)
+                                              mask:37,reason:"Framing · isolated foreground",matte:original,matteCrop:trim)
                         }
                     }
                 }

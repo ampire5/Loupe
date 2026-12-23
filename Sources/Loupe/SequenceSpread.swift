@@ -165,7 +165,16 @@ extension SequenceLabPlan {
             // exclusions. The silhouette itself is scored by projected overlap.
             let hard = lead.faces + lead.portraitBounds + lead.protectedDetails +
                 [lead.interaction,beat.matched[ids[0]],lead.subjects[subject]].compactMap { $0 }
-            let main = lead.columnCrop(screen,target:lead.subjects[subject],zoom:zoom) ?? crop(0,unit)
+            var main = lead.columnCrop(screen,target:lead.subjects[subject],zoom:zoom) ?? crop(0,unit)
+            let ratio = aspect/lead.aspect
+            if main.width > 1, ratio > 1, ratio <= zoom, let native = lead.nativeSize,
+               native.width >= screen.width {
+                let keep = hard.reduce(CGRect.null) { $0.union($1) }
+                let height = 1/ratio
+                if keep.height+0.02 <= height {
+                    main = CGRect(x:0,y:min(1-height,max(0,keep.midY-height/2)),width:1,height:height)
+                }
+            }
             if fill(main) >= 0.84, hard.allSatisfy({ main.insetBy(dx:-0.001,dy:-0.001).contains($0) }),
                let cutout = foregroundCard(ids,theme:subject,main:main,guards:hard,aspect:aspect) {
                 return cutout

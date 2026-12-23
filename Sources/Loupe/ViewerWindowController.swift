@@ -969,10 +969,12 @@ import UniformTypeIdentifiers
         rememberFullScreen(true)
         viewerView.holdReveal(false)
         finishFullScreenEntry()
+        viewerView.contextDisplayChanged()
     }
     func windowDidExitFullScreen(_ notification: Notification) {
         updatePlayback()
         rememberFullScreen(false)
+        viewerView.contextDisplayChanged()
     }
 
     /// The state the user last left the active window in, restored at the next launch (`restoreFullScreen`); the other

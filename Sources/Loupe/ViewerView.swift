@@ -817,6 +817,7 @@ import UniformTypeIdentifiers
     private var contextCanvas: SequenceLab? {
         didSet { contextPanelCount = 0; transportChanged() }
     }
+    func contextDisplayChanged() { contextCanvas?.displayChanged() }
     private var contextPanelCount = 0
     var onTransportChange: (() -> Void)?
     private var transportQueued = false

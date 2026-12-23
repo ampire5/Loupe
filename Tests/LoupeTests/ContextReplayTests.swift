@@ -634,6 +634,16 @@ extension ContextReplayTests {
         #expect(!next.nearRepeat(of:beat))
     }
 
+    @Test func cutoutRepairsSmallHolesWithoutGrowingTheOuterEdge() throws {
+        var bits = Data(repeating:0,count:ForegroundMap.plane)
+        bits[80*20+10] = 0b01100110
+        let raw = try #require(ForegroundMap(bits))
+        let matte = raw.insetMatte()
+        #expect(matte.bits[80*20+10] == 0b01111110)
+        #expect(raw.bits == bits)
+        #expect(matte.bits[79*20+10] == 0)
+    }
+
     @Test func transparentMarginsDoNotBlockANarrowCorner() throws {
         var shots = landscapePlan().shots
         var bits = Data(repeating:0,count:ForegroundMap.plane)

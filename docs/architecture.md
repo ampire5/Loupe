@@ -1106,6 +1106,7 @@ An instance index is meaningful only within its source photograph.
 
 For a two-view spread, mask 42 carries 33 normalized seam positions. Mask
 37 carries a foreground instance for a related corner overlay.
+The selected inset closes small interior gaps on a separate mask copy.
 The support crop trims transparent margins while retaining a feather
 border. Both hit testing and the shader sample the original mask through
 this crop. The planner scores the projected silhouette in the same space. The planner
@@ -1132,6 +1133,11 @@ Metal buffer 5 and region rectangles at 7, both in original coordinates
 even when the sampled texture is a native patch. Switching diagnostics resubmits the current
 geometry without advancing playback or waiting on inference.
 See ContourTests, ContextReplayTests and MontageRendererTests.
+
+ViewerWindowController forwards completed full-screen transitions to
+SequenceLab. A changed aspect triggers one background replan with the
+new backing dimensions. Window restores the anchor and step, including
+the exit beat, and Story recomposes around its active lead.
 
 Classic is persisted as context 3 and displayed first. It bypasses the
 montage and timeline while preserving the zoom mode and collage settings.

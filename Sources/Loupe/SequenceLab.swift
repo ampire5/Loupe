@@ -272,6 +272,27 @@ import LoupeRender
         load(list,invalidateAnalysis:true)
     }
 
+    private var plannedAspect:CGFloat = 0
+    private var resizeStop:(url:URL,index:Int,count:Int)?
+
+    // Replan once on a committed display transition, never during the
+    // animation, texture refinement or ordinary scrolling.
+    func displayChanged() {
+        guard let list = viewer?.session.playlist, bounds.width > 0, bounds.height > 0,
+              abs(bounds.width/bounds.height-plannedAspect) > 0.005 else { return }
+        if mode == 2, beats.indices.contains(position), !loading {
+            plannedAspect = bounds.width/bounds.height
+            plan.screenPixels = convertToBacking(bounds).size
+            updateProjection()
+            recompose(position,elapsed)
+        } else {
+            if mode == 1, !loading, beats.indices.contains(position) {
+                resizeStop = (list.current,position,beats.count)
+            }
+            load(list)
+        }
+    }
+
     private func load(_ list: Playlist, invalidateAnalysis:Bool = false) {
         cancelQuality()
         nativeProbe?.cancel()
@@ -311,8 +332,9 @@ import LoupeRender
         let camera = view.cinematicConfiguration
         let setup = rules.detector == nil ? nil : Settings.shared.config.detectorSetup
         let registration = view.session.catalogRegistration
-        let viewport = CGSize(width:max(1,view.session.transform.viewSize.width),
-                              height:max(1,view.session.transform.viewSize.height))
+        let pixels = window != nil && !bounds.isEmpty ? convertToBacking(bounds).size : view.session.transform.viewSize
+        let viewport = CGSize(width:max(1,pixels.width),height:max(1,pixels.height))
+        plannedAspect = viewport.width/viewport.height
         maximumZoom = max(1,camera.maximumFitScale)
         indexing = Task(priority: .userInitiated) { @concurrent [weak self] in
             guard !Task.isCancelled else { return }
@@ -473,6 +495,10 @@ import LoupeRender
             } else { coldAnchors.insert(number) }
             if enterFromEnd { position = max(0,beats.count-1) }
             enterFromEnd = false
+            if let stop = resizeStop, stop.url == anchor, !beats.isEmpty {
+                position = stop.index > 0 && stop.index == stop.count-1 ? beats.count-1 : min(stop.index,beats.count-1)
+            }
+            resizeStop = nil
             show()
         } else if mode == 2 {
             indexing?.cancel()
