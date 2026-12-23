@@ -412,12 +412,22 @@ public final class TileRenderer {
         if panelImages != nil && mirrorContextMargins { margins = reflection }
         else if panels.count == 1 { margins = 0 }
         else { margins = panelImages == nil ? reflection : 3 }
+        let boundary = panels.count == 2 ? panels[1].boundary : nil
+        var resolved = layout
+        if layout == 42 && boundary?.count != 33*4 { resolved = 40 }
+        if layout == 37 && boundary?.count != 3200 { resolved = 34 }
+        if let boundary, resolved == 42 || resolved == 37 {
+            boundary.withUnsafeBytes { encoder.setFragmentBytes($0.baseAddress!,length:$0.count,index:4) }
+        } else {
+            var empty:UInt32 = 0
+            encoder.setFragmentBytes(&empty,length:4,index:4)
+        }
         var info = MontageUniforms(viewSize: SIMD2(Float(viewSize.width), Float(viewSize.height)),
                                    softness: Float(max(0, min(softness, min(viewSize.width, viewSize.height) * 0.12))),
                                    count: UInt32(panels.count), curved: curved ? 1 : 0,
                                    mirror: margins,
                                    axes: panels.count > 1 ? fold.axes(in: panels[0].source) : .zero,
-                                   foldOpacity: min(1,max(0,foldOpacity)), layout: layout)
+                                   foldOpacity: min(1,max(0,foldOpacity)), layout: resolved)
         encoder.setFragmentBytes(&info, length: MemoryLayout<MontageUniforms>.stride, index: 0)
         uniforms.withUnsafeBytes { bytes in
             encoder.setFragmentBytes(bytes.baseAddress!, length: bytes.count, index: 1)

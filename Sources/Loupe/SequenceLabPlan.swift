@@ -54,6 +54,13 @@ struct SequenceLabPlan: Sendable {
             return subjects.keys.sorted()
         }
         var protectedDetails = [CGRect]()
+        var participants = [Int:Participant]()
+        var instanceBands = [[CGRect]]()
+        var instances:ForegroundMap?
+        var foreground:ForegroundMap?
+        var silhouette = [CGRect]()
+        var outlines = [[CGRect]]()
+        var poseContext = [CGRect]()
         var nativeLosses = [(CGRect,Double)]()
         var quality:CropQuality?
         var reference:CropQuality.Sample?
@@ -106,7 +113,9 @@ struct SequenceLabPlan: Sendable {
                 let crop = detailCrop(target,in:cell,zoom:zoom)
                 let loss = cropLoss(target,crop:crop,pixels:pixels)
                 let priority = interaction == target ? 0.45 : (subjects[SequenceLabPlan.portraitKey] == target ? 0.29 : 0)
-                return priority - 0.065*Double(i) - loss
+                let linked = instances?.owner(of:target).flatMap { participants[$0] }
+                let context = (linked?.keys.count ?? 0) >= 2 ? 0.075 : 0
+                return priority + context - 0.065*Double(i) - loss
             }
             return targets.indices.sorted { scores[$0] == scores[$1] ? $0 < $1 : scores[$0] > scores[$1] }
         }
@@ -189,7 +198,7 @@ struct SequenceLabPlan: Sendable {
         func protect(_ proposed: CGRect, focus: CGRect?) -> CGRect {
             let unit = CGRect(x:0,y:0,width:1,height:1)
             var crop = proposed
-            guard !faces.isEmpty || !protectedDetails.isEmpty else { return proposed }
+            guard !faces.isEmpty || !protectedDetails.isEmpty || !outlines.isEmpty || !instanceBands.isEmpty || !poseContext.isEmpty else { return proposed }
             var required = (focus ?? .null).intersection(unit)
             let occupancy = required.isEmpty ? 0 : required.width*required.height/(crop.width*crop.height)
             let tight = occupancy >= 0.18 || (!required.isEmpty &&
@@ -223,6 +232,10 @@ struct SequenceLabPlan: Sendable {
                 let w = crop.width*expansion, h = crop.height*expansion
                 crop = CGRect(x:origin(w,crop.midX,required.minX,required.maxX),
                               y:origin(h,crop.midY,required.minY,required.maxY),width:w,height:h)
+            }
+            if !outlines.isEmpty || !instanceBands.isEmpty || !poseContext.isEmpty || !protectedDetails.isEmpty {
+                let context = contourContext(crop,focus:required,tight:tight)
+                if context != required && !context.isEmpty { include(context) }
             }
             // A deliberate insert may isolate its subject. In a medium view
             // recover partially visible groups before protecting all faces.
@@ -392,6 +405,7 @@ struct SequenceLabPlan: Sendable {
             let missing = urls.filter { pinned[$0] == nil }
             let boxes = await store.compositionSubjects(missing,setup:setup)
             let quality = await store.qualityMaps(missing)
+            let masks = await store.foregroundMaps(missing)
             let headers = await store.headerFacts(missing)
             let dimensions = headers.compactMapValues { facts -> CGSize? in
                 guard let width = facts.width, let height = facts.height, width > 0, height > 0 else { return nil }
@@ -408,7 +422,8 @@ struct SequenceLabPlan: Sendable {
                     continue
                 }
                 var shot = plannedShot(quality:quality[url],url:url,gridIndex:gridIndex,dimensions:dimensions[url],boxes:boxes[url],
-                                         cues:cues[url] ?? [],rules:rules,maximum:maximum,intensity:intensity,viewport:viewport,framing:framing)
+                                         cues:cues[url] ?? [],rules:rules,maximum:maximum,intensity:intensity,viewport:viewport,framing:framing,instances:masks[url])
+                shot.setForeground(masks[url])
                 shot.setQuality(quality[url])
                 shots.append(shot)
             }
@@ -436,7 +451,7 @@ struct SequenceLabPlan: Sendable {
     }
 
     static func plannedShot(quality:CropQuality? = nil, url:URL, gridIndex:Int, dimensions:CGSize?, boxes:SubjectBoxes?,
-                            cues:[CameraAction], rules:ZoomRules, maximum:Double, intensity:Double, viewport:CGSize, framing:DetectorFraming = SubjectFraming.detector) -> Shot {
+                            cues:[CameraAction], rules:ZoomRules, maximum:Double, intensity:Double, viewport:CGSize, framing:DetectorFraming = SubjectFraming.detector, instances:ForegroundMap? = nil) -> Shot {
         let aspect = dimensions.map { $0.width/$0.height }
         let signals = rules.composition.sceneContext ? cues : []
         let confidence = signals.filter(\.signalsAccent).map(\.confidence).max() ?? 0
@@ -453,7 +468,8 @@ struct SequenceLabPlan: Sendable {
         var reserve = [CGRect]()
         var protectedDetails = [CGRect]()
         var attention = [String:Double]()
-        if var b = boxes, b.applied, b.version == SubjectBoxes.version {
+        let oriented = boxes.flatMap { $0.applied && $0.version == SubjectBoxes.version ? $0 : nil }
+        if var b = oriented {
             if rules.detector == nil { b.detections = [] }
             for hit in b.detections where hit.score >= 0.65 && !tags.contains(hit.kind.rawValue) {
                 tags.append(hit.kind.rawValue)
@@ -474,7 +490,7 @@ struct SequenceLabPlan: Sendable {
             if faces.count == 1 { subjects[SubjectKind.face.rawValue] = faces[0] }
             else if faces.count > 1 {
                 let parts = b.detections.filter { $0.score >= 0.65 && framing.portraitCompanions.contains($0.kind) }.map(\.rect)
-                let linked = faces.filter { portraitGroup(face:$0,parts:parts,poses:b.poses ?? []) != nil }
+                let linked = faces.filter { portraitGroup(face:$0,parts:instances?.companions(of:$0,among:parts) ?? parts,poses:b.poses ?? []) != nil }
                 if linked.count == 1 { subjects[SubjectKind.face.rawValue] = linked[0] }
             }
             // Visibility controls solo inserts only. Preserve the original
@@ -550,7 +566,7 @@ struct SequenceLabPlan: Sendable {
                 let parts = b.pairedForFraming(framing).detections.filter {
                     $0.score >= 0.65 && framing.portraitCompanions.contains($0.kind)
                 }.map(\.rect)
-                if let joint = portraitGroup(face:face,parts:parts,poses:b.poses ?? []) {
+                if let joint = portraitGroup(face:face,parts:instances?.companions(of:face,among:parts) ?? parts,poses:b.poses ?? []) {
                     subjects[portraitKey] = joint
                     attention[portraitKey] = 5
                     alternatives.insert(joint,at:0)
@@ -594,7 +610,9 @@ struct SequenceLabPlan: Sendable {
                           actionSubject:cue?.subject.rawValue ?? pair?.name,protectedBand:band,nativeSize:dimensions,
                           accentConfidence:confidence,attention:attention,subjects:subjects,
                           featureKeys:framing.portraitCompanions.union(framing.featuredDetails).map(\.rawValue)
-                              .filter { subjects[$0] != nil }.sorted(),protectedDetails:protectedDetails)
+                              .filter { subjects[$0] != nil }.sorted(),protectedDetails:protectedDetails,
+                          outlines:oriented?.outlines ?? [],
+                          poseContext:Shot.poseBands(oriented?.poses ?? [],aspect:aspect ?? 1))
     }
 
     func window(_ i: Int, size: Int, limit: Int) -> Beat {

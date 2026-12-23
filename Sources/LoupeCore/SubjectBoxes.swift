@@ -12,6 +12,9 @@ public struct SubjectBoxes: Codable, Equatable, Sendable {
     public var people: [CGRect]
     /// Animals and the things in front (Vision's foreground instances).
     public var objects: [CGRect]
+    /// Top-down occupied strips for foreground instances. Old analyses and
+    /// rectangle-only detectors have no strips. No mask pixels are persisted.
+    package var outlines: [[CGRect]]? = nil
     /// Where the eye goes (attention saliency), also without a subject.
     public var saliency: [CGRect]
     /// What the custom detector found (`ModelDetector`, detector.conf's model and classes), each with its
@@ -78,20 +81,21 @@ public struct SubjectBoxes: Codable, Equatable, Sendable {
         switch kind {
         case .face: faces = rects
         case .person: people = rects
-        case .object: objects = rects
+        case .object: objects = rects; outlines = nil
         case .saliency: saliency = rects
         default: detections.removeAll { $0.kind == kind && !rects.contains($0.rect) }
         }
     }
 
     private enum CodingKeys: String, CodingKey {
-        case version, faces, people, objects, saliency, detections, searched, applied, proxySide, analysisID, poses, poseAspect
+        case version, faces, people, objects, saliency, detections, searched, applied, proxySide, analysisID, poses, poseAspect, outlines
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         analysisID = try c.decodeIfPresent(String.self, forKey: .analysisID)
         version = try c.decode(Int.self, forKey: .version)
+        outlines = try c.decodeIfPresent([[CGRect]].self, forKey: .outlines)
         poses = try c.decodeIfPresent([[Int: CGPoint]].self, forKey: .poses)
         poseAspect = try c.decodeIfPresent(CGFloat.self, forKey: .poseAspect)
         faces = try c.decode([CGRect].self, forKey: .faces)

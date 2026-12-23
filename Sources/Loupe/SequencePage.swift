@@ -8,7 +8,7 @@ extension SequenceLabPlan.Shot {
     var pageSubject: CGRect? {
         var region = interaction ?? subjects[SequenceLabPlan.portraitKey] ?? .null
         for box in portraitBounds + faces { region = region.union(box) }
-        if region.isNull { region = focus ?? .null }
+        if region.isNull { region = focus ?? foregroundBounds ?? .null }
         let unit = CGRect(x:0,y:0,width:1,height:1)
         region = region.intersection(unit)
         guard !region.isEmpty else { return nil }

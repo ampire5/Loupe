@@ -580,7 +580,35 @@ enum Shaders {
         return out;
     }
 
+    // 160x160 one-bit instance, little-endian. Interpolate a soft edge
+    // around occupied samples without modifying the underlying photograph.
+    float matteSample(constant uint* bits, int2 p) {
+        p = clamp(p,int2(0),int2(159));
+        return float((bits[p.y*5+p.x/32] >> (p.x%32)) & 1u);
+    }
+
+    float foregroundAlpha(constant uint* bits, float2 uv, float softness) {
+        if (any(uv < 0.0) || any(uv > 1.0)) return 0.0;
+        float2 p = uv*160.0-0.5;
+        int2 a = int2(floor(p));
+        float2 t = fract(p);
+        float sum = 0.0;
+        for (int y=-1;y<=1;y++) {
+            float row = 0.0;
+            for (int x=-1;x<=1;x++) {
+                int2 b = a+int2(x,y);
+                float top = mix(matteSample(bits,b),matteSample(bits,b+int2(1,0)),t.x);
+                float bottom = mix(matteSample(bits,b+int2(0,1)),matteSample(bits,b+int2(1,1)),t.x);
+                row += mix(top,bottom,t.y)*(x==0 ? 2.0 : 1.0);
+            }
+            sum += row*(y==0 ? 2.0 : 1.0);
+        }
+        float feather = clamp(softness,0.06,0.5);
+        return smoothstep(0.5-feather,0.5+feather,sum/16.0);
+    }
+
     fragment float4 montageFragment(MontageVarying in [[stage_in]],
+                                     constant uint* boundary [[buffer(4)]],
                                      constant MontageUniforms& info [[buffer(0)]],
                                      constant MontagePanelUniforms* panels [[buffer(1)]],
                                      constant ColorLUTParams* cubes [[buffer(2), function_constant(kColorLUT)]],
@@ -597,6 +625,15 @@ enum Shaders {
         }
         float3 sum = 0.0;
         float weight = 0.0;
+        float matte = 0.0;
+        if (info.layout == 37 && info.count == 2) {
+            float4 r = panels[1].rect;
+            float2 local = (in.position.xy-r.xy)/r.zw;
+            if (all(local >= 0.0) && all(local <= 1.0)) {
+                float4 c = panels[1].source;
+                matte = foregroundAlpha(boundary,c.xy+local*c.zw,info.softness*160.0/min(r.z,r.w));
+            }
+        }
         for (uint i = 0; i < info.count; i++) {
             float w;
             if ((abs(info.layout) == 1 || abs(info.layout) == 3) && info.count == 2) {
@@ -609,10 +646,17 @@ enum Shaders {
                 float edge = clamp(info.softness / info.viewSize.x, 0.0001, 0.02);
                 float lead = smoothstep(-edge,edge,offset);
                 w = i == 0 ? lead : 1.0-lead;
-            } else if ((info.layout == 40 || info.layout == 41) && info.count == 2) {
+            } else if (info.layout == 37 && info.count == 2) {
+                w = i == 0 ? 1.0-matte : matte;
+            } else if ((info.layout >= 40 && info.layout <= 42) && info.count == 2) {
                 float4 a = panels[0].rect, b = panels[1].rect;
                 float y = in.position.y/info.viewSize.y;
                 float seam = mix(max(a.x,b.x),min(a.x+a.z,b.x+b.z),info.layout == 40 ? y : 1.0-y);
+                if (info.layout == 42) {
+                    float t = y*32.0;
+                    uint k = min(31u,uint(t));
+                    seam = info.viewSize.x*mix(as_type<float>(boundary[k]),as_type<float>(boundary[k+1]),fract(t));
+                }
                 float edge = clamp(info.softness,1.0,max(1.0,min(min(a.z,b.z)*0.04,min(seam-max(a.x,b.x),min(a.x+a.z,b.x+b.z)-seam))));
                 float right = smoothstep(seam-edge,seam+edge,in.position.x);
                 w = panels[i].rect.x < 1.0 ? 1.0-right : right;

@@ -1,3 +1,4 @@
+import Foundation
 import CoreGraphics
 import LoupeCore
 import Metal
@@ -147,6 +148,18 @@ import Testing
             #expect(diagonal[(5*100+55)*4] == (mask == 40 ? 255 : 0))
             #expect(diagonal[(45*100+55)*4] == (mask == 40 ? 0 : 255))
         }
+        var curved = split
+        let points = (0...32).map { i in Float(i > 8 && i < 24 ? 0.65 : 0.42) }
+        curved[1].boundary = points.withUnsafeBytes { Data($0) }
+        let contour = try await render(a,panels:curved,softness:1,panelImages:[a,b],layout:42)
+        #expect(contour[(25*100+53)*4] == 0 && contour[(3*100+53)*4] == 255)
+        var subject = background
+        var bits = Data(repeating:0,count:3200)
+        for y in 30..<130 { for x in 5..<15 { bits[y*20+x] = 255 } }
+        subject.boundary = bits
+        let isolated = try await render(a,panels:[background,subject],softness:2,panelImages:[a,b],layout:37)
+        #expect(isolated[(25*100+50)*4] == 255 && isolated[(25*100+10)*4] == 0)
+        #expect(isolated[(3*100+50)*4] == 0)
         let cards = [background, MontageTile(rect:CGRect(x:0,y:0,width:40,height:23),source:unit),
                      MontageTile(rect:CGRect(x:0,y:26,width:40,height:24),source:unit)]
         let feathered = try await render(a,panels:cards,softness:8,panelImages:[a,b,b],layout:34)

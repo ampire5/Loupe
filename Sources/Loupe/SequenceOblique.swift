@@ -66,7 +66,7 @@ extension SequenceLabPlan {
               ids.allSatisfy({ shots[$0].aspect > 1 && !shots[$0].standalone && shots[$0].nativeSize != nil })
         else { return nil }
         let aspect = screen.width/screen.height
-        let unit = CGRect(x:0,y:0,width:1,height:1)
+
         var regions = [[CGRect]]()
         var peripheral = [[CGRect]]()
         for id in ids {
@@ -87,7 +87,7 @@ extension SequenceLabPlan {
                 let broad = hint.width > 0.65 && hint.height > 0.6 && !s.faces.isEmpty && !s.protectedDetails.isEmpty
                 required.append(broad ? hint.insetBy(dx:hint.width*0.39,dy:hint.height*0.30) : hint)
             }
-            let boxes = required.map { $0.intersection(unit) }.filter { !$0.isEmpty }
+            let boxes = s.seamRegions(required,margin:0)
             guard !boxes.isEmpty else { return nil }
             regions.append(boxes)
         }
@@ -95,10 +95,28 @@ extension SequenceLabPlan {
             guard let c = beat.pageCrops[id] else { return false }
             return max(c.width,c.height) <= 1.08
         }) { return nil }
-        var winner:CardSpread?, best:CGFloat = -.infinity
         let minimum = max(1,ids.map { screen.height/max(1,shots[$0].nativeSize?.height ?? 1) }.max() ?? 1)
         guard minimum <= 1.09 else { return nil }
+        let unit = CGRect(x:0,y:0,width:1,height:1)
+        let padded = ids.indices.map { j in
+            regions[j].map { $0.insetBy(dx:-0.018/shots[ids[j]].aspect,dy:-0.018).intersection(unit) }
+        }
+        let context = ids.indices.map { j in
+            let s = shots[ids[j]]
+            let bounds = regions[j].reduce(CGRect.null) { $0.union($1) }.insetBy(dx:-0.12,dy:-0.15)
+            return (s.silhouette.isEmpty ? s.poseContext : s.silhouette).filter { $0.intersects(bounds) }
+        }
         for height:CGFloat in [minimum,1.045,1.09] where height >= minimum {
+            if !context[0].isEmpty || !context[1].isEmpty {
+                if let fit = solve(height,regions:[padded[0]+context[0],padded[1]+context[1]]) { return fit }
+            }
+            if let fit = solve(height,regions:padded) { return fit }
+            if let fit = solve(height,regions:regions) { return fit }
+        }
+        return nil
+
+        func solve(_ height:CGFloat,regions:[[CGRect]]) -> CardSpread? {
+            var winner:CardSpread?, best:CGFloat = -.infinity
             let span = ids.map { aspect*height/shots[$0].aspect }
             for left in [0,1] {
                 let right = 1-left
@@ -146,8 +164,7 @@ extension SequenceLabPlan {
                     best = score
                 }
             }
-            if winner != nil { break }
+            return winner
         }
-        return winner
     }
 }

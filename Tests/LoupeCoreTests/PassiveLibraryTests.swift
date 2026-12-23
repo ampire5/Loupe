@@ -348,8 +348,12 @@ extension PassiveLibraryTests {
         let index = db.subjectIndex
         try index.db.run("INSERT INTO crop_quality VALUES(?,?)",[.int(id),.blob(Data(map.bytes))])
         #expect(try index.qualityMaps([id])[id]?.bytes == map.bytes)
+        let bits = Data(repeating:1,count:ForegroundMap.plane)
+        try index.db.run("INSERT INTO foreground_maps VALUES(?,?)",[.int(id),.blob(bits)])
+        #expect(try index.foregroundMaps([id])[id]?.bits == bits)
         _ = try db.addFile(location,stamp:FileStamp(modified:stamp.modified,size:151))
         #expect(try index.qualityMaps([id]).isEmpty)
+        #expect(try index.foregroundMaps([id]).isEmpty)
     }
 }
 

@@ -136,7 +136,8 @@ extension SequenceLabPlan {
                 pages[j].pageCrops = [:]
                 pages[j].pageCrops[id] = shots[id].wideCrop(in:screen,zoom:zoom)
             }
-            if let spread = selected {
+            if let selected {
+                let spread = shaped(selected,beat:pages[j])
                 pages[j].spread = spread
                 pages[j].layout = spread.layout
                 if spread.layout == .framing, let subject = framingSubject(pages[j]) { pages[j].theme = subject }

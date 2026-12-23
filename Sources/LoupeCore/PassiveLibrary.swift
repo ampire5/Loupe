@@ -138,7 +138,7 @@ extension ThumbnailStore {
     }
 
     func queuePreviews(_ id: Int64, url: URL, foreground: Bool = true) {
-        guard passive.classifier != nil || !passive.passes.isEmpty else { return }
+        guard passive.cropQuality || passive.classifier != nil || !passive.passes.isEmpty else { return }
         let dir = url.deletingLastPathComponent()
         guard let folder = folders[dir], !folder.provisional, let location = folder.location else { return }
         if !foreground, passive.pending.contains(where: { $0.directory == dir }) { return }
@@ -279,6 +279,7 @@ extension ThumbnailStore {
                 }
                 if passive.cropQuality {
                     guard try await measureCrops(seed:seed,db:db) else { return }
+                    if visit != nil, try await !measureForeground(seed:seed,db:db) { return }
                 }
                 if let next { passive.cursor = next }
             } catch {

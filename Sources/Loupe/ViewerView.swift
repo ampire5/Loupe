@@ -550,7 +550,7 @@ import UniformTypeIdentifiers
         montage.configure(url: url, view: view, smart: session.smartZoom.mode != .off, options: activeMontageOptions,
                           camera: cinematicConfiguration,
                           detail: MissionWorkspace.contextEditorEnabled && contextSettings.mode == 0 ? contextSettings.detail : nil,
-                          quality: singleEvent?.1.quality,
+                          quality: singleEvent?.1.quality, foreground:singleEvent?.1.instances,
                           nativeLosses: contextSettings.mode == 0 && MissionWorkspace.contextEditorEnabled
                               ? session.playlist.map { eventIndex.singleQuality($0,cache:session.cache) } ?? [] : [],
                           boxes: { session.subjectBoxes(url) }, analyze: montageScene)

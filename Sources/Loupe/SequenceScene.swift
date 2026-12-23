@@ -63,6 +63,7 @@ extension SequenceLabPlan {
         let theme:String?
         let cells:[CropQuality.Sample]
         var spread:Spread?
+        var participant:Participant?
 
         init(_ id:Int,shot:Shot,crop:CGRect,theme:String?) {
             self.id = id
@@ -89,6 +90,24 @@ extension SequenceLabPlan {
                 delta += abs(a.light-b.light)+0.6*abs(a.contrast-b.contrast)+0.25*abs(a.edge-b.edge)
             }
             return delta < 16*Double(cells.count)
+        }
+    }
+
+    // Local mask indices cannot identify anyone in a different exposure.
+    // For adjacent frames use only weak continuity evidence: a common
+    // annotation within the silhouette and a similar position and scale.
+    struct Participant {
+        let local:Int
+        let bounds:CGRect
+        let keys:Set<String>
+
+        func continues(_ earlier:Self,samePhoto:Bool) -> Bool {
+            if samePhoto { return local == earlier.local }
+            let a = bounds, b = earlier.bounds
+            return !keys.isDisjoint(with:earlier.keys) &&
+                abs(a.midX-b.midX) < 0.16 && abs(a.midY-b.midY) < 0.16 &&
+                min(a.height,b.height) > max(a.height,b.height)*0.66 &&
+                min(a.width,b.width) > max(a.width,b.width)*0.58
         }
     }
 
@@ -129,6 +148,9 @@ extension SequenceLabPlan {
                     if detail == nil || crop.width < (detail?.crop.width ?? 0) {
                         detail = ViewPrint(id,shot:source,crop:crop,theme:themeKey(target,shot:source) ?? b.theme)
                         detail?.spread = Spread(b,index:j,slot:rects[j])
+                        if let owner = source.instances?.owner(of:target) {
+                            detail?.participant = source.participants[owner]
+                        }
                     }
                 }
             }
@@ -244,6 +266,13 @@ extension SequenceLabPlan {
                         if prior.beat.panels == page.beat.panels && prior.beat.layout == page.beat.layout &&
                             abs(prior.beat.leadShare-page.beat.leadShare) < 0.08 { return -0.22 }
                         if prior.beat.layout == page.beat.layout && page.beat.layout == .folio { return -0.32 }
+                        if let a = prior.detail, let b = page.detail, let first = a.participant,
+                           let second = b.participant, let theme = a.theme, let next = b.theme, theme != next,
+                           abs(a.id-b.id) <= 1, shots[a.id].action == shots[b.id].action,
+                           second.continues(first,samePhoto:a.id == b.id),
+                           page.beat.sceneRole == .develop || page.beat.sceneRole == .accent {
+                            return 0.13
+                        }
                         if prior.beat.theme != nil && prior.beat.theme == page.beat.theme &&
                             prior.beat.inspection != page.beat.inspection { return 0.10 }
                         return 0

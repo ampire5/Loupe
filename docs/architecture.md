@@ -1080,6 +1080,32 @@ using its signed panel key. The remaining slots, masks and exclusions stay
 fixed through the gesture and texture refinement. Framing feathers inward
 on exposed edges, leaving the outside screen edge opaque.
 
+ForegroundMap.swift uses the single passive preview worker for visited
+folders when composition analysis is enabled. It checks idle state, cancellation
+and file identity around Vision analysis of an oriented cached thumbnail.
+The worker reuses the person-instance request across a batch and falls back
+to general foreground instances when there are no people. Each photo gets
+its own request handler. The catalog stores up to four local instance planes at 160 × 160 (3,200 bytes
+each). File change and deletion invalidate them. SubjectDetector also keeps
+occupied strips when a normal object scan already produced a mask. Old
+rectangle-only data remains valid. SubjectCrop remaps the strips.
+
+SequenceLabPlan.index reads ready maps with the metadata snapshot. No load
+or presentation callback reopens the plan. SequenceOutline.swift associates
+detections with a local instance by sampled coverage, retains ambiguous
+interactions and uses pose context when a silhouette is absent. Single reads
+the same snapshot through ViewerMontage. SequenceScene scores continuity
+across adjacent shots by shared annotations and projected size and position.
+An instance index is meaningful only within its source photograph.
+
+For a two-view spread, mask 42 carries 33 normalized seam positions. Mask
+37 carries a foreground instance for a related corner overlay. The planner
+checks the projected strips against protected regions and keeps the ordinary
+layout when clearance is insufficient. Hit testing and Metal consume the
+same spread geometry. The second MontageTile carries the immutable boundary
+in fragment buffer 4. Manual zoom preserves it across texture replacements.
+See ContourTests, ContextReplayTests and MontageRendererTests.
+
 Independent context panels normally fade overscan to a neutral matte in
 montageSample. MontageOptions.mirrorContextMargins opts Window and Story
 into reflected overscan, including solo frames. MontageFrame carries the

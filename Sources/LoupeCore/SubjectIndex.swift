@@ -48,6 +48,7 @@ public final class SubjectIndex {
         }.joined(separator: " UNION ALL ")
         return """
         \(qualitySchema)
+        \(foregroundSchema)
         CREATE TABLE IF NOT EXISTS library_review(
             file_id INTEGER NOT NULL, provider TEXT NOT NULL, label TEXT NOT NULL, present INTEGER NOT NULL,
             PRIMARY KEY(file_id,provider,label));

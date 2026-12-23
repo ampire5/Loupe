@@ -37,7 +37,9 @@ public enum SubjectDetector {
         // The things in front: only when the chain gets as far as `object` with nothing found before it.
         if let object = chain.firstIndex(of: .object),
            chain[..<object].allSatisfy({ boxes.boxes($0).isEmpty }), boxes.objects.isEmpty {
-            boxes.objects = foreground(handler)
+            let shapes = foreground(handler)
+            boxes.objects = shapes.map { $0.reduce(CGRect.null) { $0.union($1) } }
+            if !shapes.isEmpty { boxes.outlines = Array(shapes.prefix(8)) }
         }
         guard shouldContinue() else { return nil }
         if custom, let detector {
@@ -111,33 +113,44 @@ public enum SubjectDetector {
                       width: Double(b.maxX - b.minX + 1) / Double(width), height: Double(b.maxY - b.minY + 1) / Double(height))
     }
 
-    /// The bounding boxes of the foreground instances, from the instance mask (one label per pixel).
-    private static func foreground(_ handler: VNImageRequestHandler) -> [CGRect] {
+    private static func foreground(_ handler: VNImageRequestHandler) -> [[CGRect]] {
         let request = VNGenerateForegroundInstanceMaskRequest()
         guard (try? handler.perform([request])) != nil, let result = request.results?.first else { return [] }
         let mask = result.instanceMask
-        CVPixelBufferLockBaseAddress(mask, .readOnly)
+        guard CVPixelBufferLockBaseAddress(mask, .readOnly) == kCVReturnSuccess else { return [] }
         defer { CVPixelBufferUnlockBaseAddress(mask, .readOnly) }
         guard let base = CVPixelBufferGetBaseAddress(mask) else { return [] }
         let w = CVPixelBufferGetWidth(mask), h = CVPixelBufferGetHeight(mask), row = CVPixelBufferGetBytesPerRow(mask)
-        var bounds: [Int: (minX: Int, minY: Int, maxX: Int, maxY: Int)] = [:]
-        for y in 0..<h {
-            let line = base.advanced(by: y * row).assumingMemoryBound(to: UInt8.self)
-            for x in 0..<w {
-                let label = Int(line[x])
-                guard label != 0 else { continue }   // 0 is the background
-                if let b = bounds[label] {
-                    bounds[label] = (min(b.minX, x), min(b.minY, y), max(b.maxX, x), max(b.maxY, y))
-                } else {
-                    bounds[label] = (x, y, x, y)
-                }
+        guard CVPixelBufferGetPixelFormatType(mask) == kCVPixelFormatType_OneComponent8 else { return [] }
+        return strips(base.assumingMemoryBound(to:UInt8.self),width:w,height:h,stride:row)
+    }
+
+    // One pass over the existing Vision mask, including its row padding.
+    // Preserve the outermost pixel on both sides of every occupied band.
+    static func strips(_ base:UnsafePointer<UInt8>,width:Int,height:Int,stride:Int) -> [[CGRect]] {
+        guard width > 0, height > 0, stride >= width else { return [] }
+        let bands = min(24,height)
+        var bounds = [Int:CGRect]()
+        for y in 0..<height {
+            let line = base.advanced(by:y*stride)
+            let band = y*bands/height
+            var x = 0
+            while x < width {
+                let start = x, label = line[x]
+                repeat { x += 1 } while x < width && line[x] == label
+                guard label != 0 else { continue }
+                let key = Int(label)*bands+band
+                let run = CGRect(x:start,y:y,width:x-start,height:1)
+                bounds[key] = (bounds[key] ?? .null).union(run)
             }
         }
-        // The mask's rows run top-down, as the photo's space does.
-        return bounds.keys.sorted().map { label in
-            let b = bounds[label]!
-            return CGRect(x: Double(b.minX) / Double(w), y: Double(b.minY) / Double(h),
-                          width: Double(b.maxX - b.minX + 1) / Double(w), height: Double(b.maxY - b.minY + 1) / Double(h))
+        var result = [[CGRect]](), last = 0
+        for key in bounds.keys.sorted() {
+            guard let r = bounds[key] else { continue }
+            if last != key/bands { result.append([]); last = key/bands }
+            result[result.count-1].append(CGRect(x:r.minX/CGFloat(width),y:r.minY/CGFloat(height),
+                width:r.width/CGFloat(width),height:r.height/CGFloat(height)))
         }
+        return result
     }
 }

@@ -46,6 +46,7 @@ public enum SubjectCrop {
         out.faces = boxes.faces.map(map)
         out.people = boxes.people.map(map)
         out.objects = boxes.objects.map(map)
+        out.outlines = boxes.outlines?.map { $0.map(map) }
         out.saliency = boxes.saliency.map(map)
         out.detections = boxes.detections.map { .init(kind: $0.kind, rect: map($0.rect), score: $0.score) }
         out.poses = boxes.poses?.map { landmarks in

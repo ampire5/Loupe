@@ -7,7 +7,7 @@ import LoupeRender
 extension SequenceLabPlan {
     static func singleFrames(url: URL, view: ViewTransform, scene: MontageEdit.Scene,
                              boxes: SubjectBoxes?, options: MontageOptions,
-                             detail: ContextSettings.Detail, offset: Int = 0, quality:CropQuality? = nil, nativeLosses:[(CGRect,Double)] = []) -> [MontageFrame] {
+                             detail: ContextSettings.Detail, offset: Int = 0, quality:CropQuality? = nil, foreground:ForegroundMap? = nil, nativeLosses:[(CGRect,Double)] = []) -> [MontageFrame] {
         let screen = view.viewSize, image = view.imageSize
         let aspect = image.width/image.height
         let unit = CGRect(x:0,y:0,width:1,height:1)
@@ -18,6 +18,9 @@ extension SequenceLabPlan {
                         portraitBounds:faces.map { Shot.portrait($0,poses:boxes?.poses ?? []) },aspect:aspect,
                         actionSubject:scene.eventTarget == nil ? nil : "event",nativeSize:image,
                         subjects:scene.eventTarget.map { ["event":$0] } ?? [:])
+        shot.setForeground(foreground)
+        shot.outlines = boxes?.outlines ?? []
+        shot.poseContext = Shot.poseBands(boxes?.poses ?? [],aspect:aspect)
         shot.protectedDetails = Array((scene.paired+scene.protectedDetails).prefix(12))
         let ceiling = MontageEdit.pixelAllowance(image,screen)
         func overview(_ slot: CGRect) -> MontageTile {

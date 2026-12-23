@@ -44,6 +44,25 @@ import LoupeRender
             }
             print("COVERAGE",n+1,rows.count,rows.filter { $0.3 != nil }.count,boxes.count)
             let maps = (try? index.qualityMaps(rows.map { $0.0 })) ?? [:]
+            var instances = [Int:ForegroundMap]()
+            if let cache = env["LOUPE_REPLAY_THUMBS"] {
+                let analyzer = ForegroundAnalyzer()
+                let previews = try SQLiteConnection(path:cache,pragmas:[],readOnly:true)
+                let center = min(rows.count,Int(env["LOUPE_REPLAY_ANCHOR"] ?? "") ?? 1)
+                var times = [Double]()
+                for i in rows.indices where env["LOUPE_REPLAY_ALL_MASKS"] != nil || abs(i+1-center) <= 6 {
+                    var jpeg:Data?
+                    try previews.query("SELECT jpeg FROM thumbs WHERE file_id=?",[.int(rows[i].0)]) { jpeg = $0.blob(0) }
+                    guard let jpeg else { continue }
+                    let start = Date()
+                    if let data = await analyzer.analyze(jpeg) {
+                        instances[i] = ForegroundMap(data)
+                        times.append(Date().timeIntervalSince(start)*1000)
+                    }
+                }
+                print("VISION",n+1,times.map { Int($0) },instances.values.filter { $0.count > 1 }.count)
+                #expect(!times.isEmpty)
+            }
             var shots = [SequenceLabPlan.Shot]()
             for (i,row) in rows.enumerated() {
                 var cues = [CameraAction]()
@@ -54,8 +73,11 @@ import LoupeRender
                 }
                 shots.append(SequenceLabPlan.plannedShot(quality:maps[row.0],url:URL(fileURLWithPath:"/sample/\(i)").appendingPathExtension((row.1 as NSString).pathExtension),gridIndex:i,
                     dimensions:row.2,boxes:boxes[row.0],cues:cues,rules:rules,maximum:camera.maximumFitScale,
-                    intensity:camera.intensity,viewport:size,framing:DetectorFraming(setup)))
+                    intensity:camera.intensity,viewport:size,framing:DetectorFraming(setup),instances:instances[i]))
+                shots[i].setForeground(instances[i])
             }
+            print("CONTOURS",n+1,shots.count,shots.filter { !$0.outlines.isEmpty }.count,
+                  shots.filter { !$0.poseContext.isEmpty }.count,maps.count)
             try #require(!shots.isEmpty)
             for i in shots.indices { shots[i].setQuality(maps[rows[i].0]) }
             SequenceLabPlan.blendReferences(&shots)
@@ -376,6 +398,8 @@ import LoupeRender
                         #expect(earlier.isSubset(of:lenses))
                         print("LENSES",n+1,mode,earlier.count,lenses.count,earlier.subtracting(lenses).count)
                     }
+                    print("MASKS",n+1,mode,detail.title,beats.filter { $0.spread?.mask == 42 }.count,
+                          beats.filter { $0.spread?.mask == 37 }.count,shots.filter { !$0.silhouette.isEmpty }.count)
                     print("EDIT",n+1,mode,detail.title,beats.count,solo,narrow,extras,overlays,longest,repeats,narrowWithFocus,narrowWithLenses,strips,detailCells,pairedInspections)
                     #expect(Set(beats.map(\.lead)).count == shots.count)
                 }
@@ -555,6 +579,61 @@ extension ContextReplayTests {
         var shots = plan.shots
         shots[1].subjects = [:]
         #expect(SequenceLabPlan(shots:shots).framingSubject(beat) == nil)
+    }
+
+    @Test func isolatedForegroundUsesOnlyFreeSpaceOnTheLead() throws {
+        var shots = landscapePlan().shots
+        var bits = Data(repeating:0,count:ForegroundMap.plane)
+        for y in 24..<124 { for x in 5..<14 { bits[y*20+x] = 255 } }
+        shots[1].setForeground(ForegroundMap(bits))
+        let unit = CGRect(x:0,y:0,width:1,height:1)
+        let plan = SequenceLabPlan(shots:shots)
+        let clear = CGRect(x:0,y:0,width:0.46,height:1)
+        let card = try #require(plan.foregroundCard([0,1],theme:"play",main:unit,guards:[clear],aspect:1.78))
+        #expect(card.mask == 37 && card.matte != nil && card.boxes[1].maxX == 1)
+        #expect(plan.foregroundCard([0,1],theme:"play",main:unit,guards:[unit],aspect:1.78) == nil)
+    }
+
+    @Test func contourCropKeepsLocalMarginWithoutFollowingDistantBands() {
+        let target = CGRect(x:0.42,y:0.38,width:0.12,height:0.14)
+        let crop = CGRect(x:0.34,y:0.30,width:0.30,height:0.30)
+        var shot = SequenceLabPlan.Shot(url:URL(fileURLWithPath:"/sample.jpg"),tags:[],focus:target,pace:1)
+        #expect(shot.protect(crop,focus:target) == crop)
+        shot.outlines = [[CGRect(x:0.50,y:0.42,width:0.16,height:0.04),
+                          CGRect(x:0.51,y:0.88,width:0.38,height:0.04)]]
+        let moved = shot.protect(crop,focus:target)
+        #expect(moved.contains(target) && moved.maxX > 0.66)
+        #expect(moved.size == crop.size)
+        #expect(moved.maxY < 0.88)
+    }
+
+    @Test func splitUsesFreeCornersOfBothMasks() throws {
+        let left = [CGRect(x:0.1,y:0,width:0.42,height:0.8),CGRect(x:0.1,y:0.8,width:0.63,height:0.2)]
+        let right = [CGRect(x:0.27,y:0,width:0.63,height:0.2),CGRect(x:0.48,y:0.2,width:0.42,height:0.8)]
+        var shots = [left,right].enumerated().map { i,bands in
+            SequenceLabPlan.Shot(url:URL(fileURLWithPath:"/samples/\(i).jpg"),tags:[],
+                focus:bands[0].union(bands[1]),pace:1,aspect:1.5,nativeSize:CGSize(width:6000,height:4000))
+        }
+        let beat = SequenceLabPlan.Beat(lead:0,panels:[0,1],seconds:1,chapter:"")
+        let size = CGSize(width:1600,height:900)
+        let previous = SequenceLabPlan(shots:shots).sharedHeight(beat,screen:size)
+        shots[0].outlines = [left]
+        shots[1].outlines = [right]
+        let fit = try #require(SequenceLabPlan(shots:shots).sharedHeight(beat,screen:size))
+        #expect((previous?.crops[0]?.height ?? 2) > 1)
+        for i in 0...1 {
+            let c = try #require(fit.crops[i])
+            #expect(c.height == 1)
+            let slot = fit.slots(size)[i]
+            for b in shots[i].outlines[0] {
+                for x in [b.minX+0.0001,b.maxX-0.0001] {
+                    for y in [b.minY+0.0001,b.maxY-0.0001] {
+                        let p = CGPoint(x:slot.minX+slot.width*(x-c.minX)/c.width,y:slot.height*y)
+                        #expect(fit.contains(p,in:slot,index:i))
+                    }
+                }
+            }
+        }
     }
 
     @Test func fullWidthMoveRequiresProtectedVerticalClearance() throws {

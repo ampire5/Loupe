@@ -666,6 +666,7 @@ final class MontageFlight: ViewerMotion {
     var duration: Double { timing?.duration ?? 0 }
 
     private var viewingDetail: ContextSettings.Detail?
+    private var viewingMask: ForegroundMap?
     private var viewingQuality: CropQuality?
     private var nativeLosses = [(CGRect,Double)]()
     private(set) var singleFrames = [MontageFrame]()
@@ -710,7 +711,7 @@ final class MontageFlight: ViewerMotion {
     }
 
     func configure(url: URL, view: ViewTransform, smart: Bool, options: MontageOptions,
-                   camera: CinematicController.Configuration, detail: ContextSettings.Detail? = nil, quality: CropQuality? = nil, nativeLosses:[(CGRect,Double)] = [], boxes: () -> SubjectBoxes?,
+                   camera: CinematicController.Configuration, detail: ContextSettings.Detail? = nil, quality: CropQuality? = nil, foreground:ForegroundMap? = nil, nativeLosses:[(CGRect,Double)] = [], boxes: () -> SubjectBoxes?,
                    analyze: (SubjectBoxes) -> MontageEdit.Scene) {
         let changed = owner != url || transform?.imageSize != view.imageSize || self.smart != smart
             || self.options.pose != options.pose || self.options.context != options.context
@@ -774,6 +775,7 @@ final class MontageFlight: ViewerMotion {
             self.camera = camera
             viewingDetail = detail
             viewingQuality = quality
+            viewingMask = foreground
             self.nativeLosses = nativeLosses
             if let b = boxes() { scene = analyze(b); analysis = b }
         }
@@ -853,7 +855,7 @@ final class MontageFlight: ViewerMotion {
         if !play, smart, let viewingDetail, let owner, template.isEmpty, options.keepLayout != true,
            automatic || (options.panels == 1 && viewingDetail.explores) {
             singleFrames = SequenceLabPlan.singleFrames(url:owner,view:view,scene:scene,boxes:analysis,
-                options:options,detail:viewingDetail,offset:takeOffset,quality:viewingQuality,nativeLosses:nativeLosses)
+                options:options,detail:viewingDetail,offset:takeOffset,quality:viewingQuality,foreground:viewingMask,nativeLosses:nativeLosses)
         }
         var still: MontageFrame
         while true {

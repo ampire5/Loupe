@@ -9,6 +9,8 @@ extension SequenceLabPlan {
         let crops: [Int:CGRect]
         let mask: Int32
         let reason: String
+        var curve = [Float]()
+        var matte:ForegroundMap?
         var layout:Layout { mask >= 40 ? .oblique : mask == 0 ? .rail : .framing }
 
         func slots(_ size:CGSize) -> [CGRect] {
@@ -25,9 +27,14 @@ extension SequenceLabPlan {
             if layout == .oblique {
                 let lo = max(boxes[0].minX,boxes[1].minX)
                 let hi = min(boxes[0].maxX,boxes[1].maxX)
-                let line = lo+(hi-lo)*(mask == 40 ? y : 1-y)
+                var line = lo+(hi-lo)*(mask == 40 ? y : 1-y)
+                if curve.count == 33 {
+                    let t = y*32, k = min(31,max(0,Int(t)))
+                    line = CGFloat(curve[k])+CGFloat(curve[k+1]-curve[k])*(t-CGFloat(k))
+                }
                 return rect.minX < 1 ? x*hi <= line : lo+x*(1-lo) >= line
             }
+            if let matte { return matte.contains(CGPoint(x:x,y:y)) }
             let inward = rect.minX < 1 ? 1-x : x
             let dx = (inward-Self.trim(mask,y:y))*rect.width
             let card = boxes.indices.contains(index) ? boxes[index] : nil
@@ -125,7 +132,7 @@ extension SequenceLabPlan {
             original += coverage*cell.width*cell.height/(screen.width*screen.height)
             var boxes = s.faces + s.portraitBounds + s.protectedDetails
             boxes += [s.interaction,beat.matched[id],s.focus,subject.flatMap { s.subjects[$0] }].compactMap { $0 }
-            guards.append(boxes.filter { !$0.isEmpty }.map { $0.insetBy(dx:-0.018,dy:-0.018).intersection(unit) })
+            guards.append(s.seamRegions(boxes.filter { !$0.isEmpty },margin:0.018))
         }
         let recovery = purpose == .resolve && beat.sceneRole == .release && original < 0.80 &&
             events[lead.gridNumber]?.closing != true && beat.pageCrops.count == 2
@@ -178,6 +185,10 @@ extension SequenceLabPlan {
         }
         let centered = crop(0,unit)
         guard canFrame, !guards[0].isEmpty, fill(centered) >= 0.82, score < 1.10 else { return best }
+        if let subject, purpose == .focus || purpose == .establish || purpose == .compare || frameOnly,
+           let cutout = foregroundCard(ids,theme:subject,main:centered,guards:guards[0],aspect:aspect) {
+            return cutout
+        }
         for right in [false,true] {
             // Align the visible photograph away from the inserts. Empty
             // margins are now on their side instead of both screen edges.

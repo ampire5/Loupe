@@ -731,6 +731,11 @@ import LoupeRender
             hit = beats[position].panels.last(where:{ id in
                 guard let rect = geometry[id]?.rect else { return false }
                 guard let index = beats[position].panels.firstIndex(of:id) else { return false }
+                if index == 1, let matte = spread.matte, let crop = geometry[id]?.source {
+                    let x = crop.minX+(point.x-rect.minX)/rect.width*crop.width
+                    let y = crop.minY+(point.y-rect.minY)/rect.height*crop.height
+                    return rect.contains(point) && matte.contains(CGPoint(x:x,y:y))
+                }
                 return index == 0 ? rect.contains(point) : spread.contains(point,in:rect,index:index)
             })
         } else if previousLayout == .diagonal || previousLayout == .arc {
@@ -770,7 +775,8 @@ import LoupeRender
         // layout here could reintroduce a rejected insert or move the seam.
         guard let index = submittedKeys.firstIndex(of:id), var frozen = submitted,
               frozen.frame.panels.indices.contains(index), frozen.frame.panels[index] == tile else { return }
-        let adjusted = projection.panels[0]
+        var adjusted = projection.panels[0]
+        adjusted.boundary = tile.boundary
         framing[id] = adjusted.source
         geometry[id] = adjusted
         frozen.frame.panels[index] = adjusted
@@ -1491,7 +1497,12 @@ import LoupeRender
                 drawBeat(animated:animated,excluded:excluded.union([id]),refining:refining)
                 return
             }
-            geometry[id] = MontageTile(rect:destination,source:normalized)
+            var tile = MontageTile(rect:destination,source:normalized)
+            if j == 1, layout.customSpread, let spread = beat.spread {
+                if let matte = spread.matte { tile.boundary = matte.bits }
+                else if spread.curve.count == 33 { tile.boundary = spread.curve.withUnsafeBytes { Data($0) } }
+            }
+            geometry[id] = tile
             let number = shot.gridNumber
             if !report.numbers.contains(number) { report.numbers.append(number) }
             if viewer.contextDebug {
@@ -1500,7 +1511,7 @@ import LoupeRender
                 let zoom = beat.nativeCell == j ? String(format:"%.0f%% target",100*scale*backing) : String(format:"%.1f×",scale/fit)
                 report.panels.append("\(j+1)   #\(number)   \(role)   \(zoom)   ·   \(center)")
             }
-            tiles.append(MontageTile(rect:destination,source:normalized))
+            tiles.append(tile)
             sources.append(sharp[source] ?? image)
             urls.append(shot.url)
         }
