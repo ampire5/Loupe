@@ -1218,6 +1218,7 @@ import UniformTypeIdentifiers
         view.addItem(.viewerKey("Save Photo Transitions as Default", .savePhotoTransition))
         view.addItem(withTitle: "Preview Cinematic Motion",
                      action: #selector(ViewerWindowController.previewCinematicMotion(_:)), keyEquivalent: "")
+        view.addItem(withTitle: "Director Inspector", action: #selector(ViewerWindowController.inspectDirector(_:)), keyEquivalent: "")
         view.addItem(withTitle: "More Like This…", action: #selector(ViewerWindowController.moreLikeThis(_:)), keyEquivalent: "")
         let photoShow = NSMenu(title: "Photo Slideshow")
         photoShow.addItem(withTitle: "Play", action: #selector(ViewerWindowController.playPhotoShow(_:)), keyEquivalent: "")

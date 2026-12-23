@@ -609,6 +609,30 @@ enum Shaders {
                 float edge = clamp(info.softness / info.viewSize.x, 0.0001, 0.02);
                 float lead = smoothstep(-edge,edge,offset);
                 w = i == 0 ? lead : 1.0-lead;
+            } else if ((info.layout == 40 || info.layout == 41) && info.count == 2) {
+                float4 a = panels[0].rect, b = panels[1].rect;
+                float y = in.position.y/info.viewSize.y;
+                float seam = mix(max(a.x,b.x),min(a.x+a.z,b.x+b.z),info.layout == 40 ? y : 1.0-y);
+                float right = smoothstep(seam-1.0,seam+1.0,in.position.x);
+                w = panels[i].rect.x < 1.0 ? 1.0-right : right;
+            } else if (info.layout >= 32 && info.layout <= 36) {
+                // Disjoint cards. Only the two inward corners are rounded.
+                float slope = float(info.layout - 34)*0.16;
+                float alpha = 0.0;
+                for (uint j = (i == 0 ? 1u : i); j < (i == 0 ? info.count : i+1); ++j) {
+                    float4 r = panels[j].rect;
+                    float2 p = in.position.xy-r.xy;
+                    if (any(p < 0.0) || any(p > r.zw)) continue;
+                    float y = p.y/r.w;
+                    float trim = abs(slope)*(slope < 0.0 ? 1.0-y : y);
+                    float dx = (r.x < 1.0 ? r.z-p.x : p.x)-trim*r.z;
+                    float radius = min(r.z,r.w)*0.055;
+                    float2 q = radius-float2(dx,min(p.y,r.w-p.y));
+                    float d = length(max(q,float2(0.0)))-radius;
+                    alpha = 1.0-smoothstep(-1.0,1.0,d);
+                    break;
+                }
+                w = i == 0 ? 1.0-alpha : alpha;
             } else if (info.layout == 5 && info.count == 2) {
                 float4 r = panels[1].rect;
                 float radius = min(r.z,r.w)*0.12;

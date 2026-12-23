@@ -1036,6 +1036,15 @@ The planning pass compares projected scale, overlap and a 4×4 sample
 of the existing CropQuality maps. It may exchange a repeated support
 target or omit a redundant Study extension. Detailed coverage, explicit
 series and anchor visits survive. Projected views live only in EditMemory.
+SequenceActs.swift groups adjacent chapters into acts using a shared subject,
+a continuing evidence run or a short return. Folder and grid gaps break an act.
+The act peak guides Adaptive reach, preview suppression, feature selection and
+reading time. A fixed window retains its width. SequenceLayoutIntent.swift
+assigns an editorial purpose to a beat and scores feasible layout families.
+The View and profile menus open Director Inspector from the submitted caption.
+It reports act and chapter bounds, evidence phase, local purpose, window
+choice and composition without invoking the planner or reading feedback.
+
 For automatic Window pages SequencePage.swift compares landscape splits,
 a protected diagonal seam and an optional column of related photographs.
 The phrase worker projects heads and the shared subject into each cell.
@@ -1046,6 +1055,17 @@ or reduces its ceiling. The renderer uses these crops only for matching
 slots and aspect ratios. Manual framing retains priority. A rejected
 insert can fall back to a planned solo crop. Warmup includes the projected
 scale without increasing the texture budget.
+
+SequenceSpread.swift and SequenceOblique.swift run after automatic page
+selection on the planning worker. A rail fits the primary view beside related
+views. Framing retains a full canvas beneath up to three disjoint cards.
+Mask values 32 through 36 select the inward trim, with rounded interior
+corners. An adaptive diagonal splits two full-height images along opposite
+corners of their overlap (40 and 41). The planner tests protected regions
+on both sides. CardSpread stores normalized rectangles and crops. Warmup,
+Metal presentation and manual hit testing share this geometry. Texture
+replacement never chooses the layout. Window may borrow a related source
+within reach. Story retains the original chronology.
 
 Independent context panels normally fade overscan to a neutral matte in
 montageSample. MontageOptions.mirrorContextMargins opts Window and Story

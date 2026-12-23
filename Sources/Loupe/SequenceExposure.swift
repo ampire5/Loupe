@@ -9,7 +9,7 @@ extension SequenceLabPlan {
                      pause:Double = 0, entry:Double = 0) -> Double {
         let base = story ? beat.seconds : beat.dwell * min(2,max(0.5,shots[beat.lead].pace))
         let close = beat.inspection || beat.matched[~beat.lead] != nil
-        let seconds = holdFactor * base + (close && prefersDetail ? pause : 0)
+        let seconds = holdFactor * beat.emphasisHold * base + (close && prefersDetail ? pause : 0)
         if beat.isCollection || beat.settled {
             let reading = beat.settled ? 2.3 : 3.0 + 0.35*Double(max(0,beat.panels.count-3))
             return max(seconds*hold.factor, reading*max(1,hold.factor)+entry)

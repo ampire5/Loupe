@@ -2210,6 +2210,20 @@ import UniformTypeIdentifiers
         ordinaryStatus?.photo != nil && !isShowingHome && !isShowingComparison && !viewerView.isHiddenOrHasHiddenAncestor
     }
 
+    @objc func inspectDirector(_ sender:Any?) {
+        let settings = viewerView.contextSettings
+        let report = viewerView.contextReport
+        guard let caption = settings.mode == 0 ? singleCaption : report?.caption else { return }
+        let mode = settings.mode == 0 ? "Single" : settings.mode == 1 ? "Window" : "Story"
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let hint = caption.hint(mode:mode,settings:settings,tuning:viewerView.montageOptions.tuning)
+        for line in [report?.title].compactMap({ $0 }) + hint.components(separatedBy:"\n") {
+            menu.addItem(withTitle:line,action:nil,keyEquivalent:"")
+        }
+        menu.popUp(positioning:nil,at:NSPoint(x:viewerView.bounds.midX,y:viewerView.bounds.midY),in:viewerView)
+    }
+
     @objc func moreLikeThis(_ sender: Any?) {
         guard canMarkExample else { return }
         let panels = viewerView.examplePanels()
@@ -2254,6 +2268,7 @@ import UniformTypeIdentifiers
 
     private func performStatusAction(_ action: ViewerStatusAction) {
         switch action {
+        case .inspectDirector: inspectDirector(nil)
         case .moreLikeThis: moreLikeThis(nil)
         case .labels: showLibraryMatches()
         case .position(let index):
@@ -5784,6 +5799,7 @@ import UniformTypeIdentifiers
             let step = Self.finePanDirections[item.tag]
             return viewerView.canPanSubjectFine(dx: step.dx, dy: step.dy)
         case #selector(performPhotoNavigation(_:)): return isPhotoNavigationAvailable(item)
+        case #selector(inspectDirector(_:)): return (viewerView.contextSettings.mode == 0 ? singleCaption : viewerView.contextReport?.caption) != nil
         case #selector(moreLikeThis(_:)): return canMarkExample
         case #selector(previewCinematicMotion(_:)): return canPreviewCinematicMotion
         case #selector(playPhotoShow(_:)): return photoShow.state != .playing && photoShowContext.eligible

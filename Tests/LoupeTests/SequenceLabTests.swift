@@ -427,6 +427,29 @@ extension SequenceLabTests {
 }
 
 extension SequenceLabTests {
+    @Test func actKeepsRelatedChaptersButStopsAtGridGap() throws {
+        var shots = movingSeries(10).shots
+        for i in shots.indices {
+            shots[i].action = i < 3 || i >= 6 ? "walk" : "run"
+            if i == 4 { shots[i].subjects["cat"] = CGRect(x:0,y:0,width:0.3,height:0.3) }
+            if i >= 8 { shots[i].gridNumber += 2 }
+        }
+        var p = SequenceLabPlan(shots:shots)
+        p.events = p.eventMap()
+        let act = try #require(p.events[4]?.act)
+        #expect(act.range == 1...8)
+        #expect(act.chapter == 4...6)
+        #expect(p.events[11]?.act?.number != act.number)
+        #expect(p.reach(4,width:3) == 3)
+        #expect(p.reach(4,width:0) >= 5)
+        let peak = try #require(act.peak)
+        let e = try #require(p.events[peak])
+        #expect(e.climax && e.stage == "Climax")
+        var pages = [SequenceLabPlan.Beat(lead:peak-1,panels:[peak-1],seconds:2,chapter:"")]
+        p.finishPages(&pages,map:p.events,story:false,detail:.detailed)
+        #expect(pages[0].emphasisHold > 1)
+    }
+
     @Test func adaptiveReachFollowsSceneBoundaries() {
         var shots = movingSeries(11).shots
         #expect(SequenceLabPlan(shots:shots).reach(5,width:0) == 11)

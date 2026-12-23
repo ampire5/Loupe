@@ -1,0 +1,146 @@
+import Foundation
+import LoupeCore
+
+extension SequenceLabPlan {
+    struct Act: Sendable {
+        let number: Int
+        let range: ClosedRange<Int>
+        let chapter: ClosedRange<Int>
+        let peak: Int?
+    }
+
+    // Join a short introduction, cutaway or return to a related chapter.
+    // Never bridge a file gap, folder boundary or unrelated pair of long scenes.
+    func groupChapters(_ chapters:[(String,[Int])], events:inout [Int:Event]) {
+        var start = 0, number = 0
+        while start < chapters.count {
+            guard !Task.isCancelled, let first = chapters[start].1.first else { return }
+            number += 1
+            var end = start
+            while end+1 < chapters.count, end-start < 3,
+                  let i = chapters[end].1.last, let j = chapters[end+1].1.first {
+                let a = shots[i], b = shots[j]
+                guard j == i+1, b.gridNumber == a.gridNumber+1,
+                      a.url.deletingLastPathComponent() == b.url.deletingLastPathComponent() else { break }
+                let through = events[a.gridNumber]?.phase != nil && events[b.gridNumber]?.phase != nil
+                let related = a.subjects.keys.contains { b.subjects[$0] != nil }
+                let short = min(chapters[end].1.count,chapters[end+1].1.count) <= 4
+                let returns = chapters[start].0 == chapters[end+1].0
+                guard through || (related && (short || returns)) else { break }
+                end += 1
+            }
+            let ids = chapters[start...end].flatMap { $0.1 }
+            guard let last = ids.last else { return }
+            let grid = ids.map { shots[$0].gridNumber }
+            func rank(_ n:Int) -> Double {
+                guard let e = events[n] else { return -1 }
+                return e.climax ? 4 : (e.phase == .peak ? 2 : 0) + min(1,e.score)
+            }
+            let peak = grid.filter { events[$0]?.accent == true || events[$0]?.climax == true }
+                .max { rank($0) < rank($1) }
+            for n in grid {
+                guard let scene = events[n]?.scene, let lo = chapters[scene].1.first,
+                      let hi = chapters[scene].1.last else { continue }
+                events[n]?.act = Act(number:number,range:shots[first].gridNumber...shots[last].gridNumber,
+                                     chapter:shots[lo].gridNumber...shots[hi].gridNumber,peak:peak)
+            }
+            start = end+1
+        }
+    }
+
+    func featurePriority(_ id:Int) -> Int {
+        let n = shots[id].gridNumber
+        guard let e = events[n] else { return 0 }
+        if e.climax { return 4 }
+        if e.act?.peak == n { return 3 }
+        if e.phase == .peak { return 2 }
+        if e.phase == .release || e.closing { return -1 }
+        return 0
+    }
+
+    func finishPages(_ pages:inout [Beat],map:[Int:Event],story:Bool,detail:ContextSettings.Detail) {
+        // A comparison which repeats the next collection and leaves a
+        // nearly empty column is a false start. Let the collection open.
+        if !story, pages.count >= 2, pages[1].isCollection {
+            let pair = pages[0]
+            if pair.panels.count == 2, pair.layout == .standard, pair.cut == nil,
+               !pair.inspection, pair.nativeCell == nil,
+               pair.panels.allSatisfy({ $0 >= 0 && shots[$0].aspect > 1 && pages[1].panels.contains($0) }),
+               pair.pageCrops.values.contains(where:{ max($0.width,$0.height) > 1.75 }) {
+                // The optional approach was calculated for the rejected slot.
+                // Keep the accent and its own settled exit together.
+                pages.removeFirst()
+            }
+        }
+        var previous:CardSpread?
+        for j in pages.indices {
+            if Task.isCancelled { return }
+            let n = shots[pages[j].lead].gridNumber
+            pages[j].intent = intent(pages[j].lead,beat:pages[j])
+            if let e = map[n], detail != .quick, let peak = e.act?.peak {
+                let first = j == 0 || pages[j-1].lead != pages[j].lead
+                let last = j+1 == pages.count || pages[j+1].lead != pages[j].lead
+                if peak == n && first && !story {
+                    pages[j].emphasisHold = e.climax ? 1.35 : 1.18
+                } else if last && n > peak && (e.phase == .release || n == peak+1) {
+                    pages[j].emphasisHold = 1.12
+                    if pages[j].panels.count == 1 && !pages[j].inspection && pages[j].cut == nil &&
+                        pages[j].nativeCell == nil && pages[j].matched.isEmpty {
+                        pages[j].overview = true
+                        pages[j].destination = nil
+                    }
+                } else if n+1 == peak && last && pages[j].panels.count == 1 && !pages[j].inspection {
+                    pages[j].emphasisHold = 1.08
+                }
+            }
+            guard let screen = screenPixels else { continue }
+            if !story, detail.explores, pages.count == 1,
+               let framed = framedSequence(pages[j],screen:screen) {
+                pages[j] = framed
+                continue
+            }
+            var selected = spread(for:pages[j],screen:screen,story:story,previous:previous)
+            if selected == nil, !story, detail.explores, previous == nil,
+               let extended = supportingRail(pages[j],screen:screen) {
+                pages[j].panels = extended.ids
+                selected = extended.spread
+            }
+            if selected == nil, detail.explores, allowsCloseUps,
+               let page = detailBesidePair(pages[j],screen:screen) {
+                pages[j] = page
+            }
+            if let spread = selected {
+                pages[j].spread = spread
+                pages[j].layout = spread.layout
+                if spread.layout == .framing, let subject = framingSubject(pages[j]) { pages[j].theme = subject }
+                pages[j].pageCrops = spread.crops
+            }
+            previous = pages[j].spread
+        }
+    }
+}
+
+extension SequenceLabPlan.Event {
+    var notes:[String] {
+        guard let act else { return [] }
+        return ["Act \(act.number) · #\(act.range.lowerBound)–\(act.range.upperBound)" +
+                (act.peak.map { " · Peak #\($0)" } ?? " · No confirmed peak"),
+                "Chapter \(scene+1) · #\(act.chapter.lowerBound)–\(act.chapter.upperBound) · " + role +
+                (phase.map { " · " + $0.rawValue } ?? "")]
+    }
+}
+
+extension SequenceLabPlan.Beat {
+    var editNotes:[String] {
+        var notes = [String]()
+        if let intent { notes.append(intent.rawValue) }
+        if let windowReason { notes.append(windowReason) }
+        if let spread { notes.append(spread.reason) }
+        else if isCollection { notes.append("Compare related views") }
+        else if overview { notes.append("Restore the wider framing") }
+        else if inspection { notes.append("Inspect a selected detail") }
+        if let role = sceneRole { notes.append("Local sequence · " + role.rawValue.capitalized) }
+        if emphasisHold > 1 { notes.append(String(format:"Event timing ×%.2f",emphasisHold)) }
+        return notes
+    }
+}

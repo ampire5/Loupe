@@ -13,6 +13,7 @@ struct DirectorCaption: Equatable {
     var reach = 0
     var seconds: Double?
     var plannedLayout: String?
+    var notes = [String]()
 
     var short: String { [stage, layout].filter { !$0.isEmpty }.joined(separator: " · ") }
     var title: String { (arc.map { "Arc \($0) · " } ?? "") + short }
@@ -25,6 +26,7 @@ struct DirectorCaption: Equatable {
 
     func hint(mode: String, settings: ContextSettings, tuning: MontageTuning) -> String {
         var lines = [title, description, mode + " · " + settings.detail.title]
+        lines += notes
         if reach > 0 { lines.append("Context · \(reach) photos") }
         lines.append("Mix · " + settings.mix.rawValue + " · " + settings.accent.rawValue)
         lines.append("Close-ups · " + settings.closeRate.rawValue + " · Native · " + settings.nativeRate.rawValue)
@@ -42,6 +44,9 @@ struct DirectorCaption: Equatable {
             if tiles.allSatisfy({ $0.rect.height >= bounds.height * 0.98 }) { return tiles.count == 2 ? "Pair" : "Columns" }
             if tiles.allSatisfy({ $0.rect.width >= bounds.width * 0.98 }) { return "Rows" }
             return tiles.count == 2 ? "Pair" : "Grid"
+        case .framing: return "Framing"
+        case .oblique: return "Adaptive diagonal"
+        case .rail: return "Side panels"
         case .filmPair: return "Film pair"
         case .filmColumn: return "Film column"
         case .filmSurround: return "Film surround"
@@ -55,8 +60,8 @@ struct DirectorCaption: Equatable {
     static func context(_ beat: SequenceLabPlan.Beat, event: SequenceLabPlan.Event?,
                         layout: SequenceLabPlan.Layout, tiles: [MontageTile], seconds: Double) -> Self {
         let fallback = beat.sceneRole?.rawValue.capitalized ?? (beat.inspection ? "Detail" : "Overview")
-        let phase = event?.phase?.rawValue ?? event?.role ?? fallback
-        let stage = beat.replay ? "Replay" : (beat.chapterRole ?? phase)
+        let phase = event.flatMap { $0.climax || $0.phase != nil ? $0.stage : nil }
+        let stage = beat.replay ? "Replay" : (phase ?? beat.chapterRole ?? event?.role ?? fallback)
         var theme = beat.theme ?? beat.chapter
         if let companion = beat.companion, !theme.isEmpty { theme += " → " + companion }
         let purpose: String?
@@ -77,7 +82,8 @@ struct DirectorCaption: Equatable {
                      theme: theme, purpose: purpose == stage ? nil : purpose, panels: tiles.count,
                      reach: beat.reach, seconds: seconds,
                      plannedLayout: layout == beat.layout && tiles.count == beat.panels.count ? nil :
-                        "\(beat.layout.rawValue) · \(beat.panels.count) panels")
+                        "\(beat.layout.rawValue) · \(beat.panels.count) panels",
+                     notes: beat.replay ? [] : (event?.notes ?? []) + (layout == beat.layout ? beat.editNotes : ["Alternate geometry in use"]))
     }
 }
 

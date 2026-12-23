@@ -6,11 +6,12 @@ import LoupeRender
 // never depend on the direction of entry, cache hits or decode completion.
 extension SequenceLabPlan {
     enum Layout: String, Sendable {
-        case standard, diagonal, inset, soft, strip, gallery, center, film, parallel, sheet
+        case framing, oblique, rail, standard, diagonal, inset, soft, strip, gallery, center, film, parallel, sheet
         case arc, lens, folio, triptych, rounded, bands, filmPair, filmColumn, filmSurround
 
-        var masked: Bool { self == .diagonal || self == .inset || self == .arc || self == .lens || self == .rounded }
-        var overlay: Bool { self == .rounded || self == .lens || self == .inset }
+        var customSpread: Bool { self == .framing || self == .oblique || self == .rail }
+        var masked: Bool { customSpread || self == .diagonal || self == .inset || self == .arc || self == .lens || self == .rounded }
+        var overlay: Bool { self == .framing || self == .rounded || self == .lens || self == .inset }
 
         func contains(_ point:CGPoint, in cell:CGRect) -> Bool {
             guard cell.contains(point) else { return false }
@@ -102,26 +103,48 @@ extension SequenceLabPlan {
     }
 
     func reach(_ i:Int, width:Int) -> Int {
-        guard width == 0 else { return width }
+        contextChoice(i,width:width).size
+    }
+
+    func contextChoice(_ i:Int,width:Int) -> (size:Int,reason:String) {
+        guard width == 0 else { return (width,"Fixed window") }
         let near = Self.neighborhood(anchor:i,count:shots.count,radius:3)
         let labels = near.compactMap { shots[$0].action }
         let cuts = zip(labels,labels.dropFirst()).filter { $0 != $1 }.count
-        if cuts > 1 { return 3 }
-        if cuts == 1 { return 5 }
+        if let event = events[shots[i].gridNumber], let act = event.act {
+            let number = shots[i].gridNumber
+            let distance = act.peak.map { abs($0-number) } ?? Int.max
+            if distance <= 2 || event.phase == .onset || event.phase == .peak {
+                let room = min(number-act.chapter.lowerBound,act.chapter.upperBound-number)
+                if room >= 5 && cuts <= 1 { return (11,"Space around the peak") }
+                return (room >= 2 || distance == 0 ? 7 : 5,"Approach or peak · respect chapter edge")
+            }
+            if event.phase == .release || event.closing { return (5,"Release · narrow the comparison") }
+            if cuts > 1 {
+                // A recurring anchor can bridge noisy changes of label.
+                let keys = shots[i].subjects.keys
+                let support = near.filter { j in keys.contains { shots[j].subjects[$0] != nil } }.count
+                let same = near.filter { events[shots[$0].gridNumber]?.scene == event.scene }.count
+                if same <= 2 && (support < 4 || cuts >= 3) { return (3,"Short scene · changing action") }
+                return (support >= 4 && same >= 4 ? 7 : support >= 2 ? 5 : 3, support >= 2 ? "Recurring subject across cuts" : "No common subject")
+            }
+        }
+        if cuts > 1 { return (3,"Several action changes") }
+        if cuts == 1 { return (5,"Action change") }
         let observed = near.filter { !shots[$0].subjects.isEmpty }
         if observed.count >= 4 {
             let tracks = observed.map { Set(shots[$0].subjects.keys) }
             let jumps = zip(tracks,tracks.dropFirst()).filter { a,b in
                 a.intersection(b).count * 3 < a.union(b).count
             }.count
-            if jumps >= 3 { return 3 }
-            if jumps >= 2 { return 5 }
-            if jumps == 0 && tracks.dropFirst().allSatisfy({ $0 == tracks[0] }) { return 11 }
+            if jumps >= 3 { return (3,"Changing subjects") }
+            if jumps >= 2 { return (5,"Subject change") }
+            if jumps == 0 && tracks.dropFirst().allSatisfy({ $0 == tracks[0] }) { return (11,"Stable subjects") }
         }
         let frames = near.compactMap { shots[$0].focus }
         if frames.count >= 4, let first = frames.first,
-           frames.allSatisfy({ Self.similar(first,$0,threshold:0.65) }) { return 11 }
-        return 7
+           frames.allSatisfy({ Self.similar(first,$0,threshold:0.65) }) { return (11,"Stable framing") }
+        return (7,"Local continuity")
     }
 
     // Compare the same localized subject across a continuous scene.
@@ -181,12 +204,16 @@ extension SequenceLabPlan {
         }
         // An eight-shot recap needs a continuous, changing run. A shared
         // format or eight unrelated detections do not qualify.
-        if width >= 11, lead.gridNumber > 4, (lead.gridNumber-1)/5 % 2 == 1,
+        let purpose = intent(i)
+        if events[lead.gridNumber] != nil && purpose == .resolve { return nil }
+        let recap = events[lead.gridNumber] == nil ? (lead.gridNumber-1)/5 % 2 == 1 : purpose == .compare
+        if width >= 11, lead.gridNumber > 4, recap,
            let track = tracks.first(where: { $0.ids.count >= 8 && $0.score >= 0.6 }) {
             let peers = track.ids.filter { $0 != i }.sorted { (abs($0-i),$0) < (abs($1-i),$1) }
             if let beat = make(.sheet,[i]+peers.prefix(7),[track.key]) { return beat }
         }
-        if width >= 7 && detail.explores && (lead.gridNumber-1)/5 % 3 != 1 {
+        let parallel = events[lead.gridNumber] == nil ? (lead.gridNumber-1)/5 % 3 != 1 : purpose == .compare || purpose == .explore
+        if width >= 7 && detail.explores && parallel {
             for a in tracks {
                 for b in tracks where a.key != b.key {
                     let both = a.ids.filter { b.ids.contains($0) }
@@ -204,7 +231,7 @@ extension SequenceLabPlan {
                     let ids = [i]+left+right
                     let layouts: [Layout] = lead.aspect < 1 ? [.center,.strip] :
                         track.score >= 0.60 ? [.strip,.film] : [.film,.strip]
-                    for layout in layouts {
+                    for layout in layouts.sorted(by:{ purpose.preference($0) > purpose.preference($1) }) {
                         if let beat = make(layout,ids,[track.key]) { return beat }
                     }
                 }
@@ -432,7 +459,7 @@ extension SequenceLabPlan {
 
     func directEvent(_ event:Event, at id:Int, steps:inout [Beat], limit:Int, detail:ContextSettings.Detail) {
         guard !steps.isEmpty else { return }
-        for j in steps.indices { steps[j].chapterRole = event.role }
+        for j in steps.indices { steps[j].chapterRole = event.stage }
         guard limit == 0, detail != .quick else { return }
         if event.closing {
             let last = steps.count-1
@@ -663,9 +690,12 @@ extension SequenceLabPlan {
     func reel(anchors:Range<Int>, width:Int, limit:Int, detail:ContextSettings.Detail) -> [Int:[Beat]] {
         var result = [Int:[Beat]]()
         var featured: Beat?
+        var reasons = [Int:(size:Int,reason:String)]()
         for i in shots.indices where anchors.contains(shots[i].gridNumber-1) {
             if Task.isCancelled { return [:] }
-            let span = reach(i,width:width)
+            let choice = contextChoice(i,width:width)
+            reasons[i] = choice
+            let span = choice.size
             var beats = passage(i,size:span,limit:limit,detail:detail)
             if limit == 0 && span >= 5 {
                 for j in beats.indices where beats[j].panels.count == 2 {
@@ -685,6 +715,8 @@ extension SequenceLabPlan {
                 }
                 if beats.allSatisfy({ $0.cut == nil }), let candidate = feature(i,width:span,detail:detail) {
                     let replace = featured.map { old in
+                        let priority = featurePriority(i), prior = featurePriority(old.lead)
+                        if priority != prior { return priority > prior }
                         if candidate.panels.count != old.panels.count { return candidate.panels.count > old.panels.count }
                         return detail.explores && movement(at:i) > movement(at:old.lead)
                     } ?? true
@@ -700,7 +732,8 @@ extension SequenceLabPlan {
             var winner: Int?
             for id in result.keys.sorted() {
                 guard result[id]?.contains(where: { $0.columns && $0.cut != nil }) == true else { continue }
-                if let old = winner, movement(at:old) >= movement(at:id) { continue }
+                if let old = winner, featurePriority(old) > featurePriority(id) ||
+                    (featurePriority(old) == featurePriority(id) && movement(at:old) >= movement(at:id)) { continue }
                 winner = id
             }
             if let winner {
@@ -723,7 +756,7 @@ extension SequenceLabPlan {
         if let old = featured, limit == 0, detail.explores, allowsCloseUps,
            old.layout != .sheet, let span = result[old.lead]?.first?.reach,
            let study = filmPage(old.lead,reach:span) ?? comparison(old.lead,reach:span,detail:detail),
-           study.panels.count >= 3 {
+           study.panels.count >= 3, intent(old.lead).preference(study.layout) >= intent(old.lead).preference(old.layout) {
             featured = study
         }
         // Only one dense accent per fixed phrase. Keep previews, arrivals
@@ -826,6 +859,15 @@ extension SequenceLabPlan {
             nativeAccents(&phrase,story:false,detail:detail)
             directRhymes(&phrase,story:false,detail:detail)
             result = Dictionary(grouping:phrase,by: \.lead)
+        }
+        for id in result.keys.sorted() {
+            guard let choice = reasons[id], var pages = result[id] else { continue }
+            for j in pages.indices {
+                pages[j].reach = choice.size
+                pages[j].windowReason = choice.reason
+            }
+            if limit == 0 { finishPages(&pages,map:events,story:false,detail:detail) }
+            result[id] = pages
         }
         return result
     }

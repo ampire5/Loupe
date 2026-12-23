@@ -249,6 +249,7 @@ import LoupeRender
         let projection = bounds.size
         let windowed = mode == 1
         let options = view.contextSettings
+        let coldBlocks = Set(anchors.filter { coldAnchors.contains($0+1) }.map { $0/5 })
         let priorStamps = indexedStamps
         let retained = windowed && !invalidateAnalysis ? (previousShots + plan.shots).filter {
             priorStamps[$0.url] == list.stamps[$0.url]
@@ -309,7 +310,9 @@ import LoupeRender
             if windowed {
                 for start in stride(from:anchors.lowerBound,to:anchors.upperBound,by:5) {
                     guard !Task.isCancelled else { return }
-                    let phrase = plan.reel(anchors:start..<min(start+5,anchors.upperBound),width:options.width,
+                    var director = plan
+                    if coldBlocks.contains(start/5) { director.events = [:] }
+                    let phrase = director.reel(anchors:start..<min(start+5,anchors.upperBound),width:options.width,
                                            limit:cap,detail:options.detail)
                     prepared.merge(phrase,uniquingKeysWith:{ _,new in new })
                     await Task.yield()
@@ -698,7 +701,12 @@ import LoupeRender
     private func panel(at point: CGPoint) -> (Int, MontageTile, URL, ViewTransform)? {
         guard !loading, beats.indices.contains(position), let viewer else { return nil }
         let hit: Int?
-        if previousLayout == .diagonal || previousLayout == .arc {
+        if previousLayout.customSpread, let spread = beats[position].spread {
+            hit = beats[position].panels.last(where:{ id in
+                guard let rect = geometry[id]?.rect else { return false }
+                return id == beats[position].lead ? rect.contains(point) : spread.contains(point,in:rect)
+            })
+        } else if previousLayout == .diagonal || previousLayout == .arc {
             let size = viewer.session.transform.viewSize
             let x = (point.x/size.width-0.5)*(reversedLayout ? -1.0 : 1.0)
             let y = point.y/size.height-0.5
@@ -1045,6 +1053,7 @@ import LoupeRender
     // Forecast and presentation must agree on the panel aspect. Otherwise
     // a warmed image can require another decode immediately after the cut.
     private func pageSlots(_ beat:SequenceLabPlan.Beat, ids:[Int], layout:SequenceLabPlan.Layout, size:CGSize) -> [CGRect] {
+        if layout.customSpread, let spread = beat.spread, beat.panels == ids { return spread.slots(size) }
         if case .series = beat.cut, layout == .standard {
             let order = ids.sorted()
             let width = size.width/CGFloat(ids.count)
@@ -1282,8 +1291,11 @@ import LoupeRender
         }
         guard w > 0, h > 0 else { return }
         let options = viewer.montageOptions
-        let layout: SequenceLabPlan.Layout = !plainPair && ids.count == beat.panels.count
+        var layout: SequenceLabPlan.Layout = !plainPair && ids.count == beat.panels.count
             ? beat.layout.styled(viewer.contextSettings.shape,count:ids.count) : .standard
+        if layout.customSpread, let spread = beat.spread, abs(w/h-spread.aspect) > 0.005 || preset != nil {
+            layout = .standard
+        }
         let backing = window?.backingScaleFactor ?? 1
         let size = viewer.session.transform.viewSize
         guard size.width > 0, size.height > 0 else { return }
@@ -1296,9 +1308,10 @@ import LoupeRender
                                     total:beat.replay ? beats.count-offset : replayStart ?? beats.count)
         var mirror = reversedLayout != (mode == 1 && ids.count == 2 && layout == .standard &&
             beat.cut == nil && plan.shots[beat.lead].gridNumber.isMultiple(of:2))
-        if layout.overlay, let subject = plan.shots[beat.lead].interaction ?? plan.shots[beat.lead].focus {
+        if layout.overlay && !layout.customSpread, let subject = plan.shots[beat.lead].interaction ?? plan.shots[beat.lead].focus {
             mirror = reversedLayout != (subject.midX < 0.5)
         }
+        if layout.customSpread { mirror = false }
         let slots = pageSlots(beat,ids:ids,layout:layout,size:bounds.size)
         for (j,id) in ids.enumerated() {
             let source = SequenceLabPlan.source(id)
@@ -1369,7 +1382,7 @@ import LoupeRender
                 } else if layout == beat.layout, ids == beat.panels, let page = beat.pageCrops[id],
                    abs(page.width*iw/(page.height*ih) - frame.width/frame.height) < 0.005 {
                     safe = page
-                } else if layout.overlay && j == 0 {
+                } else if layout.overlay && !layout.customSpread && j == 0 {
                     let span = frame.width/(iw*fit)
                     safe = CGRect(x:(1-span)/2,
                                   y:(1-frame.height/(ih*fit))/2,width:span,height:frame.height/(ih*fit))
@@ -1460,6 +1473,7 @@ import LoupeRender
         if layout == .sheet || layout == .parallel || layout == .bands || layout == .strip || layout.isFilm {
             frame.softness = min(frame.softness,Double(min(size.width/4,size.height/2))*0.012)
         }
+        if layout.customSpread { frame.layoutMask = beat.spread?.mask ?? 0 }
         if layout == .diagonal { frame.layoutMask = reversedLayout ? -1 : 1 }
         if layout == .inset, tiles.count == 2, ids.count == 2 {
             let shot = plan.shots[SequenceLabPlan.source(ids[1])]
@@ -1511,9 +1525,7 @@ import LoupeRender
             report.caption = .context(beat, event: plan.events[plan.shots[beat.lead].gridNumber],
                                       layout: layout, tiles: tiles, seconds: duration(position) * tuning.dwell / tuning.speed)
         }
-        if viewer.contextDebug, let role = beat.sceneRole {
-            report.panels.append("Sequence · " + role.rawValue.capitalized + " · " + layout.rawValue)
-        }
+        if viewer.contextDebug { report.panels += report.caption?.notes ?? [] }
         if viewer.contextDebug, mode == 2, !beat.chapter.isEmpty {
             report.panels.append((multipleSets ? "Theme · " : "Scene · ") + beat.chapter + " · " + layout.rawValue)
             report.panels.append((beat.chapterRole ?? "Detail") + String(format:" · %.1f s",duration(position)*tuning.dwell/tuning.speed))

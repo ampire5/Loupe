@@ -293,6 +293,10 @@ struct SequenceLabPlan: Sendable {
         var sceneRole:SceneRole?
         var nativeCell:Int?
         var phraseRole:PhraseRole?
+        var spread: CardSpread?
+        var emphasisHold = 1.0
+        var windowReason:String?
+        var intent:Intent?
 
         func cameraCrop(from start:CGRect, phase:Double) -> CGRect {
             guard let end = destination, start.width >= end.width*1.35,
@@ -322,6 +326,13 @@ struct SequenceLabPlan: Sendable {
         let role: String
         let score: Double
         var climax = false
+        var act: Act?
+        var stage: String {
+            if climax { return "Climax" }
+            if phase == .peak { return "Peak" }
+            if closing { return role }
+            return phase?.rawValue.capitalized ?? role
+        }
         typealias Phase = SequenceEvidence.Phase
         var phase:Phase?
         var accent: Bool { phase == .peak || (phase == nil && role == "Accent") }
@@ -654,7 +665,11 @@ struct SequenceLabPlan: Sendable {
                 if change == i && phase == 0 {
                     cut = .arrival(action)
                 } else if change > i {
-                    if last && (limit == 0 || limit == 2) {
+                    // Let the active event resolve before introducing the next chapter.
+                    let event = events[lead.gridNumber]
+                    let reserve = limit == 0 && (event?.climax == true || event?.phase == .peak ||
+                        event?.phase == .onset || event?.act?.peak == lead.gridNumber)
+                    if last && !reserve && (limit == 0 || limit == 2) {
                         panels = [i,change]
                         cut = .preview(action)
                     } else if limit == 0 {
@@ -1065,6 +1080,7 @@ struct SequenceLabPlan: Sendable {
         }
         if let best = runs.max(by:{ $0.strength < $1.strength }) { strongest = shots[best.peak].gridNumber }
         if let strongest { result[strongest]?.climax = true }
+        groupChapters(chapters, events:&result)
         return result
     }
 
@@ -1181,7 +1197,7 @@ struct SequenceLabPlan: Sendable {
                 let end = p == ids.count - 1
                 let cap = limit > 0 ? limit : detail == .quick ? 2 : (shot.pace < 1 ? 4 : 3)
                 let event = map[shot.gridNumber]
-                let featured = i == peak || event?.phase == .peak
+                let featured = i == peak || event?.phase == .peak || event?.climax == true
                 if limit == 0 && fullPage(i) {
                     run.removeAll()
                     result.append(Beat(lead:i,panels:[i],seconds:3*shot.pace,chapter:chapter,overview:true,
@@ -1292,6 +1308,7 @@ struct SequenceLabPlan: Sendable {
                 nativeAccents(&result,story:true,detail:detail)
                 directRhymes(&result,story:true,detail:detail)
             }
+            finishPages(&result, map:anthology ? [:] : map, story:true, detail:detail)
         }
         return result
     }

@@ -140,6 +140,18 @@ import Testing
         #expect(card[(22*100+22)*4] == 255 && card[(22*100+35)*4] == 0)
         let lens = try await render(a,panels:[background,inset],softness:0,panelImages:[a,b],layout:4)
         #expect(lens[(22*100+22)*4] == 255 && lens[(11*100+11)*4] == 0)
+        let split = [MontageTile(rect:CGRect(x:0,y:0,width:80,height:50),source:unit),
+                     MontageTile(rect:CGRect(x:30,y:0,width:70,height:50),source:unit)]
+        for mask:Int32 in [40,41] {
+            let diagonal = try await render(a,panels:split,softness:0,panelImages:[a,b],layout:mask)
+            #expect(diagonal[(5*100+55)*4] == (mask == 40 ? 255 : 0))
+            #expect(diagonal[(45*100+55)*4] == (mask == 40 ? 0 : 255))
+        }
+        let cards = [background, MontageTile(rect:CGRect(x:0,y:0,width:40,height:23),source:unit),
+                     MontageTile(rect:CGRect(x:0,y:26,width:40,height:24),source:unit)]
+        let angled = try await render(a,panels:cards,softness:0,panelImages:[a,b,b],layout:36)
+        #expect(angled[(4*100+33)*4] == 255 && angled[(20*100+33)*4] == 0)
+        #expect(angled[(35*100+12)*4] == 255 && angled[(24*100+12)*4] == 0)
         for side:Int32 in [3,-3] {
             let arc = try await render(a,panels:[background,background],softness:0,panelImages:[a,b],layout:side)
             #expect(arc[(24*100+50)*4] == 0 && arc[(2*100+50)*4] == 255)

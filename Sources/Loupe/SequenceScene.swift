@@ -137,7 +137,8 @@ extension SequenceLabPlan {
             if b.sceneRole == .release || b.sceneRole == .establish {
                 cost -= b.panels.count == 1 ? 0.3 : b.overview ? 0.1 : 0
             }
-            return Page(beat:b,score:-cost,detail:detail)
+            let preference = intent(lead,beat:b).preference(b.layout)
+            return Page(beat:b,score:preference-cost,detail:detail)
         }
         var result = [rank(beat)]
         guard beat.layout == .standard, beat.cut == nil, !beat.replay, !beat.settled,
@@ -289,7 +290,7 @@ extension SequenceLabPlan {
 extension SequenceLabPlan.Beat {
     func sameView(as other:Self) -> Bool {
         guard lead == other.lead, chapter == other.chapter, panels == other.panels,
-              layout == other.layout, cut == nil, other.cut == nil, !replay, !other.replay,
+              layout == other.layout, spread == other.spread, cut == nil, other.cut == nil, !replay, !other.replay,
               destination == nil, other.destination == nil, choices == other.choices,
               matched == other.matched, overview == other.overview, inspection == other.inspection,
               columns == other.columns, detailCeilings == other.detailCeilings,

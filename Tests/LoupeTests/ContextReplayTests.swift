@@ -95,6 +95,9 @@ import LoupeRender
                 let themes = shots.indices.compactMap { plan.theme(at:$0,reach:width) }
                 print("THEMES",n+1,width,shots.count,themes.count,themes.filter { $0.companion != nil }.count)
             }
+            let widths = shots.indices.map { plan.reach($0,width:0) }
+            print("ACTS",n+1,Set(plan.events.values.compactMap { $0.act?.number }).count,
+                  [3,5,7,11].map { w in widths.filter { $0 == w }.count })
             var baseline = [String:Set<String>]()
             for detail in [ContextSettings.Detail.detailed,.study] {
                 var window = [SequenceLabPlan.Beat]()
@@ -155,10 +158,33 @@ import LoupeRender
                     return next.panels.count > 1 && Set(next.panels.map(SequenceLabPlan.source)).isSubset(of:Set(window[k].panels.map(SequenceLabPlan.source)))
                 }
                 print("AFTER",n+1,detail.title,runs.count,echoes.count,echoes.prefix(15).map { window[$0].lead+1 })
+                let widePairs = window.filter { b in
+                    b.panels.count == 2 && b.panels.allSatisfy { $0 >= 0 && shots[$0].aspect > 1 }
+                }
+                let plain = widePairs.filter { $0.layout == .standard || $0.layout == .soft }
+                let weak = plain.filter { b in
+                    b.panels.allSatisfy { id in
+                        guard let crop = b.pageCrops[id] else { return true }
+                        return crop.width >= 0.94 && crop.height >= 0.94
+                    }
+                }
+                print("WIDE",n+1,detail.title,widePairs.count,plain.count,weak.count,
+                      weak.filter { $0.inspection }.count,weak.filter { $0.destination != nil }.count,
+                      weak.filter { $0.panels.contains { shots[$0].standalone } }.count)
+                let cards = window.compactMap { $0.spread }.filter { $0.layout != .oblique }
+                print("OBLIQUE",n+1,detail.title,window.filter { $0.layout == .oblique }.count)
+                print("CARDS",n+1,detail.title,cards.count,cards.filter { $0.mask > 0 }.count,
+                      cards.filter { $0.mask > 0 && $0.mask != 34 }.count)
                 let spreads = window.filter { $0.pageCrops.count >= 2 }
                 let rail = spreads.filter { $0.panels.count >= 3 }
                 let occupied = spreads.map { beat -> CGFloat in
-                    let cells = beat.layout.slots(beat.panels,size:size) ??
+                    if let spread = beat.spread, spread.layout == .oblique {
+                        return spread.crops.values.map { min(1,1/$0.height) }.min() ?? 0
+                    }
+                    if let spread = beat.spread, spread.layout == .framing, let main = spread.crops[beat.lead] {
+                        return min(1,1/main.width)*min(1,1/main.height)
+                    }
+                    let cells = beat.spread?.slots(size) ?? beat.layout.slots(beat.panels,size:size) ??
                         SequenceLab.slots(count:beat.panels.count,size:size,share:beat.leadShare,
                                           fraction:1,nested:false,columns:beat.columns)
                     return zip(cells,beat.panels).reduce(CGFloat.zero) { sum,pair in
@@ -318,7 +344,7 @@ import LoupeRender
                         let ids = beat.panels
                         let layout = beat.layout.styled(.automatic,count:ids.count)
                         let rects:[CGRect]
-                        if let custom = layout.slots(ids,size:plan.viewport) {
+                        if let custom = beat.spread?.slots(plan.viewport) ?? layout.slots(ids,size:plan.viewport) {
                             rects = custom
                         } else if case .series = beat.cut {
                             rects = SequenceLabPlan.Layout.strip.slots(ids,size:plan.viewport) ?? []
@@ -334,7 +360,9 @@ import LoupeRender
                             if prev.layout == beat.layout && rects == lastRects { run += 1 }
                             else { run = 1 }
                             if rects == lastRects && prev.layout == beat.layout && prev.panels == beat.panels && prev.matched == beat.matched
-                                && prev.choices == beat.choices && prev.overview == beat.overview { repeats += 1 }
+                                && prev.choices == beat.choices && prev.overview == beat.overview &&
+                                prev.pageCrops == beat.pageCrops && prev.destination == beat.destination &&
+                                prev.spread == beat.spread { repeats += 1 }
                         } else { run = 1 }
                         longest = max(longest,run)
                         lastRects = rects
@@ -512,6 +540,68 @@ extension ContextReplayTests {
         var plan = SequenceLabPlan(shots:frames)
         plan.screenPixels = CGSize(width:6144,height:3456)
         return plan
+    }
+
+    @Test func framingNeedsRelatedViewsAndDoesNotReplaceARelease() throws {
+        var plan = landscapePlan()
+        var beat = SequenceLabPlan.Beat(lead:0,panels:[0,1],seconds:2,chapter:"")
+        #expect(plan.framingSubject(beat) == "play")
+        beat.cut = .preview("walk")
+        #expect(plan.framingSubject(beat) == nil)
+        beat.cut = nil
+        plan.events[1] = .init(scene:0,role:"Close",score:0)
+        let screen = try #require(plan.screenPixels)
+        #expect(plan.spread(for:beat,screen:screen,story:false,previous:nil)?.layout != .framing)
+        var shots = plan.shots
+        shots[1].subjects = [:]
+        #expect(SequenceLabPlan(shots:shots).framingSubject(beat) == nil)
+    }
+
+    @Test func transitionUsesTwoSidesOfASeamWithoutCoveringEitherSubject() throws {
+        let plan = landscapePlan(), screen = try #require(plan.screenPixels)
+        let beat = SequenceLabPlan.Beat(lead:0,panels:[0,4],seconds:2,chapter:"",cut:.arrival("play"))
+        let spread = try #require(plan.spread(for:beat,screen:screen,story:false,previous:nil))
+        #expect(spread.layout == .oblique)
+        #expect(spread.boxes.allSatisfy { $0.height == 1 && $0.width < 1 })
+        for (j,id) in beat.panels.enumerated() {
+            let crop = try #require(spread.crops[id])
+            let r = spread.boxes[j]
+            let rect = CGRect(x:r.minX*screen.width,y:0,width:r.width*screen.width,height:screen.height)
+            for box in plan.shots[id].faces + plan.shots[id].targets {
+                for x in [box.minX,box.maxX] {
+                    for y in [box.minY,box.maxY] {
+                        let point = CGPoint(x:rect.minX+(x-crop.minX)/crop.width*rect.width,
+                                            y:(y-crop.minY)/crop.height*rect.height)
+                        #expect(spread.contains(point,in:rect))
+                    }
+                }
+            }
+        }
+    }
+
+    @Test func cardsRespectBothPicturesAndUseTheSameHitBoundary() throws {
+        let plan = landscapePlan(), screen = try #require(plan.screenPixels)
+        let beat = SequenceLabPlan.Beat(lead:0,panels:[0,1],seconds:2,chapter:"")
+        let page = try #require(plan.spread(for:beat,screen:screen,story:false,previous:nil))
+        #expect(page.mask >= 32)
+        #expect(page.boxes[1].minX > 0.5)
+        #expect(page.crops[1] == CGRect(x:0,y:0,width:1,height:1))
+        var pages = [beat]
+        plan.finishPages(&pages,map:[:],story:false,detail:.detailed)
+        #expect(pages[0].spread == page)
+        #expect(pages[0].layout == .framing)
+        #expect(pages[0].pageCrops == page.crops)
+        let main = try #require(page.crops[0])
+        #expect(main.contains(plan.shots[0].faces[0]))
+        let angled = SequenceLabPlan.CardSpread(aspect:page.aspect,boxes:page.boxes,crops:page.crops,mask:36,reason:"")
+        let rect = CGRect(x:0,y:0,width:40,height:23)
+        #expect(angled.contains(CGPoint(x:33,y:4),in:rect))
+        #expect(!angled.contains(CGPoint(x:33,y:20),in:rect))
+        #expect(page.slots(screen).count == 2)
+        var shots = plan.shots
+        shots[0].protectedDetails = [CGRect(x:0,y:0,width:1,height:1)]
+        let blocked = SequenceLabPlan(shots:shots).spread(for:beat,screen:screen,story:false,previous:nil)
+        #expect((blocked?.mask ?? 0) == 0)
     }
 
     @Test func landscapeSpreadProtectsBothHeadsAndUsesTheRail() throws {

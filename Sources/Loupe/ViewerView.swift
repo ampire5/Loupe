@@ -495,10 +495,10 @@ import UniformTypeIdentifiers
         guard contextSettings.mode == 0, session.entry?.url == session.playlist?.current,
               sample.playing || sample.panels > 1 || sample.beat != nil || montage.singleFrames.count > 1 else { return nil }
         let event = singleEvent?.0
-        let stage = event?.phase?.rawValue ?? event?.role ?? sample.sequence?.capitalized ?? "Montage"
+        let stage = event?.stage ?? sample.sequence?.capitalized ?? "Montage"
         let form = sample.beat?.capitalized ?? DirectorCaption.form(.standard, tiles: montage.frame?.panels ?? [])
         return .init(arc: event.map { $0.scene + 1 }, stage: stage, layout: form,
-                     theme: singleEvent?.1.motif, purpose: sample.sequence?.capitalized, panels: sample.panels)
+                     theme: singleEvent?.1.motif, purpose: sample.sequence?.capitalized, panels: sample.panels, notes:event?.notes ?? [])
     }
 
     private func reportSingle() {
