@@ -401,7 +401,7 @@ import UniformTypeIdentifiers
     }
     var montagePlaying: Bool { montage.playing || montage.pending }
     var cameraPlaying: Bool { contextCanvas?.playing ?? (montagePlaying || cinematic.visit != nil) }
-    private var cinemaEnabled: Bool { cinematicConfiguration.enabled && session.smartZoom.mode != .off }
+    private var cinemaEnabled: Bool { !contextSettings.isClassic && cinematicConfiguration.enabled && session.smartZoom.mode != .off }
     var contextCinemaEnabled: Bool { cinemaEnabled && !reducePhotoMotion }
     var contextMotionAllowed: Bool { contextCinemaEnabled }
     private var activeMontageOptions: MontageOptions {
@@ -411,7 +411,8 @@ import UniformTypeIdentifiers
     }
 
     var usesMontage: Bool {
-        (MissionWorkspace.contextEditorEnabled && contextSettings.mode == 0 && contextSettings.detail.explores
+        guard !contextSettings.isClassic else { return false }
+        return (MissionWorkspace.contextEditorEnabled && contextSettings.mode == 0 && contextSettings.detail.explores
             && session.smartZoom.mode != .off) || montageOptions.panels != 1 || activeMontageOptions.flow || (cinemaEnabled && explicitMontage != nil)
     }
 
@@ -676,7 +677,7 @@ import UniformTypeIdentifiers
             }
         }
         session.onCinematicArrival = { [weak self] visit, fit, boxes, arrival in
-            guard let self, !usesMontage, cinematicConfiguration.enabled, canRouteCinematic else { return false }
+            guard let self, !usesMontage, cinemaEnabled, canRouteCinematic else { return false }
             beginCinematic(visit, fit: fit, boxes: boxes, afterBurst: arrival == .afterBurst)
             return true
         }
@@ -808,7 +809,7 @@ import UniformTypeIdentifiers
         else {
             if timelineChanged { contextCanvas?.configure(settings) }
             else if shapeChanged { contextCanvas?.refreshReport() }
-            if settings.mode == 0 { sessionDidChange() }
+            if !settings.usesSequence { sessionDidChange() }
             contextOptionsChanged?()
         }
     }
@@ -833,6 +834,7 @@ import UniformTypeIdentifiers
     }
 
     func montageReadout(at now: Double) -> MontageReadout {
+        if contextSettings.isClassic { return .init(playing:false,panels:1) }
         if let contextCanvas { return contextCanvas.readout(at: now, panels: contextPanelCount) }
         if cinematic.visit != nil { return cinematic.readout(at: now) }
         if usesMontage || montagePlaying { return montage.readout(at: now) }
@@ -856,14 +858,52 @@ import UniformTypeIdentifiers
               let event = snapshot.plan.events[shot.gridNumber] else { return nil }
         return (event,shot)
     }
+    var visiblePanelScale:CGFloat? {
+        guard !cameraPlaying else { return nil }
+        if let contextCanvas { return contextCanvas.singleScale }
+        guard !contextSettings.isClassic, let frame = montage.frame, frame.panels.count == 1,
+              let tile = frame.panels.first, tile.source.width > 0, session.transform.imageSize.width > 0 else { return nil }
+        return tile.rect.width/(tile.source.width*session.transform.imageSize.width)
+    }
+
+    private var previewURLs = [URL]()
+    private var previewMasks = [URL:ForegroundMap]()
+    private var previewTask:Task<Void,Never>?
+    func refreshMasks(in directory:URL) {
+        guard !didTearDown, subjectOverlayView.isOn,
+              previewURLs.contains(where:{ $0.deletingLastPathComponent().path == directory.path }) else { return }
+        let current = previewURLs
+        previewURLs = []
+        loadPreviewMasks(current)
+    }
+
+    private func loadPreviewMasks(_ urls:[URL]) {
+        guard urls != previewURLs else { return }
+        previewURLs = urls
+        previewTask?.cancel()
+        previewMasks.removeAll()
+        guard subjectOverlayView.isOn, !urls.isEmpty else { return }
+        let store = session.thumbnails
+        previewTask = Task(priority:.utility) { [weak self] in
+            guard !Task.isCancelled else { return }
+            let maps = await store.foregroundMaps(urls)
+            guard !Task.isCancelled, !maps.isEmpty, let self, !didTearDown,
+                  subjectOverlayView.isOn, previewURLs == urls else { return }
+            previewMasks = maps
+            refreshSubjectPreview()
+        }
+    }
+
     private var currentSubjectMask:ForegroundMap? {
+        guard let url = session.entry?.url, session.appliesOrientation else { return nil }
+        loadPreviewMasks([url])
         guard let list = session.playlist, list.listingID == eventIndex.listingID,
-              let shot = eventIndex.snapshot?.shot(list.index+1), shot.url == session.entry?.url,
-              session.appliesOrientation else { return nil }
-        return shot.instances
+              let shot = eventIndex.snapshot?.shot(list.index+1), shot.url == url else { return previewMasks[url] }
+        return shot.instances ?? previewMasks[url]
     }
 
     func refreshSubjectPreview() {
+        if !subjectOverlayView.isOn { loadPreviewMasks([]) }
         if let contextCanvas { contextCanvas.refreshTextures() }
         else { shownTransform = nil; sessionDidChange() }
     }
@@ -922,8 +962,10 @@ import UniformTypeIdentifiers
                               rect:CGRect(origin:.zero,size:view.imageSize))
         var frame = frame
         if subjectOverlayView.isOn {
-            for i in frame.panels.indices where urls.indices.contains(i) {
-                frame.panels[i].subjectPreview = canvas.previewMask(for:urls[i])
+            canvas.annotate(&frame)
+            loadPreviewMasks(urls)
+            for i in frame.panels.indices where urls.indices.contains(i) && frame.panels[i].subjectPreview == nil {
+                frame.panels[i].subjectPreview = previewMasks[urls[i]]
             }
             subjectOverlayView.showMontage(frame)
         }
@@ -976,7 +1018,19 @@ import UniformTypeIdentifiers
         contextSettings.mode = session.playlist == nil ? 0 : index
         refreshPhotoTransitionCapture()
         publishContext(nil)
-        guard index > 0, let list = session.playlist else { contextChanged?(0); sessionDidChange(); return }
+        if contextSettings.isClassic {
+            cancelCinematicRoute()
+            explicitMontage = nil
+            montage.reset()
+            montageVisit = nil
+            session.cancelPhotoTransition()
+        }
+        guard contextSettings.usesSequence, let list = session.playlist else {
+            contextChanged?(contextSettings.mode)
+            sessionDidChange()
+            transportChanged()
+            return
+        }
         cancelCinematicRoute()
         montage.pause()
         session.cancelPhotoTransition()
@@ -993,7 +1047,7 @@ import UniformTypeIdentifiers
     /// levels (`revision`), the orientation or the transform changed; called on every session change.
     func sessionDidChange() {
         guard !didTearDown else { return }
-        if pendingContextRestore, let list = session.playlist, list.files.count > 1,
+        if pendingContextRestore, let list = session.playlist, list.files.count > 1 || lastContextMode == ContextSettings.classic,
            list.current.isFileURL, Playlist.imageExtensions.contains(list.current.pathExtension.lowercased()),
            session.entry?.url == list.current, contextChanged != nil {
             pendingContextRestore = false
@@ -1003,7 +1057,7 @@ import UniformTypeIdentifiers
                 contextCanvas?.pause()
             }
         }
-        if MissionWorkspace.contextEditorEnabled, contextSettings.mode == 0 {
+        if MissionWorkspace.contextEditorEnabled, !contextSettings.usesSequence {
             session.syncSingleColorSource()
             if let list = session.playlist, session.smartZoom.mode != .off,
                list.current.isFileURL, session.entry?.url == list.current, window?.isVisible == true {
@@ -1177,7 +1231,15 @@ import UniformTypeIdentifiers
                 var display = montage.frame
                 if subjectOverlayView.isOn, var frame = display {
                     let mask = currentSubjectMask
-                    for i in frame.panels.indices { frame.panels[i].subjectPreview = mask }
+                    let shot = singleEvent?.1
+                    let boxes = session.entry.flatMap { session.subjectBoxes($0.url) }
+                    let regions = shot?.previewRegions ?? []
+                    for i in frame.panels.indices {
+                        frame.panels[i].subjectPreview = mask
+                        frame.panels[i].diagnosticCrop = frame.panels[i].source
+                        frame.panels[i].diagnosticBoxes = regions.isEmpty ? (boxes?.faces ?? []) + (boxes?.people ?? []) : regions
+                        frame.panels[i].diagnosticTarget = shot?.interaction ?? shot?.focus
+                    }
                     subjectOverlayView.showMontage(frame)
                     display = frame
                 }
@@ -1622,7 +1684,7 @@ import UniformTypeIdentifiers
         let wantsTransition = config.style != .instant && config.durationMS > 0
         // The outgoing media, focus and viewport govern transition capture only.
         // The incoming visit checks its own eligibility in onCinematicArrival.
-        let wantsCamera = !usesMontage && cinematicConfiguration.enabled && session.smartZoom.mode != .off
+        let wantsCamera = !usesMontage && cinemaEnabled
         guard wantsTransition || wantsCamera else { return .init() }
         // Evaluate against a copy. Only a successful change of file commits
         // this proposal, so a dropped event or a folder edge cannot extend a burst.
@@ -1703,7 +1765,7 @@ import UniformTypeIdentifiers
     }
 
     func beginCinematicAfterGridOpening(_ url: URL) {
-        guard !usesMontage, cinematicConfiguration.enabled, !reducePhotoMotion, canPreviewCinematicRoute,
+        guard !usesMontage, cinemaEnabled, !reducePhotoMotion, canPreviewCinematicRoute,
               let visit = session.cinematicVisit, visit.url == url, !isCinematicRouteInProgress else { return }
         // Continue from the displayed transform. Never reset a zoomed landing to Fit.
         let landing = session.transform
@@ -2159,6 +2221,7 @@ import UniformTypeIdentifiers
     func teardown() {
         guard !didTearDown else { return }
         didTearDown = true
+        previewTask?.cancel()
         eventIndex.reset()
         contextCanvas?.close()
         contextCanvas = nil

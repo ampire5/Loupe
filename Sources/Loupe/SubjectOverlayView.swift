@@ -127,7 +127,8 @@ import LoupeCore
         case 32...36: "Framing"
         default: "Panels"
         }
-        let text = shape+" · Vision masks  "+counts.joined(separator:" / ")
+        let boxes = frame.panels.map { String($0.diagnosticBoxes.count) }
+        let text = shape+" · Vision masks  "+counts.joined(separator:" / ")+" · Boxes  "+boxes.joined(separator:" / ")
         guard montageCaption != text else { return }
         montageCaption = text
         captionField.stringValue = text

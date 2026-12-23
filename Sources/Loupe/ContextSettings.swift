@@ -20,6 +20,11 @@ struct ContextSettings: Equatable, Sendable, Codable {
 
         var explores: Bool { self == .detailed || self == .study }
     }
+    // Persisted values 0...2 keep their original meanings.
+    static let classic = 3
+    static let controlOrder = [classic,0,1,2]
+    var isClassic:Bool { mode == Self.classic }
+    var usesSequence:Bool { mode == 1 || mode == 2 }
     var mode = 0
     var width = 7
     var detail = Detail.balanced
@@ -57,13 +62,13 @@ struct ContextSettings: Equatable, Sendable, Codable {
 
     // Kept separate so editing a preference during a one-off replay cannot save Story.
     static func rememberMode(_ mode:Int, in defaults:UserDefaults) {
-        guard (0...2).contains(mode) else { return }
+        guard controlOrder.contains(mode) else { return }
         defaults.set(mode,forKey:key+".mode")
     }
 
     static func preferredMode(in defaults:UserDefaults) -> Int {
         let value = defaults.integer(forKey:key+".mode")
-        return (0...2).contains(value) ? value : 0
+        return controlOrder.contains(value) ? value : 0
     }
 
     static func load(from defaults: UserDefaults) -> Self {

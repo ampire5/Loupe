@@ -337,22 +337,33 @@ extension SequenceLabPlan.Shot {
         guard !visible.isEmpty else { return nil }
         let side = min(visible.width,visible.height)
         let inset = side*0.04
-        let protected = (faces + portraitBounds + [interaction,focus].compactMap{$0}).map(project)
+        let protected = (faces + portraitBounds + protectedDetails + [interaction,focus].compactMap{$0}).map(project)
+        let rows = silhouette.map(project)
+        var best:CGRect?, score:CGFloat = -.infinity
         for scale:CGFloat in [0.39,0.32,0.26] {
             let d = side*scale
             guard d >= min(screen.width,screen.height)*0.17 else { break }
             for right in [preferRight,!preferRight] {
-                for bottom in [false,true] {
+                for fraction:CGFloat in [0,1,0.5,0.25,0.75] {
+                    let y = visible.minY+inset+(visible.height-d-2*inset)*fraction
                     let box = CGRect(x:right ? visible.maxX-inset-d : visible.minX+inset,
-                                     y:bottom ? visible.maxY-inset-d : visible.minY+inset,width:d,height:d)
+                                     y:y,width:d,height:d)
                     if !protected.contains(where:{ region in
                         let dx = max(0,abs(box.midX-region.midX)-region.width/2)
                         let dy = max(0,abs(box.midY-region.midY)-region.height/2)
                         return hypot(dx,dy) < d/2+inset
-                    }) { return box }
+                    }) {
+                        var overlap:CGFloat = 0
+                        for row in rows where row.intersects(box) {
+                            let common = row.intersection(box)
+                            overlap += common.width*common.height
+                        }
+                        let value = scale - overlap/(d*d)*0.30 - (fraction == 0 || fraction == 1 ? 0 : 0.055)
+                        if value > score { score = value; best = box }
+                    }
                 }
             }
         }
-        return nil
+        return best
     }
 }

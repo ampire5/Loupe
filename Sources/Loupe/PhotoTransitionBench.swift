@@ -653,6 +653,14 @@ import QuartzCore
                 view.setPhotoContext(0)
                 try await wait("Single did not follow Story") { session.playlist?.index == 2 && session.entry?.url == files[2] }
                 try require(view.contextReport == nil, "stale context report in Single")
+                let options = view.montageOptions
+                let zoomMode = session.smartZoom.mode
+                view.setPhotoContext(ContextSettings.classic,remember:false)
+                try require(!view.usesMontage && view.contextReport == nil && !view.cameraPlaying &&
+                            !view.montageReadout(at:CACurrentMediaTime()).visible, "Classic retained montage controls")
+                try require(view.montageOptions == options && session.smartZoom.mode == zoomMode,
+                            "Classic overwrote collage preferences or zoom mode")
+                view.setPhotoContext(0,remember:false)
                 time = CACurrentMediaTime()
                 session.go(by:-2)
                 try await presented(0,0,after:time)

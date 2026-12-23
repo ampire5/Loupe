@@ -2,6 +2,15 @@ import Foundation
 import LoupeCore
 
 extension SequenceLabPlan.Shot {
+    var previewRegions:[CGRect] {
+        var result = [CGRect]()
+        for rect in faces + protectedDetails + subjects.keys.sorted().compactMap({ subjects[$0] }) + portraitBounds {
+            if !rect.isEmpty && !result.contains(rect) { result.append(rect) }
+            if result.count == 18 { break }
+        }
+        return result
+    }
+
     mutating func setForeground(_ map:ForegroundMap?) {
         guard let map else { return }
         instances = map
@@ -107,6 +116,13 @@ extension SequenceLabPlan.Shot {
             keep = next
         }
         for detail in protectedDetails where detail.intersects(focus) { consider(detail) }
+        // A horizontal silhouette band may include a crossing limb well
+        // outside the subject of this close-up. Keep local context only.
+        if tight && !silhouette.isEmpty {
+            let local = focus.insetBy(dx:-crop.width*0.07,dy:-crop.height*0.07)
+            for band in silhouette where band.intersects(focus) { consider(band.intersection(local)) }
+            return keep
+        }
         for shape in outlines { for band in shape { consider(band) } }
         if let instances, instances.count > 1 {
             if let index = instances.owner(of:focus), instanceBands.indices.contains(index) {
@@ -141,54 +157,65 @@ extension SequenceLabPlan {
         else { return nil }
         let unit = CGRect(x:0,y:0,width:1,height:1)
         let primary = shots[ids[0]]
-        let blocked = guards.map {
-            CGRect(x:($0.minX-main.minX)/main.width,y:($0.minY-main.minY)/main.height,
-                   width:$0.width/main.width,height:$0.height/main.height)
-        }
-        let background = primary.silhouette.map {
-            CGRect(x:($0.minX-main.minX)/main.width,y:($0.minY-main.minY)/main.height,
-                   width:$0.width/main.width,height:$0.height/main.height)
-        }
         var best:CardSpread?, score:CGFloat = 0
-        // Full height is especially useful for a figure touching both the
-        // top and bottom. Only the inner edge then needs transparent space.
-        for width:CGFloat in [side.aspect/aspect,0.56,0.49,0.42,0.36] where width <= 0.92 {
-            guard width*aspect/side.aspect <= 1.0001 else { continue }
-            let height = min(1,width*aspect/side.aspect)
-            guard (height > 0.999 || height <= 0.86), width*height*area < 0.42,
-                  min(target.width*width,target.height*height) > 0.035 else { continue }
-            for right in [true,false] {
-                guard right ? bounds.minX > 0.025 : bounds.maxX < 0.975 else { continue }
-                for bottom in [true,false] {
-                    if height < 0.999 && !(bottom ? bounds.minY > 0.025 : bounds.maxY < 0.975) { continue }
-                    if height >= 0.999 && !bottom { continue }
-                    let card = CGRect(x:right ? 1-width : 0,y:bottom ? 1-height : 0,width:width,height:height)
-                    var overlap:CGFloat = 0
-                    let clear = bands.allSatisfy { band in
-                        let r = CGRect(x:card.minX+band.minX*width,y:card.minY+band.minY*height,
-                                       width:band.width*width,height:band.height*height)
-                        guard !blocked.contains(where:{ $0.intersects(r.insetBy(dx:-0.012,dy:-0.02)) }) else { return false }
-                        for base in background where base.intersects(r) {
-                            let shared = base.intersection(r)
-                            overlap += shared.width*shared.height
+        let candidates = primary.placements(main,protecting:guards)
+        for main in candidates {
+            if Task.isCancelled { return nil }
+            evaluate(main)
+        }
+        return best
+
+        func evaluate(_ main:CGRect) {
+            let blocked = guards.map {
+                CGRect(x:($0.minX-main.minX)/main.width,y:($0.minY-main.minY)/main.height,
+                       width:$0.width/main.width,height:$0.height/main.height)
+            }
+            let background = primary.silhouette.map {
+                CGRect(x:($0.minX-main.minX)/main.width,y:($0.minY-main.minY)/main.height,
+                       width:$0.width/main.width,height:$0.height/main.height)
+            }
+            // Full height is especially useful for a figure touching both the
+            // top and bottom. Only the inner edge then needs transparent space.
+            for width:CGFloat in [side.aspect/aspect,0.56,0.49,0.42,0.36] where width <= 0.92 {
+                guard width*aspect/side.aspect <= 1.0001 else { continue }
+                let height = min(1,width*aspect/side.aspect)
+                guard (height > 0.999 || height <= 0.86), width*height*area < 0.42,
+                      min(target.width*width,target.height*height) > 0.035 else { continue }
+                for right in [true,false] {
+                    guard right ? bounds.minX > 0.025 : bounds.maxX < 0.975 else { continue }
+                    for alignment:CGFloat in [1,0,0.5] {
+                        if height >= 0.999 && alignment != 1 { continue }
+                        if height < 0.999 {
+                            if alignment > 0 && bounds.minY <= 0.025 { continue }
+                            if alignment < 1 && bounds.maxY >= 0.975 { continue }
                         }
-                        return true
-                    }
-                    // Keep the figure on the photograph, even with a small
-                    // fit margin. A floating cutout over empty padding fails.
-                    let edge = right ? (1-main.minX)/main.width : -main.minX/main.width
-                    let reach = right ? edge-card.minX-bounds.minX*width : card.minX+bounds.maxX*width-edge
-                    guard reach >= bounds.width*width*0.75 else { continue }
-                    let value = min(0.17,width*height*area)-overlap*2
-                    if clear, value > score {
-                        score = value
-                        best = CardSpread(aspect:aspect,boxes:[unit,card],crops:[ids[0]:main,ids[1]:unit],
-                                          mask:37,reason:"Framing · isolated foreground",matte:matte)
+                        let card = CGRect(x:right ? 1-width : 0,y:(1-height)*alignment,width:width,height:height)
+                        var overlap:CGFloat = 0
+                        let clear = bands.allSatisfy { band in
+                            let r = CGRect(x:card.minX+band.minX*width,y:card.minY+band.minY*height,
+                                           width:band.width*width,height:band.height*height)
+                            guard !blocked.contains(where:{ $0.intersects(r.insetBy(dx:-0.012,dy:-0.02)) }) else { return false }
+                            for base in background where base.intersects(r) {
+                                let shared = base.intersection(r)
+                                overlap += shared.width*shared.height
+                            }
+                            return true
+                        }
+                        // Keep the figure on the photograph, even with a small
+                        // fit margin. A floating cutout over empty padding fails.
+                        let edge = right ? (1-main.minX)/main.width : -main.minX/main.width
+                        let reach = right ? edge-card.minX-bounds.minX*width : card.minX+bounds.maxX*width-edge
+                        guard reach >= bounds.width*width*0.75 else { continue }
+                        let value = min(0.17,width*height*area)-overlap*2
+                        if clear, value > score {
+                            score = value
+                            best = CardSpread(aspect:aspect,boxes:[unit,card],crops:[ids[0]:main,ids[1]:unit],
+                                              mask:37,reason:"Framing · isolated foreground",matte:matte)
+                        }
                     }
                 }
             }
         }
-        return best
     }
 
     /// Only bend inside the overlap of an already viable pair. Project

@@ -112,7 +112,7 @@ import LoupeRender
     private func publish(_ result:Snapshot,viewer:ViewerView?) {
         guard !Task.isCancelled else { return }
         snapshot = result
-        if let viewer, viewer.subjectOverlayView.isOn, viewer.contextSettings.mode == 0 {
+        if let viewer, viewer.subjectOverlayView.isOn, !viewer.contextSettings.usesSequence {
             viewer.refreshSubjectPreview()
         }
     }

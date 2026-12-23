@@ -28,7 +28,7 @@ struct ViewingProfile: Codable, Equatable {
               let setup = try? JSONDecoder().decode(Self.self, from: data),
               setup.name == name, keys.isSuperset(of: setup.values.keys),
               ContextSettings.widths.contains(setup.context.width),
-              (0...2).contains(setup.context.mode), setup.context.stages.isEmpty,
+              ContextSettings.controlOrder.contains(setup.context.mode), setup.context.stages.isEmpty,
               setup.montage.tuning.valid, (0...5).contains(setup.montage.panels),
               (0...128).contains(setup.montage.softness),
               setup.scenes.values.allSatisfy({ $0.valid }) else { return nil }

@@ -21,6 +21,14 @@ import LoupeRender
         config.detector = true
         config.detectorMode = name
         for (key,value) in profile.camera { _ = config.set(key,value) }
+        let active:ViewingProfile?
+        if let suite = env["LOUPE_REPLAY_PREFERENCES"] {
+            let defaults = try #require(UserDefaults(suiteName:suite))
+            active = try #require(ViewingProfile.load(name,from:defaults))
+            for (key,value) in active?.values ?? [:] { _ = config.set(key,value) }
+            for (key,value) in active?.camera[name] ?? [:] { _ = config.set(key,value) }
+        } else { active = nil }
+        let width = active?.context.width ?? 0, limit = active?.montage.panels == 1 ? 0 : (active?.montage.panels ?? 0)
         let camera = ViewerWindowController.cinematicConfiguration(config)
         let rules = ZoomRules(config:config,editingProfile:true)
         let size = CGSize(width:6144,height:3456)
@@ -101,8 +109,16 @@ import LoupeRender
             plan.screenPixels = size
             plan.viewport = CGSize(width:size.width/2,height:size.height/2)
             plan.emphasis = camera.emphasis
-            plan.zoom = max(1,camera.maximumFitScale)
-            plan.prefersDetail = camera.emphasis == .detail
+            plan.zoom = max(1,camera.maximumFitScale)*(active?.montage.tuning.zoom ?? 1)
+            plan.allowsCloseUps = active?.montage.addsCloseUps ?? true
+            plan.prefersDetail = plan.allowsCloseUps && (active?.montage.preferCloseUps ?? (camera.emphasis == .detail))
+            if let active {
+                plan.mix = active.context.mix
+                plan.closeRate = active.context.closeRate
+                plan.nativeRate = active.context.nativeRate
+                plan.accent = active.context.accent
+                print("PROFILE",width,limit,plan.closeRate.rawValue,plan.nativeRate.rawValue,active.montage.tuning.zoom)
+            }
             plan.events = plan.eventMap()
             let changes = try await SequenceEvidence.changes(path:path,seed:rows[0].0,setup:setup)
             var saved = [Int64:Set<String>]()
@@ -131,7 +147,7 @@ import LoupeRender
                 var concentration = [Double]()
                 for start in stride(from:0,to:shots.count,by:5) {
                     let anchors = start..<min(start+5,shots.count)
-                    let script = plan.reel(anchors:anchors,width:0,limit:0,detail:detail)
+                    let script = plan.reel(anchors:anchors,width:width,limit:limit,detail:detail)
                     if env["LOUPE_REPLAY_EDITOR"] != nil {
                         var before = plan
                         before.mix = .profile
@@ -151,7 +167,7 @@ import LoupeRender
                     }
                     for i in anchors {
                         var steps = try #require(script[i])
-                        if let event = plan.events[i+1] { plan.directEvent(event,at:i,steps:&steps,limit:0,detail:detail) }
+                        if let event = plan.events[i+1] { plan.directEvent(event,at:i,steps:&steps,limit:limit,detail:detail) }
                         if let requested = env["LOUPE_REPLAY_ANCHOR"], let center = Int(requested), abs(center-i-1) <= 4 {
                             func box(_ rect:CGRect) -> [Int] {
                                 [rect.minX,rect.minY,rect.width,rect.height].map { Int(($0*100).rounded()) }
@@ -328,7 +344,7 @@ import LoupeRender
                               window.filter { $0.lead == i }.map { $0.panels.count })
                     }
                 }
-                let story = plan.timeline(stages:[],limit:0,detail:detail,replayWidth:nil)
+                let story = plan.timeline(stages:[],limit:limit,detail:detail,replayWidth:nil)
                 if env["LOUPE_REPLAY_RATES"] == String(folder), detail == .study {
                     for (close,extreme) in [(ContextSettings.CloseRate.fewer,ContextSettings.NativeRate.normal),
                         (.normal,.off),(.normal,.rare),(.normal,.normal),(.normal,.often),(.more,.normal)] {
@@ -405,6 +421,10 @@ import LoupeRender
                     else if let earlier = baseline[mode] {
                         #expect(earlier.isSubset(of:lenses))
                         print("LENSES",n+1,mode,earlier.count,lenses.count,earlier.subtracting(lenses).count)
+                    }
+                    if active != nil {
+                        print("SHAPES",n+1,mode,detail.title,beats.filter { $0.spread?.mask == 37 }.map { $0.lead+1 },
+                              beats.filter { $0.layout == .lens }.count)
                     }
                     print("MASKS",n+1,mode,detail.title,beats.filter { $0.spread?.mask == 42 }.count,
                           beats.filter { $0.spread?.mask == 37 }.count,shots.filter { !$0.silhouette.isEmpty }.count)
@@ -1207,5 +1227,64 @@ extension ContextReplayTests {
         var crop = a
         crop.pageCrops[1] = moving.destination
         #expect(!crop.sameView(as:a))
+    }
+}
+
+extension ContextReplayTests {
+    @Test func changingOnlySeparatorAndLeadDoesNotEarnAnotherStop() {
+        let plan = landscapePlan()
+        let solo = SequenceLabPlan.Beat(lead:0,panels:[0],seconds:2,chapter:"")
+        var exit = SequenceLabPlan.Beat(lead:0,panels:[0,1],seconds:2,chapter:"")
+        exit.layout = .diagonal
+        let entry = SequenceLabPlan.Beat(lead:1,panels:[1,0],seconds:2,chapter:"")
+        var script = [0:[solo,exit],1:[entry]]
+        plan.joinWindows(&script)
+        #expect(script[0] == [solo])
+        #expect(script[1] == [entry])
+        exit.pageCrops[1] = CGRect(x:0.1,y:0.2,width:0.45,height:0.44)
+        #expect(!exit.echoes(entry))
+    }
+
+    @Test func balancedColumnsFillAFormerlyEmptyLead() throws {
+        var shots = landscapePlan().shots
+        var bits = Data(repeating:0,count:ForegroundMap.plane)
+        for y in 38..<100 { for x in 5..<10 { bits[y*20+x] = 255 } }
+        shots[0].setForeground(ForegroundMap(bits))
+        let plan = SequenceLabPlan(shots:shots)
+        var page = SequenceLabPlan.Beat(lead:0,panels:[0,1],seconds:2,chapter:"")
+        page.pageCrops[0] = CGRect(x:0,y:-0.25,width:1,height:1.5)
+        plan.rebalance(&page,screen:CGSize(width:3840,height:2160),story:false)
+        let spread = try #require(page.spread)
+        for i in 0...1 {
+            let crop = try #require(spread.crops[i])
+            #expect(crop.height <= 1.01)
+            #expect(crop.contains(shots[i].faces[0]))
+            let target = try #require(shots[i].interaction)
+            #expect(crop.contains(target))
+        }
+    }
+
+    @Test func contextualPortraitStaysInsideThePhotoAndInThePast() throws {
+        var shots = landscapePlan().shots
+        shots[1].silhouette = [CGRect(x:0.28,y:0.2,width:0.4,height:0.6)]
+        var plan = SequenceLabPlan(shots:shots)
+        plan.zoom = 5
+        for i in 1...5 { plan.events[i] = .init(scene:0,role:"Development",score:0) }
+        var lead = SequenceLabPlan.Beat(lead:1,panels:[1],seconds:2,chapter:"",overview:true)
+        lead.intent = .focus
+        let screen = CGSize(width:3840,height:2160)
+        let page = try #require(plan.portraitInset(lead,screen:screen,story:true))
+        #expect(page.panels == [1,0])
+        let box = try #require(page.lensBox)
+        #expect(CGRect(x:0,y:0,width:1,height:1).contains(box))
+        #expect(abs(box.width*screen.width-box.height*screen.height) < 0.001)
+        var pair = lead
+        pair.panels = [1,0]
+        pair.matched[0] = page.matched[0]
+        #expect(plan.portraitInset(pair,screen:screen,story:true)?.panels == [1,0])
+        pair.matched[0] = CGRect(x:0,y:0,width:0.01,height:0.01)
+        #expect(plan.portraitInset(pair,screen:screen,story:true) == nil)
+        plan.events[1] = .init(scene:1,role:"Development",score:0)
+        #expect(plan.portraitInset(lead,screen:screen,story:true) == nil)
     }
 }

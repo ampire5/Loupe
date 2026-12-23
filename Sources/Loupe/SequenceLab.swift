@@ -188,9 +188,27 @@ import LoupeRender
 
     // Texture completion is not an editing event. Keep even the resolved
     // panel exclusions, masks, camera phase and manual framing verbatim.
-    func previewMask(for url:URL) -> ForegroundMap? {
-        guard let id = indices[url], plan.shots.indices.contains(id) else { return nil }
-        return plan.shots[id].instances
+    var singleScale:CGFloat? {
+        guard let submitted, submitted.frame.panels.count == 1, let tile = submitted.frame.panels.first,
+              let id = submitted.sources.first, plan.shots.indices.contains(id),
+              let width = plan.shots[id].nativeSize?.width, width > 0, tile.source.width > 0 else { return nil }
+        return tile.rect.width/(tile.source.width*width)
+    }
+
+    func annotate(_ frame:inout MontageFrame) {
+        guard let submitted, beats.indices.contains(position), submittedKeys.count == frame.panels.count,
+              submitted.frame.panels.count == frame.panels.count else { return }
+        let beat = beats[position]
+        for (j,key) in submittedKeys.enumerated() {
+            let id = SequenceLabPlan.source(key), shot = plan.shots[id]
+            let pick = beat.choices[id] ?? 0
+            let target = beat.matched[key] ?? (beat.inspection && j > 0 && shot.lenses.indices.contains(pick)
+                ? shot.lenses[pick] : shot.interaction ?? shot.focus)
+            frame.panels[j].diagnosticCrop = submitted.frame.panels[j].source
+            frame.panels[j].diagnosticBoxes = shot.previewRegions
+            frame.panels[j].diagnosticTarget = target
+            frame.panels[j].subjectPreview = shot.instances
+        }
     }
 
     func refreshTextures() {
@@ -348,6 +366,7 @@ import LoupeRender
                     prepared.merge(phrase,uniquingKeysWith:{ _,new in new })
                     await Task.yield()
                 }
+                if cap == 0 { plan.joinWindows(&prepared,boundariesOnly:true) }
             }
             let multiple = !windowed && plan.spansFolders
             await self?.ready(plan, map, tags, prepared, multiple, list.stamps)
@@ -1145,7 +1164,10 @@ import LoupeRender
         var desired:CGFloat = 1920
         for (j,key) in next.panels.enumerated() where SequenceLabPlan.source(key) == id {
             if next.nativeCell == j, regionRequest(next) != nil { continue }
-            let size = cells[j].size
+            var size = cells[j].size
+            if layout == .lens, j == 1, let box = next.lensBox {
+                size = CGSize(width:box.width*screen.width,height:box.height*screen.height)
+            }
             let fit = min(size.width,size.height*aspect)
             var projected = max(fit,fit/aspect)
             // Before the first header arrives the unit aspect is a placeholder.
@@ -1369,7 +1391,9 @@ import LoupeRender
             guard frame.width > 0, frame.height > 0 else { continue }
             if mirror { frame.origin.x = w - frame.maxX }
             if j == 1, layout == .lens, let main = tiles.first {
-                guard let box = plan.shots[beat.lead].lensFrame(crop:main.source,screen:bounds.size,preferRight:mirror) else {
+                let planned = beat.lensBox.map { CGRect(x:$0.minX*w,y:$0.minY*h,width:$0.width*w,height:$0.height*h) }
+                let frozen = planned.flatMap { abs($0.width-$0.height) < 1 && framing[beat.lead] == nil && preset == nil ? $0 : nil }
+                guard let box = frozen ?? plan.shots[beat.lead].lensFrame(crop:main.source,screen:bounds.size,preferRight:mirror) else {
                     drawBeat(animated:animated,excluded:excluded,refining:refining,plainPair:true)
                     return
                 }

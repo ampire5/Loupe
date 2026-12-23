@@ -10,6 +10,9 @@ public struct MontageTile: Equatable, Sendable {
     public let source: CGRect
     package var boundary:Data?
     package var subjectPreview:ForegroundMap?
+    package var diagnosticCrop:CGRect?
+    package var diagnosticBoxes:[CGRect] = []
+    package var diagnosticTarget:CGRect?
 
     public init(rect: CGRect, source: CGRect) {
         self.rect = rect

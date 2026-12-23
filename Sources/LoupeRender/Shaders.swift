@@ -610,6 +610,7 @@ enum Shaders {
     fragment float4 montageFragment(MontageVarying in [[stage_in]],
                                      constant uint* boundary [[buffer(4)]],
                                      constant uint* preview [[buffer(5)]],
+                                     constant float4* regions [[buffer(7)]],
                                      constant MontageUniforms& info [[buffer(0)]],
                                      constant MontagePanelUniforms* panels [[buffer(1)]],
                                      constant ColorLUTParams* cubes [[buffer(2), function_constant(kColorLUT)]],
@@ -724,14 +725,26 @@ enum Shaders {
             uint debug = panels[i].pad;
             if (debug != 0) {
                 float2 p = (in.position.xy-panels[i].rect.xy)/panels[i].rect.zw;
-                float2 uv = panels[i].source.xy+p*panels[i].source.zw;
+                uint boxes = (debug >> 3) & 31u;
+                float4 crop = boxes == 0 ? panels[i].source : regions[i*20];
+                float2 uv = crop.xy+p*crop.zw;
                 if (all(uv >= 0.0) && all(uv < 1.0)) {
-                    for (uint j=0;j<(debug & 255u);j++) {
+                    for (uint j=0;j<(debug & 7u);j++) {
                         if (matteSample(preview+(debug>>8)+800*j,int2(uv*160.0)) == 0.0) continue;
                         float3 tint = j==0 ? float3(0.0,0.8,0.72) : j==1 ? float3(1,0.42,0.03)
                             : j==2 ? float3(0.51,0.28,1) : float3(0.05,0.55,1);
-                        c.rgb = mix(c.rgb,tint,0.36);
+                        c.rgb = mix(c.rgb,tint,0.24);
                         break;
+                    }
+                    float2 scale = panels[i].rect.zw / max(crop.zw,float2(0.00001));
+                    for (uint j=0;j<boxes;j++) {
+                        float4 box = regions[i*20+j+1];
+                        if (box.z <= 0) continue;
+                        float2 edge = (abs(uv-box.xy-0.5*box.zw)-0.5*box.zw)*scale;
+                        if (abs(max(edge.x,edge.y)) <= (j==0 ? 2.5 : 1.25)) {
+                            c.rgb = j==0 ? float3(1.0) : float3(1.0,0.75,0.08);
+                            break;
+                        }
                     }
                 }
             }

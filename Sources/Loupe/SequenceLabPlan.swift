@@ -308,6 +308,7 @@ struct SequenceLabPlan: Sendable {
         var nativeCell:Int?
         var phraseRole:PhraseRole?
         var spread: CardSpread?
+        var lensBox: CGRect?
         var emphasisHold = 1.0
         var windowReason:String?
         var intent:Intent?

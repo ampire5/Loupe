@@ -440,6 +440,24 @@ public final class TileRenderer {
             var zero:UInt32 = 0
             encoder.setFragmentBytes(&zero,length:4,index:5)
         }
+        // The optional preview uses the full photo's UVs even when a panel
+        // has been rebound to an independently decoded native patch.
+        var regions = [SIMD4<Float>]()
+        func vector(_ r:CGRect) -> SIMD4<Float> {
+            .init(Float(r.minX),Float(r.minY),Float(r.width),Float(r.height))
+        }
+        for (i,tile) in panels.enumerated() {
+            guard let crop = tile.diagnosticCrop else { continue }
+            if regions.isEmpty { regions = .init(repeating:.zero,count:panels.count*20) }
+            let offset = i*20
+            regions[offset] = vector(crop)
+            if let target = tile.diagnosticTarget { regions[offset+1] = vector(target) }
+            let boxes = tile.diagnosticBoxes.prefix(18)
+            for (j,r) in boxes.enumerated() { regions[offset+j+2] = vector(r) }
+            uniforms[i].pad |= UInt32((boxes.count+1)<<3)
+        }
+        if regions.isEmpty { regions.append(.zero) }
+        regions.withUnsafeBytes { encoder.setFragmentBytes($0.baseAddress!,length:$0.count,index:7) }
         let boundary = panels.count == 2 ? panels[1].boundary : nil
         var resolved = layout
         if layout == 42 && boundary?.count != 33*4 { resolved = 40 }

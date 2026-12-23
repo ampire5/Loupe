@@ -161,6 +161,12 @@ import Testing
         let preview = try await render(a,panels:[debug],softness:0,panelImages:[a],layout:0)
         #expect(preview[(25*100+50)*4+1] > 0)
         #expect(preview[(25*100+10)*4+1] == 0)
+        debug.subjectPreview = nil
+        debug.diagnosticCrop = CGRect(x:0.25,y:0.25,width:0.5,height:0.5)
+        debug.diagnosticTarget = CGRect(x:0.5,y:0.4,width:0.2,height:0.2)
+        let outlined = try await render(a,panels:[debug],softness:0,panelImages:[a],layout:0)
+        #expect(outlined[(25*100+50)*4+1] > 230)
+        #expect(outlined[(25*100+65)*4+1] == 0)
         subject.boundary = bits
         let isolated = try await render(a,panels:[background,subject],softness:2,panelImages:[a,b],layout:37)
         #expect(isolated[(25*100+50)*4] == 255 && isolated[(25*100+10)*4] == 0)

@@ -11,7 +11,7 @@ struct MontageReadout: Equatable {
     var beat: String?
     var sequence: String?
 
-    var visible: Bool { playing || panels > 1 || (span > 0 && elapsed > 0 && elapsed < span) }
+    var visible: Bool { playing || panels > 1 }
     var fraction: Double { span > 0 ? min(1, max(0, elapsed / span)) : 0 }
     var seconds: Double? {
         guard span > 0, rate > 0, !playing || advancing else { return nil }

@@ -73,6 +73,8 @@ extension SequenceLabPlan {
             }
         }
         var previous:CardSpread?
+        var lastInset = -5
+        let hasInset = !story && pages.contains { $0.layout == .lens }
         for j in pages.indices {
             if Task.isCancelled { return }
             let n = shots[pages[j].lead].gridNumber
@@ -98,6 +100,15 @@ extension SequenceLabPlan {
                let framed = framedSequence(pages[j],screen:screen,matteOnly:pages.count > 1) {
                 pages[j] = framed
                 previous = framed.spread
+                continue
+            }
+            if pages[j].layout == .lens { lastInset = j }
+            if !hasInset, detail.explores, allowsCloseUps, closeRate != .fewer,
+               j-lastInset >= 4, (story || j == 0 || (j == 1 && pages[j].panels.count == 2)), previous?.layout != .framing,
+               let portrait = portraitInset(pages[j],screen:screen,story:story) {
+                pages[j] = portrait
+                lastInset = j
+                previous = nil
                 continue
             }
             if !story, j == 0, detail.explores { approachWidth(&pages[j],screen:screen) }
@@ -145,6 +156,10 @@ extension SequenceLabPlan {
                 pages[j].pageCrops = spread.crops
             }
             occupy(&pages[j],screen:screen,story:story)
+            if detail.explores {
+                refineFilm(&pages[j],screen:screen)
+                rebalance(&pages[j],screen:screen,story:story)
+            }
             previous = pages[j].spread
         }
         if pages.count > 1 {

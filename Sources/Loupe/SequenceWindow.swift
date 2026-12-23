@@ -870,6 +870,7 @@ extension SequenceLabPlan {
             if limit == 0 { finishPages(&pages,map:events,story:false,detail:detail) }
             result[id] = pages
         }
+        if limit == 0 { joinWindows(&result) }
         return result
     }
 }

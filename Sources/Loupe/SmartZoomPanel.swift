@@ -351,7 +351,7 @@ import LoupeCore
         contextGroup.isHidden = true
         wide(contextGroup, in: collagePage)
         contextGroup.addArrangedSubview(heading("Editor · Lab", "slider.horizontal.3"))
-        contextMode.addItems(withTitles: ["Single photo", "Window", "Compilation"])
+        contextMode.addItems(withTitles: ["Classic · no collage", "Single photo", "Window", "Compilation"])
         mixMenu.addItems(withTitles:ContextSettings.Mix.allCases.map(\.rawValue))
         accentMenu.addItems(withTitles:ContextSettings.Accent.allCases.map(\.rawValue))
         closeRateMenu.addItems(withTitles:ContextSettings.CloseRate.allCases.map(\.rawValue))
@@ -418,7 +418,7 @@ import LoupeCore
         var settings = viewer.contextSettings
         if sender === playHighlights { viewer.playBestMoments(); refreshContext(); return }
         if sender === replay { settings.bestMoments = replay.state == .on }
-        if sender === contextMode { settings.mode = contextMode.indexOfSelectedItem }
+        if sender === contextMode { settings.mode = ContextSettings.controlOrder[contextMode.indexOfSelectedItem] }
         if sender === mixMenu { settings.mix = ContextSettings.Mix.allCases[mixMenu.indexOfSelectedItem] }
         if sender === accentMenu { settings.accent = ContextSettings.Accent.allCases[accentMenu.indexOfSelectedItem] }
         if sender === closeRateMenu { settings.closeRate = ContextSettings.CloseRate.allCases[closeRateMenu.indexOfSelectedItem] }
@@ -446,7 +446,7 @@ import LoupeCore
         replay.state = settings.bestMoments ? .on : .off
         replay.isHidden = settings.mode != 2
         playHighlights.isEnabled = viewer.session.playlist != nil && viewer.contextCinemaEnabled
-        for row in [mixRow,accentRow,closeRateRow,nativeRateRow,holdRow,shapeRow] { row.isHidden = settings.mode == 0 }
+        for row in [mixRow,accentRow,closeRateRow,nativeRateRow,holdRow,shapeRow] { row.isHidden = !settings.usesSequence }
         mixMenu.selectItem(withTitle:settings.mix.rawValue)
         accentMenu.selectItem(withTitle:settings.accent.rawValue)
         closeRateMenu.selectItem(withTitle:settings.closeRate.rawValue)
@@ -458,9 +458,9 @@ import LoupeCore
         closeRateMenu.isEnabled = ratesEnabled
         nativeRateMenu.isEnabled = ratesEnabled
         shapeMenu.selectItem(withTitle:settings.shape.rawValue)
-        contextMode.item(at:2)?.title = settings.mode == 2 ? viewer.contextEditTitle : "Story / Compilation"
-        contextMode.selectItem(at: settings.mode)
-        widthRow.isHidden = settings.mode == 0
+        contextMode.item(at:3)?.title = settings.mode == 2 ? viewer.contextEditTitle : "Story / Compilation"
+        contextMode.selectItem(at: ContextSettings.controlOrder.firstIndex(of:settings.mode) ?? 1)
+        widthRow.isHidden = !settings.usesSequence
         widthMenu.selectItem(at: widths.firstIndex(of: settings.width) ?? 2)
         themeRow.isHidden = settings.mode != 2
         theme.removeAllItems()
@@ -468,10 +468,11 @@ import LoupeCore
         theme.toolTip = anthology ? "Select themes in chapter order." : "Filter this story while keeping the grid order."
         let title = anthology ? "Automatic chapters" : "All photos in order"
         theme.addItem(withTitle: settings.stages.isEmpty ? title : settings.stages.joined(separator: anthology ? " → " : " + "))
+        depth.isEnabled = !settings.isClassic
         depth.integerValue = settings.detail.rawValue
         level.stringValue = settings.detail.title
         depth.setAccessibilityValueDescription(level.stringValue)
-        contextHint.isHidden = settings.mode == 0
+        contextHint.isHidden = !settings.usesSequence
         if settings.mode == 2 {
             let pace = switch settings.detail {
             case .quick: "Short shots and pairs."
@@ -916,9 +917,10 @@ import LoupeCore
         } else if let viewer = contextViewer {
             let context = viewer.contextSettings
             let width = context.width == 0 ? "Adaptive" : String(context.width)
-            let mode = context.mode == 0 ? "Single" : context.mode == 1 ? "Window · " + width : viewer.contextEditTitle
+            let mode = context.isClassic ? "Classic" : context.mode == 0 ? "Single" : context.mode == 1 ? "Window · " + width : viewer.contextEditTitle
             let layout = state.montage.panels == 0 ? "Auto layout" : state.montage.panels == 1 ? "One panel" : String(state.montage.panels) + " panels"
-            hint = status + " · All windows" + "\n" + mode + " · " + context.detail.title + " · " + layout
+            let summary = context.isClassic ? "Classic · One photo without collages" : mode + " · " + context.detail.title + " · " + layout
+            hint = status + " · All windows" + "\n" + summary
         } else { hint = status + " · All windows" }
         if scopeHint.stringValue != hint { scopeHint.stringValue = hint }
     }

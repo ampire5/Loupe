@@ -278,6 +278,7 @@ import Testing
         #expect(clock.fraction == 0.25)
         #expect(MontageReadout(playing: false, panels: 2).visible)
         #expect(!MontageReadout(playing: false, panels: 1).visible)
+        #expect(!MontageReadout(playing:false,panels:1,elapsed:1,span:3).visible)
     }
 
     @Test func pauseUsesPresentationAndReleaseDoesNotRetainFlight() throws {

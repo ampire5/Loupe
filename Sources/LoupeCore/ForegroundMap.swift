@@ -200,6 +200,8 @@ extension SubjectIndex {
 }
 
 extension ThumbnailStore {
+    package static let personMasksReady = Notification.Name("Loupe.personMasksReady")
+
     package func foregroundMaps(_ urls:[URL]) -> [URL:ForegroundMap] {
         let pairs = urls.compactMap { url in ids[url].map { ($0,url) } }
         guard !pairs.isEmpty, let maps = perform("foreground maps",{ try $0.subjectIndex.foregroundMaps(pairs.map { $0.0 }) }) else { return [:] }
@@ -212,6 +214,12 @@ extension ThumbnailStore {
     // a time. User input takes precedence even between analysis and commit.
     func measureForeground(seed:Int64,db:ThumbnailDatabase) async throws -> Bool {
         let analyzer = ForegroundAnalyzer()
+        var updated = false
+        defer {
+            if updated, let folder = passive.pending.last(where:{ $0.seed == seed })?.directory {
+                NotificationCenter.default.post(name:Self.personMasksReady,object:folder)
+            }
+        }
         let sql = db.subjectIndex.db
         var cursor:Int64 = 0
         while true {
@@ -237,6 +245,7 @@ extension ThumbnailStore {
                     INSERT OR REPLACE INTO foreground_maps(file_id,bits)
                     SELECT id,? FROM files WHERE id=? AND size=? AND mtime=?
                     """,[.blob(ForegroundMap.stored(data)),.int(id),.int(size),.double(mtime)])
+                updated = true
             }
         }
     }

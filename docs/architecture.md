@@ -1114,12 +1114,24 @@ SequenceOccupancy.swift rejects isolated specks before estimating the usable
 silhouette. SequenceActs fits remaining cells after layout selection, tests
 corner clearance before replacing landscape triptychs, and checks adjacent
 crops for repeats. The original bit planes remain available to the renderer.
-Show Subjects uses the frozen shot masks. ViewerEventIndex refreshes the
-single-photo diagnostic when its snapshot becomes available. SubjectOverlayView
-tints a single image, while montage panels sample the diagnostic Metal buffer
-at index 5 in source coordinates. Switching diagnostics resubmits the current
+SequenceSpace compares candidate column widths and translations before
+freezing a page. A related portrait may occupy an empty corner if its
+head fits the circle and the main subject remains clear. Scene association
+is local and does not assert identity. SequenceOccupancy compares projected
+strip details and checks the outgoing and incoming views by source and crop
+independently of divider style and panel order.
+Show Subjects starts with frozen shot masks. ForegroundMap completion can
+refresh the diagnostic cache of a visible page without changing its plan.
+SubjectOverlayView tints a single image. Montage panels sample masks at
+Metal buffer 5 and region rectangles at 7, both in original coordinates
+even when the sampled texture is a native patch. Switching diagnostics resubmits the current
 geometry without advancing playback or waiting on inference.
 See ContourTests, ContextReplayTests and MontageRendererTests.
+
+Classic is persisted as context 3 and displayed first. It bypasses the
+montage and timeline while preserving the zoom mode and collage settings.
+Single, Window and Story keep their existing identifiers. A paused solo
+panel reports its projected source scale in place of the playback clock.
 
 Independent context panels normally fade overscan to a neutral matte in
 montageSample. MontageOptions.mirrorContextMargins opts Window and Story

@@ -187,7 +187,7 @@ extension SequenceLabPlan {
         }
         let centered = crop(0,unit)
         guard canFrame, !guards[0].isEmpty, fill(centered) >= 0.82 else { return best }
-        if let subject, purpose == .focus || purpose == .establish || purpose == .compare || frameOnly,
+        if let subject, purpose == .focus || purpose == .establish || purpose == .compare || purpose == .explore || frameOnly,
            let cutout = foregroundCard(ids,theme:subject,main:centered,guards:guards[0],aspect:aspect) {
             return cutout
         }

@@ -60,9 +60,15 @@ enum ViewerMontageAction: Equatable {
     }
 
     @objc private func contextClicked(_ sender: NSToolbarItemGroup) {
-        onContext?(sender.selectedIndex)
+        guard ContextSettings.controlOrder.indices.contains(sender.selectedIndex) else { return }
+        onContext?(ContextSettings.controlOrder[sender.selectedIndex])
     }
-    func updateContext(_ index: Int) { select(index, in: .context) }
+    private var selectedContext = 0
+    func updateContext(_ index: Int) {
+        selectedContext = index
+        select(ContextSettings.controlOrder.firstIndex(of:index) ?? 1, in: .context)
+        depth.isEnabled = index != ContextSettings.classic
+    }
     func updateTransport(_ sample: MontageReadout) { statusView.updateTransport(sample) }
     var onCollageChange: ((MontageOptions) -> Void)?
     private var collageOptions = MontageOptions()
@@ -85,7 +91,7 @@ enum ViewerMontageAction: Equatable {
             case .back: 120
             case .zoomSet: 110
             case .zoom: 100
-            case .context: 105
+            case .context: 140
             case .detail: 104
             case .collage: 96
             case .navigation: 90
@@ -215,11 +221,12 @@ enum ViewerMontageAction: Equatable {
             controls.label = "Cinema controls"
             return controls
         case .context:
-            let control = group(item, [("photo", "Single", "Context · Current photo"),
+            let control = group(item, [("photo", "Classic", "Classic · One photo without collages. Keep Manual or SmartZoom."),
+                ("rectangle.split.2x1", "Single", "Single · Explore one photo with the director"),
                 ("rectangle.stack", "Window", "Context · Scroll through neighbors, set window size in SmartZoom → Collage"),
                 ("film", "Story / Compilation", "One folder keeps grid order. Several folders form themed chapters. Choose themes and effects in SmartZoom → Collage.")],
                 mode: .selectOne, action: #selector(contextClicked(_:)))
-            control.selectedIndex = 0
+            control.selectedIndex = ContextSettings.controlOrder.firstIndex(of:selectedContext) ?? 1
             return control
         case .detail:
             depth.controlSize = .small
@@ -466,7 +473,7 @@ enum ViewerMontageAction: Equatable {
         let smartMode = status.zoomDetails?.mode ?? .off
         let hasPhoto = status.photo != nil
         if !hasPhoto { collagePopover?.performClose(nil) }
-        depth.isEnabled = hasPhoto
+        depth.isEnabled = hasPhoto && selectedContext != ContextSettings.classic
         for item in [Item.zoom, .context, .zoomSet, .zoomModes, .smartModes, .cinemaModes, .keepZoom, .smartZoom, .neighbors, .layout, .transitions] {
             if let control = items[item.identifier], control.isEnabled != hasPhoto { control.isEnabled = hasPhoto }
         }

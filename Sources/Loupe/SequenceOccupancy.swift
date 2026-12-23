@@ -214,3 +214,97 @@ extension SequenceLabPlan.Beat {
         }
     }
 }
+
+extension SequenceLabPlan {
+    // Compare the photographs after the edit, even if the anchor and seam
+    // changed. Preserve explicit movements, authored details and the last
+    // remaining visit to every grid item.
+    func joinWindows(_ script:inout [Int:[Beat]], boundariesOnly:Bool = false) {
+        for i in script.keys.sorted() {
+            if boundariesOnly && !shots[i].gridNumber.isMultiple(of:5) { continue }
+            guard var pages = script[i], pages.count > 1, let exit = pages.last,
+                  let entry = script[i+1]?.first, exit.echoes(entry),
+                  shots[i+1].gridNumber == shots[i].gridNumber+1 else { continue }
+            pages.removeLast()
+            script[i] = pages
+        }
+    }
+
+    // Compare projected silhouettes in the row, not just the coordinates
+    // of the detector rectangles in two different source images.
+    func similarDetail(_ a:Int,_ first:CGRect,_ b:Int,_ second:CGRect) -> Bool {
+        guard let left = shots[a].foreground, let right = shots[b].foreground,
+              first.width > 0, second.width > 0 else { return false }
+        var changes = 0, area = 0
+        for y in 0..<8 {
+            for x in 0..<10 {
+                let u = (CGFloat(x)+0.5)/10, v = (CGFloat(y)+0.5)/8
+                let l = left.contains(CGPoint(x:first.minX+u*first.width,y:first.minY+v*first.height))
+                let r = right.contains(CGPoint(x:second.minX+u*second.width,y:second.minY+v*second.height))
+                if l != r { changes += 1 }
+                if l { area += 1 }
+                if changes > 6 { return false }
+            }
+        }
+        return (14...66).contains(area)
+    }
+
+    func refineFilm(_ page:inout Beat,screen:CGSize) {
+        let ids = page.panels
+        guard page.layout.isFilm || page.layout == .parallel, ids.count >= 4, page.nativeCell == nil,
+              let slots = page.layout.slots(ids,size:screen), slots.count == ids.count else { return }
+        let start = page.layout == .parallel ? 0 : page.layout == .film ? 1 : 2
+        var prior = [(Int,CGRect,CGFloat)]()
+        for j in start..<ids.count {
+            let key = ids[j], id = Self.source(key), shot = shots[id]
+            if page.layout == .parallel && key >= 0 { continue }
+            guard let box = page.matched[key], let old = page.pageCrops[key],
+                  let size = shot.nativeSize, box.width > 0, box.height > 0,
+                  !shot.standalone, shot.legibilityLoss(box) <= 0.30 else { continue }
+            let cell = slots[j], ratio = cell.width/cell.height/shot.aspect
+            let span = max(box.width,box.height*ratio)
+            let priorSize = span/old.width
+            let duplicate = prior.contains { item in
+                min(item.2,priorSize) > max(item.2,priorSize)*0.80 &&
+                    similarDetail(id,old,item.0,item.1)
+            }
+            let goal:CGFloat = duplicate ? 0.81 : min(0.71,max(0.53,prior.first?.2 ?? 0.62))
+            let cap = page.detailCeilings[key] ?? zoom
+            let width = max(span/goal,cell.width/size.width,max(1,ratio)/max(1,cap))
+            let height = width/ratio
+            var selected = old
+            if width <= 1, height <= 1, width < old.width*(duplicate ? 0.82 : 0.94) {
+                let c = CGRect(x:max(0,min(1-width,box.midX-width/2)),
+                               y:max(0,min(1-height,box.midY-height/2)),width:width,height:height)
+                let protected = shot.faces + shot.portraitBounds + [shot.interaction].compactMap { $0 }.filter { $0.intersects(box) }
+                if c.contains(box), protected.allSatisfy({ !c.intersects($0) || c.contains($0) }),
+                   shot.cropLoss(box,crop:c,pixels:cell.size) < 0.32 {
+                    selected = c
+                    page.pageCrops[key] = c
+                }
+            }
+            prior.append((id,selected,span/selected.width))
+        }
+    }
+}
+
+extension SequenceLabPlan.Beat {
+    func echoes(_ next:Self) -> Bool {
+        guard panels.count == 2, next.panels.count == 2, sourceSet.count == 2,
+              sourceSet == next.sourceSet, panels.allSatisfy({ $0 >= 0 }),
+              next.panels.allSatisfy({ $0 >= 0 }) else { return false }
+        for beat in [self,next] {
+            guard !beat.replay, !beat.inspection, beat.nativeCell == nil, beat.cut == nil,
+                  beat.destination == nil, !beat.layout.overlay, !beat.settled else { return false }
+        }
+        let unit = CGRect(x:0,y:0,width:1,height:1)
+        for id in panels {
+            let a = (pageCrops[id] ?? unit).intersection(unit)
+            let b = (next.pageCrops[id] ?? unit).intersection(unit)
+            let shared = a.intersection(b)
+            guard !shared.isEmpty, shared.width*shared.height >= 0.67*max(a.width*a.height,b.width*b.height) else { return false }
+            if let x = matched[id], let y = next.matched[id], !SequenceLabPlan.similar(x,y,threshold:0.55) { return false }
+        }
+        return true
+    }
+}

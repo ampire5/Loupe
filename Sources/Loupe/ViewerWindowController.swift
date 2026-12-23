@@ -422,6 +422,8 @@ import UniformTypeIdentifiers
         super.init(window: window)
         NotificationCenter.default.addObserver(self, selector: #selector(syncMontagePreferences),
                                                name: MontageOptions.changed, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(personMasksReady(_:)),
+                                               name: ThumbnailStore.personMasksReady, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(cameraLabelsChanged(_:)),
                                                name: ThumbnailStore.passiveLabelsChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(refreshCameraLabels),
@@ -469,6 +471,10 @@ import UniformTypeIdentifiers
         }
         viewerView.contextChanged = { [weak self] in
             self?.viewerToolbar.updateContext($0)
+            if let self { viewerToolbar.updateCollage(viewerView.montageOptions, available: montageAvailable) }
+            self?.singleCaption = nil
+            self?.syncTransport()
+            self?.applyContextStatus()
             self?.folderSlots?.refreshContext()
         }
         viewerView.contextOptionsChanged = { [weak self] in
@@ -4595,6 +4601,9 @@ import UniformTypeIdentifiers
             }
         }
         guard showsTransport else {
+            let idle = MontageReadout(playing:false,panels:1)
+            viewerToolbar.updateTransport(idle)
+            statsBar.updateTransport(idle)
             clockTask?.cancel()
             clockTask = nil
             montageCue.isHidden = true
@@ -4613,12 +4622,13 @@ import UniformTypeIdentifiers
         }
     }
 
+    private var lastPanelScale:CGFloat?
     private func updateCutClock() -> Bool {
         let sample = viewerView.montageReadout(at: CACurrentMediaTime())
         viewerToolbar.updateTransport(sample)
         statsBar.updateTransport(sample)
         let next = viewerView.singleCaption(sample)
-        if singleCaption != next {
+        if singleCaption != next || lastPanelScale != viewerView.visiblePanelScale {
             singleCaption = next
             applyContextStatus()
         }
@@ -4629,7 +4639,7 @@ import UniformTypeIdentifiers
         guard var status = ordinaryStatus else { return }
         let settings = viewerView.contextSettings
         let report = viewerView.contextReport
-        let mode = report?.replay == true ? "Best Moments" : ["Single", "Window", viewerView.contextEditTitle][settings.mode]
+        let mode = report?.replay == true ? "Best Moments" : ["Single", "Window", viewerView.contextEditTitle, "Classic"][settings.mode]
         var step = ""
         if let report, !report.numbers.isEmpty, settings.mode != 0 || report.total > 1 {
             if settings.mode != 0 { status.title = report.title }
@@ -4645,8 +4655,16 @@ import UniformTypeIdentifiers
             let theme = caption.theme.flatMap { $0.isEmpty ? nil : String($0.prefix(32)) }
             status.note = [caption.title, theme, position].compactMap { $0 }.joined(separator: " · ")
         }
+        lastPanelScale = viewerView.visiblePanelScale
+        if let scale = lastPanelScale, scale.isFinite, scale > 0 {
+            status.zoomDetails?.scale = scale
+            let text = String(format:scale < 0.1 ? "%.1f%%" : "%.0f%%",scale*100)
+            status.compactZoom = text
+            if let i = status.facts.firstIndex(where:{ $0.kind == .zoom }) { status.facts[i] = .init(.zoom,text) }
+        }
+        status.zoomDetails?.cinematic = !settings.isClassic && effectiveConfig.cinematicMotion
         statsBar.update(status, director: director)
-        viewerToolbar.updateStatus(status, zoomMode:(session.zoomTarget ?? session.transform).mode, director: director)
+        viewerToolbar.updateStatus(status, zoomMode:lastPanelScale == nil ? (session.zoomTarget ?? session.transform).mode : nil, director: director)
     }
 
     private func updateStatus() {
@@ -4654,7 +4672,7 @@ import UniformTypeIdentifiers
         // Camera begin and end publish their own updates. Avoid solving every group on every frame.
         if !viewerView.isCinematicRouteInProgress { folderSlots?.refreshSmartZoom() }
         var status = session.imageStatus
-        status.zoomDetails?.cinematic = effectiveConfig.cinematicMotion
+        status.zoomDetails?.cinematic = !viewerView.contextSettings.isClassic && effectiveConfig.cinematicMotion
         if !isShowingHome, !status.stale, status.photo != nil, status.photo == session.entry?.url {
             status.upscale = viewerView.upscaleStatus
         }
@@ -6694,13 +6712,14 @@ import UniformTypeIdentifiers
     }
 
     private func resumeSmartZoom() {
-        setSmartZoomMode(preferredSmartMode, play: effectiveConfig.cinematicMotion)
+        setSmartZoomMode(preferredSmartMode, play: !viewerView.contextSettings.isClassic && effectiveConfig.cinematicMotion)
     }
 
     private func selectZoomWorkflow(_ workflow: ZoomWorkflow) {
         pausePhotoShowForInput()
         guard workflow != .manual else { setSmartZoomMode(.off); return }
         let play = workflow == .cinema
+        if play && viewerView.contextSettings.isClassic { viewerView.setPhotoContext(0) }
         if let profile = effectiveConfig.selectedCameraProfile {
             let value = play ? "yes" : "no"
             let stored = profile.camera["cinematic-motion"] ?? folderConfig(folder).config.text(forKey: "cinematic-motion")
@@ -6731,7 +6750,7 @@ import UniformTypeIdentifiers
             viewerView.holdSmartZoomView()
             if mode != .off { viewerView.frameSubjectNow() }
         }
-        let workflow = ZoomWorkflow(mode: mode, cinematic: effectiveConfig.cinematicMotion)
+        let workflow = ZoomWorkflow(mode: mode, cinematic: !viewerView.contextSettings.isClassic && effectiveConfig.cinematicMotion)
         toast.show(mode == .off ? "Manual zoom · SmartZoom profile retained" : "\(workflow.title) · \(mode.title) · \(ZoomRules(config: effectiveConfig).detector?.name ?? "Vision")")
     }
 
@@ -6794,7 +6813,7 @@ import UniformTypeIdentifiers
     }
 
     private var montageAvailable: Bool {
-        (session.cinematicVisit != nil || viewerView.contextSettings.mode != 0) && !isShowingHome && !isShowingComparison
+        !viewerView.contextSettings.isClassic && (session.cinematicVisit != nil || viewerView.contextSettings.usesSequence) && !isShowingHome && !isShowingComparison
     }
 
     private var preferredPhotoTransition: PhotoTransitionStyle {
@@ -6824,6 +6843,11 @@ import UniformTypeIdentifiers
     @objc private func refreshCameraLabels() {
         session.prefetchActions(force:true)
         viewerView.invalidateEventMap()
+    }
+
+    @objc nonisolated private func personMasksReady(_ note:Notification) {
+        guard let directory = note.object as? URL else { return }
+        Task { @MainActor [weak self] in self?.viewerView.refreshMasks(in:directory) }
     }
 
     @objc nonisolated private func cameraLabelsChanged(_ note: Notification) {
