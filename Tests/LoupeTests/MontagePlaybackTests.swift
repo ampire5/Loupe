@@ -842,6 +842,27 @@ extension MontagePlaybackTests {
 }
 
 extension MontagePlaybackTests {
+    @Test func changingGuardKeepsThePageAndRestoresTheDirectorsCrop() throws {
+        var scene = MontageEdit.Scene()
+        scene.targets = [0.15,0.5,0.85].map { CGRect(x:$0-0.05,y:$0-0.06,width:0.1,height:0.12) }
+        let boxes = SubjectBoxes(faces:[],people:[],objects:scene.targets,saliency:[])
+        let player = MontagePlayback()
+        let screen = ViewTransform(imageSize:CGSize(width:6000,height:4000),viewSize:CGSize(width:3072,height:1728))
+        player.configure(url:url,view:screen,smart:true,options:.init(panels:0),camera:.init(),detail:.study,
+                         guardLimit:.init(level:.off),nativeLosses:scene.targets.map { ($0,1.0) },
+                         boxes:{ boxes },analyze:{ _ in scene })
+        #expect(player.stepSingle(1))
+        let planned = try #require(player.frame)
+        let count = player.singleFrames.count
+        player.updateGuard(.init(level:.strict,pitch:0.24))
+        #expect(player.singlePosition == 1)
+        #expect(player.singleFrames.count == count)
+        #expect(player.frame?.panels.map(\.rect) == planned.panels.map(\.rect))
+        #expect(player.guardReport.text.contains("→"))
+        player.updateGuard(.init(level:.off))
+        #expect(player.frame?.panels == planned.panels)
+    }
+
     @Test func singleStudyPreservesPhotographAndReversesWithinTheVisit() throws {
         let unit = CGRect(x:0,y:0,width:1,height:1)
         var scene = MontageEdit.Scene()
@@ -882,6 +903,14 @@ extension MontagePlaybackTests {
         for detail in [ContextSettings.Detail.balanced,.study] {
             let frames = SequenceLabPlan.singleFrames(url:url,view:screen,scene:scene,boxes:boxes,
                                                        options:.init(panels:0),detail:detail)
+            let guarded = SequenceLabPlan.singleFrames(url:url,view:screen,scene:scene,boxes:boxes,
+                options:.init(panels:0),detail:detail,guardLimit:.init(level:.strict),nativeLosses:[(face,1)])
+            #expect(guarded.map { $0.panels.map(\.rect) } == frames.map { $0.panels.map(\.rect) })
+            for (before,after) in zip(frames,guarded) {
+                for (planned,shown) in zip(before.panels,after.panels) {
+                    #expect(shown.source.insetBy(dx:-0.00001,dy:-0.00001).contains(planned.source))
+                }
+            }
             let first = try #require(frames.first)
             #expect(first.panels[0].source.contains(unit))
             #expect(first.panels.dropFirst().contains { $0.source.contains(face) })

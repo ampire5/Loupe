@@ -279,6 +279,8 @@ extension PassiveLibraryTests {
         await store.pausePassiveLibrary(true)
         await show(b,3)
         #expect(await store.passive.focus.map(\.position) == [5])
+        await store.prioritizeContextPreviews([b[9],b[9],b[2],b[8],b[11],a[10]])
+        #expect(await store.passive.focus.map(\.url) == [b[9],b[8],b[11]])
         #expect(await trace.cancelled == 1)
         #expect(await trace.batches.dropFirst().first?.first == 2)
         #expect(try await store.libraryLabels(minimum:0.5)["running"] == 5)

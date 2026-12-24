@@ -34,6 +34,12 @@ import LoupeRender
     private var nextProbe:Task<Void,Never>?
     private var lastProbe:URL?
 
+    // Only an explicit guard edit may adopt a later measurement for this stop.
+    func refreshSingleQuality(_ url:URL) -> [(CGRect,Double)] {
+        if let latest = native[url] { singleFrozen[url] = latest }
+        return singleFrozen[url] ?? []
+    }
+
     func singleQuality(_ list:Playlist,cache:ImageCache<MetalPyramidLoader>) -> [(CGRect,Double)] {
         guard list.listingID == listingID, let snapshot else { return [] }
         let url = list.current
@@ -41,9 +47,9 @@ import LoupeRender
         if lastProbe != url {
             lastProbe = url
             nextProbe?.cancel()
-            let candidates = [list.index+1,list.index-1].compactMap { i -> SequenceLabPlan.Shot? in
+            let candidates = [list.index+1,list.index-1,list.index].compactMap { i -> SequenceLabPlan.Shot? in
                 guard let shot = snapshot.shot(i+1), !shot.lenses.isEmpty, native[shot.url] == nil,
-                      singleFrozen[shot.url] == nil else { return nil }
+                      i == list.index || singleFrozen[shot.url] == nil else { return nil }
                 return shot
             }
             nextProbe = Task(priority:.utility) { [weak self] in

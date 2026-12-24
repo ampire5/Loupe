@@ -60,6 +60,7 @@ struct ContextSettings: Equatable, Sendable, Codable {
     // A missing value selects the current director for existing profiles.
     var referenceDirector:Bool?
     var coverage:Coverage?
+    var artifactLimit:DetailLimit.Level?
     var closeRate = CloseRate.normal
     var nativeRate = NativeRate.normal
     var mix = Mix.balanced
@@ -88,6 +89,7 @@ struct ContextSettings: Equatable, Sendable, Codable {
         value.referenceDirector = (saved["referenceDirector"] as? Bool) == true ? true : nil
         value.coverage = (saved["coverage"] as? Int).flatMap(Coverage.init(rawValue:))
         value.closeRate = CloseRate(rawValue:saved["closeRate"] as? String ?? "") ?? .normal
+        value.artifactLimit = (saved["artifactLimit"] as? String).flatMap(DetailLimit.Level.init(rawValue:))
         value.nativeRate = NativeRate(rawValue:saved["nativeRate"] as? String ?? "") ?? .normal
         value.mix = Mix(rawValue:saved["mix"] as? String ?? "") ?? .balanced
         value.accent = Accent(rawValue:saved["accent"] as? String ?? "") ?? .automatic
@@ -99,7 +101,7 @@ struct ContextSettings: Equatable, Sendable, Codable {
 
     func save(to defaults: UserDefaults) {
         defaults.set(["referenceDirector":referenceDirector == true,"coverage":coverage?.rawValue ?? 0,"width":width,"detail":detail.rawValue,"bestMoments":bestMoments,"shape":shape.rawValue,
-                      "closeRate":closeRate.rawValue,"nativeRate":nativeRate.rawValue,"mix":mix.rawValue,"accent":accent.rawValue,"hold":hold.rawValue],forKey:Self.key)
+                      "artifactLimit":artifactLimit?.rawValue ?? "","closeRate":closeRate.rawValue,"nativeRate":nativeRate.rawValue,"mix":mix.rawValue,"accent":accent.rawValue,"hold":hold.rawValue],forKey:Self.key)
     }
 }
 
@@ -110,6 +112,7 @@ struct ContextReadout: Equatable {
     var total = 0
     var panels = [String]()
     var caption: DirectorCaption?
+    var zoomGuard = DetailLimit.Report()
 
     var title: String {
         guard !numbers.isEmpty else { return "" }

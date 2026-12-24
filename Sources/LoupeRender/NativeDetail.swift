@@ -57,23 +57,54 @@ package actor NativeDetail {
         }.map { max(0,min(1,1-$0)) }
     }
 
-    private static func strength(_ bytes:UnsafeRawPointer,side:Int,stride:Int) -> Double {
+    static func strength(_ bytes:UnsafeRawPointer,side:Int,stride:Int) -> Double {
         let p = bytes.assumingMemoryBound(to:UInt8.self)
         func luma(_ i:Int) -> Int { (Int(p[i])+2*Int(p[i+1])+Int(p[i+2]))/4 }
         var gradient = 0, curvature = 0
+        // Mixed differences reject noise that would otherwise score as sharp.
+        // Look for repeated 8-pixel seams in either axis, independent of phase.
+        var mixed = 0, variation = 0
+        var columns = [Int](repeating:0,count:side), rows = columns
         for y in 1..<(side-1) {
             for x in 1..<(side-1) {
                 let i = y*stride+x*4
                 let l = luma(i-4), r = luma(i+4), t = luma(i-stride), b = luma(i+stride)
+                let v = luma(i), dx = abs(r-v), dy = abs(b-v)
+                variation += dx+dy
+                mixed += abs(v-r-b+luma(i+stride+4))
+                columns[x] += dx
+                rows[y] += dy
                 let g = abs(l-r)+abs(t-b)
                 guard g >= 12 else { continue }
-                let c = 2*luma(i)
+                let c = 2*v
                 gradient += g
                 curvature += min(g,abs(l+r-c)+abs(t+b-c))
             }
         }
         // Weak natural texture alone is inconclusive. Never veto a shot on it.
-        guard gradient > 600 else { return 0.72 }
-        return min(1,Double(curvature)/Double(gradient)*2.6)
+        let n = Double((side-2)*(side-2))
+        let residual = Double(mixed)/n
+        let ratio = Double(mixed)/Double(max(1,variation))
+        let noise = min(1,max(0,(ratio-0.42)/0.28))*min(1,max(0,(residual-4)/13))
+        func blocking(_ lines:[Int]) -> Double {
+            let total = lines.reduce(0,+)
+            guard total > 0 else { return 0 }
+            var worst = 0.0
+            for phase in 0..<8 {
+                var j = phase, sum = 0, hits = 0
+                while j < side {
+                    sum += lines[j]
+                    if lines[j] > 4*(side-2) { hits += 1 }
+                    j += 8
+                }
+                if hits >= 3 {
+                    worst = max(worst,(Double(sum)/Double(total)-0.32)*1.6)
+                }
+            }
+            return min(1,worst)
+        }
+        let defects = max(noise,blocking(columns),blocking(rows))
+        let detail = gradient > 600 ? min(1,Double(curvature)/Double(gradient)*2.6) : 0.72
+        return min(detail,1-0.86*defects)
     }
 }

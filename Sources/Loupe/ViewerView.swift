@@ -508,6 +508,7 @@ import UniformTypeIdentifiers
         guard let list = session.playlist, montage.owner == list.current, !montage.singleFrames.isEmpty,
               contextDebug || montage.singleFrames.count > 1 else { publishContext(nil); return }
         var report = ContextReadout(numbers:[list.index+1], step:montage.singlePosition+1,total:montage.singleFrames.count)
+        report.zoomGuard = montage.guardReport
         if contextDebug, let frame = montage.frame {
             report.panels = frame.panels.enumerated().map { index,tile in
                 let r = tile.source
@@ -553,7 +554,7 @@ import UniformTypeIdentifiers
                           camera: cinematicConfiguration,
                           detail: MissionWorkspace.contextEditorEnabled && contextSettings.mode == 0 ? contextSettings.detail : nil,
                           coverage: contextSettings.mode == 0 ? contextSettings.coverage : nil,
-                          quality: singleEvent?.1.quality, foreground:singleEvent?.1.instances,
+                          guardLimit:detailLimit, quality: singleEvent?.1.quality, foreground:singleEvent?.1.instances,
                           nativeLosses: contextSettings.mode == 0 && MissionWorkspace.contextEditorEnabled
                               ? session.playlist.map { eventIndex.singleQuality($0,cache:session.cache) } ?? [] : [],
                           boxes: { session.subjectBoxes(url) }, analyze: montageScene)
@@ -801,7 +802,8 @@ import UniformTypeIdentifiers
             || settings.mix != contextSettings.mix || settings.accent != contextSettings.accent
         let shapeChanged = settings.shape != contextSettings.shape
         let replayChanged = settings.bestMoments != contextSettings.bestMoments
-        let preferencesChanged = geometryChanged || shapeChanged || replayChanged || settings.hold != contextSettings.hold
+        let guardChanged = settings.artifactLimit != contextSettings.artifactLimit
+        let preferencesChanged = guardChanged || geometryChanged || shapeChanged || replayChanged || settings.hold != contextSettings.hold
         let timelineChanged = geometryChanged || replayChanged || settings.stages != contextSettings.stages
         contextSettings = settings
         if remember && preferencesChanged && MissionWorkspace.contextEditorEnabled {
@@ -811,6 +813,12 @@ import UniformTypeIdentifiers
         if switching { lastSingleIndex = nil; setPhotoContext(settings.mode, remember: remember) }
         else {
             if timelineChanged { contextCanvas?.configure(settings) }
+            else if guardChanged {
+                contextCanvas?.refreshZoomGuard()
+                if settings.mode == 0, let url = montage.owner {
+                    montage.updateGuard(detailLimit,latest:eventIndex.refreshSingleQuality(url))
+                }
+            }
             else if shapeChanged { contextCanvas?.refreshReport() }
             if !settings.usesSequence { sessionDidChange() }
             contextOptionsChanged?()
@@ -1371,6 +1379,8 @@ import UniformTypeIdentifiers
     // MARK: Input
 
     /// Physical pixels per point of the window the view is in.
+    private var pixelPitch = DetailLimit().pitch
+    var detailLimit:DetailLimit { DetailLimit(level:contextSettings.artifactLimit ?? .normal,pitch:pixelPitch) }
     private var backing: CGFloat { window?.backingScaleFactor ?? 1 }
 
     /// Event location in the transform's space: physical pixels, origin top-left, y down.
@@ -2466,6 +2476,7 @@ import UniformTypeIdentifiers
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        pixelPitch = DetailLimit.pitch(on:window?.screen)
         cancelPhotoTransition()
         longImageRepeatAtEdge = nil
         let center = NotificationCenter.default
@@ -2518,6 +2529,7 @@ import UniformTypeIdentifiers
     }
 
     @objc private func windowDidChangePhotoScreen(_ notification: Notification) {
+        pixelPitch = DetailLimit.pitch(on:window?.screen)
         cancelPhotoTransition()
         renderLoop.invalidatePhotoTransitionOutput()
     }
@@ -4543,6 +4555,7 @@ import UniformTypeIdentifiers
 
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
+        pixelPitch = DetailLimit.pitch(on:window?.screen)
         syncDrawableSize()
     }
 

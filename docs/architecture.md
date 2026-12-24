@@ -347,7 +347,10 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
    An optional LibraryPriorityExecutable handles one independent per-image
    LibraryPriorityProvider from LibraryRequiredProviders. PriorityPreview queues
    only missing scores for the selected item, then up to two neighbors on either
-   side in viewer order. The normal thumbnail generator supplies the JPEGs.
+   side in viewer order. Window and Story also submit the key viewer’s actual
+   sources and forecast (up to five distinct files in one directory), even
+   if masks are complete. This independent pass does not reorder temporal
+   providers. The normal thumbnail generator supplies the JPEGs.
    After a 200 ms settling period the shared worker can use ready previews
    before unrelated thumbnail jobs finish. Its short neural-engine pass can
    run during a camera move. It retains an in-flight neighbor on a step and
@@ -1230,14 +1233,21 @@ its dimensions match the oriented source. It waits for frame traffic to
 subside and issues a single small asynchronous blit on the upload queue.
 It never initiates file reads, pyramid upgrades or synchronous GPU waits.
 One probe is admitted across windows. The caller keeps only region scores.
-ViewerEventIndex checks neighbors for Single. SequenceLab checks the
+ViewerEventIndex checks neighbors then the current source for Single. SequenceLab checks the
 displayed and upcoming cached sources for Window and Story. A reset or
 close cancels the corresponding work. The first visit to an inspection
 freezes even a missing measurement. DetailHistory identifies a stop by
-grid number and script position, storing overrides by panel slot because
-the window can rebase its indices. A later score has no render callback.
-An optional insert can use a sharper target. A mandatory inspection can
-reduce its zoom. Explicit zoom and panel framing retain priority.
+grid number and script position, storing evidence by source URL because
+the window can rebase its indices. A later
+score has no render callback. NativeDetail discounts incoherent variation
+and repeated block boundaries. DetailLimit applies the profile’s Zoom guard
+to local evidence at the projected backing scale, using a cached estimate of
+display pixel pitch. Native patches use the corrected crop before dispatch.
+Single applies the same limit after accepting the composition. Native
+scores never rank or substitute targets. An explicit guard edit may adopt
+newly available evidence and reproject the same stop. ContextReadout
+reports requested and shown pixel percentages to the Collage panel. Explicit zoom, registered spreads and panel
+framing retain priority. Off keeps ordinary thumbnail quality rules.
 
 SequenceLab prepares the next composition at its estimated pixel demand
 using the same aggregate budget as refinement. New sources take precedence

@@ -4,6 +4,27 @@ import Testing
 @testable import LoupeRender
 
 @Suite struct NativeDetailTests {
+    @Test func grainAndBlockBoundariesAreNotSharpDetail() {
+        func score(_ sample:(Int,Int)->UInt8) -> Double {
+            var bytes = [UInt8]()
+            for y in 0..<32 {
+                for x in 0..<32 {
+                    let v = sample(x,y)
+                    bytes += [v,v,v,255]
+                }
+            }
+            return bytes.withUnsafeBytes { NativeDetail.strength($0.baseAddress!,side:32,stride:128) }
+        }
+        var state:UInt32 = 123
+        #expect(score { _,_ in
+            state = state &* 1664525 &+ 1013904223
+            return UInt8(96+(state >> 26))
+        } < 0.4)
+        #expect(score { x,y in (x/8+y/8)%2 == 0 ? 120 : 142 } < 0.4)
+        #expect(score { x,_ in x < 16 ? 60 : 195 } > 0.9)
+        #expect(score { _,_ in 120 } > 0.7)
+    }
+
     @Test func readsAcrossTileBoundariesAndRejectsAnEvictedNativeLevel() async throws {
         let image = try await TiledImage.make(from:TestImages.synthetic(1024,512) { x,_ in
             let ramp = sin(Double(x)*Double.pi/16)

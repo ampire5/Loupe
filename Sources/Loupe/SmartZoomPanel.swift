@@ -327,6 +327,9 @@ import LoupeCore
     private let coverageMenu = NSPopUpButton()
     private lazy var coverageRow = row("Screen fill",coverageMenu)
     private let closeRateMenu = NSPopUpButton()
+    private let limitMenu = NSPopUpButton()
+    private let guardInfo = NSTextField(labelWithString:"")
+    private lazy var limitRow = row("Zoom guard",limitMenu)
     private let nativeRateMenu = NSPopUpButton()
     private let holdMenu = NSPopUpButton()
     private lazy var mixRow = row("Mix",mixMenu)
@@ -366,6 +369,8 @@ import LoupeCore
         coverageMenu.addItems(withTitles:["Off"] + ContextSettings.Coverage.allCases.map { "\($0.rawValue)%" })
         coverageMenu.toolTip = "Target screen coverage for single overviews and automatic landscape pairs. Protected subjects and resolution take priority."
         closeRateMenu.addItems(withTitles:ContextSettings.CloseRate.allCases.map(\.rawValue))
+        limitMenu.addItems(withTitles:DetailLimit.Level.allCases.map(\.rawValue))
+        limitMenu.toolTip = "Pull back automatic details when softness, grain or block edges would show at this display size. Off disables this extra limit. Manual zoom is unchanged."
         nativeRateMenu.addItems(withTitles:ContextSettings.NativeRate.allCases.map(\.rawValue))
         holdMenu.addItems(withTitles:ContextSettings.Hold.allCases.map(\.rawValue))
         mixMenu.toolTip = "Balance screen area and viewing time across themes in Detailed and Study. Profile only keeps the original edit."
@@ -385,7 +390,7 @@ import LoupeCore
         level.widthAnchor.constraint(equalToConstant: 60).isActive = true
         depth.setContentHuggingPriority(.defaultLow, for: .horizontal)
         for (control, name) in [(contextMode as NSControl, "Context"), (widthMenu, "Window size"), (directorMenu, "Director"), (shapeMenu, "Two panels"),
-                                (theme, "Themes"), (coverageMenu, "Screen fill"), (mixMenu, "Mix"), (accentMenu, "Focus"), (closeRateMenu, "Close-ups"), (nativeRateMenu, "Extreme"), (holdMenu, "Hold"), (depth, "Detail"), (debugShots, "Show shot details")] {
+                                (theme, "Themes"), (coverageMenu, "Screen fill"), (mixMenu, "Mix"), (accentMenu, "Focus"), (closeRateMenu, "Close-ups"), (nativeRateMenu, "Extreme"), (limitMenu, "Zoom guard"), (holdMenu, "Hold"), (depth, "Detail"), (debugShots, "Show shot details")] {
             control.identifier = .init("context." + name.lowercased().replacingOccurrences(of: " ", with: "-"))
             control.setAccessibilityLabel(name)
             control.target = self
@@ -402,6 +407,12 @@ import LoupeCore
         wide(mixRow,in:contextGroup)
         wide(accentRow,in:contextGroup)
         wide(nativeRateRow,in:contextGroup)
+        wide(limitRow,in:contextGroup)
+        guardInfo.font = .monospacedDigitSystemFont(ofSize:11,weight:.regular)
+        guardInfo.textColor = .secondaryLabelColor
+        guardInfo.lineBreakMode = .byTruncatingTail
+        guardInfo.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
+        wide(guardInfo,in:contextGroup)
         wide(coverageRow,in:contextGroup)
         wide(shapeRow, in: contextGroup)
         contextHint.font = .systemFont(ofSize:11)
@@ -443,6 +454,7 @@ import LoupeCore
             settings.coverage = index >= 0 ? ContextSettings.Coverage.allCases[index] : nil
         }
         if sender === closeRateMenu { settings.closeRate = ContextSettings.CloseRate.allCases[closeRateMenu.indexOfSelectedItem] }
+        if sender === limitMenu { settings.artifactLimit = DetailLimit.Level.allCases[limitMenu.indexOfSelectedItem] }
         if sender === nativeRateMenu { settings.nativeRate = ContextSettings.NativeRate.allCases[nativeRateMenu.indexOfSelectedItem] }
         if sender === holdMenu { settings.hold = ContextSettings.Hold.allCases[holdMenu.indexOfSelectedItem] }
         if sender === shapeMenu { settings.shape = ContextSettings.Shape.allCases[shapeMenu.indexOfSelectedItem] }
@@ -468,6 +480,7 @@ import LoupeCore
         replay.isHidden = settings.mode != 2
         playHighlights.isEnabled = viewer.session.playlist != nil && viewer.contextCinemaEnabled
         directorMenu.selectItem(at:settings.referenceDirector == true ? 1 : 0)
+        limitRow.isHidden = settings.isClassic
         for row in [directorRow,closeRateRow,holdRow] { row.isHidden = !settings.usesSequence }
         moreEditing.isHidden = !settings.usesSequence
         for row in [coverageRow,mixRow,accentRow,nativeRateRow,shapeRow] {
@@ -478,6 +491,7 @@ import LoupeCore
         coverageMenu.isEnabled = viewer.montageOptions.panels <= 1
         coverageMenu.selectItem(at:settings.coverage.flatMap { ContextSettings.Coverage.allCases.firstIndex(of:$0) }.map { $0+1 } ?? 0)
         closeRateMenu.selectItem(withTitle:settings.closeRate.rawValue)
+        limitMenu.selectItem(withTitle:(settings.artifactLimit ?? .normal).rawValue)
         nativeRateMenu.selectItem(withTitle:settings.nativeRate.rawValue)
         holdMenu.selectItem(withTitle:settings.hold.rawValue)
         mixMenu.isEnabled = settings.detail.explores
@@ -535,6 +549,13 @@ import LoupeCore
 
     func refreshContextReadout(_ report: ContextReadout?) {
         guard section.selectedSegment == 3 else { return }
+        guardInfo.isHidden = limitRow.isHidden
+        let status = limitMenu.titleOfSelectedItem == DetailLimit.Level.off.rawValue
+            ? "Off · Director’s zoom" : report?.zoomGuard.text ?? "No automatic detail"
+        if guardInfo.stringValue != status {
+            guardInfo.stringValue = status
+            guardInfo.toolTip = status + "\nRequested → shown, as a percentage of original pixels."
+        }
         let rows = report?.panels ?? []
         shotInfo.isHidden = debugShots.state != .on || rows.isEmpty
         if !shotInfo.isHidden {

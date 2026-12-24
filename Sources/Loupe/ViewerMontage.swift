@@ -667,6 +667,7 @@ final class MontageFlight: ViewerMotion {
     private var timing: MontageTiming?
     var duration: Double { timing?.duration ?? 0 }
 
+    private var viewingLimit = DetailLimit()
     private var viewingCoverage: ContextSettings.Coverage?
     private var viewingDetail: ContextSettings.Detail?
     private var viewingMask: ForegroundMap?
@@ -674,6 +675,43 @@ final class MontageFlight: ViewerMotion {
     private var nativeLosses = [(CGRect,Double)]()
     private(set) var singleFrames = [MontageFrame]()
     private(set) var singlePosition = 0
+    private struct GuardCell {
+        let page:Int, cell:Int, planned:CGRect, target:CGRect
+        var loss:Double?
+    }
+    private var guardCells = [GuardCell]()
+    var guardReport:DetailLimit.Report {
+        var report = DetailLimit.Report()
+        guard let transform, let frame, !playing, singleFrames.indices.contains(singlePosition),
+              frame.panels == singleFrames[singlePosition].panels else { return report }
+        for item in guardCells where item.page == singlePosition && frame.panels.indices.contains(item.cell) {
+            let tile = frame.panels[item.cell]
+            report.record(cell:item.cell,planned:item.planned,shown:tile.source,image:transform.imageSize,
+                          pixels:tile.rect.size,loss:item.loss)
+        }
+        return report
+    }
+
+    func updateGuard(_ limit:DetailLimit, latest:[(CGRect,Double)] = []) {
+        viewingLimit = limit
+        guard let transform, !playing, !pending, singleFrames.indices.contains(singlePosition) else { return }
+        let automatic = frame?.panels == singleFrames[singlePosition].panels
+        if !latest.isEmpty { nativeLosses = latest }
+        for j in guardCells.indices {
+            let target = guardCells[j].target
+            if let value = latest.first(where:{ SequenceLabPlan.similar($0.0,target,threshold:0.76) }) {
+                guardCells[j].loss = value.1
+            }
+            let item = guardCells[j]
+            let tile = singleFrames[item.page].panels[item.cell]
+            let crop = limit.adjusted(item.planned,image:transform.imageSize,pixels:tile.rect.size,loss:item.loss ?? 0)
+            singleFrames[item.page].panels[item.cell] = MontageTile(rect:tile.rect,source:crop)
+        }
+        if automatic {
+            frame = singleFrames[singlePosition]
+            dirty = true
+        }
+    }
 
     func stepSingle(_ delta: Int) -> Bool {
         let next = singlePosition + delta
@@ -695,6 +733,7 @@ final class MontageFlight: ViewerMotion {
         }
         stop()
         dirty = dirty || frame != nil
+        guardCells.removeAll()
         singleFrames = []
         singlePosition = 0
         frame = nil
@@ -714,11 +753,11 @@ final class MontageFlight: ViewerMotion {
     }
 
     func configure(url: URL, view: ViewTransform, smart: Bool, options: MontageOptions,
-                   camera: CinematicController.Configuration, detail: ContextSettings.Detail? = nil, coverage: ContextSettings.Coverage? = nil, quality: CropQuality? = nil, foreground:ForegroundMap? = nil, nativeLosses:[(CGRect,Double)] = [], boxes: () -> SubjectBoxes?,
+                   camera: CinematicController.Configuration, detail: ContextSettings.Detail? = nil, coverage: ContextSettings.Coverage? = nil, guardLimit:DetailLimit = .init(), quality: CropQuality? = nil, foreground:ForegroundMap? = nil, nativeLosses:[(CGRect,Double)] = [], boxes: () -> SubjectBoxes?,
                    analyze: (SubjectBoxes) -> MontageEdit.Scene) {
         let changed = owner != url || transform?.imageSize != view.imageSize || self.smart != smart
             || self.options.pose != options.pose || self.options.context != options.context
-            || self.camera != camera || viewingDetail != detail || viewingCoverage != coverage
+            || self.camera != camera || viewingDetail != detail || viewingCoverage != coverage || viewingLimit != guardLimit
         let sizeChanged = view.viewSize != transform?.viewSize
         if !changed && !sizeChanged && options == self.options { return }
         var retimed = self.options
@@ -778,6 +817,7 @@ final class MontageFlight: ViewerMotion {
             self.camera = camera
             viewingDetail = detail
             viewingCoverage = coverage
+            viewingLimit = guardLimit
             viewingQuality = quality
             viewingMask = foreground
             self.nativeLosses = nativeLosses
@@ -854,12 +894,16 @@ final class MontageFlight: ViewerMotion {
         }
         let edge = MontageEdit.seam(options.softness,view.viewSize.height,0.04)
         scene.plannedInserts = []
+        guardCells.removeAll()
         singleFrames = []
         singlePosition = 0
         if !play, smart, let viewingDetail, let owner, template.isEmpty, options.keepLayout != true,
            automatic || (options.panels == 1 && viewingDetail.explores) {
             singleFrames = SequenceLabPlan.singleFrames(url:owner,view:view,scene:scene,boxes:analysis,
-                options:options,detail:viewingDetail,coverage:viewingCoverage,offset:takeOffset,quality:viewingQuality,foreground:viewingMask,nativeLosses:nativeLosses)
+                options:options,detail:viewingDetail,coverage:viewingCoverage,guardLimit:viewingLimit,offset:takeOffset,quality:viewingQuality,foreground:viewingMask,nativeLosses:nativeLosses) {
+                    page,cell,crop,target,loss in
+                    guardCells.append(GuardCell(page:page,cell:cell,planned:crop,target:target,loss:loss))
+                }
         }
         var still: MontageFrame
         while true {

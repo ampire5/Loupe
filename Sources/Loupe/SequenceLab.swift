@@ -945,6 +945,15 @@ import LoupeRender
         status.frame = CGRect(x:12,y:max(0,bounds.height/2-12),width:max(0,bounds.width-24),height:24)
         drawBeat(animated: false)
     }
+    func refreshZoomGuard() {
+        guard readyForMotion, !loading, beats.indices.contains(position), let viewer, !bounds.isEmpty else { return }
+        let page = beats[position]
+        let slots = pageSlots(page,ids:page.panels,layout:page.layout,size:convertToBacking(bounds).size)
+        detailHistory.prepare(&beats[position],step:position,shots:plan.shots,slots:slots,limit:viewer.detailLimit,refresh:true)
+        stageRegion(regionRequest(beats[position]),visible:true)
+        drawBeat(animated:false)
+    }
+
     func refreshReport() { if readyForMotion { drawBeat(animated:false) } }
 
     func close() {
@@ -1103,8 +1112,10 @@ import LoupeRender
             if stepBy != 0 { step(stepBy) } else { seek(travel) }
             if previous != position || loading { return }
         }
-        if limit == 0 {
-            detailHistory.prepare(&beats[position],step:position,shots:plan.shots,zoom:plan.zoom,study:detail == .study)
+        if let viewer, !bounds.isEmpty {
+            let page = beats[position]
+            let slots = pageSlots(page,ids:page.panels,layout:page.layout,size:convertToBacking(bounds).size)
+            detailHistory.prepare(&beats[position],step:position,shots:plan.shots,slots:slots,limit:viewer.detailLimit)
         }
         let beat = beats[position]
         let current = regionRequest(beat)
@@ -1404,14 +1415,14 @@ import LoupeRender
             let radius = min(11,max(1,beat.reach/2))
             let nearby = (1...radius).flatMap { [beat.lead+$0*direction,beat.lead-$0*direction] }
             let order = beat.panels.map(SequenceLabPlan.source) + upcoming + nearby
-            let urls = order.compactMap { id -> URL? in
-                guard plan.shots.indices.contains(id), plan.shots[id].instances == nil else { return nil }
-                return plan.shots[id].url
-            }
+            let valid = order.filter { plan.shots.indices.contains($0) }
+            let visibleURLs = valid.map { plan.shots[$0].url }
+            let masks = valid.filter { plan.shots[$0].instances == nil }.map { plan.shots[$0].url }
             maskRequest?.cancel()
-            if !urls.isEmpty {
-                let store = viewer.session.thumbnails
-                maskRequest = Task(priority:.utility) { await store.prioritizeMasks(urls) }
+            let store = viewer.session.thumbnails
+            maskRequest = Task(priority:.utility) {
+                if !masks.isEmpty { await store.prioritizeMasks(masks) }
+                await store.prioritizeContextPreviews(visibleURLs)
             }
         }
         if regionRequest(beats[position]) == nil {
@@ -1533,6 +1544,7 @@ import LoupeRender
         let size = viewer.session.transform.viewSize
         guard size.width > 0, size.height > 0 else { return }
         var tiles = [MontageTile]()
+        var plannedLead:MontageTile?
         var sources = [TiledImage]()
         var urls = [URL]()
         geometry.removeAll(keepingCapacity:true)
@@ -1682,16 +1694,29 @@ import LoupeRender
                     scale = frame.width/(iw*safe.width)
                 }
             }
-            // Compare actual scale after fitting, face protection and the zoom cap.
+            if j == 0 { plannedLead = MontageTile(rect:destination,source:normalized) }
+            // Compare the intended shots before applying the display limit.
             // Reflow once without an inset that only shrinks the same image.
             if id < 0, layout != .parallel, beat.spread?.mask != 38, limit == 0, preset == nil, framing[id] == nil,
-               let main = tiles.first, Self.redundantInsert(main:main,rect:destination,crop:normalized,target:focus) {
+               let main = plannedLead, Self.redundantInsert(main:main,rect:destination,crop:normalized,target:focus) {
                 if layout.masked {
                     drawBeat(animated:animated,excluded:excluded,refining:refining,plainPair:true)
                     return
                 }
                 drawBeat(animated:animated,excluded:excluded.union([id]),refining:refining)
                 return
+            }
+            // The samples are frozen on entry. Moving seams, overlays registered
+            // to a silhouette and manually framed cells must keep their geometry.
+            if preset == nil, framing[id] == nil, !layout.customSpread,
+               viewer.detailLimit.level != .off, let native, let focus, scale > fit {
+                let loss = detailHistory.loss(grid:plan.shots[beat.lead].gridNumber,step:position,
+                                              url:shot.url,target:focus)
+                let pixels = CGSize(width:frame.width*backing,height:frame.height*backing)
+                let proposed = normalized
+                normalized = viewer.detailLimit.adjusted(proposed,image:native,pixels:pixels,loss:loss ?? 0)
+                report.zoomGuard.record(cell:j,planned:proposed,shown:normalized,image:native,pixels:pixels,loss:loss)
+                scale = frame.width/(iw*normalized.width)
             }
             var tile = MontageTile(rect:destination,source:normalized)
             if j == 1, layout.customSpread, let spread = beat.spread {
@@ -1823,7 +1848,7 @@ import LoupeRender
             // scheduling a second full decode for the same native insert.
             let patched = nativeRequest != nil && ids == beats[position].panels &&
                 regionRequest(beats[position]) == nativeRequest &&
-                beats[position].pageCrops[id] == crop && nativeRequest?.url == plan.shots[source].url &&
+                (beats[position].projectedNativeCrop ?? beats[position].pageCrops[id]) == crop && nativeRequest?.url == plan.shots[source].url &&
                 beats[position].nativeCell.map { beats[position].panels[$0] == id } == true
             if patched { continue }
             let pixels = max(tile.rect.width/min(crop.width,end.width),tile.rect.height/min(crop.height,end.height))
@@ -2036,7 +2061,7 @@ extension SequenceLab {
         guard let j = beat.nativeCell, beat.panels.indices.contains(j) else { return nil }
         let id = beat.panels[j], shot = plan.shots[SequenceLabPlan.source(id)]
         guard let size = shot.nativeSize, max(size.width,size.height) > 8192,
-              let crop = beat.pageCrops[id], CGRect(x:0,y:0,width:1,height:1).contains(crop) else { return nil }
+              let crop = beat.projectedNativeCrop ?? beat.pageCrops[id], CGRect(x:0,y:0,width:1,height:1).contains(crop) else { return nil }
         let request = NativeRequest(url:shot.url,size:PixelSize(width:Int(size.width),height:Int(size.height)),crop:crop)
         return request.cost <= Self.qualityBudget/2 ? request : nil
     }

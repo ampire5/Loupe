@@ -7,7 +7,8 @@ import LoupeRender
 extension SequenceLabPlan {
     static func singleFrames(url: URL, view: ViewTransform, scene: MontageEdit.Scene,
                              boxes: SubjectBoxes?, options: MontageOptions,
-                             detail: ContextSettings.Detail, coverage:ContextSettings.Coverage? = nil, offset: Int = 0, quality:CropQuality? = nil, foreground:ForegroundMap? = nil, nativeLosses:[(CGRect,Double)] = []) -> [MontageFrame] {
+                             detail: ContextSettings.Detail, coverage:ContextSettings.Coverage? = nil, guardLimit:DetailLimit = .init(), offset: Int = 0, quality:CropQuality? = nil, foreground:ForegroundMap? = nil, nativeLosses:[(CGRect,Double)] = [],
+                             record:(Int,Int,CGRect,CGRect,Double?) -> Void = { _,_,_,_,_ in }) -> [MontageFrame] {
         let screen = view.viewSize, image = view.imageSize
         let aspect = image.width/image.height
         let unit = CGRect(x:0,y:0,width:1,height:1)
@@ -55,8 +56,7 @@ extension SequenceLabPlan {
             !$0.isEmpty && max($0.width,$0.height) < 0.7 && !scene.isIsolatedHand($0)
         }
         guard !targets.isEmpty else { return [whole] }
-        if quality != nil || !nativeLosses.isEmpty {
-            shot.nativeLosses = nativeLosses
+        if quality != nil {
             shot.setQuality(quality,candidates:targets)
             let cell = CGSize(width:screen.width*0.5,height:screen.height)
             targets = shot.ranked(targets,in:cell,zoom:3.8*options.tuning.zoom,pixels:cell).map { targets[$0] }
@@ -135,6 +135,7 @@ extension SequenceLabPlan {
                 var tiles = single ? [] : [overview(cells[0])]
                 let reference = cells[0].width/overview(cells[0]).source.width
                 var proposed = [CGRect]()
+                var selected = [CGRect]()
                 for slot in cells.suffix(count) {
                     let fit = min(slot.width/image.width,slot.height/image.height)
                     // Try a translation first, then at most one extra doubling.
@@ -155,6 +156,7 @@ extension SequenceLabPlan {
                             blockedByPair = true
                             continue
                         }
+                        selected.append(target)
                         proposed.append(crop)
                         tiles.append(MontageTile(rect:slot,source:crop))
                         break
@@ -170,8 +172,18 @@ extension SequenceLabPlan {
                 }
                 let composition = frame(tiles)
                 guard !composition.repeatsView(in:screen,scene:scene) else { continue }
-                pages.append(composition)
+                // Keep all editorial decisions, including subsequent repeat
+                // checks, independent of how far the display can zoom.
                 seen += tiles.suffix(count)
+                var output = composition
+                for (j,target) in selected.enumerated() {
+                    let i = tiles.count-count+j, tile = tiles[i]
+                    let loss = nativeLosses.first { similar($0.0,target,threshold:0.76) }?.1
+                    record(pages.count,i,tile.source,target,loss)
+                    let crop = guardLimit.adjusted(tile.source,image:image,pixels:tile.rect.size,loss:loss ?? 0)
+                    output.panels[i] = MontageTile(rect:tile.rect,source:crop)
+                }
+                pages.append(output)
                 accepted = true
                 break
             }

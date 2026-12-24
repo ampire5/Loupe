@@ -769,19 +769,72 @@ extension SequenceLabTests {
         let shot = SequenceLabPlan.Shot(url:URL(fileURLWithPath:"/a.jpg"),tags:[],focus:box,pace:1,gridNumber:4)
         let original = SequenceLabPlan.Beat(lead:0,panels:[0,~0],seconds:1,chapter:"",choices:[0:0],inspection:true)
         var history = SequenceLabPlan.DetailHistory()
-        var first = original
-        history.prepare(&first,step:1,shots:[shot],zoom:4,study:true)
+        func visit(_ step:Int) -> Double {
+            var page = original
+            let cell = CGRect(x:0,y:0,width:1500,height:1500)
+            history.prepare(&page,step:step,shots:[shot],slots:[cell,cell],limit:.init())
+            return history.loss(grid:4,step:step,url:shot.url,target:box) ?? 0
+        }
+        let first = visit(1)
         history.samples[shot.url] = [(box,0.9)]
-        var second = original
-        history.prepare(&second,step:2,shots:[shot],zoom:4,study:true)
-        #expect(second.detailCeilings[~0] != nil)
-        var back = original
-        history.prepare(&back,step:1,shots:[shot],zoom:4,study:true)
-        #expect(back == first)
+        let second = visit(2)
+        #expect(first == 0 && second == 0.9)
+        #expect(visit(1) == first)
         history.samples.removeAll()
-        var forward = original
-        history.prepare(&forward,step:2,shots:[shot],zoom:4,study:true)
-        #expect(forward == second)
+        #expect(visit(2) == second)
+    }
+
+    @Test func artifactVisibilityUsesSourceCellAndMonitor() {
+        let crop = CGRect(x:0.65,y:0.1,width:0.35,height:0.35)
+        func result(_ level:DetailLimit.Level, pitch:CGFloat = 0.156, cell:CGFloat = 2100,
+                    side:CGFloat = 6000, loss:Double = 0.85) -> CGRect {
+            DetailLimit(level:level,pitch:pitch).adjusted(crop,image:CGSize(width:side,height:side),
+                pixels:CGSize(width:cell,height:cell),loss:loss)
+        }
+        #expect(result(.off) == crop)
+        #expect(result(.normal,loss:0.1) == crop)
+        #expect(result(.normal,cell:500) == crop)
+        #expect(result(.normal,side:12000) == crop)
+        #expect(result(.normal,pitch:0.09).width < result(.normal).width)
+        #expect(result(.gentle).width < result(.normal).width)
+        #expect(result(.normal).width < result(.strict).width)
+        #expect(result(.strict).contains(crop))
+        #expect(result(.strict).maxX <= 1)
+    }
+
+    @Test func nativePatchUsesStableGuardedCrop() {
+        let target = CGRect(x:0.45,y:0.45,width:0.1,height:0.1)
+        let crop = CGRect(x:0.4,y:0.4,width:0.2,height:0.2)
+        var shot = SequenceLabPlan.Shot(url:URL(fileURLWithPath:"/test.jpg"),tags:[],focus:target,pace:1,gridNumber:1)
+        shot.nativeSize = CGSize(width:10000,height:10000)
+        var page = SequenceLabPlan.Beat(lead:0,panels:[0,~0],seconds:1,chapter:"",choices:[0:0],inspection:true)
+        page.nativeCell = 1
+        page.matched[~0] = target
+        page.pageCrops[~0] = crop
+        let cell = CGRect(x:0,y:0,width:2000,height:2000)
+        var history = SequenceLabPlan.DetailHistory()
+        history.samples[shot.url] = [(target,0.9)]
+        history.prepare(&page,step:1,shots:[shot],slots:[cell,cell],limit:.init())
+        let adjusted = page.projectedNativeCrop
+        #expect(page.pageCrops[~0] == crop)
+        #expect(page.matched[~0] == target)
+        #expect((adjusted?.width ?? 0) > crop.width)
+        history.samples.removeAll()
+        history.prepare(&page,step:1,shots:[shot],slots:[cell,cell],limit:.init())
+        #expect(page.projectedNativeCrop == adjusted)
+    }
+
+    @Test func zoomGuardSurvivesLegacyAndNewSettings() throws {
+        let key = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName:key))
+        defer { defaults.removePersistentDomain(forName:key) }
+        var settings = ContextSettings.load(from:defaults)
+        #expect(settings.artifactLimit == nil)
+        settings.artifactLimit = .strict
+        settings.save(to:defaults)
+        #expect(ContextSettings.load(from:defaults).artifactLimit == .strict)
+        let data = try JSONEncoder().encode(settings)
+        #expect(try JSONDecoder().decode(ContextSettings.self,from:data).artifactLimit == .strict)
     }
 
     @Test func rejectsWeakInsertEvenWhenItPassesTheOldGainFloor() {

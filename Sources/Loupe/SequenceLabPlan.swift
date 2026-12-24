@@ -61,7 +61,6 @@ struct SequenceLabPlan: Sendable {
         var silhouette = [CGRect]()
         var outlines = [[CGRect]]()
         var poseContext = [CGRect]()
-        var nativeLosses = [(CGRect,Double)]()
         var quality:CropQuality?
         var reference:CropQuality.Sample?
 
@@ -73,9 +72,8 @@ struct SequenceLabPlan: Sendable {
         }
 
         func legibilityLoss(_ target:CGRect) -> Double {
-            let native = nativeLosses.first { SequenceLabPlan.similar($0.0,target,threshold:0.76) }?.1 ?? 0
-            guard let quality, let reference else { return native }
-            return max(native,quality.sample(target).penalty(relativeTo:reference))
+            guard let quality, let reference else { return 0 }
+            return quality.sample(target).penalty(relativeTo:reference)
         }
 
         // Score the actual crop as well as the target. A bright background
@@ -89,7 +87,6 @@ struct SequenceLabPlan: Sendable {
                 let region = quality.sample(target).blended(with:quality.sample(visible),weight:0.23)
                 loss = region.penalty(relativeTo:reference)
             }
-            if !nativeLosses.isEmpty { loss = max(loss,legibilityLoss(target)) }
             if let nativeSize, nativeSize.width > 0, nativeSize.height > 0 {
                 let available = min(nativeSize.width*crop.width/max(1,pixels.width),
                                     nativeSize.height*crop.height/max(1,pixels.height))
@@ -306,6 +303,8 @@ struct SequenceLabPlan: Sendable {
         var replay = false
         var sceneRole:SceneRole?
         var nativeCell:Int?
+        // The decoder may need a wider patch. Never feed this back into editing.
+        var projectedNativeCrop:CGRect?
         var phraseRole:PhraseRole?
         var spread: CardSpread?
         var lensBox: CGRect?
