@@ -285,6 +285,7 @@ import UniformTypeIdentifiers
     private var photoTransitionCadence = PhotoTransitionPolicy.Cadence()
     private var pendingPhotoReplacement: PhotoTransitionIntent?
     private struct MontageDrag {
+        var zoomVelocity = ZoomVelocityTracker()
         enum Axis { case time, zoom }
         let url: URL
         let start: CGPoint
@@ -369,7 +370,7 @@ import UniformTypeIdentifiers
     }
 
     private var panelPan: CGPoint?
-    private var panelCoast: (point: CGPoint, glide: InertiaCoast)?
+    private var panelCoast: PanelCoast?
     private let montage = MontagePlayback()
     private var montageVisit: CinematicController.Visit?
     private var explicitMontage: URL?
@@ -417,8 +418,8 @@ import UniformTypeIdentifiers
     }
 
     func regenerateLayout() {
-        if let contextCanvas { contextCanvas.newLayout(); return }
         if panelCoast != nil { stopInertiaLink() }
+        if let contextCanvas { contextCanvas.newLayout(); return }
         montage.rebuild(play: montagePlaying, advance: true)
         sessionDidChange()
     }
@@ -2695,6 +2696,7 @@ import UniformTypeIdentifiers
         guard let last = dragPoint else { dragPoint = p; return }
         dragPoint = p
         if let panelPan, let contextCanvas {
+            dragVelocity.add(p, at:event.timestamp)
             contextCanvas.adjust(at: panelPan, delta: CGPoint(x: p.x-last.x, y: p.y-last.y))
             return
         }
@@ -2732,13 +2734,12 @@ import UniformTypeIdentifiers
             onTabAction?(.browse)
             return
         }
-        if releasedPanel != nil && contextCanvas != nil { return }
-        if let releasedPanel, montage.frame != nil, Settings.shared.config.dragInertia, !reducePhotoMotion {
+        if let releasedPanel, Settings.shared.config.dragInertia, !reducePhotoMotion {
             let velocity = dragVelocity.releaseVelocity(at: event.timestamp)
             dragVelocity.reset()
             let glide = InertiaCoast(velocity: velocity, decayPerMillisecond: Settings.shared.config.inertiaDeceleration)
-            if !glide.isFinished && window != nil {
-                panelCoast = (releasedPanel, glide)
+            if window != nil, let motion = PanelCoast(panelZoom,at:releasedPanel,motion:.pan(glide)) {
+                panelCoast = motion
                 ensureInertiaLink()
             }
             return
@@ -3163,17 +3164,19 @@ import UniformTypeIdentifiers
     }
 
     private func inertiaTick(_ link: CADisplayLink) {
-        if link === inertiaLink, var panel = panelCoast {
-            guard let before = montage.frame, !montagePlaying, !isCovered(),
+        if link === inertiaLink, let panel = panelCoast {
+            guard !cameraPlaying, !isCovered(), !reducePhotoMotion,
                   window?.occlusionState.contains(.visible) == true else { stopInertiaLink(); return }
             let dt = link.targetTimestamp - (inertiaLastTimestamp ?? link.timestamp)
             inertiaLastTimestamp = link.targetTimestamp
             guard dt > 0 else { return }
-            let delta = panel.glide.step(dt: min(dt, 0.05))
-            montage.adjust(at: panel.point, delta: CGPoint(x: delta.dx, y: delta.dy))
-            if panel.glide.isFinished || montage.frame == before { stopInertiaLink() }
-            else { panelCoast = panel }
-            sessionDidChange()
+            let running = panel.advance(panelZoom,dt:min(dt,0.05))
+            if panel.landed {
+                zoomStopFeedback(justHit:true)
+                MouseHaptics.shared.zoomStop()
+            }
+            if !running { stopInertiaLink() }
+            if contextCanvas == nil { sessionDidChange() }
             return
         }
         if link === inertiaLink, cinematic.isMoving {
@@ -3462,7 +3465,10 @@ import UniformTypeIdentifiers
                 guard var gesture = drag.zoom else { return }
                 MouseButtons.shared.claimRightDrag()
                 let cumulative = (p.y-drag.start.y)/backing
-                gesture.proposed = gesture.startScale*exp2((config.rmbZoomInvert ? cumulative : -cumulative)/points)
+                let doublings = (config.rmbZoomInvert ? cumulative : -cumulative)/points
+                if drag.last == drag.start { drag.zoomVelocity.add(0,at:drag.timestamp) }
+                drag.zoomVelocity.add(doublings,at:event.timestamp)
+                gesture.proposed = gesture.startScale*exp2(doublings)
                 guard let result = panelZoom.applyZoom(&gesture,at:event.timestamp) else { montageDrag = nil; return }
                 drag.zoom = gesture
                 zoomStopFeedback(justHit:result.justHit)
@@ -3562,6 +3568,17 @@ import UniformTypeIdentifiers
                 max(abs(point.x-drag.start.x),abs(point.y-drag.start.y)) < RMBZoom.clickSlopPoints * backing
             buttons.release(.right, at: event.timestamp)
             folderScroll.release(.right, held: heldButtons)
+            if drag.axis == .zoom {
+                guard !chorded, !reducePhotoMotion, Settings.shared.config.rmbZoomInertia,
+                      window != nil, let gesture = drag.zoom else { return }
+                let speed = drag.zoomVelocity.releaseVelocity(at:event.timestamp)
+                let glide = ZoomCoast(velocity:speed)
+                if let motion = PanelCoast(panelZoom,at:gesture.point,motion:.zoom(gesture,glide)) {
+                    panelCoast = motion
+                    ensureInertiaLink()
+                }
+                return
+            }
             if let contextCanvas {
                 if !chorded, drag.axis == .time, contextCinemaEnabled, canRoutePhotoTransition {
                     let coast = Settings.shared.config.rmbZoomInertia && event.timestamp - drag.timestamp < 0.09

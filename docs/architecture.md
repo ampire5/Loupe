@@ -797,8 +797,13 @@ the window loses key status or changes fullscreen state.
 Pinch and thumb-wheel end events discard their state. Right-button release can hand its state to mouse inertia.
 For a montage, right-drag, pinch and thumb-wheel gestures own the panel under
 the pointer. Stops use that panel's Fit Width and Fit Height and the same
-physical-pixel percent landmarks as the normal viewer. Manual zoom retains
-the chosen scale on release; horizontal Cinema scrubbing still resumes playback.
+physical-pixel percent landmarks as the normal viewer. For both single-photo
+and context panels, ViewerView hands mouse releases to PanelCoast on its
+existing display link when the corresponding pan or zoom inertia is enabled.
+The released cell must still match its owner, source crop and rectangle.
+Zoom carries the original gesture through the first eligible stop. New input,
+playback, a changed cell or a hidden viewer ends the coast. Horizontal
+Cinema scrubbing still resumes playback.
 See the [Soft Detents / Semantic Stops](../AGENTS.md#soft-detents--semantic-stops) interaction guidelines.
 
 `SubjectPanController` is optional and defaults off. `ViewerView` snapshots the current photo's cached subject boxes

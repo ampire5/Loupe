@@ -1134,6 +1134,66 @@ extension CinematicController.Visit {
     func adjust(at point: CGPoint, delta: CGPoint, factor: CGFloat)
 }
 
+/// One release belongs to the submitted cell. A new layout, crop or owner
+/// cancels the glide even if the pointer still falls inside another panel.
+@MainActor final class PanelCoast {
+    enum Motion {
+        case pan(InertiaCoast)
+        case zoom(MontageZoomGesture, ZoomCoast)
+    }
+    private weak var owner: (any PanelZoomTarget)?
+    private let point: CGPoint
+    private let url: URL
+    private var tile: MontageTile
+    private var motion: Motion
+    private(set) var landed = false
+
+    init?(_ target:any PanelZoomTarget, at point:CGPoint, motion:Motion) {
+        guard let (tile,url,_) = target.zoomPanel(at:point) else { return nil }
+        switch motion {
+        case .pan(let glide):
+            guard !glide.isFinished else { return nil }
+        case .zoom(let gesture,let glide):
+            guard !glide.isFinished, !gesture.stops.isRestingOnStop, gesture.point == point,
+                  gesture.owner == url, gesture.panel == tile.rect else { return nil }
+        }
+        owner = target
+        self.point = point
+        self.url = url
+        self.tile = tile
+        self.motion = motion
+    }
+
+    func advance(_ target:any PanelZoomTarget, dt:Double) -> Bool {
+        landed = false
+        guard owner === target, let (before,file,_) = target.zoomPanel(at:point),
+              file == url, before == tile else { return false }
+        let finished:Bool
+        switch motion {
+        case .pan(var glide):
+            let d = glide.step(dt:dt)
+            target.adjust(at:point,delta:CGPoint(x:d.dx,y:d.dy),factor:1)
+            motion = .pan(glide)
+            finished = glide.isFinished
+        case .zoom(var gesture,var glide):
+            let heading = glide.velocity
+            gesture.proposed *= exp2(glide.step(dt:dt))
+            gesture.stops.rubber = false
+            let result = gesture.stops.constrain(gesture.proposed)
+            guard target.applyZoomScale(&gesture,scale:result.scale) else { return false }
+            landed = gesture.stops.justHit
+            motion = .zoom(gesture,glide)
+            finished = glide.isFinished || result.hitStop != nil ||
+                (heading > 0 ? ZoomLimit.atUpper(result.scale,of:gesture.limits)
+                             : ZoomLimit.atLower(result.scale,of:gesture.limits))
+        }
+        guard !finished, let (after,fileAfter,_) = target.zoomPanel(at:point),
+              fileAfter == url, after.rect == tile.rect, after.source != tile.source else { return false }
+        tile = after
+        return true
+    }
+}
+
 extension PanelZoomTarget {
     func beginZoom(at point:CGPoint, stops:[ZoomStop], mode:ZoomStopMode,
                    breakaway:Double, timestamp:TimeInterval) -> MontageZoomGesture? {

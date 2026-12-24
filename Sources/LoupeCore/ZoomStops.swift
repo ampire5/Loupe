@@ -107,7 +107,7 @@ public struct ZoomStopGesture: Sendable {
     private var resting: ZoomStop?
     private var lastTime: TimeInterval?
     private var velocity: Double?
-    var isRestingOnStop: Bool {
+    package var isRestingOnStop: Bool {
         resting != nil || stops.contains { abs($0.scale - current) <= Self.reachTolerance * current }
     }
 

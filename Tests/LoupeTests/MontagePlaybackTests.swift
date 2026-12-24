@@ -103,6 +103,31 @@ import Testing
         }
     }
 
+    @Test func panelReleaseKeepsItsCellAndStopsAtNativeScale() throws {
+        let player = make(flow:false)
+        let before = try #require(player.frame)
+        let tile = before.panels[0]
+        let point = CGPoint(x:tile.rect.midX,y:tile.rect.midY)
+        var gesture = try #require(player.beginZoom(at:point,stops:[.percent(100)],mode:.adaptive,breakaway:0.04,timestamp:1))
+        gesture.proposed = 0.9
+        _ = try #require(player.applyZoom(&gesture,at:1.2))
+        let coast = try #require(PanelCoast(player,at:point,motion:.zoom(gesture,ZoomCoast(velocity:2))))
+        for _ in 0..<120 {
+            if !coast.advance(player,dt:1.0/60) { break }
+        }
+        #expect(coast.landed)
+        let held = try #require(player.beginZoom(at:point,stops:[.percent(100)],mode:.adaptive,breakaway:0.04,timestamp:2))
+        #expect(abs(held.shown-1) < 1e-8)
+        #expect(PanelCoast(player,at:point,motion:.zoom(held,ZoomCoast(velocity:2))) == nil)
+        let pan = try #require(PanelCoast(player,at:point,motion:.pan(InertiaCoast(velocity:CGVector(dx:500,dy:200)))))
+        #expect(pan.advance(player,dt:1.0/60))
+        #expect(player.frame?.panels.dropFirst().elementsEqual(before.panels.dropFirst()) == true)
+        player.adjust(at:point,factor:0.8)
+        let manual = player.frame
+        #expect(!pan.advance(player,dt:1.0/60))
+        #expect(player.frame == manual)
+    }
+
     @Test func cellDetentsUseItsOwnFitScalesAndHoldUntilBreakaway() throws {
         for mode in [ZoomStopMode.fixed,.adaptive,.off] {
             let player = make(flow:false)
