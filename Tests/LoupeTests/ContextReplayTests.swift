@@ -119,6 +119,7 @@ import LoupeRender
                 plan.accent = active.context.accent
                 print("PROFILE",width,limit,plan.closeRate.rawValue,plan.nativeRate.rawValue,active.montage.tuning.zoom)
             }
+            plan.coverage = env["LOUPE_REPLAY_FILL"].flatMap(Int.init).flatMap(ContextSettings.Coverage.init(rawValue:)) ?? active?.context.coverage
             plan.events = plan.eventMap()
             let changes = try await SequenceEvidence.changes(path:path,seed:rows[0].0,setup:setup)
             var saved = [Int64:Set<String>]()
@@ -173,6 +174,13 @@ import LoupeRender
                                 [rect.minX,rect.minY,rect.width,rect.height].map { Int(($0*100).rounded()) }
                             }
                             for (k,beat) in steps.enumerated() {
+                                if beat.panels.count == 2, beat.overview {
+                                    let shot = shots[beat.lead]
+                                    let wide = shot.columnCrop(size,target:nil,zoom:plan.zoom) ?? shot.wideCrop(in:size,zoom:plan.zoom)
+                                    print("PAIR",n+1,detail.title,i+1,k+1,beat.cut != nil,beat.destination != nil,
+                                          beat.nativeCell != nil,shot.standalone,wide.map(box) ?? [],
+                                          shot.protectedDetails.count)
+                                }
                                 print("PAGE",n+1,detail.title,i+1,k+1,beat.layout.rawValue,beat.panels,beat.inspection,beat.studyExtra,
                                       beat.choices,beat.matched.keys.sorted(),beat.leadShare,beat.overview,beat.pageCrops.mapValues(box),beat.spread?.mask ?? -1,
                                       beat.panels.map { id in
@@ -207,6 +215,17 @@ import LoupeRender
                 let widePairs = window.filter { b in
                     b.panels.count == 2 && b.panels.allSatisfy { $0 >= 0 && shots[$0].aspect > 1 }
                 }
+                var misses = 0, measured = 0, blank:CGFloat = 0
+                for pair in widePairs where [.standard,.soft,.rail].contains(pair.layout) {
+                    guard let a = pair.pageCrops[pair.panels[0]], let b = pair.pageCrops[pair.panels[1]] else { continue }
+                    let share = pair.spread?.boxes.first.map { $0.width*$0.height } ?? pair.leadShare
+                    let x = 1/(max(1,a.width)*max(1,a.height)), y = 1/(max(1,b.width)*max(1,b.height))
+                    let fill = share*x+(1-share)*y
+                    if fill < 0.90 || min(x,y) < 0.80 { misses += 1 }
+                    measured += 1
+                    blank += 1-fill
+                }
+                print("COVERAGE",n+1,detail.title,measured,misses,blank)
                 let plain = widePairs.filter { $0.layout == .standard || $0.layout == .soft }
                 let weak = plain.filter { b in
                     b.panels.allSatisfy { id in
@@ -1056,6 +1075,7 @@ extension ContextReplayTests {
         let store = try #require(UserDefaults(suiteName:key))
         defer { store.removePersistentDomain(forName:key) }
         var settings = ContextSettings()
+        settings.coverage = .dense
         settings.closeRate = .more
         settings.nativeRate = .rare
         settings.mix = .explore
@@ -1346,5 +1366,77 @@ extension ContextReplayTests {
         #expect(plan.portraitInset(pair,screen:screen,story:true) == nil)
         plan.events[1] = .init(scene:1,role:"Development",score:0)
         #expect(plan.portraitInset(lead,screen:screen,story:true) == nil)
+    }
+}
+
+extension ContextReplayTests {
+    @Test func legacyContextHasNoCoverageOverride() throws {
+        let data = try JSONEncoder().encode(ContextSettings())
+        #expect(try JSONDecoder().decode(ContextSettings.self,from:data).coverage == nil)
+    }
+
+    @Test func collapseWeakInsertBeforeCountingStops() {
+        let plan = landscapePlan()
+        let screen = CGSize(width:6144,height:3456)
+        var page = SequenceLabPlan.Beat(lead:0,panels:[0,~0],seconds:1,chapter:"")
+        page.leadShare = 0.54
+        page.inspection = true
+        page.soloFallback = CGRect(x:-0.08,y:0.03,width:1.15,height:0.97)
+        page.pageCrops = [0:CGRect(x:0.29,y:-0.05,width:0.70,height:1.1),
+                          ~0:CGRect(x:0.30,y:0.05,width:0.52,height:0.95)]
+        let fallback = plan.projectedStop(page,screen:screen)
+        #expect(fallback.panels == [0])
+        var first = fallback
+        first.leadShare = 0.67
+        #expect(first.nearRepeat(of:fallback))
+        page.pageCrops[~0] = CGRect(x:0.30,y:0.05,width:0.23,height:0.42)
+        #expect(plan.projectedStop(page,screen:screen).panels.count == 2)
+    }
+
+    @Test func rimPrefersSmoothSilhouettes() {
+        let rows = (0..<12).map { CGRect(x:Double($0)*0.01,y:Double($0)/32,width:0.3,height:1.0/32) }
+        let torn = rows.enumerated().map { $0.element.offsetBy(dx:$0.offset.isMultiple(of:2) ? 0.4 : 0,dy:0) }
+        #expect(ForegroundMap.rimLoss(rows) < ForegroundMap.rimLoss(torn))
+    }
+
+    @Test func fillSearchKeepsBothSubjects() throws {
+        var plan = landscapePlan()
+        plan.coverage = .dense
+        var page = SequenceLabPlan.Beat(lead:0,panels:[0,1],seconds:1,chapter:"")
+        page.cameraTarget = plan.shots[0].focus
+        page.destination = CGRect(x:0.1,y:0.2,width:0.5,height:0.6)
+        page.pageCrops = [0:CGRect(x:0,y:-0.13,width:1,height:1.26),
+                          1:CGRect(x:0,y:-0.78,width:1,height:2.56)]
+        plan.rebalance(&page,screen:CGSize(width:3840,height:2160),story:false)
+        let spread = try #require(page.spread)
+        if let end = page.destination {
+            let main = try #require(page.pageCrops[0])
+            #expect(main.contains(end) && main.width >= end.width*1.35)
+        }
+        for id in page.panels {
+            let crop = try #require(spread.crops[id])
+            let target = try #require(plan.shots[id].pageSubject)
+            #expect(crop.contains(target))
+            #expect(max(crop.width,crop.height) < 1.06)
+        }
+    }
+}
+
+extension ContextReplayTests {
+    @Test func sparseComparisonNeedsAnotherAppearance() {
+        var plan = landscapePlan()
+        let screen = CGSize(width:3840,height:2160)
+        var pair = SequenceLabPlan.Beat(lead:0,panels:[0,1],seconds:1,chapter:"",overview:true)
+        pair.pageCrops = [0:CGRect(x:0,y:-0.13,width:1,height:1.26),
+                          1:CGRect(x:0,y:-0.78,width:1,height:2.56)]
+        let series = SequenceLabPlan.Beat(lead:0,panels:[0,1,2],seconds:1,chapter:"")
+        plan.releaseSparsePair(&pair,nearby:[series],screen:screen)
+        #expect(pair.panels == [0,1])
+        plan.coverage = .balanced
+        plan.releaseSparsePair(&pair,nearby:[],screen:screen)
+        #expect(pair.panels == [0,1])
+        plan.releaseSparsePair(&pair,nearby:[series],screen:screen)
+        #expect(pair.panels == [0])
+        #expect(pair.settled && pair.pageCrops[0] != nil)
     }
 }

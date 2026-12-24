@@ -321,6 +321,8 @@ import LoupeCore
     private let widthMenu = NSPopUpButton()
     private let mixMenu = NSPopUpButton()
     private let accentMenu = NSPopUpButton()
+    private let coverageMenu = NSPopUpButton()
+    private lazy var coverageRow = row("Screen fill",coverageMenu)
     private let closeRateMenu = NSPopUpButton()
     private let nativeRateMenu = NSPopUpButton()
     private let holdMenu = NSPopUpButton()
@@ -354,6 +356,8 @@ import LoupeCore
         contextMode.addItems(withTitles: ["Classic · no collage", "Single photo", "Window", "Compilation"])
         mixMenu.addItems(withTitles:ContextSettings.Mix.allCases.map(\.rawValue))
         accentMenu.addItems(withTitles:ContextSettings.Accent.allCases.map(\.rawValue))
+        coverageMenu.addItems(withTitles:["Off"] + ContextSettings.Coverage.allCases.map { "\($0.rawValue)%" })
+        coverageMenu.toolTip = "Target photo coverage for automatic landscape pairs in Window and Story. Try a different split or inset before accepting margins. Protected subjects take priority."
         closeRateMenu.addItems(withTitles:ContextSettings.CloseRate.allCases.map(\.rawValue))
         nativeRateMenu.addItems(withTitles:ContextSettings.NativeRate.allCases.map(\.rawValue))
         holdMenu.addItems(withTitles:ContextSettings.Hold.allCases.map(\.rawValue))
@@ -374,7 +378,7 @@ import LoupeCore
         level.widthAnchor.constraint(equalToConstant: 60).isActive = true
         depth.setContentHuggingPriority(.defaultLow, for: .horizontal)
         for (control, name) in [(contextMode as NSControl, "Context"), (widthMenu, "Window size"), (shapeMenu, "Two panels"),
-                                (theme, "Themes"), (mixMenu, "Mix"), (accentMenu, "Focus"), (closeRateMenu, "Close-ups"), (nativeRateMenu, "Extreme"), (holdMenu, "Hold"), (depth, "Detail"), (debugShots, "Show shot details")] {
+                                (theme, "Themes"), (coverageMenu, "Screen fill"), (mixMenu, "Mix"), (accentMenu, "Focus"), (closeRateMenu, "Close-ups"), (nativeRateMenu, "Extreme"), (holdMenu, "Hold"), (depth, "Detail"), (debugShots, "Show shot details")] {
             control.identifier = .init("context." + name.lowercased().replacingOccurrences(of: " ", with: "-"))
             control.setAccessibilityLabel(name)
             control.target = self
@@ -389,6 +393,7 @@ import LoupeCore
         wide(closeRateRow,in:contextGroup)
         wide(nativeRateRow,in:contextGroup)
         wide(holdRow,in:contextGroup)
+        wide(coverageRow,in:contextGroup)
         wide(shapeRow, in: contextGroup)
         contextHint.font = .systemFont(ofSize:11)
         contextHint.textColor = .secondaryLabelColor
@@ -421,6 +426,10 @@ import LoupeCore
         if sender === contextMode { settings.mode = ContextSettings.controlOrder[contextMode.indexOfSelectedItem] }
         if sender === mixMenu { settings.mix = ContextSettings.Mix.allCases[mixMenu.indexOfSelectedItem] }
         if sender === accentMenu { settings.accent = ContextSettings.Accent.allCases[accentMenu.indexOfSelectedItem] }
+        if sender === coverageMenu {
+            let index = coverageMenu.indexOfSelectedItem - 1
+            settings.coverage = index >= 0 ? ContextSettings.Coverage.allCases[index] : nil
+        }
         if sender === closeRateMenu { settings.closeRate = ContextSettings.CloseRate.allCases[closeRateMenu.indexOfSelectedItem] }
         if sender === nativeRateMenu { settings.nativeRate = ContextSettings.NativeRate.allCases[nativeRateMenu.indexOfSelectedItem] }
         if sender === holdMenu { settings.hold = ContextSettings.Hold.allCases[holdMenu.indexOfSelectedItem] }
@@ -446,9 +455,11 @@ import LoupeCore
         replay.state = settings.bestMoments ? .on : .off
         replay.isHidden = settings.mode != 2
         playHighlights.isEnabled = viewer.session.playlist != nil && viewer.contextCinemaEnabled
-        for row in [mixRow,accentRow,closeRateRow,nativeRateRow,holdRow,shapeRow] { row.isHidden = !settings.usesSequence }
+        for row in [coverageRow,mixRow,accentRow,closeRateRow,nativeRateRow,holdRow,shapeRow] { row.isHidden = !settings.usesSequence }
         mixMenu.selectItem(withTitle:settings.mix.rawValue)
         accentMenu.selectItem(withTitle:settings.accent.rawValue)
+        coverageMenu.isEnabled = viewer.montageOptions.panels <= 1
+        coverageMenu.selectItem(at:settings.coverage.flatMap { ContextSettings.Coverage.allCases.firstIndex(of:$0) }.map { $0+1 } ?? 0)
         closeRateMenu.selectItem(withTitle:settings.closeRate.rawValue)
         nativeRateMenu.selectItem(withTitle:settings.nativeRate.rawValue)
         holdMenu.selectItem(withTitle:settings.hold.rawValue)

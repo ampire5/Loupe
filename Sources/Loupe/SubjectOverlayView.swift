@@ -113,7 +113,7 @@ import LoupeCore
         if moved { scheduleSettle() }
     }
 
-    func showMontage(_ frame:MontageFrame) {
+    func showMontage(_ frame:MontageFrame,supplemental:Bool = false) {
         guard isOn else { return }
         settle?.cancel()
         updateTint(nil)
@@ -128,7 +128,8 @@ import LoupeCore
         default: "Panels"
         }
         let boxes = frame.panels.map { String($0.diagnosticBoxes.count) }
-        let text = shape+" · Vision masks  "+counts.joined(separator:" / ")+" · Boxes  "+boxes.joined(separator:" / ")
+        let label = supplemental ? shape+" · Includes catalog preview" : shape
+        let text = label+" · Vision masks  "+counts.joined(separator:" / ")+" · Boxes  "+boxes.joined(separator:" / ")
         guard montageCaption != text else { return }
         montageCaption = text
         captionField.stringValue = text

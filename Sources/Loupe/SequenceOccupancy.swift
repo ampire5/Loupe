@@ -205,7 +205,7 @@ extension SequenceLabPlan.Beat {
         guard lead == prior.lead, panels == prior.panels, layout == prior.layout,
               !replay, !prior.replay, destination == nil, prior.destination == nil,
               cut == nil, prior.cut == nil, nativeCell == nil, prior.nativeCell == nil,
-              columns == prior.columns, abs(leadShare-prior.leadShare) < 0.09,
+              columns == prior.columns, panels.count == 1 || abs(leadShare-prior.leadShare) < 0.09,
               !panels.isEmpty, spread?.boxes == prior.spread?.boxes else { return false }
         return panels.allSatisfy { key in
             guard let a = pageCrops[key], let b = prior.pageCrops[key] else { return false }

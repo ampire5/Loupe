@@ -1,5 +1,6 @@
 import Foundation
 import LoupeCore
+import LoupeRender
 
 extension SequenceLabPlan {
     struct Act: Sendable {
@@ -56,6 +57,30 @@ extension SequenceLabPlan {
         if e.phase == .peak { return 2 }
         if e.phase == .release || e.closing { return -1 }
         return 0
+    }
+
+    // Resolve the same fallback as drawBeat before counting stops. A weak
+    // inset can turn an A / detail / A edit into three identical overviews.
+    func projectedStop(_ page:Beat,screen:CGSize) -> Beat {
+        let id = page.lead
+        guard page.panels == [id,~id], page.layout == .standard,
+              page.cut == nil, !page.replay, page.destination == nil,
+              let main = page.pageCrops[id], let inset = page.pageCrops[~id],
+              let wide = page.soloFallback ?? shots[id].wideCrop(in:screen,zoom:zoom) else { return page }
+        let slots = SequenceLab.slots(count:2,size:screen,share:page.leadShare,fraction:1,nested:false)
+        let tile = MontageTile(rect:slots[0],source:main)
+        guard SequenceLab.redundantInsert(main:tile,rect:slots[1],crop:inset,target:page.matched[~id]) else { return page }
+        var result = page
+        result.panels = [id]
+        result.pageCrops = [id:wide]
+        result.inspection = false
+        result.overview = true
+        result.matched = [:]
+        result.nativeCell = nil
+        result.detailCeilings = [:]
+        result.detailSource = nil
+        result.leadShare = 1
+        return result
     }
 
     func finishPages(_ pages:inout [Beat],map:[Int:Event],story:Bool,detail:ContextSettings.Detail) {
@@ -159,13 +184,21 @@ extension SequenceLabPlan {
             occupy(&pages[j],screen:screen,story:story)
             if detail.explores {
                 refineFilm(&pages[j],screen:screen)
-                rebalance(&pages[j],screen:screen,story:story)
+            }
+            if detail.explores || coverage != nil && pages[j].panels.count == 2 {
+                rebalance(&pages[j],screen:screen,story:story,previous:previous)
             }
             previous = pages[j].spread
         }
         if pages.count > 1 {
             var kept = [Beat]()
-            for page in pages {
+            for (index,planned) in pages.enumerated() {
+                // Story inspection choices are mandatory across detail levels.
+                var page = story ? planned : (screenPixels.map { projectedStop(planned,screen:$0) } ?? planned)
+                if !story, coverage != nil, let screen = screenPixels {
+                    let around = pages[max(0,index-2)..<min(pages.count,index+3)]
+                    releaseSparsePair(&page,nearby:around,screen:screen)
+                }
                 if let prior = kept.last, page.nearRepeat(of:prior) {
                     // Study extends the base edit. An optional insert must
                     // never displace a requested inspection in Story.

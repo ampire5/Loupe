@@ -6857,6 +6857,7 @@ import UniformTypeIdentifiers
         Task { @MainActor [weak self] in
             guard let self, session.playlist?.current.deletingLastPathComponent().path == folder.path else { return }
             session.prefetchActions(force:true)
+            viewerView.refreshMasks(in:folder)
         }
     }
 

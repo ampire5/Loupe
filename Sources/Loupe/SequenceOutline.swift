@@ -2,8 +2,20 @@ import Foundation
 import LoupeCore
 
 extension ForegroundMap {
-    // Bridge small holes inside a cutout in two directions. Leave the
-    // outside contour and the original detector plane intact.
+    // Score the continuity of the two outer edges without penalizing a
+    // smooth diagonal. Disconnected bands and jumpy edges cost more.
+    static func rimLoss(_ rows:[CGRect]) -> CGFloat {
+        guard rows.count > 2 else { return 1 }
+        var loss:CGFloat = 0
+        for (a,b) in zip(rows,rows.dropFirst()) {
+            let jump = max(abs(a.minX-b.minX),abs(a.maxX-b.maxX))
+            loss += min(1,max(0,jump-0.045)*6)
+            if b.minY > a.maxY+0.001 { loss += 2 }
+        }
+        return min(1,loss/CGFloat(rows.count-1))
+    }
+
+    // Bridge interior gaps without growing the outer contour.
     func insetMatte() -> ForegroundMap {
         guard count == 1 else { return self }
         var data = bits
@@ -176,6 +188,8 @@ extension SequenceLabPlan {
               let owner = instances.owner(of:target), let original = instances.instance(owner),
               side.instanceBands.indices.contains(owner) else { return nil }
         let bands = original.bands
+        let rim = ForegroundMap.rimLoss(bands)
+        guard rim < 0.46 else { return nil }
         let bounds = bands.reduce(CGRect.null) { $0.union($1) }
         let area = bands.reduce(CGFloat.zero) { $0+$1.width*$1.height }
         guard !bounds.isEmpty, area > 0.06, area < 0.78, bounds.height > 0.38,
@@ -186,6 +200,7 @@ extension SequenceLabPlan {
         // reserving the entire source rectangle for transparent pixels.
         let trim = bounds.insetBy(dx:-0.025,dy:-0.025).intersection(unit)
         let primary = shots[ids[0]]
+        let subjectSample = side.quality?.sample(target)
         var best:CardSpread?, score:CGFloat = 0
         let candidates = primary.placements(main,protecting:guards)
         for main in candidates {
@@ -238,8 +253,19 @@ extension SequenceLabPlan {
                         let edge = right ? (1-main.minX)/main.width : -main.minX/main.width
                         let reach = right ? edge-x-bounds.minX*width : x+bounds.maxX*width-edge
                         guard reach >= bounds.width*width*0.75 else { continue }
-                        let value = min(0.17,width*height*area)-overlap*2-0.25*max(0,main.width-1)
-                        if clear, value > score {
+                        guard clear else { continue }
+                        var penalty = rim*0.12
+                        if let subjectSample, let quality = primary.quality {
+                            let patch = CGRect(x:main.minX+card.minX*main.width,y:main.minY+card.minY*main.height,
+                                               width:card.width*main.width,height:card.height*main.height).intersection(unit)
+                            guard !patch.isEmpty else { continue }
+                            let backdrop = quality.sample(patch)
+                            let exposure = abs(subjectSample.light-backdrop.light)/255
+                            let softness = subjectSample.penalty(relativeTo:backdrop)
+                            penalty += CGFloat(max(0,exposure-0.30)*0.08 + softness*0.045)
+                        }
+                        let value = min(0.17,width*height*area)-overlap*2-0.25*max(0,main.width-1)-penalty
+                        if value > score {
                             score = value
                             best = CardSpread(aspect:aspect,boxes:[unit,card],crops:[ids[0]:main,ids[1]:trim],
                                               mask:37,reason:"Framing · isolated foreground",matte:original,matteCrop:trim)

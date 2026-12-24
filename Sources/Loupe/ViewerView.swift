@@ -793,7 +793,7 @@ import UniformTypeIdentifiers
     func configureContext(_ settings: ContextSettings, remember: Bool = true) {
         guard settings != contextSettings else { return }
         let switching = settings.mode != contextSettings.mode
-        let geometryChanged = settings.width != contextSettings.width || settings.detail != contextSettings.detail
+        let geometryChanged = settings.coverage != contextSettings.coverage || settings.width != contextSettings.width || settings.detail != contextSettings.detail
             || settings.closeRate != contextSettings.closeRate || settings.nativeRate != contextSettings.nativeRate
             || settings.mix != contextSettings.mix || settings.accent != contextSettings.accent
         let shapeChanged = settings.shape != contextSettings.shape
@@ -868,10 +868,16 @@ import UniformTypeIdentifiers
     }
 
     private var previewURLs = [URL]()
+    private var previewRegions = [URL:[CGRect]]()
     private var previewMasks = [URL:ForegroundMap]()
     private var previewTask:Task<Void,Never>?
     func refreshMasks(in directory:URL) {
-        guard !didTearDown, subjectOverlayView.isOn,
+        guard !didTearDown else { return }
+        if let list = session.playlist, list.current.deletingLastPathComponent().path == directory.path {
+            eventIndex.markAnalysisChanged(at:list.current)
+            contextCanvas?.analysisChanged()
+        }
+        guard subjectOverlayView.isOn,
               previewURLs.contains(where:{ $0.deletingLastPathComponent().path == directory.path }) else { return }
         let current = previewURLs
         previewURLs = []
@@ -883,13 +889,24 @@ import UniformTypeIdentifiers
         previewURLs = urls
         previewTask?.cancel()
         previewMasks.removeAll()
+        previewRegions.removeAll()
         guard subjectOverlayView.isOn, !urls.isEmpty else { return }
         let store = session.thumbnails
+        let setup = session.zoomRules(urls[0]).detector == nil ? nil : Settings.shared.config.detectorSetup
+        let registration = session.catalogRegistration
         previewTask = Task(priority:.utility) { [weak self] in
+            await registration?.value
             guard !Task.isCancelled else { return }
-            let maps = await store.foregroundMaps(urls)
-            guard !Task.isCancelled, !maps.isEmpty, let self, !didTearDown,
+            let unique = Array(Set(urls))
+            let maps = await store.foregroundMaps(unique)
+            guard !Task.isCancelled else { return }
+            let boxes = await store.compositionSubjects(unique,setup:setup)
+            guard !Task.isCancelled, !maps.isEmpty || !boxes.isEmpty, let self, !didTearDown,
                   subjectOverlayView.isOn, previewURLs == urls else { return }
+            previewRegions = boxes.mapValues { b in
+                guard b.applied, b.version == SubjectBoxes.version else { return [] }
+                return Array((b.faces + b.people + b.detections.map(\.rect) + b.objects).prefix(18))
+            }
             previewMasks = maps
             refreshSubjectPreview()
         }
@@ -965,10 +982,19 @@ import UniformTypeIdentifiers
         if subjectOverlayView.isOn {
             canvas.annotate(&frame)
             loadPreviewMasks(urls)
-            for i in frame.panels.indices where urls.indices.contains(i) && frame.panels[i].subjectPreview == nil {
-                frame.panels[i].subjectPreview = previewMasks[urls[i]]
+            var supplemental = false
+            for i in frame.panels.indices where urls.indices.contains(i) {
+                let url = urls[i]
+                if frame.panels[i].subjectPreview == nil, let map = previewMasks[url] {
+                    frame.panels[i].subjectPreview = map
+                    supplemental = true
+                }
+                if frame.panels[i].diagnosticBoxes.isEmpty, let boxes = previewRegions[url], !boxes.isEmpty {
+                    frame.panels[i].diagnosticBoxes = boxes
+                    supplemental = true
+                }
             }
-            subjectOverlayView.showMontage(frame)
+            subjectOverlayView.showMontage(frame,supplemental:supplemental)
         }
         var pages = RenderPages(first:page,montage:frame)
         pages.montageImages = images
@@ -1062,7 +1088,7 @@ import UniformTypeIdentifiers
             session.syncSingleColorSource()
             if let list = session.playlist, session.smartZoom.mode != .off,
                list.current.isFileURL, session.entry?.url == list.current, window?.isVisible == true {
-                if eventIndex.listingID != list.listingID { eventIndex.prepare(list,viewer:self) }
+                if eventIndex.needsPreparation(list) { eventIndex.prepare(list,viewer:self) }
             } else if session.playlist?.listingID != eventIndex.listingID { eventIndex.reset() }
         }
         contextCanvas?.sync(session.playlist)

@@ -51,6 +51,13 @@ struct ContextSettings: Equatable, Sendable, Codable {
     enum NativeRate:String,CaseIterable,Sendable, Codable {
         case off = "Off", rare = "Rare", normal = "Normal", often = "Often"
     }
+    // Optional so profiles saved before this experiment still decode.
+    enum Coverage: Int, CaseIterable, Sendable, Codable {
+        case gentle = 85, balanced = 90, dense = 95
+        var floor:CGFloat { CGFloat(rawValue)/100 }
+        var cellFloor:CGFloat { 2*floor-1 }
+    }
+    var coverage:Coverage?
     var closeRate = CloseRate.normal
     var nativeRate = NativeRate.normal
     var mix = Mix.balanced
@@ -76,6 +83,7 @@ struct ContextSettings: Equatable, Sendable, Codable {
         var value = Self()
         if let width = saved["width"] as? Int, widths.contains(width) { value.width = width }
         if let raw = saved["detail"] as? Int, let detail = Detail(rawValue:raw) { value.detail = detail }
+        value.coverage = (saved["coverage"] as? Int).flatMap(Coverage.init(rawValue:))
         value.closeRate = CloseRate(rawValue:saved["closeRate"] as? String ?? "") ?? .normal
         value.nativeRate = NativeRate(rawValue:saved["nativeRate"] as? String ?? "") ?? .normal
         value.mix = Mix(rawValue:saved["mix"] as? String ?? "") ?? .balanced
@@ -87,7 +95,7 @@ struct ContextSettings: Equatable, Sendable, Codable {
     }
 
     func save(to defaults: UserDefaults) {
-        defaults.set(["width":width,"detail":detail.rawValue,"bestMoments":bestMoments,"shape":shape.rawValue,
+        defaults.set(["coverage":coverage?.rawValue ?? 0,"width":width,"detail":detail.rawValue,"bestMoments":bestMoments,"shape":shape.rawValue,
                       "closeRate":closeRate.rawValue,"nativeRate":nativeRate.rawValue,"mix":mix.rawValue,"accent":accent.rawValue,"hold":hold.rawValue],forKey:Self.key)
     }
 }

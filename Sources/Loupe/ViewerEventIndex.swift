@@ -61,7 +61,21 @@ import LoupeRender
         return singleFrozen[url] ?? []
     }
 
+    // Keep the published snapshot until a new planning pass. A notification
+    // must never change the composition under the pointer.
+    private var preparedURL:URL?
+    func needsPreparation(_ list:Playlist) -> Bool {
+        listingID != list.listingID || (analysisChanged && preparedURL != list.current)
+    }
+    private var analysisChanged = false
+    func markAnalysisChanged(at url:URL) {
+        preparedURL = url
+        analysisChanged = true
+    }
+
     func reset() {
+        analysisChanged = false
+        preparedURL = nil
         nextProbe?.cancel()
         lastProbe = nil
         singleFrozen.removeAll()
@@ -81,7 +95,7 @@ import LoupeRender
         rules.composition.sceneContext = rules.composition.sceneContext && context
         let next = Key(listing:list.listingID,maximum:camera.maximumFitScale,intensity:camera.intensity,
                        emphasis:camera.emphasis,profile:rules.detector,context:context)
-        if let task, key == next { return task }
+        if let task, key == next, !analysisChanged { return task }
         reset()
         key = next
         builds += 1

@@ -1126,8 +1126,24 @@ head fits the circle and the main subject remains clear. Scene association
 is local and does not assert identity. SequenceOccupancy compares projected
 strip details and checks the outgoing and incoming views by source and crop
 independently of divider style and panel order.
-Show Subjects starts with frozen shot masks. ForegroundMap completion can
-refresh the diagnostic cache of a visible page without changing its plan.
+The optional Screen fill target in ContextSettings belongs to the viewing
+profile. It defaults to off for older profiles. SequenceSpace compares the
+overall and worst-cell coverage of automatic landscape pairs and proposes
+splits from the protected bounds. SequenceActs can release a sparse pair
+if both photos already occur together in a nearby series. SequenceSpace
+rechecks the opening camera move against the new slot before freezing it.
+SequenceActs projects
+redundant Window inserts before counting stops using the renderer's gain
+test. Story keeps mandatory inspection targets. SequenceOutline ranks
+cutouts by edge continuity, local exposure and sharpness when available.
+
+ViewerSession ensures that the playlist has a thumbnail registration before
+the director or Show Subjects reads catalog IDs. A corrected provisional
+location, new labels or a completed mask pass marks the next event index and
+Window batch for fresh analysis, even with diagnostics off. Existing pages
+retain their geometry. Show Subjects starts with frozen shot masks and boxes.
+Missing diagnostics can come from the catalog after registration. The caption
+marks supplemental data so it is distinguishable from the original plan.
 SubjectOverlayView tints a single image. Montage panels sample masks at
 Metal buffer 5 and region rectangles at 7, both in original coordinates
 even when the sampled texture is a native patch. Switching diagnostics resubmits the current

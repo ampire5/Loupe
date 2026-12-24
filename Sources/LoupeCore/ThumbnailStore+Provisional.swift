@@ -99,6 +99,9 @@ extension ThumbnailStore {
         }
         folders[dir]?.location = location
         lookUpProvisional(dir, open.asked, location: location, fresh: true)
+        // The corrected folder key can expose annotations and masks that
+        // were missing when the tab opened under the provisional share key.
+        NotificationCenter.default.post(name:Self.personMasksReady,object:dir)
     }
 
     /// `url`'s location on a share from the mount table (`getfsstat` with `MNT_NOWAIT`, which asks no file system):

@@ -293,6 +293,9 @@ import LoupeRender
         }
     }
 
+    private var staleAnalysis = false
+    func analysisChanged() { staleAnalysis = true }
+
     private func load(_ list: Playlist, invalidateAnalysis:Bool = false) {
         cancelQuality()
         nativeProbe?.cancel()
@@ -321,9 +324,10 @@ import LoupeRender
         let options = view.contextSettings
         let coldBlocks = Set(anchors.filter { coldAnchors.contains($0+1) }.map { $0/5 })
         let priorStamps = indexedStamps
-        let retained = windowed && !invalidateAnalysis ? (previousShots + plan.shots).filter {
+        let retained = windowed && !invalidateAnalysis && !staleAnalysis ? (previousShots + plan.shots).filter {
             priorStamps[$0.url] == list.stamps[$0.url]
         } : []
+        staleAnalysis = false
         let cap = limit, magnification = tuning.zoom, closeUps = view.montageOptions.addsCloseUps
         let preference = view.montageOptions.preferCloseUps
         var localRules = view.session.zoomRules(list.current)
@@ -368,6 +372,7 @@ import LoupeRender
             var map = [URL:Int]()
             for (i,shot) in plan.shots.enumerated() { map[shot.url] = i }
             var prepared = [Int:[SequenceLabPlan.Beat]]()
+            plan.coverage = options.coverage
             plan.closeRate = options.closeRate
             plan.nativeRate = options.nativeRate
             plan.mix = options.mix
@@ -540,8 +545,9 @@ import LoupeRender
 
     func configure(_ settings: ContextSettings) {
         includesReplay = settings.bestMoments
-        let editing = plan.mix != settings.mix || plan.accent != settings.accent
+        let editing = plan.coverage != settings.coverage || plan.mix != settings.mix || plan.accent != settings.accent
             || plan.closeRate != settings.closeRate || plan.nativeRate != settings.nativeRate
+        plan.coverage = settings.coverage
         plan.closeRate = settings.closeRate
         plan.nativeRate = settings.nativeRate
         let resize = width != settings.width || detail != settings.detail || editing

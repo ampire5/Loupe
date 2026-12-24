@@ -214,9 +214,11 @@ extension ThumbnailStore {
     // a time. User input takes precedence even between analysis and commit.
     func measureForeground(seed:Int64,db:ThumbnailDatabase) async throws -> Bool {
         let analyzer = ForegroundAnalyzer()
+        // A tab switch can replace the seed while Vision is suspended.
+        let folder = passive.pending.last(where:{ $0.seed == seed })?.directory
         var updated = false
         defer {
-            if updated, let folder = passive.pending.last(where:{ $0.seed == seed })?.directory {
+            if updated, let folder {
                 NotificationCenter.default.post(name:Self.personMasksReady,object:folder)
             }
         }

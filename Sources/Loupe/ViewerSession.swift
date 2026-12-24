@@ -885,7 +885,15 @@ import UniformTypeIdentifiers
     }
 
     private var sentStamps: [URL: FileStamp] = [:]
-    var catalogRegistration:Task<Void,Never>? { thumbnailQueue.registration }
+    // A tab can publish its playlist before navigate() registers its folder.
+    // Both mask and subject lookups depend on that registration's URL IDs.
+    var catalogRegistration:Task<Void,Never>? {
+        if let list = playlist, !list.isSourceOrdered,
+           sentThumbnailRequest?.files != list.files || sentStamps != list.stamps {
+            sendThumbnailRequest()
+        }
+        return thumbnailQueue.registration
+    }
     private let thumbnailQueue: ViewerThumbnailQueue
     private var refreshAfterRegistration = false
     /// Set by `close()`: the store has been told the window is gone, so no request may follow.
