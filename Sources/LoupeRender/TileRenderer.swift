@@ -461,8 +461,8 @@ public final class TileRenderer {
         let boundary = panels.count == 2 ? panels[1].boundary : nil
         var resolved = layout
         if layout == 42 && boundary?.count != 33*4 { resolved = 40 }
-        if layout == 37 && boundary?.count != 3200 { resolved = 34 }
-        if let boundary, resolved == 42 || resolved == 37 {
+        if (layout == 37 || layout == 39) && boundary?.count != 3200 { resolved = 34 }
+        if let boundary, resolved == 42 || resolved == 37 || resolved == 39 {
             boundary.withUnsafeBytes { encoder.setFragmentBytes($0.baseAddress!,length:$0.count,index:4) }
         } else {
             var empty:UInt32 = 0

@@ -1755,6 +1755,27 @@ final class Locked<T>: @unchecked Sendable {
 }
 
 extension ThumbnailStoreTests {
+    @Test func coldMaskOnLastActivatedTab() async throws {
+        guard ProcessInfo.processInfo.environment["LOUPE_MASK_BENCH"] != nil else { return }
+        let reader = ThumbReader()
+        let store = store(reader,dir:tempDir(),thumbSize:384,commitDelay:.milliseconds(5))
+        let tabs = (0..<10).map { photos(4,folder:"/samples/\($0)",in:reader) }
+        let jpeg = TestJPEGs.gradient(width:480,height:320,progressive:false)
+        for file in tabs.flatMap({ $0 }) { reader.add(file,jpeg) }
+        await store.enablePassiveLibrary(nil,cropQuality:true)
+        let clock = ContinuousClock()
+        let start = clock.now
+        for (i,files) in tabs.enumerated() {
+            await store.setRequest(window:i,request(files,current:2),stamps:reader.stamps)
+        }
+        let active = tabs[9][2]
+        try #require(await eventually {
+            await store.missingMaskStatus([active])[active] == .empty
+        })
+        print("Cold active mask",start.duration(to:clock.now))
+        await store.disablePassiveLibrary()
+    }
+
     @Test func maskQueueFollowsCurrentTabAndSkipsCompletedNegativeResults() async throws {
         let reader = ThumbReader()
         let files = photos(8,in:reader)

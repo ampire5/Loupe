@@ -57,6 +57,8 @@ struct ContextSettings: Equatable, Sendable, Codable {
         var floor:CGFloat { CGFloat(rawValue)/100 }
         var cellFloor:CGFloat { 2*floor-1 }
     }
+    // A missing value selects the current director for existing profiles.
+    var referenceDirector:Bool?
     var coverage:Coverage?
     var closeRate = CloseRate.normal
     var nativeRate = NativeRate.normal
@@ -83,6 +85,7 @@ struct ContextSettings: Equatable, Sendable, Codable {
         var value = Self()
         if let width = saved["width"] as? Int, widths.contains(width) { value.width = width }
         if let raw = saved["detail"] as? Int, let detail = Detail(rawValue:raw) { value.detail = detail }
+        value.referenceDirector = (saved["referenceDirector"] as? Bool) == true ? true : nil
         value.coverage = (saved["coverage"] as? Int).flatMap(Coverage.init(rawValue:))
         value.closeRate = CloseRate(rawValue:saved["closeRate"] as? String ?? "") ?? .normal
         value.nativeRate = NativeRate(rawValue:saved["nativeRate"] as? String ?? "") ?? .normal
@@ -95,7 +98,7 @@ struct ContextSettings: Equatable, Sendable, Codable {
     }
 
     func save(to defaults: UserDefaults) {
-        defaults.set(["coverage":coverage?.rawValue ?? 0,"width":width,"detail":detail.rawValue,"bestMoments":bestMoments,"shape":shape.rawValue,
+        defaults.set(["referenceDirector":referenceDirector == true,"coverage":coverage?.rawValue ?? 0,"width":width,"detail":detail.rawValue,"bestMoments":bestMoments,"shape":shape.rawValue,
                       "closeRate":closeRate.rawValue,"nativeRate":nativeRate.rawValue,"mix":mix.rawValue,"accent":accent.rawValue,"hold":hold.rawValue],forKey:Self.key)
     }
 }

@@ -319,6 +319,9 @@ import LoupeCore
     private let contextGroup = NSStackView()
     private let contextMode = NSPopUpButton()
     private let widthMenu = NSPopUpButton()
+    private let directorMenu = NSPopUpButton()
+    private lazy var directorRow = row("Director",directorMenu)
+    private let moreEditing = NSButton(checkboxWithTitle:"Advanced composition",target:nil,action:nil)
     private let mixMenu = NSPopUpButton()
     private let accentMenu = NSPopUpButton()
     private let coverageMenu = NSPopUpButton()
@@ -354,6 +357,10 @@ import LoupeCore
         wide(contextGroup, in: collagePage)
         contextGroup.addArrangedSubview(heading("Editor · Lab", "slider.horizontal.3"))
         contextMode.addItems(withTitles: ["Classic · no collage", "Single photo", "Window", "Compilation"])
+        directorMenu.addItems(withTitles:["Editorial","Reference"])
+        directorMenu.toolTip = "Editorial uses contact edges, oval comparisons and continuity across shots. Reference keeps the earlier composition rules."
+        moreEditing.target = self
+        moreEditing.action = #selector(toggleEditingOptions)
         mixMenu.addItems(withTitles:ContextSettings.Mix.allCases.map(\.rawValue))
         accentMenu.addItems(withTitles:ContextSettings.Accent.allCases.map(\.rawValue))
         coverageMenu.addItems(withTitles:["Off"] + ContextSettings.Coverage.allCases.map { "\($0.rawValue)%" })
@@ -377,7 +384,7 @@ import LoupeCore
         level.alignment = .right
         level.widthAnchor.constraint(equalToConstant: 60).isActive = true
         depth.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        for (control, name) in [(contextMode as NSControl, "Context"), (widthMenu, "Window size"), (shapeMenu, "Two panels"),
+        for (control, name) in [(contextMode as NSControl, "Context"), (widthMenu, "Window size"), (directorMenu, "Director"), (shapeMenu, "Two panels"),
                                 (theme, "Themes"), (coverageMenu, "Screen fill"), (mixMenu, "Mix"), (accentMenu, "Focus"), (closeRateMenu, "Close-ups"), (nativeRateMenu, "Extreme"), (holdMenu, "Hold"), (depth, "Detail"), (debugShots, "Show shot details")] {
             control.identifier = .init("context." + name.lowercased().replacingOccurrences(of: " ", with: "-"))
             control.setAccessibilityLabel(name)
@@ -388,11 +395,13 @@ import LoupeCore
         wide(widthRow, in: contextGroup)
         wide(themeRow, in: contextGroup)
         wide(depthRow, in: contextGroup)
+        wide(directorRow,in:contextGroup)
+        wide(holdRow,in:contextGroup)
+        wide(closeRateRow,in:contextGroup)
+        wide(moreEditing,in:contextGroup)
         wide(mixRow,in:contextGroup)
         wide(accentRow,in:contextGroup)
-        wide(closeRateRow,in:contextGroup)
         wide(nativeRateRow,in:contextGroup)
-        wide(holdRow,in:contextGroup)
         wide(coverageRow,in:contextGroup)
         wide(shapeRow, in: contextGroup)
         contextHint.font = .systemFont(ofSize:11)
@@ -418,12 +427,15 @@ import LoupeCore
         wide(line, in: contextGroup)
     }
 
+    @objc private func toggleEditingOptions() { refreshContext() }
+
     @objc private func contextAction(_ sender: NSControl) {
         guard let viewer = contextViewer else { return }
         var settings = viewer.contextSettings
         if sender === playHighlights { viewer.playBestMoments(); refreshContext(); return }
         if sender === replay { settings.bestMoments = replay.state == .on }
         if sender === contextMode { settings.mode = ContextSettings.controlOrder[contextMode.indexOfSelectedItem] }
+        if sender === directorMenu { settings.referenceDirector = directorMenu.indexOfSelectedItem == 1 ? true : nil }
         if sender === mixMenu { settings.mix = ContextSettings.Mix.allCases[mixMenu.indexOfSelectedItem] }
         if sender === accentMenu { settings.accent = ContextSettings.Accent.allCases[accentMenu.indexOfSelectedItem] }
         if sender === coverageMenu {
@@ -455,7 +467,12 @@ import LoupeCore
         replay.state = settings.bestMoments ? .on : .off
         replay.isHidden = settings.mode != 2
         playHighlights.isEnabled = viewer.session.playlist != nil && viewer.contextCinemaEnabled
-        for row in [coverageRow,mixRow,accentRow,closeRateRow,nativeRateRow,holdRow,shapeRow] { row.isHidden = !settings.usesSequence }
+        directorMenu.selectItem(at:settings.referenceDirector == true ? 1 : 0)
+        for row in [directorRow,closeRateRow,holdRow] { row.isHidden = !settings.usesSequence }
+        moreEditing.isHidden = !settings.usesSequence
+        for row in [coverageRow,mixRow,accentRow,nativeRateRow,shapeRow] {
+            row.isHidden = !settings.usesSequence || moreEditing.state != .on
+        }
         mixMenu.selectItem(withTitle:settings.mix.rawValue)
         accentMenu.selectItem(withTitle:settings.accent.rawValue)
         coverageMenu.isEnabled = viewer.montageOptions.panels <= 1

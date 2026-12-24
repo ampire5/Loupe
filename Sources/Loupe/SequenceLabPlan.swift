@@ -361,6 +361,7 @@ struct SequenceLabPlan: Sendable {
     var allowsCloseUps = true
     var prefersDetail = false
     var emphasis: CompositionOptions.Emphasis = .narrative
+    var editorial = true
     var coverage:ContextSettings.Coverage?
     var closeRate = ContextSettings.CloseRate.normal
     var nativeRate = ContextSettings.NativeRate.normal

@@ -19,6 +19,11 @@ struct ViewingProfileTests {
         var draft = profile
         draft.context.stages = ["local"]
         draft.context.width = 3
+        draft.context.referenceDirector = true
+        draft.context.save(to:defaults)
+        #expect(ContextSettings.load(from:defaults).referenceDirector == true)
+        profile.context.save(to:defaults)
+        #expect(ContextSettings.load(from:defaults).referenceDirector == nil)
         draft.montage.tuning.speed = 1.3
         draft.values["photo-transition"] = "slide"
         draft.store(in: defaults)

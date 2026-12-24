@@ -166,7 +166,7 @@ extension SequenceLabPlan {
               [.standard,.soft,.rail].contains(beat.layout), !beat.replay, beat.cut == nil || landscapePair,
               beat.nativeCell == nil, !beat.columns,
               screen.width > screen.height, screen.height > 0, zoom > 1,
-              ids.allSatisfy({ !shots[Self.source($0)].standalone }),
+              (editorial && landscapePair && !beat.inspection) || ids.allSatisfy({ !shots[Self.source($0)].standalone }),
               ids.contains(where:{ shots[Self.source($0)].instances != nil }) ||
               landscapePair else { return }
         let lead = shots[beat.lead], aspect = screen.width/screen.height
@@ -198,12 +198,30 @@ extension SequenceLabPlan {
         // The narrowest full-height slot for each protected box is a*u/R.
         // If they cannot both fit, proportional allocation equalizes the
         // coverage bound. Validate actual crops including all zoom limits.
-        if needsFill, let a = lead.pageSubject, let b = shots[ids[1]].pageSubject {
+        if needsFill || (editorial && landscapePair), let a = lead.pageSubject, let b = shots[ids[1]].pageSubject {
             let other = shots[ids[1]]
             let u = lead.columnGuard(a), v = other.columnGuard(b)
             func shares(_ l:CGFloat,_ r:CGFloat) -> [CGFloat] {
                 guard l+r > 0 else { return [] }
                 return [l,1-r,l/(l+r)].filter { (0.32...0.74).contains($0) }
+            }
+            if editorial {
+                // Both photographs must be able to fill the proposed slot
+                // with the focal group inside it and within the zoom budget.
+                func feasible(_ shot:Shot, _ keep:CGRect) -> ClosedRange<CGFloat>? {
+                    let scale = shot.aspect/aspect
+                    let floor = shot.standalone ? max(0.7,1/zoom) : 1/min(1.85,zoom)
+                    let lo = max(0.30,max(keep.width,floor)*scale)
+                    let hi = min(0.74,scale/max(keep.height,floor))
+                    return lo <= hi ? lo...hi : nil
+                }
+                if let left = feasible(lead,u), let right = feasible(other,v) {
+                    let lo = max(left.lowerBound,1-right.upperBound)
+                    let hi = min(left.upperBound,1-right.lowerBound)
+                    if lo <= hi {
+                        columns += [min(hi,max(lo,ideal)),(lo+hi)/2]
+                    }
+                }
             }
             columns += shares(u.width*lead.aspect/aspect,v.width*other.aspect/aspect)
             rows += shares(u.height*aspect/lead.aspect,v.height*aspect/other.aspect)
@@ -229,6 +247,8 @@ extension SequenceLabPlan {
                     crop = shot.detailCrop(target,in:size,zoom:cap)
                     guard crop.insetBy(dx:-0.001,dy:-0.001).contains(target),
                           shot.cropLoss(target,crop:crop,pixels:size) < 0.40 else { break }
+                } else if shot.standalone, let safe = shot.standaloneCrop(in:size,zoom:cap) {
+                    crop = safe
                 } else if let wide = shot.columnCrop(size,target:target,zoom:cap) {
                     crop = wide
                 } else { break }

@@ -628,12 +628,22 @@ enum Shaders {
         float3 sum = 0.0;
         float weight = 0.0;
         float matte = 0.0;
-        if (info.layout == 37 && info.count == 2) {
+        if ((info.layout == 37 || info.layout == 39) && info.count == 2) {
             float4 r = panels[1].rect;
             float2 local = (in.position.xy-r.xy)/r.zw;
             if (all(local >= 0.0) && all(local <= 1.0)) {
                 float4 c = panels[1].source;
-                matte = foregroundAlpha(boundary,c.xy+local*c.zw,info.softness*160.0/min(r.z,r.w));
+                float feather = info.softness*160.0/min(r.z,r.w);
+                if (info.layout == 39) {
+                    // Cell-local contour stays fixed during pan and zoom.
+                    float2 uv = clamp(local,0.016,0.984);
+                    matte = foregroundAlpha(boundary,uv,feather);
+                    float edge = clamp(info.softness,1.0,0.08*r.w);
+                    if (r.y > 1.0) matte *= smoothstep(0.0,edge,local.y*r.w);
+                    if (r.y+r.w < info.viewSize.y-1.0) matte *= smoothstep(0.0,edge,(1.0-local.y)*r.w);
+                } else {
+                    matte = foregroundAlpha(boundary,c.xy+local*c.zw,feather);
+                }
             }
         }
         for (uint i = 0; i < info.count; i++) {
@@ -648,7 +658,7 @@ enum Shaders {
                 float edge = clamp(info.softness / info.viewSize.x, 0.0001, 0.02);
                 float lead = smoothstep(-edge,edge,offset);
                 w = i == 0 ? lead : 1.0-lead;
-            } else if (info.layout == 37 && info.count == 2) {
+            } else if ((info.layout == 37 || info.layout == 39) && info.count == 2) {
                 w = i == 0 ? 1.0-matte : matte;
             } else if ((info.layout >= 40 && info.layout <= 42) && info.count == 2) {
                 float4 a = panels[0].rect, b = panels[1].rect;
@@ -662,6 +672,18 @@ enum Shaders {
                 float edge = clamp(info.softness,1.0,max(1.0,min(min(a.z,b.z)*0.04,min(seam-max(a.x,b.x),min(a.x+a.z,b.x+b.z)-seam))));
                 float right = smoothstep(seam-edge,seam+edge,in.position.x);
                 w = panels[i].rect.x < 1.0 ? 1.0-right : right;
+            } else if (info.layout == 38) {
+                // Non-overlapping medallions on a continuous photograph.
+                float alpha = 0.0;
+                for (uint j = (i == 0 ? 1u : i); j < (i == 0 ? info.count : i+1); ++j) {
+                    float4 r = panels[j].rect;
+                    float2 uv = (in.position.xy-r.xy)/r.zw - 0.5;
+                    if (any(abs(uv) > 0.5)) continue;
+                    float feather = clamp(info.softness/min(r.z,r.w),0.002,0.055);
+                    alpha = 1.0-smoothstep(0.5-feather,0.5,length(uv));
+                    break;
+                }
+                w = i == 0 ? 1.0-alpha : alpha;
             } else if (info.layout >= 32 && info.layout <= 36) {
                 // Disjoint cards. Only the two inward corners are rounded.
                 float slope = float(info.layout - 34)*0.16;

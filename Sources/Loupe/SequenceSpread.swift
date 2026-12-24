@@ -25,6 +25,7 @@ extension SequenceLabPlan {
         func contains(_ point:CGPoint,in rect:CGRect,index:Int = 1) -> Bool {
             guard rect.contains(point), mask != 0 else { return rect.contains(point) }
             let x = (point.x-rect.minX)/rect.width, y = (point.y-rect.minY)/rect.height
+            if mask == 38 { return hypot(x-0.5,y-0.5) <= 0.5 }
             if layout == .oblique {
                 let lo = max(boxes[0].minX,boxes[1].minX)
                 let hi = min(boxes[0].maxX,boxes[1].maxX)

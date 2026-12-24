@@ -234,6 +234,21 @@ extension SequenceLabPlan {
             if detail.explores || coverage != nil && pages[j].panels.count == 2 {
                 rebalance(&pages[j],screen:screen,story:story,previous:previous)
             }
+            if editorial, detail.explores, mix != .profile {
+                let prior = j > 0 ? pages[j-1] : nil
+                if let prior { carryLead(&pages[j],from:prior) }
+                if previous?.layout != .framing, allowsCloseUps, closeRate != .fewer,
+                   let strip = medallions(pages[j],screen:screen,previous:prior) {
+                    pages[j].layout = .framing
+                    pages[j].spread = strip
+                    pages[j].pageCrops = strip.crops
+                    pages[j].emphasisHold = max(pages[j].emphasisHold,1.12)
+                }
+                if j >= 2, pages[j-2].panels.count >= 3, pages[j-1].panels.count >= 3,
+                   pages[j].panels.count == 1, pages[j].destination == nil {
+                    pages[j].emphasisHold = max(pages[j].emphasisHold,1.18)
+                }
+            }
             previous = pages[j].spread
         }
         if pages.count > 1 {

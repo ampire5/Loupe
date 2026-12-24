@@ -794,7 +794,8 @@ import UniformTypeIdentifiers
     func configureContext(_ settings: ContextSettings, remember: Bool = true) {
         guard settings != contextSettings else { return }
         let switching = settings.mode != contextSettings.mode
-        let geometryChanged = settings.coverage != contextSettings.coverage || settings.width != contextSettings.width || settings.detail != contextSettings.detail
+        let geometryChanged = settings.referenceDirector != contextSettings.referenceDirector
+            || settings.coverage != contextSettings.coverage || settings.width != contextSettings.width || settings.detail != contextSettings.detail
             || settings.closeRate != contextSettings.closeRate || settings.nativeRate != contextSettings.nativeRate
             || settings.mix != contextSettings.mix || settings.accent != contextSettings.accent
         let shapeChanged = settings.shape != contextSettings.shape

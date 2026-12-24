@@ -123,7 +123,7 @@ extension SequenceLabPlan {
         let unit = CGRect(x:0,y:0,width:1,height:1)
         func rank(_ b:Beat) -> Page {
             let rects:[CGRect]
-            if let custom = b.layout.slots(b.panels,size:screen) { rects = custom }
+            if let custom = b.spread?.slots(screen) ?? b.layout.slots(b.panels,size:screen) { rects = custom }
             else if story, !b.inspection, b.cut == nil, (2...3).contains(b.panels.count) {
                 rects = SequenceLab.storySlots(aspects:b.panels.map { shots[Self.source($0)].aspect },size:screen,share:b.leadShare)
             } else {
@@ -166,6 +166,12 @@ extension SequenceLabPlan {
         guard beat.layout == .standard, beat.cut == nil, !beat.replay, !beat.settled,
               beat.destination == nil, beat.panels.first == lead, !shot.standalone,
               beat.panels.count <= 3, screen.width > screen.height, !beat.columns else { return result }
+        if editorial, beat.panels.count == 2, !beat.inspection,
+           beat.panels.allSatisfy({ $0 >= 0 && shots[$0].aspect > 1 }) {
+            var alternative = beat
+            rebalance(&alternative,screen:screen,story:story)
+            if alternative.spread?.mask == 0 { result.append(rank(alternative)) }
+        }
         if !beat.inspection, beat.choices.isEmpty, beat.panels == [lead,~lead], beat.sceneRole == .release, beat.chapterRole == nil {
             var release = beat
             release.panels = [lead]
@@ -280,7 +286,25 @@ extension SequenceLabPlan {
                     var winner = 0, value = -Double.infinity
                     if let prior = options.last {
                         for (n,p) in prior.enumerated() {
-                            let v = scores[n]+transition(p)
+                            var v = scores[n]+transition(p)
+                            if editorial {
+                                // Remember two cuts along this candidate's winning path.
+                                let earlier = options.count > 1 ? options[options.count-2][links[options.count-1][n]] : nil
+                                if let earlier {
+                                    if earlier.beat.sameView(as:page.beat) && page.beat.sceneRole != .release { v -= 0.44 }
+                                    if let a = earlier.detail, let b = page.detail, a.repeats(b) { v -= 0.3 }
+                                    if earlier.beat.panels.count >= 3 && p.beat.panels.count >= 3 {
+                                        v += page.beat.panels.count == 1 ? 0.32 : page.beat.panels.count >= 3 ? -0.22 : 0
+                                    }
+                                }
+                                if let a = p.detail, let b = page.detail, a.id != b.id,
+                                   let theme = a.theme, theme == b.theme,
+                                   let old = a.spread?.slot, let new = b.spread?.slot {
+                                    let distance = hypot((old.midX-new.midX)/screen.width,(old.midY-new.midY)/screen.height)
+                                    let scale = (new.width/b.crop.width)/(old.width/a.crop.width)
+                                    if distance < 0.12 && (0.78...1.28).contains(scale) { v += 0.17 }
+                                }
+                            }
                             if v > value { value = v; winner = n }
                         }
                     } else { value = previous.map(transition) ?? 0 }

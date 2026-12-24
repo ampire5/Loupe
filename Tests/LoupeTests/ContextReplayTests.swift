@@ -144,6 +144,11 @@ import LoupeRender
                   [3,5,7,11].map { w in widths.filter { $0 == w }.count })
             var baseline = [String:Set<String>]()
             for detail in [ContextSettings.Detail.detailed,.study] {
+                if let directory = env["LOUPE_REPLAY_SHEET"] {
+                    let anchor = max(0,min(shots.count-1,(Int(env["LOUPE_REPLAY_ANCHOR"] ?? "") ?? 1)-1))
+                    let output = URL(fileURLWithPath:directory).appendingPathComponent("sheet-\(n+1)-\(detail.title).html")
+                    try writeSheet(plan,anchor:anchor,width:width,limit:limit,detail:detail,output:output)
+                }
                 var window = [SequenceLabPlan.Beat]()
                 var changed = [Int]()
                 var concentration = [Double]()
@@ -446,6 +451,7 @@ import LoupeRender
                         print("LENSES",n+1,mode,earlier.count,lenses.count,earlier.subtracting(lenses).count)
                     }
                     if active != nil {
+                        print("MEDALLIONS",n+1,mode,detail.title,beats.filter { $0.spread?.mask == 38 }.map { $0.lead+1 })
                         print("SHAPES",n+1,mode,detail.title,beats.filter { $0.spread?.mask == 37 }.map { $0.lead+1 },
                               beats.filter { $0.layout == .lens }.count)
                     }
@@ -665,6 +671,61 @@ extension ContextReplayTests {
         #expect(matte.bits[80*20+10] == 0b01111110)
         #expect(raw.bits == bits)
         #expect(matte.bits[79*20+10] == 0)
+    }
+
+    @Test func contactEdgesStayOpaqueToTheFrameEvenAcrossMissingRows() throws {
+        let unit = CGRect(x:0,y:0,width:1,height:1)
+        let rows = [CGRect(x:0.2,y:0,width:0.3,height:0.4),CGRect(x:0.4,y:0.55,width:0.4,height:0.45)]
+        for right in [true,false] {
+            let profile = ForegroundMap.contactWidths(rows,trim:unit,right:right)
+            let matte = try #require(ForegroundMap.contactMatte(profile,right:right))
+            for y in 0..<160 {
+                var outside = false
+                for x in 0..<160 {
+                    let p = CGPoint(x:(CGFloat(right ? 159-x : x)+0.5)/160,y:(CGFloat(y)+0.5)/160)
+                    if !matte.contains(p) { outside = true }
+                    else if outside { Issue.record("Interior hole"); return }
+                    if x == 0 || rows.contains(where:{ $0.contains(p) }) {
+                        if outside { Issue.record("Missing protected region"); return }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test func editorialRowProtectsTheLeadAndHoldsItsExit() throws {
+        var shots = landscapePlan().shots
+        let box = CGRect(x:0.39,y:0.08,width:0.22,height:0.22)
+        shots[0] = .init(url:shots[0].url,tags:[],focus:box,pace:1,gridNumber:1,aspect:1.5,
+                         actionSubject:"play",nativeSize:CGSize(width:10800,height:7200))
+        shots[0].subjects = ["play":box]
+        shots[0].faces = []
+        shots[0].portraitBounds = []
+        let plan = SequenceLabPlan(shots:shots)
+        let size = CGSize(width:1600,height:900)
+        var row = SequenceLabPlan.Beat(lead:0,panels:[0,1,2],seconds:1,chapter:"")
+        row.layout = .strip
+        row.matched = [1:CGRect(x:0.21,y:0.5,width:0.15,height:0.2),
+                       2:CGRect(x:0.65,y:0.3,width:0.15,height:0.2)]
+        let spread = try #require(plan.medallions(row,screen:size,previous:nil))
+        #expect(spread.mask == 38 && spread.boxes.count == 3)
+        #expect(spread.crops[0]?.contains(box) == true)
+        row.spread = spread
+        row.pageCrops = spread.crops
+        var exit = SequenceLabPlan.Beat(lead:0,panels:[0],seconds:1,chapter:"",overview:true)
+        plan.carryLead(&exit,from:row)
+        #expect(exit.pageCrops[0] == spread.crops[0])
+        shots[0].protectedDetails = [CGRect(x:0,y:0,width:1,height:0.48),
+                                    CGRect(x:0,y:0.48,width:1,height:0.48)]
+        #expect(SequenceLabPlan(shots:shots).medallions(row,screen:size,previous:nil) == nil)
+    }
+
+    @Test func roundStripKeepsTheBaseVisibleBetweenCells() {
+        let box = CGRect(x:0.1,y:0.2,width:0.3,height:0.4)
+        let spread = SequenceLabPlan.CardSpread(aspect:1.6,boxes:[.zero,box],crops:[:],mask:38,reason:"Film")
+        let cell = spread.slots(CGSize(width:1600,height:1000))[1]
+        #expect(spread.contains(CGPoint(x:cell.midX,y:cell.midY),in:cell))
+        #expect(!spread.contains(CGPoint(x:cell.minX+2,y:cell.minY+2),in:cell))
     }
 
     @Test func transparentMarginsDoNotBlockANarrowCorner() throws {

@@ -15,6 +15,47 @@ extension ForegroundMap {
         return min(1,loss/CGFloat(rows.count-1))
     }
 
+    // Width measured from the outside screen edge. A pair of passes
+    // bounds the slope without ever shaving a row off the silhouette.
+    static func contactWidths(_ rows:[CGRect],trim:CGRect,right:Bool) -> [CGFloat] {
+        let n = 32
+        var widths = [CGFloat](repeating:0.14,count:n)
+        for band in rows {
+            let outer = right ? trim.maxX-band.minX : band.maxX-trim.minX
+            let a = max(0,Int(floor((band.minY-trim.minY)/trim.height*CGFloat(n))))
+            let b = min(n,Int(ceil((band.maxY-trim.minY)/trim.height*CGFloat(n))))
+            guard a < b else { continue }
+            for k in a..<b { widths[k] = max(widths[k],min(1,(outer+0.014)/trim.width)) }
+        }
+        let slope = min(0.08,trim.height/trim.width/CGFloat(n))
+        for i in 1..<n { widths[i] = max(widths[i],widths[i-1]-slope) }
+        for i in (0..<(n-1)).reversed() { widths[i] = max(widths[i],widths[i+1]-slope) }
+        // A straight supporting cut is calmer for almost linear contours.
+        let step = (widths[n-1]-widths[0])/CGFloat(n-1)
+        let offset = widths.indices.map { widths[$0]-CGFloat($0)*step }.max() ?? 1
+        let line = widths.indices.map { min(1,offset+CGFloat($0)*step) }
+        if zip(line,widths).allSatisfy({ $0-$1 < 0.06 }) { return line }
+        return widths
+    }
+
+    static func contactMatte(_ widths:[CGFloat],right:Bool) -> ForegroundMap? {
+        guard widths.count == 32 else { return nil }
+        var data = Data(repeating:0,count:side*side/8)
+        data.withUnsafeMutableBytes { (bytes:UnsafeMutableRawBufferPointer) in
+            for y in 0..<side {
+                let t = (CGFloat(y)+0.5)/5-0.5
+                let k = y/5, other = max(0,min(31,k+(t < CGFloat(k) ? -1 : 1)))
+                let width = max(widths[k],widths[k]+(widths[other]-widths[k])*abs(t-CGFloat(k)))
+                let pixels = min(side,Int(ceil(width*CGFloat(side))))
+                for i in 0..<pixels {
+                    let x = right ? side-1-i : i
+                    bytes[y*side/8+x/8] |= UInt8(1 << (x%8))
+                }
+            }
+        }
+        return ForegroundMap(data)
+    }
+
     // Bridge interior gaps without growing the outer contour.
     func insetMatte() -> ForegroundMap {
         guard count == 1 else { return self }
@@ -200,6 +241,14 @@ extension SequenceLabPlan {
         // reserving the entire source rectangle for transparent pixels.
         let trim = bounds.insetBy(dx:-0.025,dy:-0.025).intersection(unit)
         let primary = shots[ids[0]]
+        let contact = editorial ? [false,true].map { ForegroundMap.contactWidths(bands,trim:trim,right:$0) } : []
+        let contactBands = contact.enumerated().map { side, widths in
+            widths.indices.map { k -> CGRect in
+                let width = max(widths[k],widths[max(0,k-1)],widths[min(31,k+1)])*trim.width
+                return CGRect(x:side == 1 ? trim.maxX-width : trim.minX,y:trim.minY+CGFloat(k)*trim.height/32,
+                              width:width,height:trim.height/32)
+            }
+        }
         let subjectSample = side.quality?.sample(target)
         var best:CardSpread?, score:CGFloat = 0
         let candidates = primary.placements(main,protecting:guards)
@@ -207,7 +256,11 @@ extension SequenceLabPlan {
             if Task.isCancelled { return nil }
             evaluate(main)
         }
-        if best != nil { best?.matte = original.insetMatte() }
+        if let card = best, editorial {
+            let right = card.boxes[1].minX > 0
+            best?.matte = ForegroundMap.contactMatte(contact[right ? 1 : 0],right:right)
+            best?.matteCrop = nil
+        } else if best != nil { best?.matte = original.insetMatte() }
         return best
 
         func evaluate(_ main:CGRect) {
@@ -238,7 +291,8 @@ extension SequenceLabPlan {
                         let card = CGRect(x:right ? 1-w : 0,y:(1-h)*alignment,width:w,height:h)
                         let x = card.minX-trim.minX*width, y = card.minY-trim.minY*height
                         var overlap:CGFloat = 0
-                        let clear = bands.allSatisfy { band in
+                        let occupied = editorial ? contactBands[right ? 1 : 0] : bands
+                        let clear = occupied.allSatisfy { band in
                             let r = CGRect(x:x+band.minX*width,y:y+band.minY*height,
                                            width:band.width*width,height:band.height*height)
                             guard !blocked.contains(where:{ $0.intersects(r.insetBy(dx:-0.012,dy:-0.02)) }) else { return false }
@@ -268,7 +322,7 @@ extension SequenceLabPlan {
                         if value > score {
                             score = value
                             best = CardSpread(aspect:aspect,boxes:[unit,card],crops:[ids[0]:main,ids[1]:trim],
-                                              mask:37,reason:"Framing · isolated foreground",matte:original,matteCrop:trim)
+                                              mask:37,reason:editorial ? "Framing · contact edge" : "Framing · isolated foreground",matte:original,matteCrop:trim)
                         }
                     }
                 }

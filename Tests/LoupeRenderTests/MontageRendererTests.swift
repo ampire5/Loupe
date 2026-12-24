@@ -179,6 +179,13 @@ import Testing
         #expect(isolated[(3*100+50)*4] == 0)
         let cards = [background, MontageTile(rect:CGRect(x:0,y:0,width:40,height:23),source:unit),
                      MontageTile(rect:CGRect(x:0,y:26,width:40,height:24),source:unit)]
+        let ellipses = try await render(a,panels:cards,softness:2,panelImages:[a,b,b],layout:38)
+        #expect(ellipses[(12*100+20)*4] == 255 && ellipses[(38*100+20)*4] == 255)
+        #expect(ellipses[(1*100+1)*4] == 0 && ellipses[(25*100+20)*4] == 0)
+        subject = MontageTile(rect:subject.rect,source:CGRect(x:0.01,y:0.01,width:0.15,height:0.15))
+        subject.boundary = bits
+        let contact = try await render(a,panels:[background,subject],softness:2,panelImages:[a,b],layout:39)
+        #expect(contact[(25*100+50)*4] == 255 && contact[(25*100+10)*4] == 0)
         let feathered = try await render(a,panels:cards,softness:8,panelImages:[a,b,b],layout:34)
         #expect(feathered[(12*100+37)*4] > 0 && feathered[(12*100+37)*4] < 255)
         #expect(feathered[(12*100+2)*4] == 255)

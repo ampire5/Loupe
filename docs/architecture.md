@@ -1116,11 +1116,15 @@ across adjacent shots by shared annotations and projected size and position.
 An instance index is meaningful only within its source photograph.
 
 For a two-view spread, mask 42 carries 33 normalized seam positions. Mask
-37 carries a foreground instance for a related corner overlay.
-The selected inset closes small interior gaps on a separate mask copy.
-The support crop trims transparent margins while retaining a feather
-border. Both hit testing and the shader sample the original mask through
-this crop. The planner scores the projected silhouette in the same space. The planner
+37 carries a foreground instance for a Reference corner overlay. Editorial
+uses a single contact edge. SequenceOutline projects 32 strips into the
+inset, bounds the slope and extends each row all the way to the screen edge.
+It accepts a supporting straight line for near-linear outlines. The resulting
+cell-local matte (Metal 39) stays fixed under manual pan and zoom. Vision
+data in the catalog is unchanged. Mask 38 blends disjoint circular or oval
+insets into one continuous lead. SequenceEditorial checks the corners of
+each target, mask overlap and lead clearance before replacing a film row.
+The planner
 checks the projected strips against protected regions and keeps the ordinary
 layout when clearance is insufficient. Hit testing and Metal consume the
 same spread geometry. The second MontageTile carries the immutable boundary
@@ -1129,6 +1133,13 @@ SequenceOccupancy.swift rejects isolated specks before estimating the usable
 silhouette. SequenceActs fits remaining cells after layout selection, tests
 corner clearance before replacing landscape triptychs, and checks adjacent
 crops for repeats. The original bit planes remain available to the renderer.
+The Editor panel stores the optional Reference director in the viewing
+profile. The default Editorial pass also evaluates feasible protected splits
+and two previous stops along each candidate path. SequenceLab reserves
+the next page first and estimates peak demand across the bounded forecast.
+In tests, LOUPE_REPLAY_SHEET accepts an existing output directory for
+local Window comparisons using scripts/director-sheet.html. Each report
+contains grid numbers and projected geometry. Images stay external.
 SequenceSpace compares candidate column widths and translations before
 freezing a page. Landscape pairs can use two full-width rows or a clear
 corner. Preview and arrival cues preserve the selected source and subject,

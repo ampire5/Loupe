@@ -381,6 +381,7 @@ import LoupeRender
             var map = [URL:Int]()
             for (i,shot) in plan.shots.enumerated() { map[shot.url] = i }
             var prepared = [Int:[SequenceLabPlan.Beat]]()
+            plan.editorial = options.referenceDirector != true
             plan.coverage = options.coverage
             plan.closeRate = options.closeRate
             plan.nativeRate = options.nativeRate
@@ -554,8 +555,9 @@ import LoupeRender
 
     func configure(_ settings: ContextSettings) {
         includesReplay = settings.bestMoments
-        let editing = plan.coverage != settings.coverage || plan.mix != settings.mix || plan.accent != settings.accent
+        let editing = plan.editorial != (settings.referenceDirector != true) || plan.coverage != settings.coverage || plan.mix != settings.mix || plan.accent != settings.accent
             || plan.closeRate != settings.closeRate || plan.nativeRate != settings.nativeRate
+        plan.editorial = settings.referenceDirector != true
         plan.coverage = settings.coverage
         plan.closeRate = settings.closeRate
         plan.nativeRate = settings.nativeRate
@@ -796,7 +798,7 @@ import LoupeRender
             hit = beats[position].panels.last(where:{ id in
                 guard let rect = geometry[id]?.rect else { return false }
                 guard let index = beats[position].panels.firstIndex(of:id) else { return false }
-                if index == 1, let matte = spread.matte, let crop = geometry[id]?.source {
+                if index == 1, spread.matteCrop != nil, let matte = spread.matte, let crop = geometry[id]?.source {
                     let x = crop.minX+(point.x-rect.minX)/rect.width*crop.width
                     let y = crop.minY+(point.y-rect.minY)/rect.height*crop.height
                     return rect.contains(point) && matte.contains(CGPoint(x:x,y:y))
@@ -1195,7 +1197,7 @@ import LoupeRender
         return (fill <= fit*min(1.35,zoom) ? fill : fit) / min(1,aspect)
     }
 
-    private func warmEdge(_ id:Int, next:SequenceLabPlan.Beat?, reserving:Bool = false) -> Int {
+    private func projectedEdge(_ id:Int, next:SequenceLabPlan.Beat?) -> CGFloat {
         guard let next, let screen = plan.screenPixels, next.panels.contains(where:{ SequenceLabPlan.source($0) == id }),
               readyForMotion else { return 1920 }
         let layout = next.layout.styled(viewer?.contextSettings.shape ?? .automatic,count:next.panels.count)
@@ -1246,6 +1248,10 @@ import LoupeRender
         } else if let native {
             desired = min(desired,max(native.width,native.height))
         }
+        return desired
+    }
+
+    private func warmEdge(_ id:Int, next:SequenceLabPlan.Beat, desired:CGFloat, reserving:Bool = false) -> Int {
         var used = sharp.reduce(CGFloat.zero) { sum,entry in
             let size = entry.value.grid.imageSize
             return sum+pow(CGFloat(max(size.width,size.height)),2)
@@ -1297,13 +1303,18 @@ import LoupeRender
         let future = forecast()
         var upcoming = [Int]()
         var demand = [Int:SequenceLabPlan.Beat]()
+        var edges = [Int:CGFloat]()
         for page in future {
+            var seen = Set<Int>()
             for key in page.panels {
                 let id = SequenceLabPlan.source(key)
+                guard seen.insert(id).inserted else { continue }
                 if demand[id] == nil {
                     demand[id] = page
                     upcoming.append(id)
                 }
+                // A supporting panel can become the hero on the next cut.
+                edges[id] = max(edges[id] ?? 0,projectedEdge(id,next:page))
             }
         }
         if let viewer, viewer.session.isKeyWindow {
@@ -1339,9 +1350,14 @@ import LoupeRender
         var wanted = [Int]()
         // New sources first. A retained source may need far more pixels for
         // the next close-up than for its currently visible overview.
-        let ordered = upcoming.filter { !visible.contains($0) } + upcoming.filter { visible.contains($0) }
+        let urgent = future.first?.sourceSet ?? []
+        let ordered = [true,false].flatMap { immediate in
+            let group = upcoming.filter { urgent.contains($0) == immediate }
+            return group.filter { !visible.contains($0) } + group.filter { visible.contains($0) }
+        }
         for id in ordered where !wanted.contains(id) && !pendingQuality.contains(where:{ $0.id == id }) {
-            let edge = warmEdge(id,next:demand[id],reserving:demand[id] == future.first)
+            guard let first = demand[id], let desired = edges[id] else { continue }
+            let edge = warmEdge(id,next:first,desired:desired,reserving:urgent.contains(id))
             if edge == 1920 && !pendingQuality.isEmpty { deferredWarm = true }
             if let image = sharp[id] ?? images[id] {
                 let size = image.availableSize
@@ -1351,10 +1367,11 @@ import LoupeRender
             if wanted.count == Self.lookahead { break }
         }
         guard !wanted.isEmpty else { return }
-        warm = Task(priority:.utility) { [weak self,plan,resident,demand] in
+        warm = Task(priority:.utility) { [weak self,plan,resident,demand,edges] in
             for id in wanted {
                 guard !Task.isCancelled, self?.canLoadPanels == true,
-                      let edge = self?.warmEdge(id,next:demand[id]) else { return }
+                      let first = demand[id], let desired = edges[id],
+                      let edge = self?.warmEdge(id,next:first,desired:desired) else { return }
                 let url = plan.shots[id].url
                 #if DEBUG
                 if CommandLine.arguments.contains("--context-paced") { print("warm edge",id,edge) }
@@ -1372,7 +1389,7 @@ import LoupeRender
                    max(prior.width,prior.height) >= max(image.availableSize.width,image.availableSize.height) { continue }
                 let actual = max(image.grid.imageSize.width,image.grid.imageSize.height)
                 if actual > 1920 {
-                    if actual <= warmEdge(id,next:demand[id]) { sharp[id] = image }
+                    if actual <= warmEdge(id,next:first,desired:desired) { sharp[id] = image }
                     if images[id] == nil { images[id] = image.snapshot(maxEdge:1920) }
                 } else if !visible.contains(id) { images[id] = image }
                 proxies.remove(id)
@@ -1608,7 +1625,9 @@ import LoupeRender
         if layout == .sheet || layout == .parallel || layout == .bands || layout == .strip || layout.isFilm {
             frame.softness = min(frame.softness,Double(min(size.width/4,size.height/2))*0.012)
         }
-        if layout.customSpread { frame.layoutMask = beat.spread?.mask ?? 0 }
+        if layout.customSpread, let spread = beat.spread {
+            frame.layoutMask = spread.mask == 37 && spread.matteCrop == nil ? 39 : spread.mask
+        }
         if layout == .diagonal { frame.layoutMask = reversedLayout ? -1 : 1 }
         if layout == .inset, tiles.count == 2, ids.count == 2 {
             let shot = plan.shots[SequenceLabPlan.source(ids[1])]

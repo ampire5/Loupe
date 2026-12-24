@@ -8,6 +8,7 @@ extension SequenceLabPlan.Layout {
 extension SequenceLabPlan.Beat {
     var isCollection:Bool {
         guard panels.count >= 3 else { return false }
+        if spread?.mask == 38 { return true }
         switch layout {
         case .film, .filmPair, .filmColumn, .filmSurround, .gallery, .center, .strip, .bands, .sheet, .parallel: return true
         case .triptych: if case .series = cut { return true }; return false
