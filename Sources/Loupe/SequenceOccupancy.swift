@@ -209,8 +209,14 @@ extension SequenceLabPlan.Beat {
               !panels.isEmpty, spread?.boxes == prior.spread?.boxes else { return false }
         return panels.allSatisfy { key in
             guard let a = pageCrops[key], let b = prior.pageCrops[key] else { return false }
-            let common = a.intersection(b)
-            return !common.isEmpty && common.width*common.height >= 0.75*max(a.width*a.height,b.width*b.height)
+            // Empty margins are not picture content. A modest pan of an
+            // otherwise identical solo frame should not create a new stop.
+            let unit = CGRect(x:0,y:0,width:1,height:1)
+            let x = a.intersection(unit), y = b.intersection(unit)
+            let common = x.intersection(y)
+            let threshold:CGFloat = panels.count == 1 && !inspection && !prior.inspection ? 0.68 : 0.75
+            return !common.isEmpty && common.width*common.height >= threshold*max(x.width*x.height,y.width*y.height)
+                && max(a.width,b.width) <= 1.19*min(a.width,b.width)
         }
     }
 }

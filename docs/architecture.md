@@ -1126,6 +1126,10 @@ insets into one continuous lead. SequenceEditorial checks the corners of
 each target, mask overlap and lead clearance before replacing a film row.
 After repeat removal, an eligible static close view can restore a fully
 off-screen subject in a single ellipse. Both cells use the same source.
+The planner compares circular, tall and wide apertures against the available
+background. SequencePage.fillOverview applies optional screen coverage to
+a static single overview in SequenceSingle and SequenceActs. SequenceLab
+applies the same protection when no planned crop is available.
 The lead crop and inset are frozen as a pair so later samples cannot swap
 the restored subject or move the camera. Reference keeps the prior edit.
 The planner
@@ -1175,6 +1179,11 @@ Window batch for fresh analysis, even with diagnostics off. Existing pages
 retain their geometry. Show Subjects starts with frozen shot masks and boxes.
 Missing diagnostics can come from the catalog after registration. The caption
 marks supplemental data so it is distinguishable from the original plan.
+The priority queue preserves an in-flight head when only its forecast changes.
+PassiveLibrary offers the current visited-folder preview to ForegroundAnalyzer
+during classification and batches notifications. The folder pass covers
+remaining thumbnails before crop scoring. Both paths use the same serial
+worker and validate the catalog stamp before publishing.
 Mask status distinguishes pending analysis, empty results, missing registration,
 unavailable data, preview-only masks and masks linked to the plan.
 SubjectOverlayView tints a single image. Montage panels sample masks at

@@ -53,6 +53,32 @@ extension SequenceLabPlan.Shot {
         return best
     }
 
+    // Reduce letterboxing only as far as the protected interval permits.
+    // Normalized spans above one represent unused screen space.
+    func fillOverview(_ crop:CGRect,screen:CGSize,goal:ContextSettings.Coverage,zoom:CGFloat) -> CGRect {
+        guard screen.width > 0, screen.height > 0, let nativeSize,
+              min(nativeSize.width,nativeSize.height) > 0, zoom > 1,
+              crop.width >= 1, crop.height >= 1, min(crop.width,crop.height) < 1.001,
+              max(crop.width,crop.height)*goal.floor > 1 else { return crop }
+        let horizontal = crop.width > crop.height
+        let full = max(crop.width,crop.height)
+        let unit = CGRect(x:0,y:0,width:1,height:1)
+        let protected = faces + portraitBounds + protectedDetails + [focus,interaction].compactMap { $0 }
+        let regions = protected.isEmpty ? silhouette : protected
+        let keep = regions.reduce(CGRect.null) { $0.union($1) }.insetBy(dx:-0.02,dy:-0.02).intersection(unit)
+        guard !keep.isEmpty else { return crop }
+        let extent = horizontal ? keep.height : keep.width
+        let center = horizontal ? keep.midY : keep.midX
+        let span = max(1/(full*goal.floor),extent,1/zoom,
+                       screen.width/(crop.width*nativeSize.width),screen.height/(crop.height*nativeSize.height))
+        guard span < 1 else { return crop }
+        let origin = max(0,min(1-span,center-span/2))
+        let margin = (1-full*span)/2
+        let result = horizontal ? CGRect(x:margin,y:origin,width:full*span,height:span)
+                                : CGRect(x:origin,y:margin,width:span,height:full*span)
+        return result.insetBy(dx:-0.0001,dy:-0.0001).contains(keep) ? result : crop
+    }
+
     func wideCrop(in cell:CGSize, zoom:CGFloat) -> CGRect? {
         guard aspect > 1, !standalone, let subject = pageSubject,
               let nativeSize, nativeSize.width > 0, cell.width > 0, cell.height > 0 else { return nil }
@@ -364,7 +390,7 @@ extension SequenceLabPlan {
 extension SequenceLabPlan.Shot {
     // Top-left coordinates inside the actual photo, excluding fit margins
     // and reflected pixels. The overlay follows manual pan and zoom.
-    func lensFrame(crop:CGRect,screen:CGSize,preferRight:Bool,anchor:CGRect? = nil) -> CGRect? {
+    func lensFrame(crop:CGRect,screen:CGSize,preferRight:Bool,anchor:CGRect? = nil,shape:CGFloat = 1) -> CGRect? {
         guard crop.width > 0, crop.height > 0, screen.width > 0, screen.height > 0 else { return nil }
         let unit = CGRect(x:0,y:0,width:1,height:1)
         func project(_ r:CGRect) -> CGRect {
@@ -381,26 +407,26 @@ extension SequenceLabPlan.Shot {
         let protected = (faces + context + protectedDetails + [interaction].compactMap { $0 }).map(project)
         let rows = silhouette.map(project)
         var best:CGRect?, score:CGFloat = -.infinity
-        for scale:CGFloat in (anchor == nil ? [0.39,0.32,0.26] : [0.48,0.39,0.31,0.24]) {
-            let d = side*scale
-            guard d >= min(screen.width,screen.height)*0.17 else { break }
+        for scale:CGFloat in (anchor == nil ? [0.39,0.32,0.26] : [0.58,0.48,0.39,0.31,0.24]) {
+            let w = side*scale*min(1,shape), h = side*scale/max(1,shape)
+            guard min(w,h) >= min(screen.width,screen.height)*0.17 else { break }
             for right in [preferRight,!preferRight] {
                 for fraction:CGFloat in [0,1,0.5,0.25,0.75] {
-                    let y = visible.minY+inset+(visible.height-d-2*inset)*fraction
-                    let box = CGRect(x:right ? visible.maxX-inset-d : visible.minX+inset,
-                                     y:y,width:d,height:d)
+                    let y = visible.minY+inset+(visible.height-h-2*inset)*fraction
+                    let box = CGRect(x:right ? visible.maxX-inset-w : visible.minX+inset,
+                                     y:y,width:w,height:h)
                     if !protected.contains(where:{ region in
                         let dx = max(0,abs(box.midX-region.midX)-region.width/2)
                         let dy = max(0,abs(box.midY-region.midY)-region.height/2)
-                        return hypot(dx,dy) < d/2+inset
+                        return hypot(dx/(w/2+inset),dy/(h/2+inset)) < 1
                     }) {
                         var overlap:CGFloat = 0
                         for row in rows where row.intersects(box) {
                             let common = row.intersection(box)
                             overlap += common.width*common.height
                         }
-                        if anchor != nil && overlap > d*d*0.25 { continue }
-                        let value = scale - overlap/(d*d)*0.30 - (fraction == 0 || fraction == 1 ? 0 : 0.055)
+                        if anchor != nil && overlap > w*h*0.25 { continue }
+                        let value = scale - overlap/(w*h)*0.30 - (fraction == 0 || fraction == 1 ? 0 : 0.055)
                         if value > score { score = value; best = box }
                     }
                 }

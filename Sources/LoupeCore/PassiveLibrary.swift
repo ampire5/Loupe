@@ -248,6 +248,12 @@ extension ThumbnailStore {
                 let start = current - current % PassiveLibrary.batch
                 var cachedIDs = Set<Int64>()
                 var batch = [PassivePreview]()
+                var maskBatch = 0
+                defer {
+                    if maskBatch > 0, let visit {
+                        NotificationCenter.default.post(name:Self.personMasksReady,object:visit.directory)
+                    }
+                }
                 for index in files.indices {
                     let position = (start + index) % files.count
                     let file = files[position]
@@ -267,6 +273,16 @@ extension ThumbnailStore {
                     } else {
                         guard file.missing, let visit, let made = try await makePassivePreview(file, visit, db) else { continue }
                         jpeg = made
+                    }
+                    // Reuse the current JPEG instead of parking all masks
+                    // behind detection, sequence analysis and quality scoring.
+                    if let visit, passive.cropQuality {
+                        guard try await measureForeground(seed:seed,db:db,preview:(file,jpeg)) else { return }
+                        maskBatch += 1
+                        if maskBatch == PassiveLibrary.batch {
+                            NotificationCenter.default.post(name:Self.personMasksReady,object:visit.directory)
+                            maskBatch = 0
+                        }
                     }
                     let boxes = try db.subjects([file.id])[file.id]
                     if !file.passes.isEmpty {
@@ -313,8 +329,8 @@ extension ThumbnailStore {
                     }
                 }
                 if passive.cropQuality {
-                    guard try await measureCrops(seed:seed,db:db) else { return }
                     if visit != nil, try await !measureForeground(seed:seed,db:db) { return }
+                    guard try await measureCrops(seed:seed,db:db) else { return }
                 }
                 if let next { passive.cursor = next }
             } catch {

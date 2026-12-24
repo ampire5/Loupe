@@ -696,6 +696,34 @@ extension ContextReplayTests {
         #expect(map.contains(.zero))
     }
 
+    @Test func soloFillUsesGoalAndHonoursSubjectAndResolution() {
+        var shot = landscapePlan().shots[0]
+        let screen = CGSize(width:3840,height:2160)
+        let ratio = screen.width/screen.height/shot.aspect
+        let fit = CGRect(x:(1-ratio)/2,y:0,width:ratio,height:1)
+        for goal in ContextSettings.Coverage.allCases {
+            let result = shot.fillOverview(fit,screen:screen,goal:goal,zoom:2)
+            #expect(abs(1/result.width-goal.floor) < 0.001)
+            #expect(result.contains(shot.faces[0]))
+            #expect(abs(result.width/result.height-ratio) < 0.001)
+        }
+        shot.protectedDetails = [CGRect(x:0.2,y:0,width:0.4,height:1)]
+        #expect(shot.fillOverview(fit,screen:screen,goal:.dense,zoom:2) == fit)
+        shot.protectedDetails = []
+        shot.nativeSize = CGSize(width:1200,height:800)
+        #expect(shot.fillOverview(fit,screen:screen,goal:.dense,zoom:2) == fit)
+    }
+
+    @Test func narrowBackgroundAllowsTallInset() throws {
+        let shot = landscapePlan().shots[0]
+        let view = CGRect(x:0,y:0,width:1,height:1)
+        let anchor = CGRect(x:0,y:0,width:0.70,height:1)
+        let screen = CGSize(width:1000,height:1000)
+        let box = try #require(shot.lensFrame(crop:view,screen:screen,preferRight:true,anchor:anchor,shape:0.65))
+        #expect(box.height > box.width && box.minX > 700)
+        #expect(shot.lensFrame(crop:view,screen:screen,preferRight:true,anchor:anchor) == nil)
+    }
+
     @Test func repeatNeedsMatchingGeometryAndScale() {
         var beat = SequenceLabPlan.Beat(lead:0,panels:[0,1],seconds:2,chapter:"")
         let crop = CGRect(x:0.1,y:0.1,width:0.7,height:0.7)

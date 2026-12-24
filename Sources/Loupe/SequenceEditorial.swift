@@ -29,18 +29,23 @@ extension SequenceLabPlan {
               let anchor = ([beat.matched[id],shot.focus].compactMap { $0 } + shot.lenses)
                 .first(where:{ !$0.isEmpty && main.contains($0) }) else { return nil }
         let targets = [shot.interaction].compactMap { $0 } + shot.faces + shot.probeTargets
-        guard targets.contains(where:{ !$0.isEmpty && !main.intersects($0) }),
-              let slot = shot.lensFrame(crop:main,screen:screen,preferRight:anchor.midX < main.midX,
-                                        anchor:anchor) else { return nil }
-        for target in targets where !target.isEmpty {
+        for target in targets.prefix(12) where !target.isEmpty {
             guard !main.intersects(target.insetBy(dx:-target.width*0.1,dy:-target.height*0.1)),
                   shot.legibilityLoss(target) < 0.35 else { continue }
             if let owner = shot.instances?.owner(of:anchor), let other = shot.instances?.owner(of:target),
                owner != other && target != shot.interaction { continue }
             let ratio = shot.aspect*target.width/target.height
-            let shape = min(1.35,max(0.75,abs(ratio-1) < 0.18 ? 1 : ratio))
-            let size = CGSize(width:slot.width*min(1,shape),height:slot.height/max(1,shape))
-            guard let crop = ovalCrop(shot,target:target,size:size,shape:shape,cap:zoom) else { continue }
+            let natural = min(1.65,max(0.60,abs(ratio-1) < 0.18 ? 1 : ratio))
+            var best:(CGRect,CGRect,CGFloat)?
+            for shape:CGFloat in [natural,0.65,1.55,1] {
+                guard let slot = shot.lensFrame(crop:main,screen:screen,preferRight:anchor.midX < main.midX,
+                                                anchor:anchor,shape:shape),
+                      let crop = ovalCrop(shot,target:target,size:slot.size,shape:shape,cap:zoom) else { continue }
+                let score = slot.width*slot.height/(crop.width*crop.height) * (shape == natural ? 1.12 : 1)
+                if score > (best?.2 ?? 0) { best = (slot,crop,score) }
+            }
+            guard let (slot,crop,_) = best else { continue }
+            let size = slot.size
             let box = CGRect(x:(slot.midX-size.width/2)/screen.width,y:(slot.midY-size.height/2)/screen.height,
                              width:size.width/screen.width,height:size.height/screen.height)
             var page = beat
@@ -84,11 +89,17 @@ extension SequenceLabPlan {
         }
         let ratios = zip(ids.dropFirst(),targets).map { shots[$0].aspect*$1.width/$1.height }.sorted()
         let ratio = ratios[ratios.count/2]
-        let shape:CGFloat = ratio > 1.25 ? 1.32 : ratio < 0.8 ? 0.8 : 1
+        let preferred:CGFloat = ratio > 1.25 ? 1.32 : ratio < 0.8 ? 0.8 : 1
         let n = CGFloat(targets.count), gap:CGFloat = 0.014
         var best:CardSpread?, bestScore:CGFloat = 0
-        for vertical in [false,true] {
-            let height = min(vertical ? 0.34 : 0.31,(1-gap*(n+1))/n*(vertical ? 1 : aspect/shape))
+        // Keep the original row as a candidate. Try taller or wider
+        // apertures against the actual clear region on each side.
+        let variants:[(Bool,CGFloat,CGFloat)] = [false,true].flatMap { vertical -> [(Bool,CGFloat,CGFloat)] in
+            [(vertical,preferred,vertical ? 0.34 : 0.31),
+             (vertical,preferred,0.42),(vertical,0.64,0.46),(vertical,1.55,0.36)]
+        }
+        for (vertical,shape,ceiling) in variants {
+            let height = min(ceiling,(1-gap*(n+1))/n*(vertical ? 1 : aspect/shape))
             let width = height*shape/aspect
             guard height >= 0.15 else { continue }
             let size = CGSize(width:width*screen.width,height:height*screen.height)
@@ -128,7 +139,8 @@ extension SequenceLabPlan {
                         }
                         boxes.append(box)
                     }
-                    let score = n*width*height-overlap*2
+                    let suitability = min(shape/preferred,preferred/shape)
+                    let score = n*width*height*(0.5+0.5*suitability)-overlap*2
                     if boxes.count == ids.count, score > bestScore {
                         bestScore = score
                         best = CardSpread(aspect:aspect,boxes:boxes,crops:crops,mask:38,

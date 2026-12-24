@@ -1755,6 +1755,27 @@ final class Locked<T>: @unchecked Sendable {
 }
 
 extension ThumbnailStoreTests {
+    @Test func maskTimingOnNewFolder() async throws {
+        guard ProcessInfo.processInfo.environment["LOUPE_MASK_BENCH"] != nil else { return }
+        let reader = ThumbReader()
+        let store = store(reader,dir:tempDir(),thumbSize:384,commitDelay:.milliseconds(5))
+        let files = photos(24,folder:"/samples/new",in:reader)
+        let jpeg = TestJPEGs.gradient(width:480,height:320,progressive:false)
+        for file in files { reader.add(file,jpeg) }
+        await store.enablePassiveLibrary(nil,cropQuality:true)
+        let start = ContinuousClock.now
+        await store.setRequest(window:0,request(files,current:12),stamps:reader.stamps)
+        for count in [1,5,12,24] {
+            let ready = await eventually(.seconds(18)) {
+                let states = await store.missingMaskStatus(files)
+                return states.values.filter { $0 == .empty }.count >= count
+            }
+            print("MASK TIME",count,ready,start.duration(to:.now))
+            if !ready { break }
+        }
+        await store.disablePassiveLibrary()
+    }
+
     @Test func coldMaskOnLastActivatedTab() async throws {
         guard ProcessInfo.processInfo.environment["LOUPE_MASK_BENCH"] != nil else { return }
         let reader = ThumbReader()

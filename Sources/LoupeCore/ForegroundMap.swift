@@ -251,10 +251,14 @@ extension ThumbnailStore {
             return !done.contains(id) && !provisional.contains(url)
         }
         guard passive.maskQueue != order else { return }
+        let changedHead = passive.maskQueue.first != order.first
         passive.maskQueue = order
-        // Match the focus preview debounce and reuse the passive worker.
-        passive.maskDue = .now + .milliseconds(200)
-        if passive.processing && passive.running.isEmpty { passive.worker?.cancel() }
+        // A forecast often changes only the tail. Do not restart the same
+        // Vision request or extend its deadline on every such change.
+        if changedHead {
+            passive.maskDue = .now + .milliseconds(200)
+            if passive.running.isEmpty { passive.worker?.cancel() }
+        }
         schedulePassive()
     }
 
@@ -268,18 +272,18 @@ extension ThumbnailStore {
         return order
     }
 
-    func measureForeground(seed:Int64,db:ThumbnailDatabase,priority:URL? = nil) async throws -> Bool {
+    func measureForeground(seed:Int64,db:ThumbnailDatabase,priority:URL? = nil,preview:(File,Data)? = nil) async throws -> Bool {
         let analyzer = passive.maskAnalyzer
         // A tab switch can replace the seed while Vision is suspended.
         let folder = priority?.deletingLastPathComponent() ?? passive.pending.last(where:{ $0.seed == seed })?.directory
         var updated = false
         defer {
-            if updated, let folder {
+            if updated, preview == nil, let folder {
                 NotificationCenter.default.post(name:Self.personMasksReady,object:folder)
             }
         }
         let sql = db.subjectIndex.db
-        let scope = priority == nil ? "folder=(SELECT folder FROM files WHERE id=?)" : "id=?"
+        let scope = priority == nil && preview == nil ? "folder=(SELECT folder FROM files WHERE id=?)" : "id=?"
         var cursor:Int64 = 0
         while true {
             var batch = [(Int64,Int64,Double)]()
@@ -289,7 +293,7 @@ extension ThumbnailStore {
                 AND NOT EXISTS(SELECT 1 FROM foreground_maps WHERE file_id=f.id
                     AND length(bits)%\(ForegroundMap.plane)=1 AND substr(bits,1,1)=x'02')
                 ORDER BY id LIMIT 32
-                """,[.int(seed),.int(cursor)]) { batch.append(($0.int(0),$0.int(1),$0.double(2))) }
+                """,[.int(preview?.0.id ?? seed),.int(cursor)]) { batch.append(($0.int(0),$0.int(1),$0.double(2))) }
             guard let last = batch.last else { return true }
             cursor = last.0
             for (id,size,mtime) in batch {
@@ -299,7 +303,9 @@ extension ThumbnailStore {
                 if let priority {
                     guard passive.maskQueue.first == priority, ids[priority] == seed else { return true }
                 } else if passive.deadline > .now || passive.pending.last?.seed != seed { return false }
-                guard let jpeg = try db.thumbnail(id)?.jpeg, let data = await analyzer.analyze(jpeg) else { continue }
+                if let file = preview?.0, file.size != size || file.modified != mtime { continue }
+                guard let jpeg = try preview?.1 ?? db.thumbnail(id)?.jpeg,
+                      let data = await analyzer.analyze(jpeg) else { continue }
                 try Task.checkCancellation()
                 guard activity == .idle, (priority == passive.maskQueue.first && maskReady) || (jobs.isEmpty && uncommitted.isEmpty), database() === db else { return false }
                 try sql.run("""
@@ -308,7 +314,7 @@ extension ThumbnailStore {
                     """,[.blob(ForegroundMap.stored(data)),.int(id),.int(size),.double(mtime)])
                 updated = true
             }
-            if priority != nil { return true }
+            if priority != nil || preview != nil { return true }
             if updated, let folder {
                 NotificationCenter.default.post(name:Self.personMasksReady,object:folder)
                 updated = false

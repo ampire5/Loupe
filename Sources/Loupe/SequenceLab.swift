@@ -1672,6 +1672,11 @@ import LoupeRender
                     }
                     normalized = camera.cameraCrop(from:safe,phase:elapsed / duration(position))
                     scale = frame.width/(iw*normalized.width)
+                } else if let goal = plan.coverage, ids.count == 1, beat.destination == nil,
+                          !beat.inspection, !beat.replay, beat.nativeCell == nil, beat.pageCrops[id] == nil {
+                    normalized = shot.fillOverview(safe,screen:CGSize(width:frame.width*backing,height:frame.height*backing),
+                                                   goal:goal,zoom:maximumZoom*tuning.zoom)
+                    scale = frame.width/(iw*normalized.width)
                 } else if safe != normalized {
                     normalized = safe
                     scale = frame.width/(iw*safe.width)

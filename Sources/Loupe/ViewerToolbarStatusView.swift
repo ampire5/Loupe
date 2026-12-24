@@ -166,7 +166,7 @@ struct ViewerStatusChoices {
         set(titleLabel, new.title.isEmpty ? "Loupe" : new.title)
         titleLabel.textColor = ProCameraStyle.color(new.titleTone, monochrome: false)
         // A root-volume display-name lookup would perform synchronous I/O. The pure path label suffices here.
-        set(folderLabel, director?.position ?? new.note ?? new.folder.map { StatsLine.folderName(of: $0, volumeName: nil) } ?? "")
+        set(folderLabel, director.map { directorLine($0.position) } ?? new.note ?? new.folder.map { StatsLine.folderName(of: $0, volumeName: nil) } ?? "")
         folderLabel.textColor = ProCameraStyle.color(new.note == nil ? .quiet : new.noteTone, monochrome: false)
         folderLabel.toolTip = director?.hint ?? new.note ?? new.folder?.path
         set(positionButton, new.value(.position) ?? "—")
@@ -274,13 +274,18 @@ struct ViewerStatusChoices {
         return sections.file + sections.capture + sections.zoom
     }
 
+    private func directorLine(_ position:String) -> String {
+        guard let folder = status.folder else { return position }
+        return StatsLine.folderName(of:folder,volumeName:nil) + " · " + position
+    }
+
     override func layout() {
         super.layout()
         let preferred = preferredSections
         let width = min(bounds.width, preferredWidth)
         if let director {
             let compact = width < 550 || zoomDetails?.mode ?? .off == .off
-            set(folderLabel, compact ? director.compact : director.position)
+            set(folderLabel, directorLine(compact ? director.compact : director.position))
             folderLabel.toolTip = director.hint
         }
         glass.frame = NSRect(x: 0, y: 0, width: width, height: Self.height)

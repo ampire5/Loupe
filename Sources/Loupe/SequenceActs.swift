@@ -251,6 +251,15 @@ extension SequenceLabPlan {
             }
             previous = pages[j].spread
         }
+        if let goal = coverage, let screen = screenPixels {
+            for j in pages.indices {
+                let page = pages[j], id = page.lead
+                guard page.panels == [id], page.layout == .standard, !page.inspection,
+                      !page.replay, page.nativeCell == nil, page.destination == nil,
+                      let crop = page.pageCrops[id] else { continue }
+                pages[j].pageCrops[id] = shots[id].fillOverview(crop,screen:screen,goal:goal,zoom:zoom)
+            }
+        }
         if pages.count > 1 {
             var kept = [Beat]()
             for (index,planned) in pages.enumerated() {
@@ -260,7 +269,7 @@ extension SequenceLabPlan {
                     let around = pages[max(0,index-2)..<min(pages.count,index+3)]
                     releaseSparsePair(&page,nearby:around,screen:screen)
                 }
-                if let prior = kept.last, page.nearRepeat(of:prior) {
+                if let prior = kept.last, page.nearRepeat(of:prior) || page.echoes(prior) {
                     // Study extends the base edit. An optional insert must
                     // never displace a requested inspection in Story.
                     if story && (prior.inspection || page.inspection) && prior.choices != page.choices {

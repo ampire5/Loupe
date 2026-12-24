@@ -238,7 +238,8 @@ import LoupeCore
         if let director {
             let caption = director.caption
             let theme = caption.theme.flatMap { $0.isEmpty ? nil : String($0.prefix(28)) }
-            let text = [caption.title, theme, caption.purpose, director.position].compactMap { $0 }.joined(separator: " · ")
+            let folder = showsFolderName ? status.folder.map(FolderLabel.name(of:)) : nil
+            let text = [folder, caption.title, theme, caption.purpose, director.position].compactMap { $0 }.joined(separator: " · ")
             return (text, ProCameraStyle.color(.normal, monochrome: options.monochrome))
         }
         if let note = status.note {

@@ -364,7 +364,7 @@ import LoupeCore
         mixMenu.addItems(withTitles:ContextSettings.Mix.allCases.map(\.rawValue))
         accentMenu.addItems(withTitles:ContextSettings.Accent.allCases.map(\.rawValue))
         coverageMenu.addItems(withTitles:["Off"] + ContextSettings.Coverage.allCases.map { "\($0.rawValue)%" })
-        coverageMenu.toolTip = "Target photo coverage for automatic landscape pairs in Window and Story. Try a different split or inset before accepting margins. Protected subjects take priority."
+        coverageMenu.toolTip = "Target screen coverage for single overviews and automatic landscape pairs. Protected subjects and resolution take priority."
         closeRateMenu.addItems(withTitles:ContextSettings.CloseRate.allCases.map(\.rawValue))
         nativeRateMenu.addItems(withTitles:ContextSettings.NativeRate.allCases.map(\.rawValue))
         holdMenu.addItems(withTitles:ContextSettings.Hold.allCases.map(\.rawValue))

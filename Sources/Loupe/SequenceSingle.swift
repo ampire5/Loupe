@@ -7,7 +7,7 @@ import LoupeRender
 extension SequenceLabPlan {
     static func singleFrames(url: URL, view: ViewTransform, scene: MontageEdit.Scene,
                              boxes: SubjectBoxes?, options: MontageOptions,
-                             detail: ContextSettings.Detail, offset: Int = 0, quality:CropQuality? = nil, foreground:ForegroundMap? = nil, nativeLosses:[(CGRect,Double)] = []) -> [MontageFrame] {
+                             detail: ContextSettings.Detail, coverage:ContextSettings.Coverage? = nil, offset: Int = 0, quality:CropQuality? = nil, foreground:ForegroundMap? = nil, nativeLosses:[(CGRect,Double)] = []) -> [MontageFrame] {
         let screen = view.viewSize, image = view.imageSize
         let aspect = image.width/image.height
         let unit = CGRect(x:0,y:0,width:1,height:1)
@@ -35,7 +35,12 @@ extension SequenceLabPlan {
             f.fold = options.fold(for:scene,crop:tiles.first?.source)
             return f
         }
-        let whole = frame([overview(full)])
+        var lead = overview(full)
+        if let coverage {
+            let filled = shot.fillOverview(lead.source,screen:screen,goal:coverage,zoom:1.55)
+            lead = MontageTile(rect:full,source:filled)
+        }
+        let whole = frame([lead])
         guard detail != .quick, options.addsCloseUps, options.panels != 1 || detail.explores else { return [whole] }
         let groups = scene.interactions.map(\.frame) + scene.paired
         var candidates = faces + groups + scene.targets + scene.panelDetails + scene.reserve
