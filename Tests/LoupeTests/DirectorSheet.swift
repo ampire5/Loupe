@@ -4,18 +4,19 @@ import Foundation
 extension ContextReplayTests {
     /// Local review only. The report stores geometry and grid numbers, never images or paths.
     func writeSheet(_ plan:SequenceLabPlan, anchor:Int, width:Int, limit:Int,
-                    detail:ContextSettings.Detail, output:URL) throws {
+                    detail:ContextSettings.Detail, output:URL) async throws {
         let template = URL(fileURLWithPath:#filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("scripts/director-sheet.html")
         let screen = plan.screenPixels ?? plan.viewport
         func numbers(_ r:CGRect) -> [CGFloat] { [r.minX,r.minY,r.width,r.height] }
-        func pass(_ editorial:Bool) throws -> [[String:Any]] {
+        func pass(_ editorial:Bool) async throws -> [[String:Any]] {
             var p = plan
             p.editorial = editorial
             var result = [[String:Any]]()
-            for start in stride(from:anchor/5*5,to:p.shots.count,by:5) {
-                let anchors = start..<min(start+5,p.shots.count)
-                let script = p.reel(anchors:anchors,width:width,limit:limit,detail:detail)
+            let size = SequenceLabPlan.WindowSchedule.blockSize
+            for anchors in SequenceLabPlan.WindowSchedule.blocks(in:(anchor/size*size)..<p.shots.count) {
+                let end = min(anchors.upperBound+size,p.shots.count)
+                let script = try await p.windowScript(anchors:anchors.lowerBound..<end,width:width,limit:limit,detail:detail)
                 for i in anchors where i >= anchor {
                     var steps = script[i] ?? []
                     if let event = p.events[i+1] { p.directEvent(event,at:i,steps:&steps,limit:limit,detail:detail) }
@@ -56,7 +57,7 @@ extension ContextReplayTests {
             }
             return result
         }
-        let data = try JSONSerialization.data(withJSONObject:[try pass(false),try pass(true)])
+        let data = try await JSONSerialization.data(withJSONObject:[pass(false),pass(true)])
         let html = try String(contentsOf:template,encoding:.utf8)
             .replacingOccurrences(of:"/*REELS*/[]",with:String(decoding:data,as:UTF8.self).replacingOccurrences(of:"<",with:"\\u003c"))
         try html.write(to:output,atomically:true,encoding:.utf8)

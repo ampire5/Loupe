@@ -56,7 +56,7 @@ import LoupeRender
         guard presented, beats.indices.contains(position) else { return nil }
         return plan.shots[beats[position].lead].url
     }
-    private var scripts = [Int:[SequenceLabPlan.Beat]]()
+    private var scripts = SequenceLabPlan.WindowScript()
     // Retain one preceding metadata batch for a reversal across the
     // boundary. Never keep decoded images here.
     private var restoreStoryURL: URL?
@@ -368,15 +368,12 @@ import LoupeRender
         gridIndex = list.index
         let sharedTask = view.eventIndex.prepare(list,viewer:view)
         let available = view.eventIndex.snapshot
-        let block = (list.index/5)*5
-        let span = width == 0 ? 11 : width
-        let anchors = max(0,block-5)..<min(list.files.count,block+10)
-        let range = mode == 1 ? max(0,anchors.lowerBound-span+1)..<min(list.files.count,anchors.upperBound+span-1)
-                              : list.files.indices
+        let schedule = SequenceLabPlan.WindowSchedule(index:list.index,count:list.files.count,width:width)
+        let range = mode == 1 ? schedule.metadata : list.files.indices
         let projection = bounds.size
         let windowed = mode == 1
         let options = view.contextSettings
-        let coldBlocks = Set(anchors.filter { coldAnchors.contains($0+1) }.map { $0/5 })
+        let coldVisits = Set(schedule.anchors.compactMap { coldAnchors.contains($0+1) ? $0+1 : nil })
         let priorStamps = indexedStamps
         let retained = windowed && !invalidateAnalysis && !staleAnalysis ? (previousShots + plan.shots).filter {
             priorStamps[$0.url] == list.stamps[$0.url]
@@ -425,7 +422,7 @@ import LoupeRender
             let tags = Set(plan.shots.flatMap(\.tags)).sorted()
             var map = [URL:Int]()
             for (i,shot) in plan.shots.enumerated() { map[shot.url] = i }
-            var prepared = [Int:[SequenceLabPlan.Beat]]()
+            var prepared = SequenceLabPlan.WindowScript()
             plan.editorial = options.referenceDirector != true
             plan.coverage = options.coverage
             plan.closeRate = options.closeRate
@@ -439,23 +436,16 @@ import LoupeRender
             plan.viewport = projection.width > 0 && projection.height > 0 ? projection : viewport
             plan.zoom = max(1,camera.maximumFitScale)*magnification
             if windowed {
-                for start in stride(from:anchors.lowerBound,to:anchors.upperBound,by:5) {
-                    guard !Task.isCancelled else { return }
-                    var director = plan
-                    if coldBlocks.contains(start/5) { director.events = [:] }
-                    let phrase = director.reel(anchors:start..<min(start+5,anchors.upperBound),width:options.width,
-                                           limit:cap,detail:options.detail)
-                    prepared.merge(phrase,uniquingKeysWith:{ _,new in new })
-                    await Task.yield()
-                }
-                if cap == 0 { plan.joinWindows(&prepared,boundariesOnly:true) }
+                guard let script = try? await plan.windowScript(anchors:schedule.anchors,width:options.width,
+                    limit:cap,detail:options.detail,coldAnchors:coldVisits) else { return }
+                prepared = script
             }
             let multiple = !windowed && plan.spansFolders
             await self?.ready(plan, map, tags, prepared, multiple, list.stamps)
         }
     }
 
-    private func ready(_ result: SequenceLabPlan, _ map: [URL:Int], _ names: [String], _ prepared: [Int:[SequenceLabPlan.Beat]], _ multiple:Bool, _ stamps:[URL:FileStamp]) {
+    private func ready(_ result: SequenceLabPlan, _ map: [URL:Int], _ names: [String], _ prepared: SequenceLabPlan.WindowScript, _ multiple:Bool, _ stamps:[URL:FileStamp]) {
         guard !Task.isCancelled else { return }
         loading = false
         indexing = nil
@@ -945,11 +935,16 @@ import LoupeRender
         status.frame = CGRect(x:12,y:max(0,bounds.height/2-12),width:max(0,bounds.width-24),height:24)
         drawBeat(animated: false)
     }
-    func refreshZoomGuard() {
-        guard readyForMotion, !loading, beats.indices.contains(position), let viewer, !bounds.isEmpty else { return }
+    private func prepareGuard(_ viewer:ViewerView,refresh:Bool) {
         let page = beats[position]
         let slots = pageSlots(page,ids:page.panels,layout:page.layout,size:convertToBacking(bounds).size)
-        detailHistory.prepare(&beats[position],step:position,shots:plan.shots,slots:slots,limit:viewer.detailLimit,refresh:true)
+        detailHistory.prepare(&beats[position],step:position,shots:plan.shots,slots:slots,
+                              limit:viewer.detailLimit,refresh:refresh)
+    }
+
+    func refreshZoomGuard() {
+        guard readyForMotion, !loading, beats.indices.contains(position), let viewer, !bounds.isEmpty else { return }
+        prepareGuard(viewer,refresh:true)
         stageRegion(regionRequest(beats[position]),visible:true)
         drawBeat(animated:false)
     }
@@ -1112,11 +1107,7 @@ import LoupeRender
             if stepBy != 0 { step(stepBy) } else { seek(travel) }
             if previous != position || loading { return }
         }
-        if let viewer, !bounds.isEmpty {
-            let page = beats[position]
-            let slots = pageSlots(page,ids:page.panels,layout:page.layout,size:convertToBacking(bounds).size)
-            detailHistory.prepare(&beats[position],step:position,shots:plan.shots,slots:slots,limit:viewer.detailLimit)
-        }
+        if let viewer, !bounds.isEmpty { prepareGuard(viewer,refresh:false) }
         let beat = beats[position]
         let current = regionRequest(beat)
         // A speculative patch can span one or two intervening stops.

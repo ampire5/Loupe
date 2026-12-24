@@ -227,7 +227,7 @@ extension SequenceLabPlan {
     // remaining visit to every grid item.
     func joinWindows(_ script:inout [Int:[Beat]], boundariesOnly:Bool = false) {
         for i in script.keys.sorted() {
-            if boundariesOnly && !shots[i].gridNumber.isMultiple(of:5) { continue }
+            if boundariesOnly && !shots[i].gridNumber.isMultiple(of:WindowSchedule.blockSize) { continue }
             guard var pages = script[i], pages.count > 1, let exit = pages.last,
                   let entry = script[i+1]?.first, exit.echoes(entry),
                   shots[i+1].gridNumber == shots[i].gridNumber+1 else { continue }

@@ -1000,8 +1000,10 @@ The workspace profile still selects windows, catalog and session persistence.
 
 ContextSettings.swift owns context preferences and the readout. ViewerEventIndex.swift
 owns the cancellable metadata snapshot. SequenceLabPlan.swift builds the shared plan
-and Story chapters. SequenceWindow.swift owns Window geometry, planning and frozen
-detail decisions. SequenceSingle.swift creates single-photo pages. SequenceLab.swift
+and Story chapters. SequencePlanning.swift owns WindowSchedule, cancellable
+windowScript assembly and the shared order of editorial passes. SequenceWindow.swift
+directs an individual Window phrase. DetailLimit.swift owns projection and frozen
+sample history. SequenceSingle.swift creates single-photo pages. SequenceLab.swift
 owns the canvas, playback, prefetch and texture delivery.
 
 The viewer toolbar offers Single, Window and Story / Compilation. Single leaves
@@ -1330,7 +1332,13 @@ use the same duration function.
 
 SequenceLabPlan reads catalog subjects and camera actions in cancellable batches.
 Window prepares the current five-anchor block and both adjacent blocks off
-the main thread. Indexing adds up to width minus one on each side for edge
+the main thread. The viewer, local replay and review sheets use the same
+windowScript pass. It yields between blocks and throws on cancellation before
+publishing. Playlist ranges are zero-based, events and cold visits use one-based
+grid numbers, and script keys are local to the metadata slice. A previously
+cold visit suppresses new event input for its planning block. Event presentation
+on entry remains per visit. Automatic joins compare consecutive blocks only
+after local edits finish. See DirectorStabilityTests and ContextReplayTests. Indexing adds up to width minus one on each side for edge
 windows. SequenceLabPlan.reel ranks at most one dense series per block,
 anchored to grid order. SequenceLab keeps the scripts for navigation and
 prefetch, pins overlapping shot metadata by URL across nearby reloads and

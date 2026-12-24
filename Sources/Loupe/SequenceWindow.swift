@@ -206,13 +206,13 @@ extension SequenceLabPlan {
         // format or eight unrelated detections do not qualify.
         let purpose = intent(i)
         if events[lead.gridNumber] != nil && purpose == .resolve { return nil }
-        let recap = events[lead.gridNumber] == nil ? (lead.gridNumber-1)/5 % 2 == 1 : purpose == .compare
+        let recap = events[lead.gridNumber] == nil ? WindowSchedule.block(gridNumber:lead.gridNumber) % 2 == 1 : purpose == .compare
         if width >= 11, lead.gridNumber > 4, recap,
            let track = tracks.first(where: { $0.ids.count >= 8 && $0.score >= 0.6 }) {
             let peers = track.ids.filter { $0 != i }.sorted { (abs($0-i),$0) < (abs($1-i),$1) }
             if let beat = make(.sheet,[i]+peers.prefix(7),[track.key]) { return beat }
         }
-        let parallel = events[lead.gridNumber] == nil ? (lead.gridNumber-1)/5 % 3 != 1 : purpose == .compare || purpose == .explore
+        let parallel = events[lead.gridNumber] == nil ? WindowSchedule.block(gridNumber:lead.gridNumber) % 3 != 1 : purpose == .compare || purpose == .explore
         if width >= 7 && detail.explores && parallel {
             for a in tracks {
                 for b in tracks where a.key != b.key {
@@ -854,11 +854,7 @@ extension SequenceLabPlan {
         if limit == 0, detail.explores, mix != .profile, allowsCloseUps {
             let ids = result.keys.sorted()
             var phrase = ids.flatMap { result[$0] ?? [] }
-            adjustCloseUps(&phrase,story:false)
-            editExposure(&phrase,story:false,detail:detail)
-            directScenes(&phrase,story:false,detail:detail)
-            nativeAccents(&phrase,story:false,detail:detail)
-            directRhymes(&phrase,story:false,detail:detail)
+            editDetails(&phrase,mode:.window,detail:detail)
             result = Dictionary(grouping:phrase,by: \.lead)
         }
         for id in result.keys.sorted() {
@@ -876,54 +872,11 @@ extension SequenceLabPlan {
                 let ids = result.keys.sorted()
                 var sequence = ids.flatMap { result[$0] ?? [] }
                 finishArc(&sequence,screen:screen,detail:detail)
-                var cursor = 0
-                for id in ids {
-                    let end = cursor + (result[id]?.count ?? 0)
-                    result[id] = Array(sequence[cursor..<end])
-                    cursor = end
-                }
+                // Anchor identity belongs to the beat, not its position in a
+                // flattened array. Never shift later anchors after a trim.
+                result = Dictionary(grouping:sequence,by:\.lead)
             }
         }
         return result
-    }
-}
-
-extension SequenceLabPlan {
-    struct DetailHistory {
-        struct Stop:Hashable { let grid:Int, step:Int }
-        typealias Evidence = [URL:[(CGRect,Double)]]
-        var samples = [URL:[(CGRect,Double)]]()
-        private var frozen = [Stop:Evidence]()
-        mutating func resetEdit() { frozen.removeAll() }
-
-        func loss(grid:Int, step:Int, url:URL, target:CGRect) -> Double? {
-            let scores = frozen[Stop(grid:grid,step:step)]?[url]
-            return scores?.first { SequenceLabPlan.similar($0.0,target,threshold:0.76) }?.1
-        }
-
-        mutating func prepare(_ beat:inout Beat,step:Int,shots:[Shot],slots:[CGRect], limit:DetailLimit, refresh:Bool = false) {
-            beat.projectedNativeCrop = nil
-            if beat.spread?.mask == 38 && beat.panels.count == 2 { return }
-            guard !beat.layout.customSpread else { return }
-            let stop = Stop(grid:shots[beat.lead].gridNumber,step:step)
-            if refresh || frozen[stop] == nil {
-                var evidence = frozen[stop] ?? Evidence()
-                for id in beat.panels {
-                    let url = shots[SequenceLabPlan.source(id)].url
-                    if let sample = samples[url] { evidence[url] = sample }
-                }
-                frozen[stop] = evidence
-            }
-            // Resolve native geometry before requesting a high-resolution patch.
-            // Applying the same ceiling to an already adjusted crop is a no-op.
-            if let j = beat.nativeCell, beat.panels.indices.contains(j), slots.indices.contains(j),
-               !beat.layout.customSpread {
-                let id = beat.panels[j], shot = shots[SequenceLabPlan.source(id)]
-                if let target = beat.matched[id], let crop = beat.pageCrops[id], let size = shot.nativeSize {
-                    let value = loss(grid:stop.grid,step:step,url:shot.url,target:target)
-                    beat.projectedNativeCrop = limit.adjusted(crop,image:size,pixels:slots[j].size,loss:value ?? 0)
-                }
-            }
-        }
     }
 }

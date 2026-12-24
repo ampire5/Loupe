@@ -11,7 +11,7 @@ extension SequenceLabPlan {
         let group = nativeRate == .often ? 7 : nativeRate == .rare ? 24 : 12
         let gap = nativeRate == .often ? 4 : nativeRate == .rare ? 12 : 6
         if !story, nativeRate == .rare, let first = beats.first,
-           (shots[first.lead].gridNumber-1)/5 % 2 != 0 { return }
+           WindowSchedule.block(gridNumber:shots[first.lead].gridNumber) % 2 != 0 { return }
         var start = 0
         var last:Int?
         var lastPrint:ViewPrint?
@@ -21,8 +21,8 @@ extension SequenceLabPlan {
             while end < beats.count {
                 if story {
                     if end-start >= group || beats[end].chapter != beats[start].chapter { break }
-                } else if nativeRate == .often, (shots[beats[start].lead].gridNumber-1)%5 < 3,
-                          (shots[beats[end].lead].gridNumber-1)%5 >= 3 { break }
+                } else if nativeRate == .often, (shots[beats[start].lead].gridNumber-1)%WindowSchedule.blockSize < 3,
+                          (shots[beats[end].lead].gridNumber-1)%WindowSchedule.blockSize >= 3 { break }
                 end += 1
             }
             var best:(index:Int,slot:Int,target:CGRect,crop:CGRect,cap:CGFloat,score:Double)?

@@ -1,0 +1,122 @@
+import Foundation
+import Testing
+@testable import Loupe
+
+/// Exercise the editor without a catalog, display or private analysis provider.
+struct DirectorStabilityTests {
+    private typealias Plan = SequenceLabPlan
+
+    private func fixture(_ count:Int, reverse:Bool = false, offset:Int = 0) -> Plan {
+        let shots = (0..<count).map { i -> Plan.Shot in
+            let blank = i.isMultiple(of:4)
+            let x = 0.06 + CGFloat(i % 5)*0.13
+            let box = CGRect(x:x,y:0.2,width:0.18,height:0.26)
+            let other = CGRect(x:0.72,y:0.58,width:0.11,height:0.16)
+            let aspect:CGFloat = [1.5,0.65,1,2.4,0.45][i % 5]
+            var shot = Plan.Shot(url:URL(fileURLWithPath:"/fixture/\(i).jpg"),
+                tags:blank ? [] : [i < count/2 ? "park" : "studio"],
+                focus:blank ? nil : box,pace:1,gridNumber:offset+i+1,aspect:aspect,
+                nativeSize:CGSize(width:aspect*2400,height:2400))
+            if !blank {
+                let pairs = [("ball",box),("kite",other)]
+                for (key,value) in reverse ? Array(pairs.reversed()) : pairs { shot.subjects[key] = value }
+                shot.alternatives = [other]
+                shot.featureKeys = ["ball","kite"]
+                if i >= count/2 { shot.actionSubject = "ball"; shot.action = "throw" }
+            }
+            return shot
+        }
+        var plan = Plan(shots:shots)
+        plan.screenPixels = CGSize(width:3840,height:2160)
+        plan.events = plan.eventMap()
+        return plan
+    }
+
+    private func validate(_ pages:[Plan.Beat], in plan:Plan) throws {
+        try #require(!pages.isEmpty)
+        for page in pages {
+            try #require(plan.shots.indices.contains(page.lead))
+            try #require(!page.panels.isEmpty)
+            #expect(page.panels.allSatisfy { plan.shots.indices.contains(Plan.source($0)) })
+            #expect(page.seconds.isFinite && page.seconds >= 0)
+            if let cell = page.nativeCell { #expect(page.panels.indices.contains(cell)) }
+            for crop in page.pageCrops.values {
+                #expect(!crop.isEmpty && crop.minX.isFinite && crop.maxX.isFinite &&
+                        crop.minY.isFinite && crop.maxY.isFinite)
+            }
+        }
+    }
+
+    @Test func stableAcrossMetadataOrderAndMissingDetections() throws {
+        for count in [1,2,4,5,6,11] {
+            var a = fixture(count), b = fixture(count,reverse:true)
+            for detail in ContextSettings.Detail.allCases {
+                let screen = detail == .study ? CGSize(width:1080,height:1920) : CGSize(width:3840,height:2160)
+                a.screenPixels = screen
+                b.screenPixels = screen
+                let movie = a.timeline(stages:[],limit:0,detail:detail,replayWidth:nil)
+                try validate(movie,in:a)
+                #expect(movie == b.timeline(stages:[],limit:0,detail:detail,replayWidth:nil))
+                let range = 0..<min(5,count)
+                let script = a.reel(anchors:range,width:0,limit:0,detail:detail)
+                #expect(script == b.reel(anchors:range,width:0,limit:0,detail:detail))
+                for i in range {
+                    let pages = try #require(script[i])
+                    try validate(pages,in:a)
+                    #expect(pages.allSatisfy { $0.lead == i })
+                }
+            }
+        }
+    }
+}
+
+extension DirectorStabilityTests {
+    @Test func windowScheduleKeepsGlobalAnchorsAndLocalSourcesSeparate() async throws {
+        typealias Schedule = SequenceLabPlan.WindowSchedule
+        let first = Schedule(index:0,count:100,width:3)
+        #expect(first.anchors == 0..<10)
+        #expect(first.metadata == 0..<12)
+        let last = Schedule(index:99,count:100,width:0)
+        #expect(last.anchors == 90..<100)
+        #expect(last.metadata == 80..<100)
+        #expect(Schedule(index:0,count:0,width:0).metadata.isEmpty)
+        let middle = Schedule(index:27,count:100,width:7)
+        #expect(middle.anchors == 20..<35)
+        #expect(middle.metadata == 14..<41)
+        #expect(Schedule.blocks(in:3..<12) == [3..<5,5..<10,10..<12])
+        let plan = fixture(middle.metadata.count,offset:middle.metadata.lowerBound)
+        let script = try await plan.windowScript(anchors:middle.anchors,width:7,limit:0,detail:.detailed)
+        #expect(script.keys.sorted() == Array(6..<21))
+        for (i,pages) in script {
+            try validate(pages,in:plan)
+            #expect(pages.allSatisfy { $0.lead == i })
+        }
+    }
+
+    @Test func coldVisitOnlyPinsItsOwnBlockAndManualCountsSkipAutomaticJoins() async throws {
+        let plan = fixture(12)
+        var cold = plan
+        cold.events = [:]
+        for limit in [0,2] {
+            var reference = Plan.WindowScript()
+            for range in [0..<5,5..<10,10..<12] {
+                let local = range == 5..<10 ? cold : plan
+                let block = local.reel(anchors:range,width:7,limit:limit,detail:.study)
+                reference.merge(block,uniquingKeysWith:{ _,new in new })
+            }
+            if limit == 0 { plan.joinWindows(&reference,boundariesOnly:true) }
+            let actual = try await plan.windowScript(anchors:0..<12,width:7,limit:limit,detail:.study,coldAnchors:[6])
+            #expect(actual == reference)
+        }
+    }
+
+    @Test func cancelledEditCannotPublishAPartialWindow() async {
+        let plan = fixture(6)
+        await #expect(throws:CancellationError.self) {
+            try await Task {
+                withUnsafeCurrentTask { $0?.cancel() }
+                return try await plan.windowScript(anchors:0..<6,width:3,limit:0,detail:.study)
+            }.value
+        }
+    }
+}

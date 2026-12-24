@@ -150,8 +150,9 @@ import LoupeRender
             #if DEBUG
             if env["LOUPE_REPLAY_MEDIA"] != nil, let first = Int(env["LOUPE_REPLAY_ANCHOR"] ?? "") {
                 try #require(first > 0 && first <= shots.count)
-                let i = first-1, begin = i/5*5
-                let script = plan.reel(anchors:begin..<min(begin+5,shots.count),width:width,limit:limit,detail:.detailed)
+                let i = first-1
+                let schedule = SequenceLabPlan.WindowSchedule(index:i,count:shots.count,width:width)
+                let script = try await plan.windowScript(anchors:schedule.anchors,width:width,limit:limit,detail:.detailed)
                 var pages = try #require(script[i])
                 if let event = plan.events[first] { plan.directEvent(event,at:i,steps:&pages,limit:limit,detail:.detailed) }
                 let lab = SequenceLab(frame:.zero)
@@ -169,18 +170,40 @@ import LoupeRender
                 if let directory = env["LOUPE_REPLAY_SHEET"] {
                     let anchor = max(0,min(shots.count-1,(Int(env["LOUPE_REPLAY_ANCHOR"] ?? "") ?? 1)-1))
                     let output = URL(fileURLWithPath:directory).appendingPathComponent("sheet-\(n+1)-\(detail.title).html")
-                    try writeSheet(plan,anchor:anchor,width:width,limit:limit,detail:detail,output:output)
+                    try await writeSheet(plan,anchor:anchor,width:width,limit:limit,detail:detail,output:output)
                 }
                 var window = [SequenceLabPlan.Beat]()
                 var changed = [Int]()
                 var concentration = [Double]()
-                for start in stride(from:0,to:shots.count,by:5) {
-                    let anchors = start..<min(start+5,shots.count)
-                    let script = plan.reel(anchors:anchors,width:width,limit:limit,detail:detail)
+                let script = try await plan.windowScript(anchors:shots.indices,width:width,limit:limit,detail:detail)
+                // Optional parity check against the former independent block replay.
+                if env["LOUPE_REPLAY_CHECK_JOINS"] == "1" {
+                    var previous = SequenceLabPlan.WindowScript()
+                    for block in SequenceLabPlan.WindowSchedule.blocks(in:shots.indices) {
+                        let pages = plan.reel(anchors:block,width:width,limit:limit,detail:detail)
+                        previous.merge(pages,uniquingKeysWith:{ _,new in new })
+                    }
+                    var removed = [Int]()
+                    for i in shots.indices where script[i] != previous[i] {
+                        let before = try #require(previous[i])
+                        let after = try #require(script[i])
+                        let exit = try #require(before.last)
+                        let entry = try #require(previous[i+1]?.first)
+                        #expect(!after.isEmpty && Array(before.dropLast()) == after)
+                        #expect(limit == 0 && exit.echoes(entry))
+                        #expect(shots[i].gridNumber.isMultiple(of:SequenceLabPlan.WindowSchedule.blockSize))
+                        removed.append(shots[i].gridNumber)
+                    }
+                    print("JOINS",n+1,detail.title,removed)
+                }
+                var old = SequenceLabPlan.WindowScript()
+                if env["LOUPE_REPLAY_EDITOR"] != nil {
+                    var before = plan
+                    before.mix = .profile
+                    old = try await before.windowScript(anchors:shots.indices,width:0,limit:0,detail:detail)
+                }
+                for anchors in SequenceLabPlan.WindowSchedule.blocks(in:shots.indices) {
                     if env["LOUPE_REPLAY_EDITOR"] != nil {
-                        var before = plan
-                        before.mix = .profile
-                        let old = before.reel(anchors:anchors,width:0,limit:0,detail:detail)
                         for i in anchors where script[i] != old[i] { changed.append(i+1) }
                         func topShare(_ script:[Int:[SequenceLabPlan.Beat]]) -> Double? {
                             var totals = [String:Double]()
@@ -398,12 +421,8 @@ import LoupeRender
                         var variant = plan
                         variant.closeRate = close
                         variant.nativeRate = extreme
-                        var pages = [SequenceLabPlan.Beat]()
-                        for start in stride(from:0,to:shots.count,by:5) {
-                            let ids = start..<min(start+5,shots.count)
-                            let block = variant.reel(anchors:ids,width:0,limit:0,detail:detail)
-                            for id in ids { pages += block[id] ?? [] }
-                        }
+                        let edited = try await variant.windowScript(anchors:shots.indices,width:0,limit:0,detail:detail)
+                        let pages = shots.indices.flatMap { edited[$0] ?? [] }
                         let movie = variant.timeline(stages:[],limit:0,detail:detail,replayWidth:nil)
                         for (mode,list) in [("window",pages),("story",movie)] {
                             let pairs = list.filter { $0.panels == [$0.lead,~$0.lead] }.count

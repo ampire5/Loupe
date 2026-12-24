@@ -76,7 +76,7 @@ extension SequenceLabPlan {
             for count in stride(from:min(detail == .study ? 4 : 3,peers.count+1),through:2,by:-1) {
                 let top = [i]+peers.prefix(count-1).sorted()
                 let remaining = nearest.filter { !top.contains($0) }
-                let mixed = remaining.count >= 2 && reach >= 5 && (lead.gridNumber-1)/5 % 3 != 1
+                let mixed = remaining.count >= 2 && reach >= 5 && WindowSchedule.block(gridNumber:lead.gridNumber) % 3 != 1
                 for layout in (mixed ? [Layout.bands,.strip] : [.strip]) {
                     let ids = top + (layout == .bands ? remaining.prefix(2).sorted() : [])
                     guard let cells = layout.slots(ids,size:screen) else { continue }
@@ -269,7 +269,7 @@ extension SequenceLabPlan {
                       }) else { continue }
                 let loss = shot.cropLoss(target,crop:crop,pixels:cell)
                 guard loss < 0.32 else { continue }
-                let turn = max(0,shot.gridNumber-1)/5 % keys.count
+                let turn = WindowSchedule.block(gridNumber:shot.gridNumber) % keys.count
                 let priority = key == faceKey ? 1.3 : min(1.45,1+0.09*(shot.attention[key] ?? 1))
                 let bias = mix == .profile ? 1 : affinity(key,shot:shot)
                 let score = bias*priority*(1-loss)*sqrt(min(0.5,coverage)) * (turn == index ? 1.65 : 1)

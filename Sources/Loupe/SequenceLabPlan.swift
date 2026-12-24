@@ -1322,14 +1322,7 @@ struct SequenceLabPlan: Sendable {
         if limit == 0 {
             var memory = EditMemory()
             vary(&result,memory:&memory)
-            if detail.explores {
-                finishSeries(&result,story:true)
-                adjustCloseUps(&result,story:true)
-                editExposure(&result,story:true,detail:detail)
-                directScenes(&result,story:true,detail:detail)
-                nativeAccents(&result,story:true,detail:detail)
-                directRhymes(&result,story:true,detail:detail)
-            }
+            editDetails(&result,mode:.story,detail:detail)
             finishPages(&result, map:anthology ? [:] : map, story:true, detail:detail)
         }
         return result
