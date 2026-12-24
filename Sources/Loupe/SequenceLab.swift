@@ -104,6 +104,51 @@ import LoupeRender
             print("decoded",count,"ms",Int((CACurrentMediaTime()-start)*1000))
         }
     }
+    private var auditingCuts = false
+    // Exercise the real decode, retention and lookahead paths without a window.
+    func auditCuts(_ script:[SequenceLabPlan.Beat], plan:SequenceLabPlan, path:[Int]) async throws -> [Int] {
+        auditingCuts = true
+        self.plan = plan
+        self.beats = script
+        readyForMotion = true
+        defer { close(); auditingCuts = false }
+        let size = plan.screenPixels ?? plan.viewport
+        var misses = [Int]()
+        for step in path where script.indices.contains(step) {
+            warm?.cancel()
+            direction = step >= position ? 1 : -1
+            position = step
+            let beat = script[step]
+            let slots = pageSlots(beat,ids:beat.panels,layout:beat.layout,size:size)
+            var tiles = [MontageTile]()
+            for (j,key) in beat.panels.enumerated() {
+                let id = SequenceLabPlan.source(key)
+                if images[id] == nil {
+                    guard let (image,_) = await Self.decoded(plan.shots[id].url,edge:1920,resident:nil) else {
+                        throw CocoaError(.fileReadUnknown)
+                    }
+                    images[id] = image
+                }
+                let unit = CGRect(x:0,y:0,width:1,height:1)
+                tiles.append(MontageTile(rect:slots[j],source:beat.pageCrops[key] ?? unit))
+            }
+            geometry = Dictionary(zip(beat.panels,tiles),uniquingKeysWith:{ first,_ in first })
+            let start = CACurrentMediaTime()
+            let retained = sharp.mapValues { max($0.grid.imageSize.width,$0.grid.imageSize.height) }
+            refine(ids:beat.panels,tiles:tiles)
+            let requests = pendingQuality.map { [$0.id+1,$0.edge] }
+            misses.append(requests.count)
+            prefetch()
+            while !pendingQuality.isEmpty && CACurrentMediaTime()-start < 8 {
+                try await Task.sleep(for:.milliseconds(5))
+            }
+            print("CUT",step+1,"resident",retained.map { [$0.key+1,$0.value] }.sorted { $0[0]<$1[0] },
+                  "requests",requests,"ms",Int((CACurrentMediaTime()-start)*1000))
+            try await Task.sleep(for:.milliseconds(1200))
+        }
+        return misses
+    }
+
     var auditPending:Int { pendingQuality.count }
     var auditNative:String {
         guard beats.indices.contains(position),let request = regionRequest(beats[position]) else { return "none" }
@@ -1153,6 +1198,7 @@ import LoupeRender
 
     private var canLoadPanels: Bool {
         #if DEBUG
+        if auditingCuts { return true }
         if CommandLine.arguments.contains("--photo-transition-bench") &&
            CommandLine.arguments.contains("--context-audit") { return true }
         #endif
@@ -1251,30 +1297,63 @@ import LoupeRender
         return desired
     }
 
+    // Budget one level in pixels, with the same bound for the full set of
+    // retained pyramids. Unknown headers conservatively reserve a square.
+    private func pixelRatio(_ id:Int) -> CGFloat {
+        let shot = plan.shots[id]
+        guard let size = shot.nativeSize ?? sourceSizes[shot.url], min(size.width,size.height) > 0 else { return 1 }
+        return min(size.width,size.height)/max(size.width,size.height)
+    }
+
+    // Keep the reverse cut available even while warming the next page.
+    private var adjacentSources:Set<Int> {
+        var ids = Set<Int>()
+        for index in [position-1,position+1] where beats.indices.contains(index) {
+            ids.formUnion(beats[index].sourceSet)
+        }
+        return ids
+    }
+
     private func warmEdge(_ id:Int, next:SequenceLabPlan.Beat, desired:CGFloat, reserving:Bool = false) -> Int {
         var used = sharp.reduce(CGFloat.zero) { sum,entry in
+            guard entry.key != id else { return sum }
             let size = entry.value.grid.imageSize
-            return sum+pow(CGFloat(max(size.width,size.height)),2)
+            return sum+CGFloat(size.width*size.height)
         }
-        let committed = pendingQuality.reduce(nativeRequest?.cost ?? 0) { $0+CGFloat($1.edge*$1.edge) }
+        let committed = pendingQuality.reduce(nativeRequest?.cost ?? 0) {
+            let old = sharp[$1.id]?.grid.imageSize
+            let replaced = CGFloat((old?.width ?? 0)*(old?.height ?? 0))
+            return $0 + max(0,CGFloat($1.edge)*ceil(CGFloat($1.edge)*pixelRatio($1.id))-replaced)
+        }
+        let ratio = pixelRatio(id)
+        let edge = min(ceil(desired),8192)
+        let required = edge*ceil(edge*ratio)
         if let image = sharp[id] ?? images[id] {
             let size = image.availableSize
             if CGFloat(max(size.width,size.height)) >= min(desired,8192) { return Int(min(desired,8192)) }
         }
-        if reserving && used+committed+pow(min(desired,8192),2) > Self.qualityBudget {
+        if reserving && used+committed+required > Self.qualityBudget {
             let visible = Set(beats[position].panels.map(SequenceLabPlan.source))
-            let stale = sharp.keys.filter { !visible.contains($0) && $0 != id &&
-                !next.panels.contains($0) && !next.panels.contains(~$0) }.sorted { abs($0-id) > abs($1-id) }
+            let adjacent = adjacentSources
+            // If both cuts cannot fit, retain the more expensive one.
+            let stale = sharp.keys.filter { old in
+                guard !visible.contains(old), old != id, !next.sourceSet.contains(old),
+                      let size = sharp[old]?.grid.imageSize else { return false }
+                return !adjacent.contains(old) || CGFloat(max(size.width,size.height)) < edge-1
+            }.sorted {
+                if adjacent.contains($0) != adjacent.contains($1) { return !adjacent.contains($0) }
+                return (abs($0-id),$0) > (abs($1-id),$1)
+            }
             for old in stale {
                 guard let size = sharp.removeValue(forKey:old)?.grid.imageSize else { continue }
-                used -= pow(CGFloat(max(size.width,size.height)),2)
-                if used+committed+pow(min(desired,8192),2) <= Self.qualityBudget { break }
+                used -= CGFloat(size.width*size.height)
+                if used+committed+required <= Self.qualityBudget { break }
             }
             // Following a manual 1:1 view a single oversized retained image
             // can consume the entire spare budget. Keep the smallest mip that
             // still covers all of its visible cells, never the preview alone.
             if preset == nil && !playing {
-                for current in visible.sorted() where used+committed+pow(min(desired,8192),2) > Self.qualityBudget {
+                for current in visible.sorted() where used+committed+required > Self.qualityBudget {
                     guard let old = sharp[current] else { continue }
                     let edge = max(old.grid.imageSize.width,old.grid.imageSize.height)
                     let need = geometry.filter { SequenceLabPlan.source($0.key) == current }.values.reduce(CGFloat(1920)) {
@@ -1282,11 +1361,14 @@ import LoupeRender
                     }
                     guard CGFloat(edge/2) >= need, let lower = old.snapshot(maxEdge:(edge+1)/2) else { continue }
                     sharp[current] = lower
-                    used -= CGFloat(edge*edge-((edge+1)/2)*((edge+1)/2))
+                    used -= CGFloat(old.grid.imageSize.width*old.grid.imageSize.height)
+                    used += CGFloat(lower.grid.imageSize.width*lower.grid.imageSize.height)
                 }
             }
         }
-        let remaining = sqrt(max(0,Self.qualityBudget-used-committed))
+        let free = max(0,Self.qualityBudget-used-committed)
+        var remaining = min(8192,floor(sqrt(free/ratio)))
+        if remaining*ceil(remaining*ratio) > free { remaining -= 1 }
         return max(1920,Int(min(8192,remaining.rounded(.down),desired.rounded(.up))))
     }
 
@@ -1336,7 +1418,7 @@ import LoupeRender
             let next = future.lazy.compactMap { self.regionRequest($0) }.first
             let used = sharp.values.reduce(CGFloat.zero) { sum,image in
                 let size = image.grid.imageSize
-                return sum + pow(CGFloat(max(size.width,size.height)),2)
+                return sum + CGFloat(size.width*size.height)
             }
             if pendingQuality.isEmpty, used + (next?.cost ?? 0) <= Self.qualityBudget {
                 stageRegion(next,visible:false)
@@ -1368,6 +1450,12 @@ import LoupeRender
         }
         guard !wanted.isEmpty else { return }
         warm = Task(priority:.utility) { [weak self,plan,resident,demand,edges] in
+            defer {
+                if !Task.isCancelled, let self {
+                    self.warm = nil
+                    self.resumeDeferredWarm()
+                }
+            }
             for id in wanted {
                 guard !Task.isCancelled, self?.canLoadPanels == true,
                       let first = demand[id], let desired = edges[id],
@@ -1402,7 +1490,7 @@ import LoupeRender
                    regionRequest(beats[position]) == nil {
                     let used = sharp.values.reduce(CGFloat.zero) { sum,item in
                         let size = item.grid.imageSize
-                        return sum + pow(CGFloat(max(size.width,size.height)),2)
+                        return sum + CGFloat(size.width*size.height)
                     }
                     if used+request.cost <= Self.qualityBudget { stageRegion(request,visible:false) }
                 }
@@ -1591,7 +1679,7 @@ import LoupeRender
             }
             // Compare actual scale after fitting, face protection and the zoom cap.
             // Reflow once without an inset that only shrinks the same image.
-            if id < 0, layout != .parallel, limit == 0, preset == nil, framing[id] == nil,
+            if id < 0, layout != .parallel, beat.spread?.mask != 38, limit == 0, preset == nil, framing[id] == nil,
                let main = tiles.first, Self.redundantInsert(main:main,rect:destination,crop:normalized,target:focus) {
                 if layout.masked {
                     drawBeat(animated:animated,excluded:excluded,refining:refining,plainPair:true)
@@ -1743,26 +1831,34 @@ import LoupeRender
         // Retaining a sharper source across a cut must still fit the
         // original aggregate budget. Drop surplus scale only under pressure.
         let budget = Self.qualityBudget - (nativeRequest?.cost ?? 0)
-        let squares = needs.values.reduce(CGFloat.zero) { $0 + $1*$1 }
-        let factor = min(1,sqrt(budget/max(1,squares)))
-        var remaining = max(0,budget-squares)
+        let requested = needs.reduce(CGFloat.zero) {
+            $0 + ceil($1.value)*ceil(ceil($1.value)*pixelRatio($1.key))
+        }
+        let factor = min(1,sqrt(budget/max(1,requested)))
+        var remaining = max(0,budget-requested)
         for id in order {
             guard let size = sharp[id]?.grid.imageSize, let edge = needs[id] else { continue }
-            let resident = CGFloat(max(size.width,size.height))
-            let excess = max(0,resident*resident-pow(ceil(edge*factor),2))
+            let target = ceil(edge*factor)
+            let excess = max(0,CGFloat(size.width*size.height)-target*ceil(target*pixelRatio(id)))
             if excess > remaining { sharp[id] = nil }
             else { remaining -= excess }
         }
         let active = Set(order)
+        let adjacent = adjacentSources
         let recent = sharp.keys.filter { !active.contains($0) }.sorted {
+            if adjacent.contains($0) != adjacent.contains($1) { return adjacent.contains($0) }
+            // Rounding a requested edge up by one pixel can put the
+            // combined set just over budget. Sacrifice the smaller level.
+            if let a = sharp[$0]?.grid.imageSize, let b = sharp[$1]?.grid.imageSize,
+               a.width*a.height != b.width*b.height { return a.width*a.height > b.width*b.height }
             let lead = beats[position].lead
             return (abs($0-lead),$0) < (abs($1-lead),$1)
         }
         for id in recent {
             guard let size = sharp[id]?.grid.imageSize else { continue }
-            let edge = CGFloat(max(size.width,size.height))
-            if images[id] == nil || edge*edge > remaining { sharp[id] = nil }
-            else { remaining -= edge*edge }
+            let area = CGFloat(size.width*size.height)
+            if images[id] == nil || area > remaining { sharp[id] = nil }
+            else { remaining -= area }
         }
         var jobs = [Request]()
         for source in order {
@@ -1791,11 +1887,17 @@ import LoupeRender
         pumpQuality()
     }
 
-    private func pumpQuality() {
-        if pendingQuality.isEmpty, deferredWarm, readyForMotion, !loading, beats.indices.contains(position) {
-            warm?.cancel()
+    // A completed visible request frees budget, but a useful background
+    // decode may still be in flight. Finish that batch before trying again.
+    private func resumeDeferredWarm() {
+        if pendingQuality.isEmpty, deferredWarm, readyForMotion, !loading, beats.indices.contains(position),
+           warm == nil || warm?.isCancelled == true {
             prefetch()
         }
+    }
+
+    private func pumpQuality() {
+        resumeDeferredWarm()
         while running.count < Self.workerCount, !waiting.isEmpty {
             let job = waiting.removeFirst()
             let id = job.id

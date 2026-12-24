@@ -84,7 +84,12 @@ import LoupeRender
                         cues += CameraAction.cues(action,score:r.double(2))
                     }
                 }
-                shots.append(SequenceLabPlan.plannedShot(quality:maps[row.0],url:URL(fileURLWithPath:"/sample/\(i)").appendingPathExtension((row.1 as NSString).pathExtension),gridIndex:i,
+                if env["LOUPE_REPLAY_MEDIA"] != nil {
+                    try #require(!row.1.contains("/") && row.1 != "..")
+                }
+                let url = env["LOUPE_REPLAY_MEDIA"].map { URL(fileURLWithPath:$0).appendingPathComponent(row.1) }
+                    ?? URL(fileURLWithPath:"/sample/\(i)").appendingPathExtension((row.1 as NSString).pathExtension)
+                shots.append(SequenceLabPlan.plannedShot(quality:maps[row.0],url:url,gridIndex:i,
                     dimensions:row.2,boxes:boxes[row.0],cues:cues,rules:rules,maximum:camera.maximumFitScale,
                     intensity:camera.intensity,viewport:size,framing:DetectorFraming(setup),instances:instances[i]))
                 shots[i].setForeground(instances[i])
@@ -142,6 +147,23 @@ import LoupeRender
             let widths = shots.indices.map { plan.reach($0,width:0) }
             print("ACTS",n+1,Set(plan.events.values.compactMap { $0.act?.number }).count,
                   [3,5,7,11].map { w in widths.filter { $0 == w }.count })
+            #if DEBUG
+            if env["LOUPE_REPLAY_MEDIA"] != nil, let first = Int(env["LOUPE_REPLAY_ANCHOR"] ?? "") {
+                try #require(first > 0 && first <= shots.count)
+                let i = first-1, begin = i/5*5
+                let script = plan.reel(anchors:begin..<min(begin+5,shots.count),width:width,limit:limit,detail:.detailed)
+                var pages = try #require(script[i])
+                if let event = plan.events[first] { plan.directEvent(event,at:i,steps:&pages,limit:limit,detail:.detailed) }
+                let lab = SequenceLab(frame:.zero)
+                let misses = try await lab.auditCuts(pages,plan:plan,path:[0,1,2,3,2,1,2])
+                print("CUT misses",misses)
+                if env["LOUPE_REPLAY_REQUIRE_WARM"] == "1" {
+                    try #require(misses.count == 7)
+                    for visit in [2,4,6] { #expect(misses[visit] == 0) }
+                }
+                continue
+            }
+            #endif
             var baseline = [String:Set<String>]()
             for detail in [ContextSettings.Detail.detailed,.study] {
                 if let directory = env["LOUPE_REPLAY_SHEET"] {
@@ -451,7 +473,8 @@ import LoupeRender
                         print("LENSES",n+1,mode,earlier.count,lenses.count,earlier.subtracting(lenses).count)
                     }
                     if active != nil {
-                        print("MEDALLIONS",n+1,mode,detail.title,beats.filter { $0.spread?.mask == 38 }.map { $0.lead+1 })
+                        print("OUTSIDE",n+1,mode,detail.title,beats.filter { $0.spread?.mask == 38 && $0.panels.count == 2 }.map { $0.lead+1 })
+                        print("MEDALLIONS",n+1,mode,detail.title,beats.filter { $0.spread?.mask == 38 && $0.panels.count > 2 }.map { $0.lead+1 })
                         print("SHAPES",n+1,mode,detail.title,beats.filter { $0.spread?.mask == 37 }.map { $0.lead+1 },
                               beats.filter { $0.layout == .lens }.count)
                     }
@@ -621,6 +644,30 @@ extension ContextReplayTests {
         var plan = SequenceLabPlan(shots:frames)
         plan.screenPixels = CGSize(width:6144,height:3456)
         return plan
+    }
+
+    @Test func outsideInsetPreservesCameraAndRestoresHiddenSubject() throws {
+        var shots = landscapePlan().shots
+        let face = CGRect(x:0.22,y:0.04,width:0.10,height:0.12)
+        shots[0].faces = [face]
+        var plan = SequenceLabPlan(shots:shots)
+        plan.zoom = 5
+        var beat = SequenceLabPlan.Beat(lead:0,panels:[0],seconds:2,chapter:"")
+        let screen = CGSize(width:3840,height:2160)
+        let main = CGRect(x:0.1,y:0.30,width:0.64,height:0.54)
+        beat.pageCrops[0] = main
+        let page = try #require(plan.outsideInset(beat,screen:screen))
+        #expect(page.panels == [0,~0])
+        #expect(page.pageCrops[0] == main)
+        #expect(page.matched[~0] == face)
+        #expect(page.pageCrops[~0]?.contains(face) == true)
+        #expect(page.spread?.mask == 38)
+        let box = try #require(page.spread?.boxes.last)
+        #expect(box.minX > (0.43-main.minX)/main.width)
+        shots[0].silhouette = [main]
+        #expect(SequenceLabPlan(shots:shots).outsideInset(beat,screen:screen) == nil)
+        beat.pageCrops[0] = CGRect(x:0,y:0,width:1,height:1)
+        #expect(plan.outsideInset(beat,screen:screen) == nil)
     }
 
     @Test func framingNeedsRelatedViewsAndDoesNotReplaceARelease() throws {

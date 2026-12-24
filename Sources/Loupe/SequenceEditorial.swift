@@ -2,6 +2,62 @@ import Foundation
 import LoupeCore
 
 extension SequenceLabPlan {
+    private func ovalCrop(_ shot:Shot,target:CGRect,size:CGSize,shape:CGFloat,cap:CGFloat) -> CGRect? {
+        guard let native = shot.nativeSize, native.width > 0, native.height > 0 else { return nil }
+        let base = shot.detailCrop(target,in:size,zoom:cap)
+        // A rectangle needs extra space to keep its corners in an oval.
+        let w = max(base.width,size.width/native.width,
+                    hypot(target.width,target.height*shape/shot.aspect)*1.12)
+        let h = w*shot.aspect/shape
+        guard max(w,h) <= 1, max(target.width/w,target.height/h) > 0.20 else { return nil }
+        let crop = CGRect(x:min(1-w,max(0,target.midX-w/2)),y:min(1-h,max(0,target.midY-h/2)),width:w,height:h)
+        guard hypot((abs(target.midX-crop.midX)+target.width/2)/w,
+                    (abs(target.midY-crop.midY)+target.height/2)/h) < 0.47,
+              shot.cropLoss(target,crop:crop,pixels:size) < 0.40 else { return nil }
+        return crop
+    }
+
+    // Restore a point of interest lost to a close composition without
+    // changing the lead camera or adding another source to the decode queue.
+    func outsideInset(_ beat:Beat,screen:CGSize) -> Beat? {
+        let id = beat.lead, shot = shots[id]
+        guard beat.panels == [id], beat.layout == .standard, !beat.replay,
+              beat.sceneRole != .release, beat.destination == nil, !beat.widthApproach,
+              beat.cut == nil, beat.nativeCell == nil, let main = beat.pageCrops[id],
+              main.width > 0, main.height > 0, main.width*main.height < 0.72,
+              screen.height > 0, abs(main.width*shot.aspect/main.height-screen.width/screen.height) < 0.005,
+              let anchor = ([beat.matched[id],shot.focus].compactMap { $0 } + shot.lenses)
+                .first(where:{ !$0.isEmpty && main.contains($0) }) else { return nil }
+        let targets = [shot.interaction].compactMap { $0 } + shot.faces + shot.probeTargets
+        guard targets.contains(where:{ !$0.isEmpty && !main.intersects($0) }),
+              let slot = shot.lensFrame(crop:main,screen:screen,preferRight:anchor.midX < main.midX,
+                                        anchor:anchor) else { return nil }
+        for target in targets where !target.isEmpty {
+            guard !main.intersects(target.insetBy(dx:-target.width*0.1,dy:-target.height*0.1)),
+                  shot.legibilityLoss(target) < 0.35 else { continue }
+            if let owner = shot.instances?.owner(of:anchor), let other = shot.instances?.owner(of:target),
+               owner != other && target != shot.interaction { continue }
+            let ratio = shot.aspect*target.width/target.height
+            let shape = min(1.35,max(0.75,abs(ratio-1) < 0.18 ? 1 : ratio))
+            let size = CGSize(width:slot.width*min(1,shape),height:slot.height/max(1,shape))
+            guard let crop = ovalCrop(shot,target:target,size:size,shape:shape,cap:zoom) else { continue }
+            let box = CGRect(x:(slot.midX-size.width/2)/screen.width,y:(slot.midY-size.height/2)/screen.height,
+                             width:size.width/screen.width,height:size.height/screen.height)
+            var page = beat
+            page.panels = [id,~id]
+            page.soloFallback = main
+            page.layout = .framing
+            page.matched[~id] = target
+            page.pageCrops[~id] = crop
+            page.spread = CardSpread(aspect:screen.width/screen.height,
+                                     boxes:[CGRect(x:0,y:0,width:1,height:1),box],
+                                     crops:page.pageCrops,mask:38,reason:"Outside the frame")
+            page.emphasisHold = max(page.emphasisHold,1.12)
+            return page
+        }
+        return nil
+    }
+
     // Replace a rectangular comparison only when every detail reads inside
     // the ellipse and the row sits on the main photograph, clear of its focus.
     func medallions(_ beat:Beat, screen:CGSize, previous:Beat?) -> CardSpread? {
@@ -42,18 +98,7 @@ extension SequenceLabPlan {
             reviewed.matched = [:]
             for (j,id) in ids.dropFirst().enumerated() {
                 let shot = shots[id], target = targets[j]
-                guard let native = shot.nativeSize, native.width > 0, native.height > 0 else { break }
-                let cap = beat.detailCeilings[id] ?? zoom
-                let base = shot.detailCrop(target,in:size,zoom:cap)
-                // A rectangle needs extra space to keep its corners in an oval.
-                let w = max(base.width,size.width/native.width,
-                            hypot(target.width,target.height*shape/shot.aspect)*1.12)
-                let h = w*shot.aspect/shape
-                guard max(w,h) <= 1, max(target.width/w,target.height/h) > 0.20 else { break }
-                let crop = CGRect(x:min(1-w,max(0,target.midX-w/2)),y:min(1-h,max(0,target.midY-h/2)),width:w,height:h)
-                guard hypot((abs(target.midX-crop.midX)+target.width/2)/w,
-                            (abs(target.midY-crop.midY)+target.height/2)/h) < 0.47,
-                      shot.cropLoss(target,crop:crop,pixels:size) < 0.40,
+                guard let crop = ovalCrop(shot,target:target,size:size,shape:shape,cap:beat.detailCeilings[id] ?? zoom),
                       !repeatsFilmView(id,target:target,crop:crop,in:reviewed,against:ids[1..<(j+1)]) else { break }
                 reviewed.matched[id] = target
                 reviewed.pageCrops[id] = crop

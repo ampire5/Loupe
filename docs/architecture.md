@@ -1124,6 +1124,10 @@ cell-local matte (Metal 39) stays fixed under manual pan and zoom. Vision
 data in the catalog is unchanged. Mask 38 blends disjoint circular or oval
 insets into one continuous lead. SequenceEditorial checks the corners of
 each target, mask overlap and lead clearance before replacing a film row.
+After repeat removal, an eligible static close view can restore a fully
+off-screen subject in a single ellipse. Both cells use the same source.
+The lead crop and inset are frozen as a pair so later samples cannot swap
+the restored subject or move the camera. Reference keeps the prior edit.
 The planner
 checks the projected strips against protected regions and keeps the ordinary
 layout when clearance is insufficient. Hit testing and Metal consume the
@@ -1507,7 +1511,10 @@ textures in the context working space chosen from the viewer or sRGB.
 TiledImage.snapshot retains a bounded suffix of levels and a weak link to
 the original. TileRenderer resolves montageSource at encoding so a resident
 original can supply finer levels even beyond the 8192 decode cap. The
-snapshot remains usable after eviction. Matching complete compressed bytes
+snapshot remains usable after eviction. SequenceLab budgets retained levels
+by actual pixel area, estimates requests from oriented dimensions and
+prioritizes both adjacent cuts over more distant sources. Finishing a visible
+job defers a second forecast until the current warm batch completes. Matching complete compressed bytes
 also bypass the cold refinement delay. Fallback decoding applies orientation
 and converts to the common color space. Cached thumbnail proxies can go
 straight to refinement. Missing proxies get a 1920-pixel navigation preview.

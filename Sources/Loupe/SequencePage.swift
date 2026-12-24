@@ -364,7 +364,7 @@ extension SequenceLabPlan {
 extension SequenceLabPlan.Shot {
     // Top-left coordinates inside the actual photo, excluding fit margins
     // and reflected pixels. The overlay follows manual pan and zoom.
-    func lensFrame(crop:CGRect,screen:CGSize,preferRight:Bool) -> CGRect? {
+    func lensFrame(crop:CGRect,screen:CGSize,preferRight:Bool,anchor:CGRect? = nil) -> CGRect? {
         guard crop.width > 0, crop.height > 0, screen.width > 0, screen.height > 0 else { return nil }
         let unit = CGRect(x:0,y:0,width:1,height:1)
         func project(_ r:CGRect) -> CGRect {
@@ -375,10 +375,13 @@ extension SequenceLabPlan.Shot {
         guard !visible.isEmpty else { return nil }
         let side = min(visible.width,visible.height)
         let inset = side*0.04
-        let protected = (faces + portraitBounds + protectedDetails + [interaction,focus].compactMap{$0}).map(project)
+        // On a detail view a whole portrait box may cover the entire
+        // viewport. Keep its actual features and check the silhouette below.
+        let context = anchor.map { [$0] } ?? (portraitBounds + [focus].compactMap { $0 })
+        let protected = (faces + context + protectedDetails + [interaction].compactMap { $0 }).map(project)
         let rows = silhouette.map(project)
         var best:CGRect?, score:CGFloat = -.infinity
-        for scale:CGFloat in [0.39,0.32,0.26] {
+        for scale:CGFloat in (anchor == nil ? [0.39,0.32,0.26] : [0.48,0.39,0.31,0.24]) {
             let d = side*scale
             guard d >= min(screen.width,screen.height)*0.17 else { break }
             for right in [preferRight,!preferRight] {
@@ -396,6 +399,7 @@ extension SequenceLabPlan.Shot {
                             let common = row.intersection(box)
                             overlap += common.width*common.height
                         }
+                        if anchor != nil && overlap > d*d*0.25 { continue }
                         let value = scale - overlap/(d*d)*0.30 - (fraction == 0 || fraction == 1 ? 0 : 0.055)
                         if value > score { score = value; best = box }
                     }

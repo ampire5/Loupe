@@ -887,6 +887,7 @@ extension SequenceLabPlan {
         mutating func resetEdit() { frozen.removeAll() }
 
         mutating func prepare(_ beat:inout Beat,step:Int,shots:[Shot],zoom:CGFloat,study:Bool) {
+            if beat.spread?.mask == 38 && beat.panels.count == 2 { return }
             guard beat.inspection || !beat.detailCeilings.isEmpty || beat.panels.contains(where:{ $0 < 0 }) else { return }
             let stop = Stop(grid:shots[beat.lead].gridNumber,step:step)
             if frozen[stop] == nil {

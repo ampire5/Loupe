@@ -271,6 +271,16 @@ extension SequenceLabPlan {
             }
             pages = kept
         }
+        if editorial, detail.explores, mix != .profile, allowsCloseUps, closeRate != .fewer,
+           let screen = screenPixels {
+            var last = -4
+            for i in pages.indices where i-last >= 4 {
+                guard !pages[max(0,i-1)...min(pages.count-1,i+1)].contains(where:{ $0.layout.overlay }),
+                      let inset = outsideInset(pages[i],screen:screen) else { continue }
+                pages[i] = inset
+                last = i
+            }
+        }
     }
 }
 
