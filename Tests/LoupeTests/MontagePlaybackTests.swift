@@ -242,6 +242,42 @@ import Testing
             tiles: [.init(rect: rect, source: rect)], seconds: 2).stage == "Replay")
     }
 
+    @Test func splitReadoutTracksTheAuthoredBeatThroughEveryPhase() throws {
+        let player = MontagePlayback()
+        var scene = MontageEdit.Scene()
+        scene.targets = [CGRect(x:0.12,y:0.21,width:0.13,height:0.2),CGRect(x:0.74,y:0.55,width:0.15,height:0.18)]
+        scene.panelDetails = scene.targets
+        let boxes = SubjectBoxes(faces:[],people:[],objects:scene.targets,saliency:[])
+        player.configure(url:url,view:view,smart:true,options:.init(panels:3,flow:true),camera:.init(),
+                         boxes:{boxes},analyze:{_ in scene})
+        defer { player.reset() }
+        var splits = 0
+        for _ in 0..<6 {
+            player.start()
+            let leg = try #require(player.flight)
+            for beat in leg.edit.beats {
+                if MontageEdit.splits.contains(beat.kind) { splits += 1 }
+                for fraction in [0.15, 0.5, 0.85] {
+                    let offset = leg.timing.playbackTime(beat.start + fraction * beat.duration)
+                    let time = leg.started + offset - leg.offset
+                    try #require(time >= leg.started)
+                    #expect(player.readout(at:time).beat == beat.kind.rawValue)
+                }
+            }
+            let end = leg.started + leg.timing.duration - leg.offset + 1
+            #expect(player.readout(at:end).beat == nil)
+            let last = try #require(leg.edit.beats.last)
+            let held = leg.started + leg.timing.playbackTime(last.start + last.duration * 0.75) - leg.offset
+            leg.presentation.record(leg.sample(at:held),at:held)
+            player.pause()
+            #expect(player.readout(at:end).beat == last.kind.rawValue)
+            player.seek(-0.001)
+            #expect(player.readout(at:end).beat == last.kind.rawValue)
+            player.seek(player.duration - leg.position(at:held) + 0.002)
+        }
+        #expect(splits > 0)
+    }
+
     @Test func transportFollowsPresentationPauseSeekAndPending() throws {
         let player = make(flow: true)
         var changes = 0

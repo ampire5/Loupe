@@ -16,6 +16,7 @@ struct MontageTuning: Equatable, Sendable, Codable {
 struct MontageTiming: Sendable {
     struct Segment: Sendable {
         let end, sourceEnd, rate: Double
+        let kind: MontageEdit.Kind
     }
     let segments: [Segment]
     let duration: Double
@@ -35,12 +36,13 @@ struct MontageTiming: Sendable {
         var list = [Segment]()
         var elapsed = 0.0
         var source = 0.0
-        func append(_ length: Double, _ factor: Double) {
-            elapsed += length * factor
-            source += length
-            list.append(Segment(end: elapsed, sourceEnd: source, rate: 1/factor))
-        }
         for beat in edit.beats {
+            // A split has three clock segments, all belonging to the same beat.
+            func append(_ length: Double, _ factor: Double) {
+                elapsed += length * factor
+                source += length
+                list.append(Segment(end: elapsed, sourceEnd: source, rate: 1/factor, kind: beat.kind))
+            }
             if beat.kind == .still { append(beat.duration, tuning.dwell) }
             else if MontageEdit.splits.contains(beat.kind) {
                 append(beat.duration * 0.34, 1/tuning.speed)
@@ -657,10 +659,10 @@ final class MontageFlight: ViewerMotion {
         let segment = clock.segments[index]
         let start = index == 0 ? 0 : clock.segments[index - 1].end
         let current = flight?.edit ?? edit
-        let kind = current?.beats[index].kind.rawValue
         let panels = flight?.frame(at: now).panels.count ?? count
         return .init(playing: playing, panels: panels, elapsed: max(0, position - start),
-                     span: segment.end - start, advancing: playing, beat: kind, sequence: current?.sequence?.rawValue)
+                     span: segment.end - start, advancing: playing, beat: segment.kind.rawValue,
+                     sequence: current?.sequence?.rawValue)
     }
     private var timing: MontageTiming?
     var duration: Double { timing?.duration ?? 0 }
