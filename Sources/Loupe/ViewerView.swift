@@ -869,6 +869,7 @@ import UniformTypeIdentifiers
 
     private var previewURLs = [URL]()
     private var previewRegions = [URL:[CGRect]]()
+    private var maskStatus = [URL:ThumbnailStore.MaskStatus]()
     private var previewMasks = [URL:ForegroundMap]()
     private var previewTask:Task<Void,Never>?
     func refreshMasks(in directory:URL) {
@@ -888,6 +889,7 @@ import UniformTypeIdentifiers
         guard urls != previewURLs else { return }
         previewURLs = urls
         previewTask?.cancel()
+        maskStatus.removeAll()
         previewMasks.removeAll()
         previewRegions.removeAll()
         guard subjectOverlayView.isOn, !urls.isEmpty else { return }
@@ -900,13 +902,15 @@ import UniformTypeIdentifiers
             let unique = Array(Set(urls))
             let maps = await store.foregroundMaps(unique)
             guard !Task.isCancelled else { return }
+            let missing = await store.missingMaskStatus(unique.filter { maps[$0] == nil })
             let boxes = await store.compositionSubjects(unique,setup:setup)
-            guard !Task.isCancelled, !maps.isEmpty || !boxes.isEmpty, let self, !didTearDown,
+            guard !Task.isCancelled, let self, !didTearDown,
                   subjectOverlayView.isOn, previewURLs == urls else { return }
             previewRegions = boxes.mapValues { b in
                 guard b.applied, b.version == SubjectBoxes.version else { return [] }
                 return Array((b.faces + b.people + b.detections.map(\.rect) + b.objects).prefix(18))
             }
+            maskStatus = missing
             previewMasks = maps
             refreshSubjectPreview()
         }
@@ -994,7 +998,19 @@ import UniformTypeIdentifiers
                     supplemental = true
                 }
             }
-            subjectOverlayView.showMontage(frame,supplemental:supplemental)
+            let states = urls.enumerated().map { i,url -> String in
+                if frame.panels.indices.contains(i), let map = frame.panels[i].subjectPreview {
+                    return canvas.maskLabel(i,count:map.count)
+                }
+                switch maskStatus[url] {
+                case .waiting: return "queued"
+                case .empty: return "no subject"
+                case .unregistered: return "unregistered"
+                case .unavailable: return "unavailable"
+                case nil: return "checking"
+                }
+            }
+            subjectOverlayView.showMontage(frame,supplemental:supplemental,maskStates:states)
         }
         var pages = RenderPages(first:page,montage:frame)
         pages.montageImages = images

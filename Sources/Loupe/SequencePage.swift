@@ -15,6 +15,44 @@ extension SequenceLabPlan.Shot {
         return region
     }
 
+    // A detector covering the entire photograph should not immobilize a
+    // landscape. Retain the focal group and heads. Use the other detections
+    // to choose between safe offsets rather than unioning them into one veto.
+    func standaloneCrop(in cell:CGSize,zoom:CGFloat) -> CGRect? {
+        guard standalone, aspect > 1, let nativeSize, cell.width > 0, cell.height > 0,
+              let anchor = pageSubject, !anchor.isEmpty, let band = protectedBand else { return nil }
+        let ratio = cell.width/cell.height/aspect
+        let w = min(1,ratio), h = min(1,1/ratio)
+        guard min(w,h) >= 0.70, zoom*min(w,h) >= 1,
+              nativeSize.width*w >= cell.width, nativeSize.height*h >= cell.height else { return nil }
+        let unit = CGRect(x:0,y:0,width:1,height:1)
+        let hard = columnGuard(anchor)
+        guard w >= hard.width, h >= hard.height else { return nil }
+        let horizontal = w < 1
+        let extent = horizontal ? w : h
+        func start(_ r:CGRect) -> CGFloat { horizontal ? r.minX : r.minY }
+        func end(_ r:CGRect) -> CGFloat { horizontal ? r.maxX : r.maxY }
+        let lo = max(0,end(hard)-extent), hi = min(1-extent,start(hard))
+        guard lo <= hi else { return nil }
+        let mid = (start(band)+end(band)-extent)/2
+        var origins = [mid,lo,hi,(1-extent)/2]
+        let soft = protectedDetails.map { $0.intersection(unit) }.filter { !$0.isEmpty }
+        for r in soft { origins += [start(r)-0.012,end(r)+0.012-extent] }
+        var best:CGRect?, cost = CGFloat.infinity
+        for offset in origins {
+            let t = min(hi,max(lo,offset))
+            let crop = CGRect(x:horizontal ? t : 0,y:horizontal ? 0 : t,width:w,height:h)
+            var loss = abs(t-mid)
+            for box in soft {
+                let part = box.intersection(crop)
+                let fraction = part.isEmpty ? 0 : part.width*part.height/(box.width*box.height)
+                loss += (1-fraction)*0.4 + min(fraction,1-fraction)
+            }
+            if loss < cost { best = crop; cost = loss }
+        }
+        return best
+    }
+
     func wideCrop(in cell:CGSize, zoom:CGFloat) -> CGRect? {
         guard aspect > 1, !standalone, let subject = pageSubject,
               let nativeSize, nativeSize.width > 0, cell.width > 0, cell.height > 0 else { return nil }

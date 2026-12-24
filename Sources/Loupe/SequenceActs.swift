@@ -63,15 +63,34 @@ extension SequenceLabPlan {
     // inset can turn an A / detail / A edit into three identical overviews.
     func projectedStop(_ page:Beat,screen:CGSize) -> Beat {
         let id = page.lead
-        guard page.panels == [id,~id], page.layout == .standard,
+        guard page.nativeCell == nil, page.panels == [id,~id], [.standard,.soft,.rail].contains(page.layout),
               page.cut == nil, !page.replay, page.destination == nil,
               let main = page.pageCrops[id], let inset = page.pageCrops[~id],
               let wide = page.soloFallback ?? shots[id].wideCrop(in:screen,zoom:zoom) else { return page }
-        let slots = SequenceLab.slots(count:2,size:screen,share:page.leadShare,fraction:1,nested:false)
+        let slots = page.spread?.slots(screen) ?? SequenceLab.slots(count:2,size:screen,share:page.leadShare,fraction:1,nested:false)
+        guard slots.count == 2 else { return page }
         let tile = MontageTile(rect:slots[0],source:main)
-        guard SequenceLab.redundantInsert(main:tile,rect:slots[1],crop:inset,target:page.matched[~id]) else { return page }
+        let shot = shots[id], pick = page.choices[id] ?? 0
+        let target = page.matched[~id] ?? (shot.lenses.indices.contains(pick) ? shot.lenses[pick] : nil)
+        let weak = SequenceLab.redundantInsert(main:tile,rect:slots[1],crop:inset,target:target)
+        // Avoid a detached sliver touching the edge of the source. Keep a
+        // meaningful close-up when the underlying target itself is complete.
+        var fragment = false
+        if let target, page.inspection, !target.isEmpty,
+           page.choices[id] != nil || page.matched[~id] != nil {
+            let unit = CGRect(x:0,y:0,width:1,height:1)
+            let clipped = target.intersection(unit)
+            let edge = !unit.contains(target.insetBy(dx:-0.003,dy:-0.003))
+            let small = clipped.isEmpty || clipped.width*clipped.height < inset.width*inset.height*0.16
+            fragment = (edge && small) || shot.legibilityLoss(target) > 0.65
+        }
+        guard weak || fragment else { return page }
         var result = page
         result.panels = [id]
+        result.layout = .standard
+        result.spread = nil
+        result.choices = [:]
+        result.settled = true
         result.pageCrops = [id:wide]
         result.inspection = false
         result.overview = true
@@ -80,6 +99,23 @@ extension SequenceLabPlan {
         result.detailCeilings = [:]
         result.detailSource = nil
         result.leadShare = 1
+        // A requested inspection can still work as a single large detail
+        // when the inset was too narrow to magnify it.
+        if !fragment, page.inspection, page.choices[id] != nil, let target, !target.isEmpty,
+           let native = shot.nativeSize {
+            let crop = shot.detailCrop(target,in:screen,zoom:zoom)
+            let fitWidth = min(screen.width,screen.height*shot.aspect)
+            if crop.contains(target), crop.width*native.width >= screen.width,
+               crop.height*native.height >= screen.height,
+               screen.width/crop.width >= fitWidth*MontageFrame.minimumDetailGain,
+               wide.width/crop.width > 1.2 {
+                result.overview = false
+                result.inspection = true
+                result.pageCrops = [id:crop]
+                result.choices = [id:pick]
+                result.matched = [id:target]
+            }
+        }
         return result
     }
 
@@ -180,6 +216,16 @@ extension SequenceLabPlan {
                 pages[j].layout = spread.layout
                 if spread.layout == .framing, let subject = framingSubject(pages[j]) { pages[j].theme = subject }
                 pages[j].pageCrops = spread.crops
+            }
+            if pages[j].layout == .standard, pages[j].overview, !pages[j].inspection,
+               pages[j].cut == nil, pages[j].panels.count <= 2, !story || pages[j].panels.count == 1 {
+                let cells = SequenceLab.slots(count:pages[j].panels.count,size:screen,share:pages[j].leadShare,
+                                              fraction:1,nested:false)
+                for (k,key) in pages[j].panels.enumerated() where key >= 0 && pages[j].pageCrops[key] == nil {
+                    if let crop = shots[key].standaloneCrop(in:cells[k].size,zoom:zoom) {
+                        pages[j].pageCrops[key] = crop
+                    }
+                }
             }
             occupy(&pages[j],screen:screen,story:story)
             if detail.explores {

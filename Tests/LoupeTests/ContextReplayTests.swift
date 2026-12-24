@@ -74,6 +74,7 @@ import LoupeRender
                 }
                 print("VISION",n+1,times.map { Int($0) },instances.values.filter { $0.count > 1 }.count)
                 #expect(!times.isEmpty)
+                if env["LOUPE_REPLAY_MASKS_ONLY"] == "1" { continue }
             }
             var shots = [SequenceLabPlan.Shot]()
             for (i,row) in rows.enumerated() {
@@ -434,11 +435,14 @@ import LoupeRender
                         prior = beat
                     }
                     let lenses = Set(beats.filter(\.inspection).flatMap { beat in
-                        beat.choices.map { "\($0.key)/\($0.value)" }
+                        // Choices include the whole context. Only an on-screen
+                        // source can contribute a visible inspection.
+                        let visible = Set(beat.panels.map(SequenceLabPlan.source))
+                        return beat.choices.filter { visible.contains($0.key) }.map { "\($0.key)/\($0.value)" }
                     })
                     if detail == .detailed { baseline[mode] = lenses }
                     else if let earlier = baseline[mode] {
-                        #expect(earlier.isSubset(of:lenses))
+                        #expect(earlier.subtracting(lenses).isEmpty)
                         print("LENSES",n+1,mode,earlier.count,lenses.count,earlier.subtracting(lenses).count)
                     }
                     if active != nil {
@@ -1438,5 +1442,39 @@ extension ContextReplayTests {
         plan.releaseSparsePair(&pair,nearby:[series],screen:screen)
         #expect(pair.panels == [0])
         #expect(pair.settled && pair.pageCrops[0] != nil)
+    }
+}
+
+extension ContextReplayTests {
+    @Test func broadContextCanYieldToAnIntactSubject() throws {
+        var shot = landscapePlan().shots[0]
+        shot.standalone = true
+        shot.aspect = 4/3
+        shot.protectedBand = CGRect(x:0.2,y:0.05,width:0.56,height:0.88)
+        let size = CGSize(width:6144,height:3456)
+        let wide = try #require(shot.standaloneCrop(in:size,zoom:2))
+        #expect(wide.width == 1 && abs(wide.height-0.75) < 0.001)
+        #expect(shot.faces.allSatisfy(wide.contains))
+        let cell = CGSize(width:size.width*0.65,height:size.height)
+        let column = try #require(shot.standaloneCrop(in:cell,zoom:2))
+        #expect(column.height == 1 && column.width < 0.88)
+        shot.faces.append(CGRect(x:0.5,y:0.89,width:0.2,height:0.1))
+        #expect(shot.standaloneCrop(in:size,zoom:2) == nil)
+    }
+
+    @Test func weakRailUsesActualCardSizes() throws {
+        let plan = landscapePlan()
+        let screen = CGSize(width:6144,height:3456)
+        var page = SequenceLabPlan.Beat(lead:0,panels:[0,~0],seconds:1,chapter:"")
+        page.layout = .rail
+        page.leadShare = 0.5
+        page.inspection = true
+        page.pageCrops = [0:CGRect(x:0.04,y:-0.04,width:0.78,height:1.08),
+                          ~0:CGRect(x:0.38,y:0.13,width:0.42,height:0.87)]
+        page.spread = .init(aspect:16/9,boxes:[CGRect(x:0,y:0,width:0.6,height:1),
+                                           CGRect(x:0.6,y:0,width:0.4,height:1)],
+                            crops:page.pageCrops,mask:0,reason:"Comparison")
+        let stop = plan.projectedStop(page,screen:screen)
+        #expect(stop.panels == [0] && stop.spread == nil && stop.layout == .standard)
     }
 }

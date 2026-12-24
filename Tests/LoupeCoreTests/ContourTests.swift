@@ -49,3 +49,13 @@ struct ContourTests {
         #expect(map.verified(by:oneSide) == bits)
     }
 }
+
+extension ContourTests {
+    @Test func priorityKeepsFirstVisitAndBoundsWork() {
+        let files = (0..<80).map { URL(fileURLWithPath:"/example/\($0).jpg") }
+        let order = ThumbnailStore.maskOrder([files[17],files[12],files[17]] + files)
+        #expect(order.count == PassiveLibrary.batch)
+        #expect(Array(order.prefix(3)) == [files[17],files[12],files[0]])
+        #expect(Set(order).count == order.count)
+    }
+}

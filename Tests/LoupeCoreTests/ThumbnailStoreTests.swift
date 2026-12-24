@@ -1753,3 +1753,33 @@ final class Locked<T>: @unchecked Sendable {
         #expect(Set(after.map(\.location.volume)) == ["net:link"])
     }
 }
+
+extension ThumbnailStoreTests {
+    @Test func maskQueueFollowsCurrentTabAndSkipsCompletedNegativeResults() async throws {
+        let reader = ThumbReader()
+        let files = photos(8,in:reader)
+        let store = store(reader,dir:tempDir(),commitDelay:.milliseconds(5))
+        await store.setRequest(window:1,request(files,current:5),stamps:reader.stamps)
+        try #require(await eventually { await settled(store,files) })
+        await store.pausePassiveLibrary(true)
+        await store.enablePassiveLibrary(nil,cropQuality:true)
+        #expect(await Self.maskOrder(store) == [5,6,4,7,3].map { files[$0] })
+        try await Self.recordEmptyMask(store,files[2])
+        await store.prioritizeMasks([files[3],files[2],files[4],files[3]])
+        #expect(await Self.maskOrder(store) == [files[3],files[4]])
+        let states = await store.missingMaskStatus([files[2],files[3]])
+        #expect(states[files[2]] == .empty)
+        #expect(states[files[3]] == .waiting)
+        await store.disablePassiveLibrary()
+        #expect(await Self.maskOrder(store).isEmpty)
+    }
+
+    private static func maskOrder(_ store:isolated ThumbnailStore) -> [URL] { store.passive.maskQueue }
+    private static func recordEmptyMask(_ store:isolated ThumbnailStore,_ url:URL) throws {
+        let id = try #require(store.ids[url])
+        let database = store.database()
+        let db = try #require(database)
+        try db.subjectIndex.db.run("INSERT OR REPLACE INTO foreground_maps(file_id,bits) VALUES(?,?)",
+                                    [.int(id),.blob(ForegroundMap.stored(Data()))])
+    }
+}

@@ -1083,7 +1083,13 @@ on exposed edges, leaving the outside screen edge opaque.
 ForegroundMap.swift uses the single passive preview worker for visited
 folders when composition analysis is enabled. It checks idle state, cancellation
 and file identity around Vision analysis of an oriented cached thumbnail.
-The worker reuses a Vision person-instance request across a batch. Missing
+The key window seeds a bounded queue with the current photo and its
+neighbors. SequenceLab refines this order with visible panels, predicted
+pages and nearby sources. Completed entries include negative results.
+After focus classification, a committed preview in this queue can run
+ahead of unrelated thumbnail jobs and whole-folder scans. New input
+supersedes stale requests. Priority writes notify the viewer individually,
+folder scans in batches. The worker reuses a Vision person-instance request. Missing
 instances, dense coverage or sparse edge pixels trigger a fresh balanced
 person segmentation request for that photo. Its support can trim each label
 independently. Strong disagreement preserves the original labels. With no
@@ -1132,9 +1138,14 @@ overall and worst-cell coverage of automatic landscape pairs and proposes
 splits from the protected bounds. SequenceActs can release a sparse pair
 if both photos already occur together in a nearby series. SequenceSpace
 rechecks the opening camera move against the new slot before freezing it.
-SequenceActs projects
-redundant Window inserts before counting stops using the renderer's gain
-test. Story keeps mandatory inspection targets. SequenceOutline ranks
+For landscape overviews with a detector covering most of the photo,
+SequencePage keeps the focal group inside the crop and scores alternative
+offsets against secondary regions, zoom limits and native resolution.
+SequenceActs checks same-source Window inserts against final card sizes
+before counting stops. It uses the renderer's gain test and checks selected
+inspection targets for edge fragments and poor legibility. A weak insert
+can become a full-screen inspection if the target fits at a useful gain
+within native resolution. Story keeps mandatory inspection targets. SequenceOutline ranks
 cutouts by edge continuity, local exposure and sharpness when available.
 
 ViewerSession ensures that the playlist has a thumbnail registration before
@@ -1144,6 +1155,8 @@ Window batch for fresh analysis, even with diagnostics off. Existing pages
 retain their geometry. Show Subjects starts with frozen shot masks and boxes.
 Missing diagnostics can come from the catalog after registration. The caption
 marks supplemental data so it is distinguishable from the original plan.
+Mask status distinguishes pending analysis, empty results, missing registration,
+unavailable data, preview-only masks and masks linked to the plan.
 SubjectOverlayView tints a single image. Montage panels sample masks at
 Metal buffer 5 and region rectangles at 7, both in original coordinates
 even when the sampled texture is a native patch. Switching diagnostics resubmits the current

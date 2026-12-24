@@ -210,12 +210,68 @@ extension ThumbnailStore {
         return result
     }
 
+    // A one-byte row is a completed negative result. Do not retry it on
+    // every visit or describe it as a pending request in Show Subjects.
+    private func completedMasks(_ urls:[URL]) -> Set<Int64> {
+        let keys = urls.compactMap { ids[$0] }
+        guard !keys.isEmpty else { return [] }
+        return perform("mask status") { db -> Set<Int64> in
+            let list = String(decoding:try JSONEncoder().encode(keys),as:UTF8.self)
+            var found = Set<Int64>()
+            try db.subjectIndex.db.query("""
+                SELECT file_id FROM foreground_maps WHERE file_id IN (SELECT value FROM json_each(?))
+                AND length(bits)%\(ForegroundMap.plane)=1 AND substr(bits,1,1)=x'02'
+                """,[.text(list)]) { found.insert($0.int(0)) }
+            return found
+        } ?? []
+    }
+
+    package enum MaskStatus:Sendable { case unregistered, waiting, empty, unavailable }
+    package func missingMaskStatus(_ urls:[URL]) -> [URL:MaskStatus] {
+        let done = completedMasks(urls)
+        var result = [URL:MaskStatus]()
+        for url in urls {
+            guard let id = ids[url] else { result[url] = .unregistered; continue }
+            if done.contains(id) { result[url] = .empty }
+            else if passive.maskQueue.contains(url) || passive.pending.contains(where:{ $0.directory == url.deletingLastPathComponent() }) {
+                result[url] = .waiting
+            } else { result[url] = .unavailable }
+        }
+        return result
+    }
+
     // Only visited sets. Reuse the passive worker, one cached thumbnail at
     // a time. User input takes precedence even between analysis and commit.
-    func measureForeground(seed:Int64,db:ThumbnailDatabase) async throws -> Bool {
-        let analyzer = ForegroundAnalyzer()
+    package func prioritizeMasks(_ urls:[URL]) {
+        guard passive.enabled, passive.cropQuality, !Task.isCancelled else { return }
+        let candidates = Self.maskOrder(urls)
+        let done = completedMasks(candidates)
+        let order = candidates.filter { url in
+            guard let id = ids[url] else { return false }
+            return !done.contains(id) && !provisional.contains(url)
+        }
+        guard passive.maskQueue != order else { return }
+        passive.maskQueue = order
+        // Match the focus preview debounce and reuse the passive worker.
+        passive.maskDue = .now + .milliseconds(200)
+        if passive.processing && passive.running.isEmpty { passive.worker?.cancel() }
+        schedulePassive()
+    }
+
+    static func maskOrder(_ urls:[URL]) -> [URL] {
+        var seen = Set<URL>()
+        var order = [URL]()
+        for url in urls where seen.insert(url).inserted {
+            order.append(url)
+            if order.count == PassiveLibrary.batch { break }
+        }
+        return order
+    }
+
+    func measureForeground(seed:Int64,db:ThumbnailDatabase,priority:URL? = nil) async throws -> Bool {
+        let analyzer = passive.maskAnalyzer
         // A tab switch can replace the seed while Vision is suspended.
-        let folder = passive.pending.last(where:{ $0.seed == seed })?.directory
+        let folder = priority?.deletingLastPathComponent() ?? passive.pending.last(where:{ $0.seed == seed })?.directory
         var updated = false
         defer {
             if updated, let folder {
@@ -223,12 +279,13 @@ extension ThumbnailStore {
             }
         }
         let sql = db.subjectIndex.db
+        let scope = priority == nil ? "folder=(SELECT folder FROM files WHERE id=?)" : "id=?"
         var cursor:Int64 = 0
         while true {
             var batch = [(Int64,Int64,Double)]()
             try sql.query("""
                 SELECT id,size,mtime FROM files f
-                WHERE folder=(SELECT folder FROM files WHERE id=?) AND id>? AND width>0
+                WHERE \(scope) AND id>? AND width>0
                 AND NOT EXISTS(SELECT 1 FROM foreground_maps WHERE file_id=f.id
                     AND length(bits)%\(ForegroundMap.plane)=1 AND substr(bits,1,1)=x'02')
                 ORDER BY id LIMIT 32
@@ -238,16 +295,23 @@ extension ThumbnailStore {
             for (id,size,mtime) in batch {
                 await Task.yield()
                 try Task.checkCancellation()
-                guard activity == .idle, jobs.isEmpty, uncommitted.isEmpty, database() === db,
-                      passive.deadline <= .now, passive.pending.last?.seed == seed else { return false }
+                guard activity == .idle, (priority == passive.maskQueue.first && maskReady) || (jobs.isEmpty && uncommitted.isEmpty), database() === db else { return false }
+                if let priority {
+                    guard passive.maskQueue.first == priority, ids[priority] == seed else { return true }
+                } else if passive.deadline > .now || passive.pending.last?.seed != seed { return false }
                 guard let jpeg = try db.thumbnail(id)?.jpeg, let data = await analyzer.analyze(jpeg) else { continue }
                 try Task.checkCancellation()
-                guard activity == .idle, jobs.isEmpty, uncommitted.isEmpty, database() === db else { return false }
+                guard activity == .idle, (priority == passive.maskQueue.first && maskReady) || (jobs.isEmpty && uncommitted.isEmpty), database() === db else { return false }
                 try sql.run("""
                     INSERT OR REPLACE INTO foreground_maps(file_id,bits)
                     SELECT id,? FROM files WHERE id=? AND size=? AND mtime=?
                     """,[.blob(ForegroundMap.stored(data)),.int(id),.int(size),.double(mtime)])
                 updated = true
+            }
+            if priority != nil { return true }
+            if updated, let folder {
+                NotificationCenter.default.post(name:Self.personMasksReady,object:folder)
+                updated = false
             }
         }
     }

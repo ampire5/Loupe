@@ -113,13 +113,13 @@ import LoupeCore
         if moved { scheduleSettle() }
     }
 
-    func showMontage(_ frame:MontageFrame,supplemental:Bool = false) {
+    func showMontage(_ frame:MontageFrame,supplemental:Bool = false,maskStates:[String]? = nil) {
         guard isOn else { return }
         settle?.cancel()
         updateTint(nil)
         made = nil
         marksLayer.isHidden = true
-        let counts = frame.panels.map { $0.subjectPreview.map { String($0.count) } ?? "–" }
+        let counts = maskStates ?? frame.panels.map { $0.subjectPreview.map { String($0.count) } ?? "–" }
         let shape = switch frame.layoutMask {
         case 42: "Silhouette seam"
         case 37: "Foreground cutout"

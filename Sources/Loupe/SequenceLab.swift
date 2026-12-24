@@ -179,6 +179,7 @@ import LoupeRender
         }
     }
     private var deferredWarm = false
+    private var maskRequest:Task<Void,Never>?
     private var warm: Task<Void,Never>?
     private var pendingStep = 0
     private var pendingTravel = 0.0
@@ -193,6 +194,14 @@ import LoupeRender
               let id = submitted.sources.first, plan.shots.indices.contains(id),
               let width = plan.shots[id].nativeSize?.width, width > 0, tile.source.width > 0 else { return nil }
         return tile.rect.width/(tile.source.width*width)
+    }
+
+    func maskLabel(_ panel:Int,count:Int) -> String {
+        guard let submitted, submitted.sources.indices.contains(panel),
+              plan.shots.indices.contains(submitted.sources[panel]) else { return "–" }
+        let shot = plan.shots[submitted.sources[panel]]
+        if shot.instances == nil { return "\(count) preview" }
+        return shot.silhouette.isEmpty ? "\(count) unassigned" : "\(count) linked"
     }
 
     func annotate(_ frame:inout MontageFrame) {
@@ -892,6 +901,7 @@ import LoupeRender
     func refreshReport() { if readyForMotion { drawBeat(animated:false) } }
 
     func close() {
+        maskRequest?.cancel()
         viewer?.session.setContextSources([],space:nil)
         cancelQuality()
         nativeProbe?.cancel()
@@ -1294,6 +1304,21 @@ import LoupeRender
                     demand[id] = page
                     upcoming.append(id)
                 }
+            }
+        }
+        if let viewer, viewer.session.isKeyWindow {
+            let beat = beats[position]
+            let radius = min(11,max(1,beat.reach/2))
+            let nearby = (1...radius).flatMap { [beat.lead+$0*direction,beat.lead-$0*direction] }
+            let order = beat.panels.map(SequenceLabPlan.source) + upcoming + nearby
+            let urls = order.compactMap { id -> URL? in
+                guard plan.shots.indices.contains(id), plan.shots[id].instances == nil else { return nil }
+                return plan.shots[id].url
+            }
+            maskRequest?.cancel()
+            if !urls.isEmpty {
+                let store = viewer.session.thumbnails
+                maskRequest = Task(priority:.utility) { await store.prioritizeMasks(urls) }
             }
         }
         if regionRequest(beats[position]) == nil {

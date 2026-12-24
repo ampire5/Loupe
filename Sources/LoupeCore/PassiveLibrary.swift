@@ -34,7 +34,10 @@ struct PassiveLibrary {
     var sequenceSetup = DetectorSetup()
     var passes = [PassiveDetection]()
     var cursor: Int64?
-    var hasWork: Bool { cursor != nil || !pending.isEmpty || !light.isEmpty }
+    let maskAnalyzer = ForegroundAnalyzer()
+    var maskQueue = [URL]()
+    var maskDue = ContinuousClock.now
+    var hasWork: Bool { !maskQueue.isEmpty || cursor != nil || !pending.isEmpty || !light.isEmpty }
     var pending = [Visit]()
     var light = [Int64]()
     var worker: Task<Void, Never>?
@@ -63,6 +66,7 @@ extension ThumbnailStore {
            (passive.classifier == nil) == (classifier == nil) { return }
         passive.worker?.cancel()
         passive.fast = fast
+        passive.maskQueue = []
         passive.cropQuality = cropQuality
         passive.focus = []
         passive.sequenceSetup = detector
@@ -73,7 +77,7 @@ extension ThumbnailStore {
         passive.requiredProviders = providers
         passive.enabled = true
         passive.classifier = classifier
-        if fast != nil, let (id, window) = windows.first(where: { $0.value.request.isKey }) {
+        if fast != nil || cropQuality, let (id, window) = windows.first(where: { $0.value.request.isKey }) {
             passiveRequest(id, window.request, changed:true)
             pump()
         }
@@ -91,6 +95,7 @@ extension ThumbnailStore {
     func resetPassiveJobs() {
         passive.worker?.cancel()
         passive.cursor = nil
+        passive.maskQueue = []
         passive.pending.removeAll()
         passive.light.removeAll()
         passive.focus = []
@@ -113,6 +118,13 @@ extension ThumbnailStore {
             passiveInput()
             focusPreviews(request)
             passive.last = (window, url)
+            if !request.isHome, request.files.indices.contains(request.current) {
+                let near = [0,1,-1,2,-2].compactMap { offset -> URL? in
+                    let i = request.current+offset
+                    return request.files.indices.contains(i) ? request.files[i] : nil
+                }
+                prioritizeMasks(near)
+            }
         }
         guard let id = ids[url], !provisional.contains(url) else { return }
         if changed {
@@ -150,9 +162,14 @@ extension ThumbnailStore {
         schedulePassive()
     }
 
+    var maskReady:Bool {
+        guard let url = passive.maskQueue.first else { return false }
+        return stored.contains(url) && !uncommitted.contains(url)
+    }
+
     func schedulePassive() {
         guard passive.enabled, wantsDisk, !passive.paused, !aheadPaused, passive.worker == nil,
-              activity == .idle, focusReady || (passive.focus.isEmpty && jobs.isEmpty && uncommitted.isEmpty && passive.hasWork) else { return }
+              activity == .idle, focusReady || (passive.focus.isEmpty && (maskReady || (jobs.isEmpty && uncommitted.isEmpty && passive.hasWork))) else { return }
         passive.worker = Task(priority: .background) { [weak self] in
             await self?.drainPassive()
         }
@@ -173,6 +190,24 @@ extension ThumbnailStore {
                 }
                 guard let db = database() else { passive.focus = []; return }
                 await classifyFocus(db)
+                continue
+            }
+            if let url = passive.maskQueue.first {
+                if passive.maskDue > .now {
+                    try? await Task.sleep(until:passive.maskDue,clock:.continuous)
+                    continue
+                }
+                guard activity == .idle, maskReady || (jobs.isEmpty && uncommitted.isEmpty) else { return }
+                guard let db = database() else { passive.maskQueue = []; continue }
+                guard let id = ids[url], !provisional.contains(url) else {
+                    passive.maskQueue.removeFirst()
+                    continue
+                }
+                passive.processing = true
+                let finished = try? await measureForeground(seed:id,db:db,priority:url)
+                passive.processing = false
+                if Task.isCancelled || finished == false { return }
+                if passive.maskQueue.first == url { passive.maskQueue.removeFirst() }
                 continue
             }
             if passive.deadline > .now {
