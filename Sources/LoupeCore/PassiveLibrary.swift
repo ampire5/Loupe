@@ -164,12 +164,13 @@ extension ThumbnailStore {
 
     var maskReady:Bool {
         guard let url = passive.maskQueue.first else { return false }
+        if let item = made[url], item.stamp == listed[url] { return true }
         return stored.contains(url) && !uncommitted.contains(url)
     }
 
     func schedulePassive() {
         guard passive.enabled, wantsDisk, !passive.paused, !aheadPaused, passive.worker == nil,
-              activity == .idle, focusReady || (passive.focus.isEmpty && (maskReady || (jobs.isEmpty && uncommitted.isEmpty && passive.hasWork))) else { return }
+              activity == .idle, focusReady || maskReady || (passive.focus.isEmpty && jobs.isEmpty && uncommitted.isEmpty && passive.hasWork) else { return }
         passive.worker = Task(priority: .background) { [weak self] in
             await self?.drainPassive()
         }
@@ -182,7 +183,7 @@ extension ThumbnailStore {
             schedulePassive()
         }
         while !Task.isCancelled, wantsDisk, !passive.paused, passive.hasWork || !passive.focus.isEmpty {
-            if !passive.focus.isEmpty {
+            if !passive.focus.isEmpty && (focusReady || !maskReady) {
                 guard activity == .idle, focusReady else { return }
                 if passive.focusDeadline > .now {
                     try? await Task.sleep(until: passive.focusDeadline, clock: .continuous)

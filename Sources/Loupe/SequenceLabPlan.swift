@@ -312,6 +312,7 @@ struct SequenceLabPlan: Sendable {
         var emphasisHold = 1.0
         var windowReason:String?
         var intent:Intent?
+        var editorialNote:String?
 
         func cameraCrop(from start:CGRect, phase:Double) -> CGRect {
             guard let end = destination, start.width >= end.width*(widthApproach ? 1.12 : 1.35),

@@ -19,6 +19,8 @@ import Testing
         let b = try db.sync(folder: ThumbnailLocation(volume: "uuid:ABC", folder: "/z", name: ""), files: [("5.jpg", stamp)])
         try db.put([(a["1.jpg"]!, stamp, Data(count: 100), info), (a["2.jpg"]!, stamp, Data(count: 50), info),
                     (b["5.jpg"]!, stamp, Data(count: 7), info)])
+        try db.subjectIndex.db.run("INSERT INTO foreground_maps(file_id,bits) VALUES(?,?)",
+                                   [.int(a["1.jpg"]!),.blob(Data(count:3201))])
         db.close()
 
         let stats = try #require(CatalogStats.read(directory: dir))
@@ -28,7 +30,9 @@ import Testing
         let z = stats.volumes[1]
         #expect((z.folders, z.files, z.thumbnails, z.thumbnailBytes) == (1, 1, 1, 7))
         #expect(stats.total.files == 5 && stats.total.thumbnails == 3 && stats.total.folders == 3)
-        #expect(stats.diskBytes > 0)
+        #expect(stats.maskCount == 1 && stats.maskBytes == 3201)
+        #expect(stats.catalogBytes >= stats.maskBytes && stats.thumbnailDatabaseBytes > 0)
+        #expect(stats.catalogBytes + stats.thumbnailDatabaseBytes == stats.diskBytes)
     }
 
     @Test func noCatalogIsNil() {

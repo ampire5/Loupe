@@ -4642,6 +4642,9 @@ import UniformTypeIdentifiers
         let settings = viewerView.contextSettings
         let report = viewerView.contextReport
         let mode = report?.replay == true ? "Best Moments" : ["Single", "Window", viewerView.contextEditTitle, "Classic"][settings.mode]
+        if let owner = viewerView.contextOwner, report != nil {
+            status.folder = owner.deletingLastPathComponent()
+        }
         var step = ""
         if let report, !report.numbers.isEmpty, settings.mode != 0 || report.total > 1 {
             if settings.mode != 0 { status.title = report.title }

@@ -106,6 +106,15 @@ extension ThumbnailStore {
             queueIsStale = true
             return focus
         }
+        // A projected supporting shot may be well outside the grid focus.
+        if passive.enabled, !passive.paused, !aheadPaused, activity == .idle,
+           let url = passive.maskQueue.first(where:{ url in
+               listed[url] != nil && status(url) == .pending && !evicted.contains(url)
+                   && !jobs.values.contains(where:{ $0.url == url })
+           }) {
+            queueIsStale = true
+            return url
+        }
         if queueIsStale {
             let requests = windows.sorted { $0.key < $1.key }.map(\.value.request)
             // Key-window visible cells are the head of the normal order. Feed those first without walking the
@@ -223,7 +232,7 @@ extension ThumbnailStore {
         // the job ran.
         if status(url) == .pending { queueIsStale = true }
         pump()
-        if jobs.isEmpty || focusReady { schedulePassive() }
+        if jobs.isEmpty || focusReady || maskReady { schedulePassive() }
     }
 
     func add(_ url: URL, _ thumbnail: Made) {

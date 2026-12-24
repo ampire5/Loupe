@@ -473,6 +473,9 @@ import LoupeRender
                         print("LENSES",n+1,mode,earlier.count,lenses.count,earlier.subtracting(lenses).count)
                     }
                     if active != nil {
+                        let notes = beats.compactMap { $0.editorialNote }
+                        let keys = ["Compared","Hold lead","Introduce next","becomes lead","Match subject","Rest after","at peak","Lead becomes","Act accent","Return to overview"]
+                        print("CONTINUITY",n+1,mode,detail.title,keys.map { key in notes.filter { $0.contains(key) }.count })
                         print("OUTSIDE",n+1,mode,detail.title,beats.filter { $0.spread?.mask == 38 && $0.panels.count == 2 }.map { $0.lead+1 })
                         print("MEDALLIONS",n+1,mode,detail.title,beats.filter { $0.spread?.mask == 38 && $0.panels.count > 2 }.map { $0.lead+1 })
                         print("SHAPES",n+1,mode,detail.title,beats.filter { $0.spread?.mask == 37 }.map { $0.lead+1 },
@@ -694,6 +697,42 @@ extension ContextReplayTests {
         let box = map.occupiedRows().reduce(CGRect.null) { $0.union($1) }
         #expect(box.minX == 0.25 && box.minY == 0.15)
         #expect(map.contains(.zero))
+    }
+
+    @Test func arcUsesSupportingPhotoAndStopsAtSceneBoundary() throws {
+        var plan = landscapePlan()
+        plan.events[1] = .init(scene:1,role:"Opening",score:0)
+        plan.events[2] = .init(scene:1,role:"Return",score:0)
+        let a = SequenceLabPlan.Beat(lead:0,panels:[0,1,2],seconds:2,chapter:"",layout:.film,reach:5)
+        let b = SequenceLabPlan.Beat(lead:1,panels:[1],seconds:2,chapter:"",overview:true)
+        let screen = try #require(plan.screenPixels)
+        var pages = [a,b]
+        plan.finishArc(&pages,screen:screen,detail:.study)
+        #expect(pages[0].intent == .bridge && pages[1].intent == .resolve)
+        #expect(pages[1].emphasisHold > 1)
+        #expect(pages[1].editorialNote?.contains("becomes lead") == true)
+        plan.events[2] = .init(scene:2,role:"Opening",score:0)
+        var separate = [a,b]
+        plan.finishArc(&separate,screen:screen,detail:.study)
+        #expect(separate == [a,b])
+    }
+
+    @Test func mappedPeakHoldsOneAccentAndOneLaterOverview() throws {
+        var plan = landscapePlan()
+        let act = SequenceLabPlan.Act(number:1,range:1...3,chapter:1...3,peak:2)
+        for n in 1...3 { plan.events[n] = .init(scene:1,role:"Development",score:1,act:act) }
+        let wide = SequenceLabPlan.Beat(lead:1,panels:[1],seconds:2,chapter:"",overview:true)
+        var detail = wide
+        detail.overview = false
+        detail.inspection = true
+        let end = SequenceLabPlan.Beat(lead:2,panels:[2],seconds:2,chapter:"",overview:true)
+        var pages = [wide,detail,end]
+        let screen = try #require(plan.screenPixels)
+        plan.finishArc(&pages,screen:screen,detail:.study,story:true)
+        #expect(pages[0].emphasisHold == 1)
+        #expect(pages[1].emphasisHold > pages[2].emphasisHold)
+        #expect(pages[2].emphasisHold > 1)
+        #expect(pages.map { $0.lead } == [1,1,2])
     }
 
     @Test func soloFillUsesGoalAndHonoursSubjectAndResolution() {

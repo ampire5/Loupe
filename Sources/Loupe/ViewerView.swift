@@ -884,17 +884,18 @@ import UniformTypeIdentifiers
         guard subjectOverlayView.isOn,
               previewURLs.contains(where:{ $0.deletingLastPathComponent().path == directory.path }) else { return }
         let current = previewURLs
-        previewURLs = []
-        loadPreviewMasks(current)
+        loadPreviewMasks(current,refresh:true)
     }
 
-    private func loadPreviewMasks(_ urls:[URL]) {
-        guard urls != previewURLs else { return }
+    private func loadPreviewMasks(_ urls:[URL],refresh:Bool = false) {
+        guard refresh || urls != previewURLs else { return }
         previewURLs = urls
         previewTask?.cancel()
-        maskStatus.removeAll()
-        previewMasks.removeAll()
-        previewRegions.removeAll()
+        if !refresh {
+            maskStatus.removeAll()
+            previewMasks.removeAll()
+            previewRegions.removeAll()
+        }
         guard subjectOverlayView.isOn, !urls.isEmpty else { return }
         let store = session.thumbnails
         let setup = session.zoomRules(urls[0]).detector == nil ? nil : Settings.shared.config.detectorSetup
@@ -903,8 +904,14 @@ import UniformTypeIdentifiers
             await registration?.value
             guard !Task.isCancelled else { return }
             let unique = Array(Set(urls))
+            // Do not wait for all catalog boxes to reveal already available masks.
             let maps = await store.foregroundMaps(unique)
             guard !Task.isCancelled else { return }
+            if let self, !didTearDown, subjectOverlayView.isOn, previewURLs == urls,
+               maps.keys.contains(where:{ self.previewMasks[$0] == nil }) {
+                previewMasks = maps
+                refreshSubjectPreview()
+            }
             let missing = await store.missingMaskStatus(unique.filter { maps[$0] == nil })
             let boxes = await store.compositionSubjects(unique,setup:setup)
             guard !Task.isCancelled, let self, !didTearDown,
@@ -953,7 +960,7 @@ import UniformTypeIdentifiers
         return [.init(source:url,crop:normalized(view.visibleRect,view.imageSize),slot:unit)]
     }
 
-    private var contextOwner: URL?
+    private(set) var contextOwner: URL?
     private var contextGeneration = UInt64.max
 
     func clearContextFrame(_ canvas: SequenceLab) {

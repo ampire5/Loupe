@@ -166,7 +166,7 @@ struct ViewerStatusChoices {
         set(titleLabel, new.title.isEmpty ? "Loupe" : new.title)
         titleLabel.textColor = ProCameraStyle.color(new.titleTone, monochrome: false)
         // A root-volume display-name lookup would perform synchronous I/O. The pure path label suffices here.
-        set(folderLabel, director.map { directorLine($0.position) } ?? new.note ?? new.folder.map { StatsLine.folderName(of: $0, volumeName: nil) } ?? "")
+        set(folderLabel, directorLine(director?.position ?? new.note ?? ""))
         folderLabel.textColor = ProCameraStyle.color(new.note == nil ? .quiet : new.noteTone, monochrome: false)
         folderLabel.toolTip = director?.hint ?? new.note ?? new.folder?.path
         set(positionButton, new.value(.position) ?? "—")
@@ -276,7 +276,7 @@ struct ViewerStatusChoices {
 
     private func directorLine(_ position:String) -> String {
         guard let folder = status.folder else { return position }
-        return StatsLine.folderName(of:folder,volumeName:nil) + " · " + position
+        return [StatsLine.folderName(of:folder,volumeName:nil),position].filter { !$0.isEmpty }.joined(separator:" · ")
     }
 
     override func layout() {

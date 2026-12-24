@@ -133,6 +133,7 @@ extension SequenceLabPlan {
                 pages.removeFirst()
             }
         }
+        let drafts = editorial && detail.explores && mix != .profile ? pages : []
         var previous:CardSpread?
         var lastInset = -5
         let hasInset = !story && pages.contains { $0.layout == .lens }
@@ -260,6 +261,9 @@ extension SequenceLabPlan {
                 pages[j].pageCrops[id] = shots[id].fillOverview(crop,screen:screen,goal:goal,zoom:zoom)
             }
         }
+        if !drafts.isEmpty, let screen = screenPixels {
+            selectSpreads(&pages,drafts:drafts,screen:screen,story:story,detail:detail)
+        }
         if pages.count > 1 {
             var kept = [Beat]()
             for (index,planned) in pages.enumerated() {
@@ -307,6 +311,7 @@ extension SequenceLabPlan.Beat {
     var editNotes:[String] {
         var notes = [String]()
         if let intent { notes.append(intent.rawValue) }
+        if let editorialNote { notes.append(editorialNote) }
         if let windowReason { notes.append(windowReason) }
         if widthApproach && destination != nil { notes.append("Overview → fit width") }
         if let spread { notes.append(spread.reason) }

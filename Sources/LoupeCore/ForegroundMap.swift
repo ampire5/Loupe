@@ -259,6 +259,7 @@ extension ThumbnailStore {
             passive.maskDue = .now + .milliseconds(200)
             if passive.running.isEmpty { passive.worker?.cancel() }
         }
+        if changedHead && !order.isEmpty { pump() }
         schedulePassive()
     }
 
@@ -284,12 +285,16 @@ extension ThumbnailStore {
         }
         let sql = db.subjectIndex.db
         let scope = priority == nil && preview == nil ? "folder=(SELECT folder FROM files WHERE id=?)" : "id=?"
+        // A fresh thumbnail can be ready a second before the batched
+        // width and height update. The catalog stamp must still match.
+        let fresh = priority.flatMap { url in made[url].flatMap { $0.stamp == listed[url] ? $0 : nil } }
+        let dimensions = fresh == nil ? "AND width>0" : ""
         var cursor:Int64 = 0
         while true {
             var batch = [(Int64,Int64,Double)]()
             try sql.query("""
                 SELECT id,size,mtime FROM files f
-                WHERE \(scope) AND id>? AND width>0
+                WHERE \(scope) AND id>? \(dimensions)
                 AND NOT EXISTS(SELECT 1 FROM foreground_maps WHERE file_id=f.id
                     AND length(bits)%\(ForegroundMap.plane)=1 AND substr(bits,1,1)=x'02')
                 ORDER BY id LIMIT 32
@@ -304,7 +309,8 @@ extension ThumbnailStore {
                     guard passive.maskQueue.first == priority, ids[priority] == seed else { return true }
                 } else if passive.deadline > .now || passive.pending.last?.seed != seed { return false }
                 if let file = preview?.0, file.size != size || file.modified != mtime { continue }
-                guard let jpeg = try preview?.1 ?? db.thumbnail(id)?.jpeg,
+                if let fresh, fresh.stamp.size != Int(size) || fresh.stamp.modified.timeIntervalSinceReferenceDate != mtime { continue }
+                guard let jpeg = try fresh?.jpeg ?? preview?.1 ?? db.thumbnail(id)?.jpeg,
                       let data = await analyzer.analyze(jpeg) else { continue }
                 try Task.checkCancellation()
                 guard activity == .idle, (priority == passive.maskQueue.first && maskReady) || (jobs.isEmpty && uncommitted.isEmpty), database() === db else { return false }

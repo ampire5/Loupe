@@ -243,7 +243,9 @@ import LoupeCore
             return (text, ProCameraStyle.color(.normal, monochrome: options.monochrome))
         }
         if let note = status.note {
-            return (note, ProCameraStyle.color(status.noteTone, monochrome: options.monochrome))
+            let folder = showsFolderName ? status.folder.map(FolderLabel.name(of:)) : nil
+            let line = [folder,note].compactMap { $0 }.joined(separator:" · ")
+            return (line, ProCameraStyle.color(status.noteTone, monochrome: options.monochrome))
         }
         return (showsFolderName ? status.folder.map(FolderLabel.name(of:)) ?? "" : "", ProCameraStyle.readoutSecondary)
     }

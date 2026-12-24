@@ -870,7 +870,20 @@ extension SequenceLabPlan {
             if limit == 0 { finishPages(&pages,map:events,story:false,detail:detail) }
             result[id] = pages
         }
-        if limit == 0 { joinWindows(&result) }
+        if limit == 0 {
+            joinWindows(&result)
+            if editorial, detail.explores, mix != .profile, let screen = screenPixels {
+                let ids = result.keys.sorted()
+                var sequence = ids.flatMap { result[$0] ?? [] }
+                finishArc(&sequence,screen:screen,detail:detail)
+                var cursor = 0
+                for id in ids {
+                    let end = cursor + (result[id]?.count ?? 0)
+                    result[id] = Array(sequence[cursor..<end])
+                    cursor = end
+                }
+            }
+        }
         return result
     }
 }

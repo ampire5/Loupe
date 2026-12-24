@@ -222,7 +222,7 @@ import Testing
             var config = Config()
             config.statsBarRows = rows
             config.statsMonochrome = rows == 1
-            config.statsFolderName = false
+            config.statsFolderName = rows == 1
             view.apply(config)
             view.frame = NSRect(x: 0, y: 0, width: 1250, height: StatsBar.height(rows: rows))
             view.update(status, director: director)
@@ -230,6 +230,11 @@ import Testing
             view.layoutSubtreeIfNeeded()
             let label = try #require(descendants(view).compactMap { $0 as? NSTextField }.first { $0.stringValue.contains("Peak") })
             #expect(!label.isHidden && label.frame.width > 100)
+            #expect(label.stringValue.contains("Studio session") == config.statsFolderName)
+            config.statsFolderName = true
+            view.apply(config)
+            view.layoutSubtreeIfNeeded()
+            #expect(label.stringValue.contains("Studio session"))
             #expect(!clock.isHidden && clock.monochrome == config.statsMonochrome)
             #expect(!label.frame.intersects(clock.frame))
             if let output { try snapshot(view, to: output.appendingPathComponent("stats-\(rows).png")) }
@@ -264,6 +269,10 @@ import Testing
             view.layout()
             #expect(!clock.isHidden && clock.frame.width > 100)
             #expect(view.metadataButton.title == caption.title)
+            let folder = try #require(descendants(view).compactMap { $0 as? NSTextField }.first {
+                $0.stringValue.contains("Studio session")
+            })
+            #expect(!folder.isHidden && folder.frame.width > 80)
             #expect(view.zoomButton.isHidden && view.groupButton.isHidden)
             if let output { try snapshot(view, to: output.appendingPathComponent("transport-\(Int(width)).png")) }
             view.updateTransport(.init(playing: false, panels: 3))

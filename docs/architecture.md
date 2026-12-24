@@ -1091,8 +1091,13 @@ and file identity around Vision analysis of an oriented cached thumbnail.
 The key window seeds a bounded queue with the current photo and its
 neighbors. SequenceLab refines this order with visible panels, predicted
 pages and nearby sources. Completed entries include negative results.
-After focus classification, a committed preview in this queue can run
-ahead of unrelated thumbnail jobs and whole-folder scans. New input
+ThumbnailStore prioritizes requested supporting previews behind the current
+focus. A stamp-matched in-memory JPEG can reach Vision before the batched
+thumbnail commit, even while the focus classifier awaits another file.
+Show Subjects publishes available masks before reading supplemental boxes.
+CatalogStats counts the Catalog.db and Thumbs.db file families separately.
+Stored person-mask payload bytes are included in the catalog and exclude
+empty result markers. New input
 supersedes stale requests. Priority writes notify the viewer individually,
 folder scans in batches. The worker reuses a Vision person-instance request. Missing
 instances, dense coverage or sparse edge pixels trigger a fresh balanced
@@ -1470,7 +1475,17 @@ defaults. Selecting the same reason again removes it. The most recent mark
 can also be removed after navigation. No image bytes are copied and no playback
 or ranking path reads these examples.
 
-The toolbar and StatsBar share DirectorStatus. Cinema owns playback controls
+SequenceContinuity.swift compares legal final layouts on the planning worker.
+Editorial keeps a bounded path of six stops in Detailed or eight in Study.
+It estimates the screen position and span of visible targets, scores cuts,
+and can hold the lead or translate a protected crop on the same display.
+Window finishes its fixed group of anchors together. Story uses the supplied
+order and can retain the prior lead as a supporting view. An act's mapped
+peak and following overview can earn extra dwell. No page is inserted or
+reordered in this pass. Inspector notes expose comparisons and timing choices.
+
+The toolbar and StatsBar share DirectorStatus. Folder labels use the
+submitted lead during context playback and survive a position-only note. Cinema owns playback controls
 in every context. Smart Zoom keeps manual navigation in Window and Story.
 
 The Collage page hosts the context editor. ContextSettings persists mix,
