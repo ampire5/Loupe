@@ -17,6 +17,7 @@ import LoupeCore
     private var clicks = PrimaryClickGestures()
     private var glide: InertiaCoast?
     private var wheelGate = StepGate()
+    private var photoWheelInput = PhotoWheelInput()
     private var thumb: ThumbZoom?
     private var rightHeld = false
     private var rightAxis = GestureAxisLock()
@@ -38,6 +39,7 @@ import LoupeCore
         cancelLinkInteraction()
         thumb = nil
         wheelGate.cancel()
+        photoWheelInput.reset()
         velocity.reset()
         glide = nil
         zoom = nil
@@ -172,9 +174,10 @@ import LoupeCore
         case .scrollWheel:
             cancelLinkInteraction()
             guard overCanvas(p) else { return false }
-            if buttons.wheel(event) { return true }
+            if buttons.wheel(event) { photoWheelInput.reset(); return true }
             // AppKit owns precise scrolling, including the device's momentum phase.
             if event.hasPreciseScrollingDeltas || event.scrollingDeltaY == 0 { cancel(); return false }
+            guard photoWheelInput.acceptsStep(event) else { return true }
             guard !wheelGate.isActive else { return true }
             let next = Settings.shared.config.wheelDirection.isNext(deltaY: event.scrollingDeltaY,
                                                                     invertedFromDevice: event.isDirectionInvertedFromDevice)

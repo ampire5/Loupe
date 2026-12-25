@@ -620,6 +620,7 @@ import UniformTypeIdentifiers
     private var endBump = EndBump()
     /// The event time of the last wheel notch, stepped or dropped: a notch after `EndBump.wheelPause` is a new push.
     private var lastWheelNotch: TimeInterval?
+    private var photoWheelInput = PhotoWheelInput()
     /// Horizontal scroll while a mouse button is held: one folder step per press (see "Folder step by a held
     /// button" below). Once it fired, the held button neither pans nor zooms until every button is up.
     private var folderScroll = FolderScrollGesture()
@@ -1466,6 +1467,7 @@ import UniformTypeIdentifiers
     func resetScrollGesture() {
         scrollAxis.reset()
         scrollModifiers = nil
+        photoWheelInput.reset()
     }
 
     /// Axis locking applies to button gestures. Free scrolling goes straight to pan or photo stepping.
@@ -1514,6 +1516,7 @@ import UniformTypeIdentifiers
 
         let scroll = lockedScrollDelta(event)
         if MouseButtons.shared.wheel(event, delta: scroll) {
+            photoWheelInput.reset()
             if subjectPanEnabled, dragPoint == nil { cancelSubjectPan() }
             if MouseButtons.shared.rightZoomSuppressed { endRMBZoom() }
             if dragPoint == nil, !ignoresPreciseScroll { releaseRubber() }
@@ -1539,10 +1542,12 @@ import UniformTypeIdentifiers
             if !precise { stopInertiaAtZoomTarget() }
         }
         if folderClaimed {
+            photoWheelInput.reset()
             if subjectPanEnabled, dragPoint == nil { cancelSubjectPan() }
             releaseRubber()   // the held-button gesture never pans: a stretch it caught goes back
             return
         }
+        guard photoWheelInput.acceptsStep(event) else { return }
         if let contextCanvas {
             let dy = scroll?.y ?? event.scrollingDeltaY
             if precise && abs(event.scrollingDeltaX) > abs(dy) {
@@ -2267,6 +2272,7 @@ import UniformTypeIdentifiers
     func setUpscaleCovered(_ covered: Bool) {
         guard permitsUpscale == covered else { return }
         permitsUpscale = !covered
+        photoWheelInput.reset()
         if covered { cancelPhotoTransition() }
         refreshPhotoTransitionCapture()
         neuralUpscale.onChange?()
@@ -2512,6 +2518,7 @@ import UniformTypeIdentifiers
     }
 
     @objc private func windowDidResignKey(_ notification: Notification) {
+        photoWheelInput.reset()
         cancelPhotoTransition()
         refreshPhotoTransitionCapture()
         cancelLongImageInput()

@@ -2473,3 +2473,11 @@ The fixture checks native navigation before any document load, window activation
 Start categories, tab overview, PDFKit, and a round trip through native Places.
 Set LOUPE_BENCH_PDF to a local or mounted PDF for an additional reader check.
 Use a disposable configuration directory. See [6.9 measurements](bench/zoom69.md).
+
+### Pointing controls
+
+MouseService's Native ring mode with the timed-ring marker preserves the original
+wheel event for AppKit scrolling surfaces. PhotoWheelInput groups two marked reports
+into a discrete navigation step in ViewerView and PDFPointer after their bound
+mouse gestures are handled. File View and the directory sidebar receive native
+scroll deltas and acceleration.
