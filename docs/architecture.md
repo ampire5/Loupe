@@ -2617,8 +2617,13 @@ and photos. Pointer hit testing uses the same inverse transform. Single cells
 retain their individual framing. Each new composition starts at fit.
 
 The Mouse & Trackpad page sets `trackball-pan-speed` (0.6 physical pixels per
-count), `trackball-roller-step` (two reports per photo, cleared on reversal
-and capture loss) and `trackball-zoom-speed` (3.6 doublings per 52 reports).
+count), `trackball-roller-step` (two reports per photo during a turn) and `trackball-zoom-speed` (3.6 doublings per 52 reports).
+
+The ring takes the first step immediately on a reversal or after the same
+300 ms pause used for wheel end feedback. Subsequent reports follow the
+configured stride. Single-photo ring steps update the playlist directly,
+without waiting for the previous render or queueing work for later frames.
+Capture stays active during loading, with pan suspended until the image matches.
 
 TrackballZoom feeds signed report travel to ThumbZoom before interpolating
 the presentation in log scale. Each report uses 1/52 of the configured trackball

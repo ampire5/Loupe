@@ -29,7 +29,7 @@ extension SettingsPanel {
             .number("trackball-pan-speed", "Pan speed", unit: "×", step: 0.1, symbol: "hand.point.up.left.fill",
                     description: "Distance moved per ball movement. 0.1–4, default 0.6."),
             .number("trackball-roller-step", "Steps per photo", unit: "", step: 1, symbol: "rectangle.stack.fill",
-                    description: "In both modes, a higher number slows browsing. 1–8, default 2."),
+                    description: "The ring steps immediately on a new turn or reversal, then every N reports. Use 1 for every report. Range 1–8, default 2."),
             .number("trackball-zoom-speed", "Trackball zoom speed", unit: "", step: 0.1, symbol: "magnifyingglass.circle.fill",
                     description: "Scale doublings per 52 steps of the selected zoom control. 0.25–8, default 3.6."),
         ]),

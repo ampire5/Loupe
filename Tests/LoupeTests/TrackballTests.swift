@@ -87,6 +87,23 @@ import Testing
         #expect(frame.canvasView(size:view.viewSize) == nil)
     }
 
+    @Test func ringStartsImmediatelyAndNeverCarriesTravelAcrossTurns() {
+        var ring = TrackballRingSteps()
+        let events: [(Int, Double)] = [(1,1), (1,1.02), (1,1.04), (-1,1.05), (1,1.06), (1,1.5), (1,1.51)]
+        let steps = events.map { ring.accepts($0.0, reportsPerStep: 2, at: $0.1) }
+        #expect(steps == [true,false,true,true,true,true,false])
+    }
+
+    @Test func ringCountsRawReportsEvenWithinOneFrame() {
+        for stride in 1...8 {
+            var ring = TrackballRingSteps()
+            for i in 0..<64 {
+                let accepted = ring.accepts(1, reportsPerStep: stride, at: 1 + Double(i) / 1000)
+                #expect(accepted == (i % stride == 0))
+            }
+        }
+    }
+
     @Test func sensitivityDefaults() {
         let config = Config()
         #expect(!config.trackballRingZoom)

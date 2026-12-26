@@ -1903,6 +1903,23 @@ import UniformTypeIdentifiers
         if let waited { DebugLog.log("wheel gate open: \(waited.wait) not shown after \(StepGate.waitLimit) s") }
         DebugLog.log("wheel -> \(down ? "next" : "previous")")
         wakeWheelLink()
+        navigateWheel(down: down, at: timestamp, repeated: repeated, fresh: fresh, gated: true)
+    }
+
+    /// Ring reports are already paced by physical travel. Advance the playlist
+    /// synchronously even when its previous destination has not rendered yet.
+    func ringStep(down: Bool, at timestamp: TimeInterval) {
+        if let contextCanvas {
+            contextCanvas.ringStep(down ? 1 : -1)
+            return
+        }
+        let fresh = EndBump.isFreshNotch(at: timestamp, previous: lastWheelNotch)
+        lastWheelNotch = timestamp
+        wheelGate.cancel()
+        navigateWheel(down: down, at: timestamp, repeated: false, fresh: fresh, gated: false)
+    }
+
+    private func navigateWheel(down: Bool, at timestamp: TimeInterval, repeated: Bool, fresh: Bool, gated: Bool) {
         let step = down ? 1 : -1
         if stepSingle(step) { return }
         let motion = photoStep(.wheel, at: timestamp, repeated: repeated, direction: step)
@@ -1912,7 +1929,10 @@ import UniformTypeIdentifiers
             invalidateSmartZoomRequest()
             stopInertiaAtZoomTarget()
         }
-        if moved { photoTransitionCadence = motion.cadence; wheelGate.stepped(waitFor: wait, now: timestamp) }
+        if moved {
+            photoTransitionCadence = motion.cadence
+            if gated { wheelGate.stepped(waitFor: wait, now: timestamp) }
+        }
         folderEnd(moved: moved, direction: step, fresh: fresh)
         // A step that went nowhere (an end of the folder) leaves the photo on screen: that may end the wait at once.
         stepGatesPhotoShown()

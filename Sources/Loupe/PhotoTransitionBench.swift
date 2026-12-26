@@ -720,6 +720,23 @@ import QuartzCore
                 try require(count > 0, "missing single photo transition")
             }
             try await ensureForeground()
+            if !ringZoom {
+                // No display refresh or decoder callback can run between these reports.
+                report(ring:true, forward:false)
+                try require(session.playlist?.current == files[1], "first ring report dropped")
+                report(ring:true, forward:true)
+                try require(session.playlist?.current == files[0], "ring reversal dropped")
+                browse(forward:true)
+                browse(forward:true)
+                try require(session.playlist?.current == files[2], "ring burst lost a step")
+                browse(forward:false)
+                browse(forward:false)
+                try require(session.playlist?.current == files[0], "ring burst did not reverse")
+                try await Task.sleep(for:.milliseconds(500))
+                try require(session.playlist?.current == files[0] && session.entry?.url == files[0], "late ring step")
+                print("ring burst and reversal passed")
+                try await ensureForeground()
+            }
             let initialScale = session.transform.scale
             let expectedMark = ZoomStops.scales(of: controller.effectiveConfig.zoomStops, for: session.transform)
                 .first { $0.scale > initialScale * 1.000001 }
@@ -762,6 +779,13 @@ import QuartzCore
                 let back = visible(files[0],after:reverse).filter { ($0.frame.fraction ?? 0) > 0 && $0.frame.visible }.count
                 print("trackball transition",mode,back)
                 try require(back > 0 && !view.cameraPlaying, "trackball cut or started playback")
+                if !ringZoom {
+                    try await ensureForeground()
+                    report(ring:true, forward:false)
+                    report(ring:true, forward:true)
+                    try await Task.sleep(for:.milliseconds(550))
+                    try require(view.contextReport?.numbers.first == 1, "late context step after reversal")
+                }
                 view.configureContext(.init(mode:0),remember:false)
             }
             return

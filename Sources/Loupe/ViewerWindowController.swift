@@ -2314,29 +2314,41 @@ import UniformTypeIdentifiers
     private var requestedBall: String?
     private var ballHeld = false
     private var photoSteps = RelativeStepAccumulator()
+    private var ringSteps = TrackballRingSteps()
 
     private func trackballInput(ring: Bool, direction: Int, at time: TimeInterval) {
-        guard canPanWithBall else { return }
+        guard canReceiveTrackball else { return }
         pausePhotoShowForInput()
+        let stride = effectiveConfig.trackballRollerStep
         if ring == effectiveConfig.trackballRingZoom {
+            ringSteps = .init()
             viewerView.trackballTurn(direction, at: time)
-        } else if photoSteps.accepts(delta: Double(direction), reportsPerStep: effectiveConfig.trackballRollerStep) {
+        } else if ring {
+            guard ringSteps.accepts(direction, reportsPerStep: stride, at: time) else { return }
             viewerView.cancelTrackballFrames()
-            viewerView.wheelStep(down: ring ? direction < 0 : direction > 0, at: time)
+            viewerView.ringStep(down: direction < 0, at: time)
+        } else if canPanWithBall, photoSteps.accepts(delta: Double(direction), reportsPerStep: stride) {
+            viewerView.cancelTrackballFrames()
+            viewerView.wheelStep(down: direction > 0, at: time)
         }
     }
     private var ballMonitor: Any?
     private var autoPhoto: URL?
 
-    private var canPanWithBall: Bool {
+    private var canReceiveTrackball: Bool {
         !isClosed && NSApp.isActive && window?.isKeyWindow == true && window?.attachedSheet == nil &&
         NSApp.modalWindow == nil && !(window?.firstResponder is NSText) && !isTabOverviewVisible &&
         !isShowingHome && !cheatSheet.isOpen && !fileHistoryCoveredByHome && !hasCustomViewer && !viewerView.isHiddenOrHasHiddenAncestor &&
-        !viewerView.timeScrubbing && session.entry != nil && session.entry?.url == session.playlist?.current
+        !viewerView.timeScrubbing && session.entry != nil && session.playlist != nil
+    }
+
+    private var canPanWithBall: Bool {
+        canReceiveTrackball && session.entry?.url == session.playlist?.current
     }
 
     private func suspendTrackball(forget: Bool = false) {
         photoSteps.reset()
+        ringSteps = .init()
         if forget { requestedBall = nil }
         ballHeld = false
         viewerView.cancelTrackballFrames()
@@ -2347,7 +2359,7 @@ import UniformTypeIdentifiers
 
     func refreshTrackball() {
         guard canPanWithBall else {
-            if ball.isActive { suspendTrackball() }
+            if ball.isActive && !canReceiveTrackball { suspendTrackball() }
             return
         }
         let profile = (NSApp.delegate as? AppDelegate)?.motionProfile ?? .empty
@@ -2361,7 +2373,8 @@ import UniformTypeIdentifiers
         ball.onOtherMouse = { [weak self] in self?.suspendTrackball(forget:true) }
         guard ball.start(sourceName:source, onMove:{ [weak self] sample in
             guard let self, !ballHeld else { return }
-            guard canPanWithBall else { suspendTrackball(); return }
+            guard canReceiveTrackball else { suspendTrackball(); return }
+            guard canPanWithBall else { return }
             pausePhotoShowForInput()
             viewerView.trackballPan(sample)
         }, onDisconnect:{ [weak self] in self?.suspendTrackball(forget:true) }) else {
@@ -2372,7 +2385,7 @@ import UniformTypeIdentifiers
         viewerView.trackballCaptured = true
         ballMonitor = NSEvent.addLocalMonitorForEvents(matching:[.keyDown,.scrollWheel]) { [weak self] event in
             if event.type == .scrollWheel {
-                guard let self, canPanWithBall, NativeWheel.isTimed(event.cgEvent) else { return event }
+                guard let self, canReceiveTrackball, NativeWheel.isTimed(event.cgEvent) else { return event }
                 pausePhotoShowForInput()
                 viewerView.scrollWheel(with:event)
                 return nil
@@ -5310,6 +5323,7 @@ import UniformTypeIdentifiers
             effectiveConfig.zoomStopBreakaway != config.zoomStopBreakaway ||
             effectiveConfig.thumbZoomStops != config.thumbZoomStops {
             photoSteps.reset()
+            ringSteps = .init()
             viewerView.cancelTrackballFrames()
         }
         effectiveConfig = config

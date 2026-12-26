@@ -262,6 +262,7 @@ import LoupeRender
     private var deferredWarm = false
     private var maskRequest:Task<Void,Never>?
     private var warm: Task<Void,Never>?
+    private var pendingRingOffset = 0
     private var pendingStep = 0
     private var pendingTravel = 0.0
     private var geometry = [Int: MontageTile]()
@@ -622,6 +623,7 @@ import LoupeRender
             position = beats.firstIndex { !$0.inspection && plan.shots[$0.lead].url == url } ?? 0
         }
         if beats.isEmpty {
+            pendingRingOffset = 0
             pendingStep = 0
             pendingTravel = 0
             viewer?.clearContextFrame(self)
@@ -862,10 +864,30 @@ import LoupeRender
         pause()
     }
 
+    func ringStep(_ direction: Int) {
+        guard loading || (beats.isEmpty && indexing != nil) else {
+            step(direction, manual:true)
+            return
+        }
+        takeManualControl(stepping:true)
+        if mode == 1 {
+            // The new window has no usable beats yet. Move its playlist anchor
+            // now instead of replaying a stray step when preparation finishes.
+            pendingStep = 0
+            viewer?.session.go(by:direction)
+        } else {
+            // While the story is being indexed, remember one net displacement.
+            // Opposite reports cancel and the finished timeline draws only once.
+            pendingStep = 0
+            pendingRingOffset += direction
+        }
+    }
+
     func step(_ direction: Int, manual:Bool = false, animateStep:Bool = true) {
         if manual { takeManualControl(stepping:animateStep) }
         else { manualTravel = false; pause() }
         if loading || (beats.isEmpty && indexing != nil) {
+            pendingRingOffset = 0
             pendingStep = direction.signum()
             return
         }
@@ -1193,6 +1215,12 @@ import LoupeRender
         warm?.cancel()
         work?.cancel()
         guard beats.indices.contains(position), let store = viewer?.session.thumbnails else { return }
+        if pendingRingOffset != 0 {
+            direction = pendingRingOffset.signum()
+            position = min(beats.count - 1, max(0, position + pendingRingOffset))
+            pendingRingOffset = 0
+            elapsed = duration(position) * 0.5
+        }
         if pendingStep != 0 || pendingTravel != 0 {
             let stepBy = pendingStep, travel = pendingTravel
             pendingStep = 0
