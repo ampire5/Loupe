@@ -23,7 +23,7 @@ extension SettingsPanel {
         ]),
         SettingsSection("Trackball", rows: [
             .toggle("trackball-pan-auto", "Pan when opening a photo", symbol: "hand.draw.fill",
-                    description: "Use the trackball assigned in MouseService. The upper right button switches between pointer and pan. Zoom affects the panel under the pointer or the entire collage in pan mode. Esc returns to the pointer."),
+                    description: "Use the trackball assigned in MouseService. The upper right button switches between pointer and pan. Zoom affects the panel under the pointer or the entire collage in pan mode. On video, the Cinema button plays or pauses. Esc returns to the pointer."),
             .toggle("trackball-ring-zoom", "Use ring for zoom", symbol: "arrow.triangle.2.circlepath.circle.fill",
                     description: "Off by default. The ring changes photos and the right roller zooms. Turn on to swap them in both pointer and pan modes."),
             .number("trackball-pan-speed", "Pan speed", unit: "×", step: 0.1, symbol: "hand.point.up.left.fill",

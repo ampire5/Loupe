@@ -331,19 +331,32 @@ final class EmbeddedPlayback: NSViewController, NSMenuDelegate {
         scrubLockButton.contentTintColor = input.locked ? .controlAccentColor : nil
     }
 
+    // Both Space and the trackball use the same poster, retry and provider paths.
+    @discardableResult
+    func togglePlayback(repeating: Bool = false) -> Bool {
+        guard isViewLoaded, !view.isHidden, mayPlay, kind != nil else { return false }
+        if !ready {
+            if !repeating { play() }
+            return true
+        }
+        guard let scene = remote, scene.version >= 5 else { return false }
+        if !repeating { scene.service?.togglePlayback() }
+        return true
+    }
+
+    #if DEBUG
+    var playbackRequested: Bool { activationTask != nil || remote != nil }
+    func readPlaybackStatus(_ reply: @escaping @Sendable (String) -> Void) {
+        remote?.service?.status(reply)
+    }
+    #endif
+
     func playbackKey(_ event: NSEvent) -> Bool {
         input.cancelChord()
         let flags = event.modifierFlags.intersection(Self.inputModifiers)
-        if event.keyCode == 49, flags.isEmpty, !input.locked, isViewLoaded, !view.isHidden,
+        if event.keyCode == 49, flags.isEmpty, !input.locked,
            !(view.window?.firstResponder is NSTextInputClient) {
-            if !ready {
-                if !event.isARepeat { play() }
-                return true
-            }
-            if let scene = remote, scene.version >= 5 {
-                if !event.isARepeat { scene.service?.togglePlayback() }
-                return true
-            }
+            return togglePlayback(repeating: event.isARepeat)
         }
         if flags.isEmpty, !input.locked, ready, let scene = remote, scene.version >= 6,
            !(view.window?.firstResponder is NSTextInputClient) {

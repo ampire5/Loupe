@@ -2327,7 +2327,7 @@ import UniformTypeIdentifiers
             guard ringSteps.accepts(direction, reportsPerStep: stride, at: time) else { return }
             viewerView.cancelTrackballFrames()
             viewerView.ringStep(down: direction < 0, at: time)
-        } else if canPanWithBall, photoSteps.accepts(delta: Double(direction), reportsPerStep: stride) {
+        } else if photoSteps.accepts(delta: Double(direction), reportsPerStep: stride) {
             viewerView.cancelTrackballFrames()
             viewerView.wheelStep(down: direction > 0, at: time)
         }
@@ -2339,12 +2339,26 @@ import UniformTypeIdentifiers
         !isClosed && NSApp.isActive && window?.isKeyWindow == true && window?.attachedSheet == nil &&
         NSApp.modalWindow == nil && !(window?.firstResponder is NSText) && !isTabOverviewVisible &&
         !isShowingHome && !cheatSheet.isOpen && !fileHistoryCoveredByHome && !hasCustomViewer && !viewerView.isHiddenOrHasHiddenAncestor &&
-        !viewerView.timeScrubbing && session.entry != nil && session.playlist != nil
+        !viewerView.timeScrubbing && session.playlist != nil
+    }
+
+    // A video has a playlist position but no photo-cache entry. Keep navigation
+    // and capture alive while the player owns the picture or a photo loads.
+    private var trackballVideo: Bool {
+        (session.playlist?.current).flatMap(PlaybackMedia.candidate) == .video
     }
 
     private var canPanWithBall: Bool {
         canReceiveTrackball && session.entry?.url == session.playlist?.current
     }
+
+    private var canCaptureTrackball: Bool {
+        canReceiveTrackball && (session.entry?.url == session.playlist?.current || trackballVideo)
+    }
+
+    #if DEBUG
+    var benchPlayback: EmbeddedPlayback? { embeddedPlayback }
+    #endif
 
     private func suspendTrackball(forget: Bool = false) {
         photoSteps.reset()
@@ -2358,13 +2372,13 @@ import UniformTypeIdentifiers
     }
 
     func refreshTrackball() {
-        guard canPanWithBall else {
+        guard canCaptureTrackball else {
             if ball.isActive && !canReceiveTrackball { suspendTrackball() }
             return
         }
         let profile = (NSApp.delegate as? AppDelegate)?.motionProfile ?? .empty
-        if effectiveConfig.trackballPanAuto, autoPhoto != session.entry?.url, let source = profile.motionSource {
-            autoPhoto = session.entry?.url
+        if effectiveConfig.trackballPanAuto, autoPhoto != session.playlist?.current, let source = profile.motionSource {
+            autoPhoto = session.playlist?.current
             requestedBall = source
         }
         guard let source = requestedBall, !ball.isActive else { return }
@@ -2405,8 +2419,19 @@ import UniformTypeIdentifiers
         }
         guard NSApp.isActive, window?.isKeyWindow == true, window?.attachedSheet == nil,
               !(window?.firstResponder is NSText), !isShowingHome, !isShowingComparison,
-              !hasCustomViewer, session.entry != nil else { return }
+              !hasCustomViewer, session.playlist != nil else { return }
         let parts = request.split(separator: ":", maxSplits: 1)
+        if session.entry == nil {
+            switch parts.first {
+            case "cinema", "playCamera":
+                guard trackballVideo, canReceiveTrackball else { return }
+                pausePhotoShowForInput()
+                embeddedPlayback?.togglePlayback()
+                return
+            case "toggleScrub", "togglePan", "zoomIn", "zoomOut": break
+            default: return
+            }
+        }
         switch parts.first {
         case "toggleScrub", "togglePan":
             if ball.isActive || requestedBall != nil {
@@ -2414,9 +2439,9 @@ import UniformTypeIdentifiers
                 toast.show("Trackball pointer")
                 return
             }
-            guard parts.count == 2, canPanWithBall else { return }
+            guard parts.count == 2, canCaptureTrackball else { return }
             pausePhotoShowForInput()
-            autoPhoto = session.entry?.url
+            autoPhoto = session.playlist?.current
             requestedBall = String(parts[1])
             refreshTrackball()
             toast.show(ball.isActive ? "Trackball pan · Esc to leave" : "Trackball unavailable")
@@ -5794,6 +5819,15 @@ import UniformTypeIdentifiers
             }
             return playback.playbackKey(event)
         case .scrollWheel:
+            // A tagged ring over the poster or transport still belongs to
+            // playlist navigation. Leave modified scrubbing to the player.
+            if trackballVideo, !effectiveConfig.trackballRingZoom, canReceiveTrackball,
+               event.modifierFlags.isDisjoint(with: [.control, .option, .command, .shift]),
+               let direction = TrackballZoom.ringDirection(event) {
+                playback.cancelRightClick()
+                trackballInput(ring: true, direction: direction, at: event.timestamp)
+                return true
+            }
             return playback.playbackScroll(event, viewer: viewerView)
         case .rightMouseDragged:
             playback.moveRightClick(event)
@@ -6517,6 +6551,8 @@ import UniformTypeIdentifiers
         activeViewerContent.setWindowVisible(window.isVisible && !window.isMiniaturized)
     }
 
+    private var trackballVideoHintShown = false
+
     private func updatePlayback() {
         guard let current = session.playlist?.current, let media = PlaybackMedia.candidate(current) else {
             if let embeddedPlayback {
@@ -6563,6 +6599,10 @@ import UniformTypeIdentifiers
         }
         let mayPlay = showing && (playbackVisible || window.isKeyWindow)
         embeddedPlayback?.update(url: url, mayPlay: mayPlay, active: playbackActive, autoplay: effectiveConfig.playbackAutoplay)
+        if media == .video, mayPlay, ball.isActive, !trackballVideoHintShown {
+            trackballVideoHintShown = true
+            toast.show("Video · Cinema button to play or pause")
+        }
         updatePlaybackStripLayout()
     }
 

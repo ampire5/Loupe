@@ -2600,7 +2600,10 @@ MouseService supplies the unique motion source in PointingProfile independently
 of calibration. A missing source disables automatic capture. The existing upper
 right motion binding sends `toggleScrub` with that source. Loupe accepts it as
 `togglePan` and reserves `toggleTimeScrub` for explicit cinematic scrubbing.
-The optional `trackball-pan-auto` setting starts pan on photo open. The key
+The optional `trackball-pan-auto` setting captures the ball on photo or video open.
+Navigation follows the playlist even when a video has no photo cache entry.
+On video, pointing commands `cinema` and `playCamera` use the same playback
+toggle as Space. Pan and zoom resume on the next photo. The key
 viewer suspends capture while covered or inactive. Escape, a second press,
 disconnect and motion from another mouse return control to the pointer.
 

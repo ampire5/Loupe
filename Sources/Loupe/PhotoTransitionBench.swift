@@ -744,12 +744,16 @@ import QuartzCore
             }
             return
         }
-        if CommandLine.arguments.contains("--wheel-transitions") {
+        let video = CommandLine.arguments.contains("--trackball-video")
+        if video || CommandLine.arguments.contains("--wheel-transitions") {
             try await open(files)
-            view.photoTransitionReduceMotionForBench = false
-            let flow = CommandLine.arguments.contains("--raw-flow")
-            _ = style(flow ? .opticalFlowRaw : .dissolve, duration: 300)
-            try await wait("initial transition capture") { captured(files[0], after: 0) }
+            if !video {
+                view.photoTransitionReduceMotionForBench = false
+                let flow = CommandLine.arguments.contains("--raw-flow")
+                _ = style(flow ? .opticalFlowRaw : .dissolve, duration: 300)
+                try await wait("initial transition capture") { captured(files[0], after: 0) }
+            }
+
             let ringZoom = controller.effectiveConfig.trackballRingZoom
             func report(ring: Bool, forward: Bool) {
                 if ring {
@@ -757,7 +761,12 @@ import QuartzCore
                                         wheel1:forward ? -1 : 1, wheel2:0, wheel3:0)!
                     event.flags = []
                     event.setIntegerValueField(.eventSourceUserData, value: NativeWheel.marker(reportsPerStep:1))
-                    view.scrollWheel(with:NSEvent(cgEvent:event)!)
+                    let scroll = NSEvent(cgEvent:event)!
+                    if video && session.playlist?.current == files[1] {
+                        window.sendEvent(scroll)
+                    } else {
+                        view.scrollWheel(with:scroll)
+                    }
                 } else {
                     controller.pointingCommand(forward ? "zoomIn" : "zoomOut")
                 }
@@ -768,6 +777,42 @@ import QuartzCore
                 }
             }
             try await ensureForeground()
+            if video {
+                try require(PlaybackMedia.candidate(files[1]) == .video, "pass photo, video, photo")
+                for forward in [true, false] {
+                    try await ensureForeground()
+                    browse(forward:forward)
+                    try await wait("video selection") { session.playlist?.current == files[1] && session.entry == nil }
+                    try await Task.sleep(for:.milliseconds(400))
+                    try await ensureForeground()
+                    if forward {
+                        controller.pointingCommand("cinema")
+                        try require(controller.benchPlayback?.playbackRequested == true, "Cinema did not request playback")
+                        if CommandLine.arguments.contains("--video-provider") {
+                            try await wait("provider picture") { controller.benchPlayback?.hasRemotePicture == true }
+                            for (index, playing) in [true, false, true].enumerated() {
+                                try await Task.sleep(for:.milliseconds(250))
+                                let result = OSAllocatedUnfairLock(initialState: "")
+                                controller.benchPlayback?.readPlaybackStatus { text in result.withLock { $0 = text } }
+                                try await wait("provider status") { !result.withLock { $0.isEmpty } }
+                                try require(result.withLock { $0.contains("playing=\(playing)") }, "unexpected playback state")
+                                print("provider playing", playing)
+                                if index < 2 {
+                                    try await ensureForeground()
+                                    controller.pointingCommand("cinema")
+                                }
+                            }
+                        }
+                    }
+                    browse(forward:forward)
+                    let target = files[forward ? 2 : 0]
+                    try await wait("trackball could not leave video") { session.entry?.url == target }
+                    try require(controller.benchPlayback?.playbackRequested == false, "player retained after navigation")
+                    print("video navigation", forward, ringZoom ? "roller" : "ring", "passed")
+                    try await Task.sleep(for:.milliseconds(400))
+                }
+                return
+            }
             for (step, index) in [(1,1),(-1,0)] {
                 let input = CACurrentMediaTime()
                 browse(forward: step > 0)
