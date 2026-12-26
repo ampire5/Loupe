@@ -2322,7 +2322,7 @@ import UniformTypeIdentifiers
             viewerView.trackballTurn(direction, at: time)
         } else if photoSteps.accepts(delta: Double(direction), reportsPerStep: effectiveConfig.trackballRollerStep) {
             viewerView.cancelTrackballFrames()
-            viewerView.wheelStep(down: direction > 0, at: time)
+            viewerView.wheelStep(down: ring ? direction < 0 : direction > 0, at: time)
         }
     }
     private var ballMonitor: Any?
@@ -5305,7 +5305,10 @@ import UniformTypeIdentifiers
         let requestedPanAnalysis = requestsSubjectPanAnalysis
         let autoChanged = effectiveConfig.trackballPanAuto != config.trackballPanAuto
         if effectiveConfig.trackballRingZoom != config.trackballRingZoom ||
-            effectiveConfig.zoomStopMode != config.zoomStopMode {
+            effectiveConfig.zoomStopMode != config.zoomStopMode ||
+            effectiveConfig.zoomStops != config.zoomStops ||
+            effectiveConfig.zoomStopBreakaway != config.zoomStopBreakaway ||
+            effectiveConfig.thumbZoomStops != config.thumbZoomStops {
             photoSteps.reset()
             viewerView.cancelTrackballFrames()
         }

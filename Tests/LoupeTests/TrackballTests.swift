@@ -19,17 +19,40 @@ import Testing
         #expect(!zoom.moving && zoom.shown == zoom.target && zoom.shown < 0.4)
     }
 
-    @Test func fixedStopsReleaseOnNextNotchDuringContinuousTravel() {
+    @Test func fixedStopsSettleThenReleaseDuringContinuousTravel() {
         var zoom = TrackballZoom(view:view, stops:[.fitWidth], fixed:true, breakaway:0.1, time:1)
         #expect(zoom.turn(0.34, at:1) == .stop)
-        #expect(zoom.target == 0.5)
-        _ = zoom.turn(0.05, at:1.01)
+        for i in 1...14 {
+            let time = 1 + Double(i) / 100
+            #expect(zoom.turn(0.05, at:time) == nil)
+            zoom.advance(to:time, immediate:false)
+            #expect(zoom.target == 0.5)
+            if i >= 8 { #expect(zoom.shown == 0.5) }
+        }
+        _ = zoom.turn(0.05, at:1.16)
         #expect(zoom.target > 0.5)
-        #expect(zoom.turn(-0.06, at:1.02) == .stop)
+        #expect(zoom.turn(-0.06, at:1.17) == .stop)
+        _ = zoom.turn(-0.05, at:1.22)
         #expect(zoom.target == 0.5)
-        _ = zoom.turn(-0.05, at:1.03)
-        zoom.advance(to:1.12, immediate:false)
+        _ = zoom.turn(-0.05, at:1.33)
+        zoom.advance(to:1.42, immediate:false)
         #expect(zoom.shown < 0.5 && !zoom.moving)
+    }
+
+    @Test func fixedAllowsImmediateReversalAndOverridesTick() {
+        var zoom = TrackballZoom(view:view, stops:[.fitWidth], fixed:true, breakaway:0.1, time:1, mode:.tick)
+        #expect(zoom.turn(0.34, at:1) == .stop)
+        #expect(zoom.target == 0.5)
+        _ = zoom.turn(-0.05, at:1.01)
+        #expect(zoom.target < 0.5)
+    }
+
+    @Test func tickCrossesAndOffSkipsMarks() {
+        var tick = TrackballZoom(view:view, stops:[.fitWidth], fixed:false, breakaway:0.1, time:1, mode:.tick)
+        var off = TrackballZoom(view:view, stops:[], fixed:false, breakaway:0.1, time:1)
+        #expect(tick.turn(0.34, at:1) == .stop)
+        #expect(off.turn(0.34, at:1) == nil)
+        #expect(tick.target > 0.5 && tick.target == off.target)
     }
 
     @Test func rawTravelOwnsCaptureAndBreakaway() {

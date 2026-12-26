@@ -706,7 +706,7 @@ import QuartzCore
             }
             func browse(forward: Bool) {
                 for _ in 0..<controller.effectiveConfig.trackballRollerStep {
-                    report(ring: !ringZoom, forward: forward)
+                    report(ring: !ringZoom, forward: ringZoom ? forward : !forward)
                 }
             }
             try await ensureForeground()
@@ -719,11 +719,19 @@ import QuartzCore
                 print("single transition",step,count)
                 try require(count > 0, "missing single photo transition")
             }
+            try await ensureForeground()
             let initialScale = session.transform.scale
+            let expectedMark = ZoomStops.scales(of: controller.effectiveConfig.zoomStops, for: session.transform)
+                .first { $0.scale > initialScale * 1.000001 }
             for _ in 0..<4 { report(ring: ringZoom, forward: true) }
             try await wait("trackball zoom in") { session.transform.scale > initialScale }
             try await Task.sleep(for:.milliseconds(150))
             let enlarged = session.transform.scale
+            let travel = 4 * controller.effectiveConfig.trackballZoomSpeed / 52
+            if view.zoomStopMode == .fixed, let expectedMark, expectedMark.scale <= initialScale * pow(2, travel) {
+                try require(abs(enlarged - expectedMark.scale) < 1e-8, "trackball passed a fixed zoom stop")
+            }
+            try await ensureForeground()
             for _ in 0..<4 { report(ring: ringZoom, forward: false) }
             try await wait("trackball zoom out") { session.transform.scale < enlarged }
             try await Task.sleep(for:.milliseconds(150))

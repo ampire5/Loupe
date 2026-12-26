@@ -507,7 +507,8 @@ import UniformTypeIdentifiers
             guard !panels || ballCell != nil else { return }
             ballPhoto = view
             ballZoom = TrackballZoom(view: view, cell: ballCell, stops: activeZoomStops,
-                                     fixed: zoomStopMode == .fixed, breakaway: config.zoomStopBreakaway, time: time)
+                                     fixed: zoomStopMode == .fixed, breakaway: config.zoomStopBreakaway,
+                                     time: time, mode: config.thumbZoomStops)
         }
         ballAnchor = point
         // Measured ring resolution is approximately 52 reports per revolution.

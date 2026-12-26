@@ -2606,7 +2606,7 @@ disconnect and motion from another mouse return control to the pointer.
 
 ViewerView sums both Game Controller axes in physical pixels until the next
 display frame. Positive Y is converted to the viewer's downward axis. A single
-display link runs while travel or zoom remains. The ring steps through photos on the
+display link runs while travel or zoom remains. The ring uses the opposite sign for browsing and zoom. It steps through photos on the
 mouse wheel transition path. The right roller zooms the panel under the pointer
 or the entire canvas during capture. Setting `trackball-ring-zoom=yes` swaps
 these roles in both modes.
@@ -2623,9 +2623,9 @@ and capture loss) and `trackball-zoom-speed` (3.6 doublings per 52 reports).
 TrackballZoom feeds signed report travel to ThumbZoom before interpolating
 the presentation in log scale. Each report uses 1/52 of the configured trackball
 zoom speed, based on the full-turn measurements in MouseService docs/tb900.md.
-A Fixed stop ends the logical gesture at the exact mark. The next report
-can continue in either direction without waiting for an idle gap. Adaptive
-stops retain accumulated travel across reports. The 75 ms ease is a presentation choice. Reduce Motion applies the target
+A Fixed stop absorbs same-direction input for 150 ms from capture, including
+the ease to the exact mark. Reversals release immediately. Adaptive follows
+`thumb-zoom-stops` for pass-through feedback or travel-based release. The 75 ms ease is a presentation choice. Reduce Motion applies the target
 immediately. TrackballTests covers reversal, exact endpoints, adaptive stops
 and fractional linked pan. Ordinary wheels and right drags retain their input
 paths.
