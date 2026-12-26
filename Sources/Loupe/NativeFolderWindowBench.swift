@@ -679,6 +679,54 @@ import os
         try await wait("key window") { window.isKeyWindow }
         grid.focus()
         try check(page.hasGridFocus)
+        if CommandLine.arguments.contains("--grid-focus-probe") {
+            let event = try require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .option,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, characters: "†", charactersIgnoringModifiers: "t", isARepeat: false, keyCode: 17))
+            let initial = try require(page.gridAppearance?(host.location)).style
+            window.makeFirstResponder(nil)
+            try check(!page.hasGridFocus, "Expected lost grid focus")
+            window.sendEvent(event)
+            try check(page.gridAppearance?(host.location).style != initial, "Grid shortcut lost after focus reset")
+            try check(page.hasGridFocus, "Grid did not regain focus")
+            window.makeFirstResponder(viewer.viewerView)
+            try check(!page.hasGridFocus, "Expected viewer focus")
+            try check(window.performKeyEquivalent(with: event), "Grid key equivalent lost after focus reset")
+            try check(page.gridAppearance?(host.location).style == initial, "Grid key equivalent did not change style")
+            try check(page.hasGridFocus, "Grid did not regain focus from viewer")
+            let fullScreen = try require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, characters: "f", charactersIgnoringModifiers: "f", isARepeat: false, keyCode: 3))
+            window.level = .normal
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate()
+            try await wait("window ready for F") { window.isKeyWindow }
+            window.sendEvent(fullScreen)
+            try await wait("F from focused grid enters fullscreen") { window.styleMask.contains(.fullScreen) }
+            try await Task.sleep(for: .milliseconds(700))
+            try await wait("fullscreen key window") { window.isKeyWindow }
+            window.makeFirstResponder(nil)
+            window.sendEvent(fullScreen)
+            try await wait("F exits fullscreen") { !window.styleMask.contains(.fullScreen) }
+            try await Task.sleep(for: .milliseconds(700))
+            try await wait("restored key window") { window.isKeyWindow }
+            let prefix = try require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, characters: "p", charactersIgnoringModifiers: "p", isARepeat: false, keyCode: 35))
+            window.sendEvent(prefix)
+            window.sendEvent(fullScreen)
+            try await Task.sleep(for: .milliseconds(500))
+            try check(!window.styleMask.contains(.fullScreen), "F interrupted an active name search")
+            let panel = try require(host.gridMount.panel)
+            page.focusSearch(false)
+            try check(panel.hasSearchFocus, "Expected search focus")
+            try check(!page.routeNavigation(event), "Grid intercepted search input")
+            try check(panel.hasSearchFocus, "Grid stole search focus")
+            window.sendEvent(fullScreen)
+            try check(panel.hasSearchFocus && !window.styleMask.contains(.fullScreen), "F escaped the search field")
+            print("Native grid focus PASS")
+            return
+        }
         if CommandLine.arguments.contains("--grid-transition-probe") {
             try await checkGridTransitions(viewer, grid: grid)
             return

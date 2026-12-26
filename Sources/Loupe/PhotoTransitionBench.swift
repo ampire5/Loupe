@@ -141,7 +141,7 @@ import QuartzCore
                         try await wait("trackpad frame") { current.auditReady }
                     }
                     print("manual transitions",mode,initial &- wheel,wheel &- view.auditContextGeneration,current.playing)
-                    try require(initial == wheel && wheel == view.auditContextGeneration && !current.playing,"scroll started motion")
+                    try require(initial != wheel && wheel == view.auditContextGeneration && !current.playing,"incorrect wheel or continuous gesture transition")
                 }
                 return
             }
@@ -683,6 +683,50 @@ import QuartzCore
             try await wait("preview never reached source resolution") { canvas.displayedLeadWidth >= 5500 }
             print("settled",canvas.displayedLeadWidth)
             try require(canvas.displayedTiles == tiles,"refinement changed composition")
+            return
+        }
+        if CommandLine.arguments.contains("--wheel-transitions") {
+            try await open(files)
+            view.photoTransitionReduceMotionForBench = false
+            let flow = CommandLine.arguments.contains("--raw-flow")
+            _ = style(flow ? .opticalFlowRaw : .dissolve, duration: 300)
+            try await wait("initial transition capture") { captured(files[0], after: 0) }
+            for (step, index) in [(1,1),(-1,0)] {
+                let input = CACurrentMediaTime()
+                view.wheelStep(down:step > 0,at:input)
+                try await wait("single photo destination") { session.entry?.url == files[index] }
+                try await Task.sleep(for:.milliseconds(500))
+                let count = visible(files[index],after:input).filter { ($0.frame.fraction ?? 0) > 0 && $0.frame.visible }.count
+                print("single transition",step,count)
+                try require(count > 0, "missing single photo transition")
+            }
+            for mode in [1,2] {
+                view.configureContext(.init(mode:mode,width:5,detail:.quick),remember:false)
+                try await wait("initial context") { view.contextReport?.numbers.first == 1 }
+                try await Task.sleep(for:.milliseconds(500))
+                try await ensureForeground()
+                let before = view.auditContextGeneration
+                let wheel = CGEvent(scrollWheelEvent2Source:nil,units:.line,wheelCount:1,
+                                    wheel1:-1,wheel2:0,wheel3:0)!
+                wheel.flags = []
+                let input = CACurrentMediaTime()
+                view.scrollWheel(with:NSEvent(cgEvent:wheel)!)
+                try await wait("wheel destination") { view.contextReport?.numbers.first == 2 }
+                try await Task.sleep(for:.milliseconds(450))
+                try require(view.auditContextGeneration != before, "wheel cut without transition in mode \(mode)")
+                let count = visible(files[1],after:input).filter { ($0.frame.fraction ?? 0) > 0 && $0.frame.visible }.count
+                print("wheel transition",mode,count)
+                try require(count > 0, "missing intermediate frames")
+                try require(!view.cameraPlaying, "wheel started playback")
+                let reverse = CACurrentMediaTime()
+                view.wheelStep(down:false,at:reverse)
+                try await wait("roller destination") { view.contextReport?.numbers.first == 1 }
+                try await Task.sleep(for:.milliseconds(450))
+                let back = visible(files[0],after:reverse).filter { ($0.frame.fraction ?? 0) > 0 && $0.frame.visible }.count
+                print("roller transition",mode,back)
+                try require(back > 0 && !view.cameraPlaying, "roller cut or started playback")
+                view.configureContext(.init(mode:0),remember:false)
+            }
             return
         }
         if CommandLine.arguments.contains("--wheel-latency") {

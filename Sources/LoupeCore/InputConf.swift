@@ -1,3 +1,4 @@
+import MouseContract
 /// A mouse or Logitech button an `input.conf` line can bind. The raw value is its name in the file.
 public enum MouseButton: String, CaseIterable, Sendable {
     case middle = "MBTN_MID", back = "MBTN_BACK", forward = "MBTN_FORWARD", right = "MBTN_RIGHT"
@@ -15,12 +16,12 @@ public enum MouseButton: String, CaseIterable, Sendable {
         }
     }
 
-    /// The control ID the button has in LogiHIDPP's table; nil for the buttons macOS reports itself.
-    public var cid: UInt16? {
+    /// The logical managed control; nil for buttons whose normal events come from macOS.
+    public var control: PointerControl? {
         switch self {
-        case .panel: 0x01A0
-        case .gesture: 0x00C3
-        case .shift: 0x00C4
+        case .panel: .panel
+        case .gesture: .gesture
+        case .shift: .shift
         case .middle, .back, .forward, .right, .threeUp, .threeDown, .threeTap, .forceClick, .clickUp, .clickDown: nil
         }
     }

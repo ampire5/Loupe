@@ -1,5 +1,19 @@
 # Native grid preparation
 
+## Wheel delivery, 2026-12-25
+
+MouseService's TB900 measurements (`docs/tb900.md` in that repository)
+recorded 52 discrete reports over 1.224 s, with accelerated fixed-point
+deltas reaching 12.45. An application-wide Discrete rule with two reports
+per step and a one-line output would deliver only 26 one-line events for
+that trace. Native mode delivers all 52 original events to scrolling views.
+The two-report navigation step is applied at the photo and PDF views.
+
+`PhotoWheelInputTests` replays native marked, unmarked and precise events,
+including reversal. The expected two-report step count and the original
+scroll delta are preserved. This checks input delivery, not render latency;
+the physical-wheel trace has not been rerun with the new build.
+
 Apple M4 Max, arm64 debug build. Run the lab bundle with a disposable
 `LOUPE_CONFIG_DIR` and `--native-folder-bench --grid-cell-probe`. The fixture
 creates 260 JPEG files. It times 800 main-thread passes over 96 resident

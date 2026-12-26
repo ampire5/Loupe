@@ -1,3 +1,4 @@
+import MouseContract
 import Testing
 @testable import LoupeCore
 
@@ -152,12 +153,12 @@ import Testing
         var m = map("MX_PANEL ignore")
         #expect(m.mouse(.panel, .tap) == nil)
         #expect(m.mouse(.panel, .withRight) == nil)
-        #expect(m.divertedCIDs.contains(0x01A0))
+        #expect(m.divertedControls.contains(.panel))
         m = map("MX_PANEL ignore\nMX_PANEL-long ignore\nMX_PANEL+WHEEL ignore\nMX_PANEL+MOVE ignore\nMBTN_RIGHT+MX_PANEL ignore\nMBTN_RIGHT+MX_PANEL+WHEEL ignore")
-        #expect(m.divertedCIDs == [0x00C3])
+        #expect(m.divertedControls == [.gesture])
         #expect(m.kinds(of: .panel).isEmpty)
         m = map("MX_GESTURE ignore\nMX_GESTURE+WHEEL ignore\nMBTN_RIGHT+MX_GESTURE ignore")
-        #expect(m.divertedCIDs == [0x01A0])                               // the gesture button goes back to the system
+        #expect(m.divertedControls == [.panel])                               // the gesture button goes back to the system
         // Keys: the key goes to `super.keyDown`; its neighbours keep their actions.
         m = map("SPACE ignore")
         #expect(lookup(m, 49, " ") == .unbound)
@@ -199,8 +200,8 @@ import Testing
     @Test func thumbWheelBindingWantsWheel() {
         let m = map("MX_GESTURE+MX_THUMB add vibrance-amount 0.05")
         #expect(m.wantsThumbWheel)
-        #expect(m.divertedCIDs.isSuperset(of: [0x00C3]))
-        #expect(m.divertedCIDs == [0x01A0, 0x00C3])
+        #expect(m.divertedControls.isSuperset(of: [.gesture]))
+        #expect(m.divertedControls == [.panel, .gesture])
         #expect(m.kinds(of: .gesture) == [.tap, .withRight, .thumbWheel])
         #expect(m.mouse(.gesture, .thumbWheel) == .add(key: "vibrance-amount", step: 0.05))
     }
@@ -268,7 +269,7 @@ import Testing
         let m = InputMap(lines: parsed.lines)
         expectStandardKeys(m, "template")
         expectStandardMouse(m, "template")
-        #expect(m.divertedCIDs == InputMap.standard.divertedCIDs)
+        #expect(m.divertedControls == InputMap.standard.divertedControls)
         #expect(m.mouseLabels().map(\.input) == InputMap.standard.mouseLabels().map(\.input))
         let bound = Set(parsed.lines.map { InputBound(trigger: $0.trigger, action: $0.action) })
         for b in KeyMap.standard.bindings {

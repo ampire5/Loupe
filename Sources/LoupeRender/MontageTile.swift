@@ -43,6 +43,8 @@ public enum MontageFold: Equatable, Sendable {
 
 /// Layout mirrored in the Metal fragment. Panel uniforms remain small enough to be inline.
 struct MontageUniforms {
+    var canvasOrigin: SIMD2<Float>
+    var canvasScale: Float
     var viewSize: SIMD2<Float>
     var softness: Float
     var count: UInt32

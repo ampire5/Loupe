@@ -1678,9 +1678,12 @@ sources in the existing thumbnail and ColorCorrector queues. For photos
 without listing stamps, ColorCorrector takes the coarsest resident tile
 through the background upload queue, keeping results local to visible panels.
 RenderPages.montageColors carries independent fades into the Metal pass,
-which applies the cubes before blending the seams. Automatic playback uses
-the configured photo transition. Manual travel cancels a pending dissolve
-even if the next composition keeps the same lead URL.
+which applies the cubes before blending the seams. Playback, keyboard,
+wheel notches and trackball roller steps use the configured photo transition.
+ViewerView.wheelStep routes discrete navigation through the same wheel gate
+in Single and through SequenceLab.step in Window and Story. A manual step
+pauses playback and preserves the outgoing frame. Continuous trackpad travel
+interrupts the transition even when the new composition has the same lead URL.
 The manual flag survives asynchronous window indexing
 and prevents Flow from restarting on the next anchor. In Smart Single, a
 wheel change of photo suppresses the pending automatic camera at arrival. Story scores full-size slot
@@ -2139,6 +2142,7 @@ dims available side images, dropping them when the tab becomes inactive.
 The strip keeps tab width and horizontal scrolling stable during a vertical drag. HomeScreenKit coalesces
 height changes to the display cadence while the pointer moves; the active mount consumes its local displayed
 height. The full-width bottom edge owns drag and double-click actions.
+Wheel events over the strip reach its horizontal scroll view before general viewer or playback input routing.
 MissionTitleAction defers to visible titlebar accessories before testing underlying content.
 The resize grip opts out of AppKit window dragging. Double-click toggles compact titles
 and the last expanded previews. Preferences and cross-window refresh are committed after the gesture.
@@ -2487,6 +2491,8 @@ The layout derives both sections in constant space and maps arrows between secti
 GridMetal.GridTransition projects the cells and their hit rectangles together. Native55 owns
 scrolling, visible indices, hit testing and keyboard focus. GridRenameEditor owns the
 transient AppKit field. BrowserGridBridge maps the viewport to card identities.
+The native grid resolves idle name-entry shortcuts through the same window binding map as the viewer window.
+An active name search keeps its subsequent characters, and text editors receive their own keys.
 BrowserImageStore supplies resident JPEG bytes and texture revisions directly.
 One parked Native55 retains the last confirmed Metal frame and caption masks.
 Parking another grid releases that frame. GridMetal.GridAtlas batches adjacent quads using the
@@ -2567,3 +2573,61 @@ The fixture checks native navigation before any document load, window activation
 Start categories, tab overview, PDFKit, and a round trip through native Places.
 Set LOUPE_BENCH_PDF to a local or mounted PDF for an additional reader check.
 Use a disposable configuration directory. See [6.9 measurements](bench/zoom69.md).
+
+### Pointing controls
+
+The process-specific pointing port routes discrete commands to the active viewer.
+MouseService owns physical input assignments. The shared MouseClient translates
+logical buttons, native wheel metadata and haptic patterns without a hardware
+driver dependency in Loupe. Contract 1.4 supplies the calibration snapshot for
+the active application's profile over the existing XPC connection.
+CameraMotionInput uses MouseClient's direct motion capture and maps its scaled
+travel to the existing montage or sequence clock, with one pending 8 ms batch
+at most. Escape, disconnect, sheet, focus loss and photo changes end capture.
+
+Native wheel metadata preserves the original event for AppKit scrolling surfaces.
+After bound mouse gestures, ViewerView treats a tagged native ring report as
+one zoom increment. PDFPointer and time scrubbing retain DiscreteWheelInput
+grouping using the configured step size. Legacy
+markers retain the established two-report step; a current profile can specify
+one or more reports. File View and the directory sidebar receive native scroll
+deltas and acceleration.
+
+
+### Trackball photo input
+
+MouseService supplies the unique motion source in PointingProfile independently
+of calibration. A missing source disables automatic capture. The existing upper
+right motion binding sends `toggleScrub` with that source. Loupe accepts it as
+`togglePan` and reserves `toggleTimeScrub` for explicit cinematic scrubbing.
+The optional `trackball-pan-auto` setting starts pan on photo open. The key
+viewer suspends capture while covered or inactive. Escape, a second press,
+disconnect and motion from another mouse return control to the pointer.
+
+ViewerView sums both Game Controller axes in physical pixels until the next
+display frame. Positive Y is converted to the viewer's downward axis. A single
+display link runs while travel or zoom remains. In pointer mode the native ring
+and the right roller's pointing commands zoom the panel under the pointer.
+During capture a multi-panel MontageFrame carries one viewport transform.
+TileRenderer selects levels at the projected scale. The Metal fragment maps
+drawable positions back into canvas coordinates before sampling seams, masks
+and photos. Pointer hit testing uses the same inverse transform. Single cells
+retain their individual framing. Each new composition starts at fit.
+
+The Mouse & Trackpad page sets `trackball-pan-speed` (0.6 physical pixels per
+count), `trackball-roller-step` (two reports per photo, cleared on reversal
+and capture loss) and `trackball-zoom-speed` (3.6 doublings per turn).
+
+TrackballZoom feeds signed report travel to ThumbZoom before interpolating
+the presentation in log scale. Each report uses 1/52 of the configured trackball
+zoom speed, based on the full-turn measurements in MouseService docs/tb900.md.
+The 75 ms ease is a presentation choice. Reduce Motion applies the target
+immediately. TrackballTests covers reversal, exact endpoints, adaptive stops
+and fractional linked pan. Ordinary wheels and right drags retain their input
+paths.
+
+
+Run the debug viewer with `--photo-transition-bench --wheel-transitions`
+and three local JPEG fixtures. Add `--raw-flow` to check Optical Flow Raw.
+The bench requires a foreground window and counts presented intermediate
+frames in both directions in Single, Window and Story.

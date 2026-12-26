@@ -472,6 +472,8 @@ enum Shaders {
     // All panels of a collage share a resident image pyramid. The fragment samples only panels
     // whose feathered rectangles contain the pixel. No intermediate drawable-sized textures.
     struct MontageUniforms {
+        float2 canvasOrigin;
+        float canvasScale;
         float2 viewSize;
         float softness;
         uint count;
@@ -621,8 +623,10 @@ enum Shaders {
                                      array<texture3d<float, access::sample>, 8> previous [[texture(23), function_constant(kColorLUT)]],
                                      texture2d_array<float, access::sample> grainTexture [[texture(6)]],
                                      array<texture2d_array<float, access::sample>, 8> photos [[texture(7)]]) {
+        float2 position = (in.position.xy - info.canvasOrigin) / info.canvasScale;
+        if (any(position < 0.0) || any(position >= info.viewSize)) return background;
         if (info.mirror == 0) {
-            float2 uv = panels[0].source.xy + (in.position.xy - panels[0].rect.xy)
+            float2 uv = panels[0].source.xy + (position - panels[0].rect.xy)
                         * (panels[0].source.zw / panels[0].rect.zw);
             if (any(uv < 0.0) || any(uv >= 1.0)) return background;
         }
@@ -631,7 +635,7 @@ enum Shaders {
         float matte = 0.0;
         if ((info.layout == 37 || info.layout == 39) && info.count == 2) {
             float4 r = panels[1].rect;
-            float2 local = (in.position.xy-r.xy)/r.zw;
+            float2 local = (position-r.xy)/r.zw;
             if (all(local >= 0.0) && all(local <= 1.0)) {
                 float4 c = panels[1].source;
                 float feather = info.softness*160.0/min(r.z,r.w);
@@ -652,7 +656,7 @@ enum Shaders {
             if ((abs(info.layout) == 1 || abs(info.layout) == 3) && info.count == 2) {
                 // The two panels overlap by 16% of the canvas. The seam
                 // stays inside that overlap, including its feather.
-                float2 uv = in.position.xy / info.viewSize;
+                float2 uv = position / info.viewSize;
                 float y = uv.y - 0.5;
                 float seam = abs(info.layout) == 3 ? 0.055 - 0.44*y*y : y*0.12;
                 float offset = (uv.x - 0.5) * sign(float(info.layout)) + seam;
@@ -678,7 +682,7 @@ enum Shaders {
                 float alpha = 0.0;
                 for (uint j = (i == 0 ? 1u : i); j < (i == 0 ? info.count : i+1); ++j) {
                     float4 r = panels[j].rect;
-                    float2 uv = (in.position.xy-r.xy)/r.zw - 0.5;
+                    float2 uv = (position-r.xy)/r.zw - 0.5;
                     if (any(abs(uv) > 0.5)) continue;
                     float feather = clamp(info.softness/min(r.z,r.w),0.002,0.055);
                     alpha = 1.0-smoothstep(0.5-feather,0.5,length(uv));
@@ -691,7 +695,7 @@ enum Shaders {
                 float alpha = 0.0;
                 for (uint j = (i == 0 ? 1u : i); j < (i == 0 ? info.count : i+1); ++j) {
                     float4 r = panels[j].rect;
-                    float2 p = in.position.xy-r.xy;
+                    float2 p = position-r.xy;
                     if (any(p < 0.0) || any(p > r.zw)) continue;
                     float y = p.y/r.w;
                     float trim = abs(slope)*(slope < 0.0 ? 1.0-y : y);
@@ -711,21 +715,21 @@ enum Shaders {
             } else if (info.layout == 5 && info.count == 2) {
                 float4 r = panels[1].rect;
                 float radius = min(r.z,r.w)*0.12;
-                float2 q = abs(in.position.xy-r.xy-r.zw*0.5)-r.zw*0.5+radius;
+                float2 q = abs(position-r.xy-r.zw*0.5)-r.zw*0.5+radius;
                 float d = length(max(q,float2(0.0)))+min(max(q.x,q.y),0.0)-radius;
                 float inset = 1.0-smoothstep(-clamp(info.softness,1.0,max(1.0,radius*0.22)),0.0,d);
                 w = i == 0 ? 1.0-inset : inset;
             } else if (info.layout == 4 && info.count == 2) {
                 float4 r = panels[1].rect;
                 float radius = r.z*0.5;
-                float d = distance(in.position.xy, r.xy+r.zw*0.5);
+                float d = distance(position, r.xy+r.zw*0.5);
                 float inset = 1.0-smoothstep(radius-clamp(info.softness,1.0,radius*0.10),radius,d);
                 w = i == 0 ? 1.0-inset : inset;
             } else if (info.layout >= 16 && info.layout < 32 && info.count == 2) {
                 // Inward-only blend. Preserve the entire base outside the
                 // insert and keep protected edges close to pixel sharp.
                 float4 r = panels[1].rect;
-                float2 p = in.position.xy - r.xy;
+                float2 p = position - r.xy;
                 float4 distances = float4(p, r.zw-p);
                 float spread = max(1.0, min(info.softness, min(r.z,r.w)*0.12));
                 float4 widths = select(float4(spread), float4(min(spread,2.0)),
@@ -734,20 +738,20 @@ enum Shaders {
                 float inset = a.x*a.y*a.z*a.w;
                 w = i == 0 ? 1.0-inset : inset;
             } else if (info.layout == 2 && info.count == 2) {
-                float inset = montageMask(in.position.xy,panels[1],info);
+                float inset = montageMask(position,panels[1],info);
                 w = i == 0 ? 1.0-inset : inset;
             } else {
-                w = montageMask(in.position.xy, panels[i], info);
+                w = montageMask(position, panels[i], info);
             }
             if (w <= 0.0) continue;
-            float4 c = montageSample(in.position.xy, panels[i], info, i == 0, photos[i], luts[i], previous[i], cubes[i], grainTexture);
+            float4 c = montageSample(position, panels[i], info, i == 0, photos[i], luts[i], previous[i], cubes[i], grainTexture);
             if (i == 0 && info.foldOpacity < 1.0) {
-                float4 original = montageSample(in.position.xy, panels[i], info, false, photos[0], luts[i], previous[i], cubes[i], grainTexture);
+                float4 original = montageSample(position, panels[i], info, false, photos[0], luts[i], previous[i], cubes[i], grainTexture);
                 c = mix(original, c, info.foldOpacity);
             }
             uint debug = panels[i].pad;
             if (debug != 0) {
-                float2 p = (in.position.xy-panels[i].rect.xy)/panels[i].rect.zw;
+                float2 p = (position-panels[i].rect.xy)/panels[i].rect.zw;
                 uint boxes = (debug >> 3) & 31u;
                 float4 crop = boxes == 0 ? panels[i].source : regions[i*20];
                 float2 uv = crop.xy+p*crop.zw;

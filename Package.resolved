@@ -1,5 +1,5 @@
 {
-  "originHash" : "bb1e233f5c0a4ac2e91a9fd8ceca6da963b37def9eb20709ddca154276b385f7",
+  "originHash" : "46c42197d19e58c680b78383734bbf5bd06cc96e19bc6a58050ea83714b0db87",
   "pins" : [
     {
       "identity" : "everythingmac",
@@ -15,8 +15,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/ampire5/HomeScreenKit.git",
       "state" : {
-        "revision" : "81ca5da50589703dda8ecb98d843ab20b20b8d02",
-        "version" : "0.22.0"
+        "revision" : "3a9b815aee8f506dc742ecefb6c5044386446c00",
+        "version" : "0.23.0"
       }
     },
     {
@@ -42,8 +42,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/ampire5/MouseService.git",
       "state" : {
-        "revision" : "9081a6680c32644424579b7a441a93720d7de108",
-        "version" : "0.4.0"
+        "revision" : "4fa07e6b2ffb1c734b4598c36a8ba8f8f2f3c568",
+        "version" : "0.6.0"
       }
     },
     {

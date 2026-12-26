@@ -170,6 +170,15 @@ struct MontageOptions: Equatable, Sendable, Codable {
 }
 
 struct MontageFrame: Sendable, Equatable {
+    // All layout coordinates, including curved seams and masks, stay in canvas pixels.
+    var canvas: ViewTransform?
+
+    func canvasView(size: CGSize) -> ViewTransform? {
+        guard panels.count > 1, size.width > 0, size.height > 0 else { return nil }
+        if let canvas, canvas.viewSize == size { return canvas }
+        return ViewTransform(imageSize:size, viewSize:size, mode:.fit)
+    }
+
     var panels: [MontageTile]
     var layoutMask: Int32 = 0
     var entry: [MontageTile] = []
@@ -1131,6 +1140,12 @@ final class MontageFlight: ViewerMotion {
             elapsed = min(duration,remaining)
         } else { elapsed = min(duration,max(0,time)) }
         sample()
+    }
+
+    func setCanvas(_ view: ViewTransform) {
+        holdComposition()
+        frame?.canvas = view
+        dirty = true
     }
 
     func adjust(at point: CGPoint, delta: CGPoint = .zero, factor: CGFloat = 1) {

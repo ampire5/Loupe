@@ -1820,7 +1820,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
                             source: $0.source)
             }
             if let levels = renderer.encodeMontage(image: image, orientation: page.orientation, panels: tiles,
-                                                   softness: montage.softness, curved: montage.curved,
+                                                   softness: montage.softness, curved: montage.curved, canvas: montage.canvas,
                                                    panelImages: snapshot.pages.montageImages,
                                                    panelColors: snapshot.bypassColour ? nil : snapshot.pages.montageColors?.map { colorFrame($0,at:now) },
                                                    mirrorContextMargins: montage.mirrorContextMargins,

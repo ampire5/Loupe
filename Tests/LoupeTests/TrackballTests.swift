@@ -1,0 +1,60 @@
+import AppKit
+import LoupeCore
+import LoupeRender
+import Testing
+@testable import Loupe
+
+@MainActor struct TrackballTests {
+    let view = ViewTransform(imageSize:CGSize(width:4000,height:3000), viewSize:CGSize(width:2000,height:1000), mode:.actual(0.4))
+
+    @Test func easingRetargetsAndEndsExactly() {
+        var zoom = TrackballZoom(view:view, stops:[], fixed:false, breakaway:0.1, time:1)
+        _ = zoom.turn(0.25, at:1)
+        zoom.advance(to:1.02, immediate:false)
+        #expect(zoom.shown > 0.4 && zoom.shown < zoom.target)
+        let before = zoom.shown
+        _ = zoom.turn(-0.5, at:1.02)
+        #expect(zoom.shown == before)
+        zoom.advance(to:1.1, immediate:false)
+        #expect(!zoom.moving && zoom.shown == zoom.target && zoom.shown < 0.4)
+    }
+
+    @Test func rawTravelOwnsCaptureAndBreakaway() {
+        var zoom = TrackballZoom(view:view, stops:[.fitWidth], fixed:false, breakaway:0.1, time:1)
+        #expect(zoom.turn(0.34, at:1) == .stop)
+        zoom.advance(to:1.09, immediate:false)
+        #expect(zoom.shown == 0.5)
+        _ = zoom.turn(0.05, at:1.12)
+        _ = zoom.turn(-0.02, at:1.2)
+        #expect(zoom.target == 0.5)
+        _ = zoom.turn(0.08, at:1.3)
+        zoom.advance(to:1.31, immediate:true)
+        #expect(zoom.shown > 0.5 && zoom.shown < 0.52)
+    }
+
+    @Test func linkedZoomMovesTheSeamWithoutRecroppingEitherCell() throws {
+        let tiles = [0,1].map { i in
+            MontageTile(rect:CGRect(x:i*1000,y:0,width:1000,height:1000),
+                        source:CGRect(x:0.1+Double(i)*0.4,y:0.2,width:0.4,height:0.5))
+        }
+        var frame = MontageFrame(panels:tiles,softness:0,curved:false)
+        let canvas = try #require(frame.canvasView(size:view.viewSize))
+        let seam = CGPoint(x:1000,y:500)
+        let moved = canvas.zoomed(toScale:2,anchor:seam).panned(by:CGVector(dx:120.25,dy:-70))
+        frame.canvas = moved
+        #expect(frame.panels == tiles)
+        #expect(moved.viewPoint(forImage:seam) == CGPoint(x:1120.25,y:430))
+        let pointer = CGPoint(x:1100,y:500)
+        #expect(tiles[0].rect.contains(moved.imagePoint(forView:pointer)))
+        #expect(frame.canvasView(size:CGSize(width:400,height:300))?.scale == 1)
+        frame.panels.removeLast()
+        #expect(frame.canvasView(size:view.viewSize) == nil)
+    }
+
+    @Test func sensitivityDefaults() {
+        let config = Config()
+        #expect(config.trackballPanSpeed == 0.6)
+        #expect(config.trackballRollerStep == 2)
+        #expect(config.trackballZoomSpeed == 3.6)
+    }
+}

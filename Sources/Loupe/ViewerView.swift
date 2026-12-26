@@ -1,6 +1,8 @@
 import AppKit
 import LoupeCore
 import LoupeRender
+import MouseClient
+import MouseContract
 import QuartzCore
 import UniformTypeIdentifiers
 
@@ -424,6 +426,199 @@ import UniformTypeIdentifiers
         sessionDidChange()
     }
 
+    private var ballDelta = CGPoint.zero
+    private var ballLink: CADisplayLink?
+    private var ballZoom: TrackballZoom?
+    private var ballOwner: URL?
+    private var ballCell: MontageZoomGesture?
+    private var ballPhoto: ViewTransform?
+    private var ballAnchor = CGPoint.zero
+    private var ballGlobal = false
+    private var ballPublishing = false
+
+    func cancelTrackballFrames() {
+        ballPublishing = false
+        ballLink?.invalidate()
+        ballLink = nil
+        ballDelta = .zero
+        ballZoom = nil
+        ballCell = nil
+        ballOwner = nil
+        ballPhoto = nil
+    }
+
+    private func wakeTrackball() {
+        guard ballLink == nil else { return }
+        ballOwner = session.entry?.url
+        let link = displayLink(target: DisplayLinkTarget { [weak self] in self?.trackballFrame($0) },
+                               selector: #selector(DisplayLinkTarget.tick(_:)))
+        ballLink = link
+        link.add(to:.main, forMode:.common)
+    }
+
+    func trackballPan(_ sample: PointingMotionSample) {
+        guard !isCheatSheetOpen(), session.entry?.url == session.playlist?.current else { return }
+        // Game Controller supplies positive Y upward. Keep fractional physical pixels.
+        if ballLink == nil {
+            stopInertia()
+            cancelSubjectPan()
+            invalidateSmartZoomRequest()
+            session.cancelPhotoTransition()
+            if montage.playing { montage.pause() }
+        }
+        let gain = Settings.shared.config.trackballPanSpeed
+        ballDelta.x += sample.x * gain
+        ballDelta.y -= sample.y * gain
+        wakeTrackball()
+    }
+
+    private var displayedMontage: MontageFrame? {
+        if let contextCanvas { return contextCanvas.displayedFrame }
+        return montage.frame
+    }
+
+    private func canvasPoint(_ point: CGPoint) -> CGPoint {
+        displayedMontage?.canvas?.imagePoint(forView:point) ?? point
+    }
+
+    var trackballCaptured = false
+    func trackballTurn(_ direction: Int, at time: TimeInterval) {
+        guard !isCheatSheetOpen(), session.entry?.url == session.playlist?.current else { return }
+        let config = Settings.shared.config
+        let global = trackballCaptured
+        let canvas = global ? displayedMontage?.canvasView(size:session.transform.viewSize) : nil
+        let view = canvas ?? session.transform
+        let point = global ? CGPoint(x:view.viewSize.width/2, y:view.viewSize.height/2) : cursorOrCentre()
+        let panels = canvas == nil && (contextCanvas != nil || montage.frame != nil)
+        let hit = panels ? panelZoom.zoomPanel(at:point) : nil
+        if panels && hit == nil { return }
+        if ballZoom == nil || ballOwner != session.entry?.url || global != ballGlobal ||
+            ballCell?.panel != hit?.0.rect || ballCell?.owner != hit?.1 ||
+            (panels ? ballCell?.viewSize != view.viewSize : ballPhoto != view) ||
+            time - (ballZoom?.lastReport ?? time) > 0.4 {
+            stopInertia()
+            cancelSubjectPan()
+            invalidateSmartZoomRequest()
+            session.noteManualZoom()
+            if montage.playing { montage.pause() }
+            ballGlobal = global
+            ballCell = panels ? beginMontageZoom(at:point,timestamp:time) : nil
+            guard !panels || ballCell != nil else { return }
+            ballPhoto = view
+            ballZoom = TrackballZoom(view: view, cell: ballCell, stops: activeZoomStops,
+                                     fixed: zoomStopMode == .fixed, breakaway: config.zoomStopBreakaway, time: time)
+        }
+        ballAnchor = point
+        // Measured ring resolution is approximately 52 reports per revolution.
+        let amount = Double(direction) * config.trackballZoomSpeed / 52
+        switch ballZoom?.turn(config.thumbZoomInvert ? -amount : amount, at:time) {
+        case .limit: MouseHaptics.shared.limit()
+        case .stop: MouseHaptics.shared.zoomStop()
+        case nil: break
+        }
+        wakeTrackball()
+    }
+
+    private func trackballFrame(_ link: CADisplayLink) {
+        guard link === ballLink, !didTearDown, window?.isKeyWindow == true, !isCovered(),
+              !isHiddenOrHasHiddenAncestor, !isCheatSheetOpen(), window?.attachedSheet == nil,
+              ballOwner == session.entry?.url, ballOwner == session.playlist?.current else {
+            cancelTrackballFrames()
+            return
+        }
+        let delta = ballDelta
+        ballDelta = .zero
+        let previous = ballZoom?.shown
+        ballZoom?.advance(to:link.targetTimestamp, immediate:reducePhotoMotion)
+        let zooming = ballZoom?.shown != previous
+        if delta != .zero { session.noteManualPan() }
+        if contextCanvas != nil || montage.frame != nil {
+            if trackballCaptured, var canvas = displayedMontage?.canvasView(size:session.transform.viewSize) {
+                if zooming, let zoom = ballZoom {
+                    guard ballGlobal, ballCell == nil, ballPhoto == canvas else { cancelTrackballFrames(); return }
+                    canvas = canvas.zoomed(toScale:zoom.shown, anchor:ballAnchor)
+                    if !zoom.moving { canvas = canvas.withFitMode(for:zoom.stop) }
+                }
+                if delta != .zero { canvas = canvas.panned(by:CGVector(dx:delta.x,dy:delta.y)) }
+                ballPhoto = canvas
+                if delta != .zero || zooming {
+                    if let contextCanvas { contextCanvas.setCanvas(canvas) }
+                    else { montage.setCanvas(canvas) }
+                }
+            } else {
+                if zooming, let zoom = ballZoom {
+                    guard var cell = ballCell, panelZoom.applyZoomScale(&cell,scale:zoom.shown) else {
+                        cancelTrackballFrames()
+                        return
+                    }
+                    ballCell = cell
+                }
+                if delta != .zero, let rect = displayedMontage?.panels.first?.rect {
+                    panelZoom.adjust(at:CGPoint(x:rect.midX,y:rect.midY),delta:delta,factor:1)
+                }
+            }
+            if contextCanvas == nil && (delta != .zero || zooming) { sessionDidChange() }
+        } else {
+            var next = session.transform
+            if zooming, let zoom = ballZoom {
+                guard ballCell == nil, ballPhoto == next else { cancelTrackballFrames(); return }
+                next = next.zoomed(toScale:zoom.shown, anchor:ballAnchor)
+                if !zoom.moving { next = next.withFitMode(for:zoom.stop) }
+            }
+            if delta != .zero { next = next.panned(by:CGVector(dx:delta.x,dy:delta.y)) }
+            ballPhoto = next
+            if next != session.transform {
+                ballPublishing = true
+                session.applyMotionFrame(next)
+            }
+        }
+        if delta == .zero && ballZoom?.moving != true {
+            link.invalidate()
+            ballLink = nil
+            if ballPublishing {
+                ballPublishing = false
+                session.finishMotion(at:session.transform)
+            }
+        }
+    }
+
+    private var timeInput: CameraMotionInput?
+    private var timeOwner: URL?
+    var timeScrubbing: Bool { timeInput != nil }
+
+    func startTimeScrub(source: String, profile: PointingProfile = .empty) -> Bool {
+        guard contextCinemaEnabled, let url = session.entry?.url,
+              let input = CameraMotionInput(source: source, profile: profile) else { return false }
+        if let contextCanvas {
+            contextCanvas.pause()
+        } else {
+            guard canPreviewCinematicRoute || montage.timeline else { return false }
+            if !montage.timeline { playMontage(advance: false) }
+            guard montage.timeline else { return false }
+            montage.pause()
+        }
+        guard input.start(move: { [weak self] seconds in
+            guard let self else { return }
+            guard contextCinemaEnabled, window?.isKeyWindow == true, session.entry?.url == timeOwner else {
+                stopTimeScrub()
+                return
+            }
+            if let contextCanvas { contextCanvas.scrub(seconds) }
+            else { montage.seek(seconds) }
+            sessionDidChange()
+        }, stop: { [weak self] in self?.stopTimeScrub() }) else { return false }
+        timeOwner = url
+        timeInput = input
+        return true
+    }
+
+    func holdTimeScrub(_ held: Bool) { timeInput?.hold(held) }
+    func stopTimeScrub() {
+        timeInput?.stop()
+        timeInput = nil
+        timeOwner = nil
+    }
+
     func nextMontage() {
         guard contextCinemaEnabled else { regenerateLayout(); return }
         if let contextCanvas { contextCanvas.newLayout(); return }
@@ -499,11 +694,11 @@ import UniformTypeIdentifiers
         MissionWorkspace.contextEditorEnabled && contextSettings.mode == 0 &&
         session.smartZoom.mode != .off && usesMontage
     }
-    private func beginSingleWheelStep() {
+    private func beginSingleWheelStep(continuous: Bool = false) {
         guard wheelControlsSingle else { return }
         singleWheelOrigin = session.playlist?.current
         montage.pause()
-        renderLoop.endContextTransition()
+        if continuous { renderLoop.endContextTransition() }
     }
 
     func singleCaption(_ sample: MontageReadout) -> DirectorCaption? {
@@ -637,6 +832,7 @@ import UniformTypeIdentifiers
     private var endBump = EndBump()
     /// The event time of the last wheel notch, stepped or dropped: a notch after `EndBump.wheelPause` is a new push.
     private var lastWheelNotch: TimeInterval?
+    private var photoWheelInput = DiscreteWheelInput()
     /// Horizontal scroll while a mouse button is held: one folder step per press (see "Folder step by a held
     /// button" below). Once it fired, the held button neither pans nor zooms until every button is up.
     private var folderScroll = FolderScrollGesture()
@@ -1133,6 +1329,8 @@ import UniformTypeIdentifiers
     /// Pushes the session's image, its orientation and the transform to the render thread when the image, its resident
     /// levels (`revision`), the orientation or the transform changed; called on every session change.
     func sessionDidChange() {
+        if ballOwner != nil && ballOwner != session.entry?.url { cancelTrackballFrames() }
+        if timeScrubbing && (timeOwner != session.entry?.url || !contextCinemaEnabled) { stopTimeScrub() }
         guard !didTearDown else { return }
         if pendingContextRestore, let list = session.playlist, list.files.count > 1 || lastContextMode == ContextSettings.classic,
            list.current.isFileURL, Playlist.imageExtensions.contains(list.current.pathExtension.lowercased()),
@@ -1412,7 +1610,7 @@ import UniformTypeIdentifiers
     /// Event location in the transform's space: physical pixels, origin top-left, y down.
     private func viewPoint(_ event: NSEvent) -> CGPoint {
         let p = convertToBacking(convert(event.locationInWindow, from: nil))
-        return CGPoint(x: p.x, y: session.transform.viewSize.height - p.y)
+        return canvasPoint(CGPoint(x: p.x, y: session.transform.viewSize.height - p.y))
     }
 
     private var subjectPanOwner: SubjectPanController.Owner? {
@@ -1492,6 +1690,7 @@ import UniformTypeIdentifiers
     func resetScrollGesture() {
         scrollAxis.reset()
         scrollModifiers = nil
+        photoWheelInput.reset()
     }
 
     /// Axis locking applies to button gestures. Free scrolling goes straight to pan or photo stepping.
@@ -1540,11 +1739,18 @@ import UniformTypeIdentifiers
 
         let scroll = lockedScrollDelta(event)
         if MouseButtons.shared.wheel(event, delta: scroll) {
+            photoWheelInput.reset()
             if subjectPanEnabled, dragPoint == nil { cancelSubjectPan() }
             if MouseButtons.shared.rightZoomSuppressed { endRMBZoom() }
             if dragPoint == nil, !ignoresPreciseScroll { releaseRubber() }
             return
         }
+        if !timeScrubbing, let direction = TrackballZoom.ringDirection(event) {
+            photoWheelInput.reset()
+            trackballTurn(direction, at:event.timestamp)
+            return
+        }
+        if ballOwner != nil { cancelTrackballFrames() }
         // A notched wheel can send extra events even on a slow step. Only an accepted
         // change of photo supersedes the camera or its pending SmartZoom request.
         if precise && !ignoresPreciseScroll {
@@ -1565,10 +1771,12 @@ import UniformTypeIdentifiers
             if !precise { stopInertiaAtZoomTarget() }
         }
         if folderClaimed {
+            photoWheelInput.reset()
             if subjectPanEnabled, dragPoint == nil { cancelSubjectPan() }
             releaseRubber()   // the held-button gesture never pans: a stretch it caught goes back
             return
         }
+        guard photoWheelInput.acceptsStep(event) else { return }
         if let contextCanvas {
             let dy = scroll?.y ?? event.scrollingDeltaY
             if precise && abs(event.scrollingDeltaX) > abs(dy) {
@@ -1577,7 +1785,7 @@ import UniformTypeIdentifiers
                 let next = Settings.shared.config.wheelDirection.isNext(deltaY: dy, invertedFromDevice: event.isDirectionInvertedFromDevice)
                 if precise && (!phase.isEmpty || !momentum.isEmpty) {
                     contextCanvas.travel(next ? abs(dy) : -abs(dy), began: phase.contains(.began))
-                } else { contextCanvas.step(next ? 1 : -1,manual:true) }
+                } else { wheelStep(down:next, at:event.timestamp) }
             }
             return
         }
@@ -1591,7 +1799,7 @@ import UniformTypeIdentifiers
                 let step = singleTravel > 0 ? 1 : -1
                 singleTravel.formTruncatingRemainder(dividingBy:55)
                 if !stepSingle(step) {
-                    _ = session.go(by:step) { beginSingleWheelStep(); cancelCinematicRoute() }
+                    _ = session.go(by:step) { beginSingleWheelStep(continuous:true); cancelCinematicRoute() }
                 }
             }
             return
@@ -1670,31 +1878,39 @@ import UniformTypeIdentifiers
         guard dy != 0 else { return }
         let down = Settings.shared.config.wheelDirection.isNext(deltaY: dy,
                                                                 invertedFromDevice: event.isDirectionInvertedFromDevice)
-        let fresh = EndBump.isFreshNotch(at: event.timestamp, previous: lastWheelNotch)
-        lastWheelNotch = event.timestamp
+        wheelStep(down:down, at:event.timestamp, repeated:!momentum.isEmpty)
+    }
+
+    func wheelStep(down: Bool, at timestamp: TimeInterval, repeated: Bool = false) {
+        if let contextCanvas {
+            contextCanvas.step(down ? 1 : -1, manual:true)
+            return
+        }
+        let fresh = EndBump.isFreshNotch(at: timestamp, previous: lastWheelNotch)
+        lastWheelNotch = timestamp
         let waited = wheelGate.pending
-        guard wheelGate.request(now: event.timestamp) else {
+        guard wheelGate.request(now: timestamp) else {
             if let waited, !wheelGate.isActive {
-                DebugLog.log("wheel dy \(dy) dropped (waiting for \(waited.wait) of "
+                DebugLog.log("wheel dropped (waiting for \(waited.wait) of "
                              + "\(session.playlist?.current.lastPathComponent ?? "-"))")
             } else {
-                DebugLog.log("wheel dy \(dy) dropped (already stepped this frame)")
+                DebugLog.log("wheel dropped (already stepped this frame)")
             }
             return
         }
         if let waited { DebugLog.log("wheel gate open: \(waited.wait) not shown after \(StepGate.waitLimit) s") }
-        DebugLog.log("wheel dy \(dy) inverted \(event.isDirectionInvertedFromDevice) -> \(down ? "next" : "previous")")
+        DebugLog.log("wheel -> \(down ? "next" : "previous")")
         wakeWheelLink()
         let step = down ? 1 : -1
         if stepSingle(step) { return }
-        let motion = wheelControlsSingle ? PhotoStepMotion() : photoStep(.wheel, at: event.timestamp, repeated: !momentum.isEmpty, direction: step)
+        let motion = photoStep(.wheel, at: timestamp, repeated: repeated, direction: step)
         let wait = Settings.shared.config.wheelStep
         let moved = session.go(by: step, wait: wait, transition: motion.transition, cinematic: motion.cinematic) {
             beginSingleWheelStep()
             invalidateSmartZoomRequest()
             stopInertiaAtZoomTarget()
         }
-        if moved { photoTransitionCadence = motion.cadence; wheelGate.stepped(waitFor: wait, now: event.timestamp) }
+        if moved { photoTransitionCadence = motion.cadence; wheelGate.stepped(waitFor: wait, now: timestamp) }
         folderEnd(moved: moved, direction: step, fresh: fresh)
         // A step that went nowhere (an end of the folder) leaves the photo on screen: that may end the wait at once.
         stepGatesPhotoShown()
@@ -2296,6 +2512,7 @@ import UniformTypeIdentifiers
     func setUpscaleCovered(_ covered: Bool) {
         guard permitsUpscale == covered else { return }
         permitsUpscale = !covered
+        photoWheelInput.reset()
         if covered { cancelPhotoTransition() }
         refreshPhotoTransitionCapture()
         neuralUpscale.onChange?()
@@ -2313,6 +2530,7 @@ import UniformTypeIdentifiers
     func teardown() {
         guard !didTearDown else { return }
         didTearDown = true
+        cancelTrackballFrames()
         previewTask?.cancel()
         eventIndex.reset()
         contextCanvas?.close()
@@ -2351,6 +2569,7 @@ import UniformTypeIdentifiers
     /// With `zoom-rubber-band` a pinch past a zoom limit stretches about the fingers (`ZoomStopGesture.stretch`), and
     /// lifting them springs back to the limit (M4b spec §3).
     override func magnify(with event: NSEvent) {
+        if ballOwner != nil { cancelTrackballFrames() }
         cancelSubjectPan()
         let ended = event.phase.contains(.ended)
         if event.phase.contains(.cancelled) || (ended && montage.frame == nil && pinch?.last != session.transform) {
@@ -2541,6 +2760,7 @@ import UniformTypeIdentifiers
     }
 
     @objc private func windowDidResignKey(_ notification: Notification) {
+        photoWheelInput.reset()
         cancelPhotoTransition()
         refreshPhotoTransitionCapture()
         cancelLongImageInput()
@@ -2703,6 +2923,7 @@ import UniformTypeIdentifiers
     /// Takes focus and remembers where a drag starts. Any press catches a moving picture
     /// and holds a rubber-band spring where it shows.
     override func mouseDown(with event: NSEvent) {
+        if ballOwner != nil { cancelTrackballFrames() }
         cancelCinematicRoute()
         if beginHeldTrackpadPress(event) { return }
         resetScrollGesture()
@@ -3389,6 +3610,7 @@ import UniformTypeIdentifiers
     }
 
     override func rightMouseDown(with event: NSEvent) {
+        if ballOwner != nil { cancelTrackballFrames() }
         rightPressWasPlaying = cameraPlaying
         cancelCinematicRoute()
         feedbackMenuTask?.cancel()
@@ -3954,6 +4176,7 @@ import UniformTypeIdentifiers
     /// `thumb-zoom-invert`, by `thumb-zoom-speed` doublings per turn, at once (no animation, as a pinch). A turn of the wheel (`began`) is a new gesture, as is one after something else changed the transform;
     /// `thumb-zoom-stops` says whether a stop briefly resists the turn or only ticks. The mouse answers as for `zoom-step`.
     func thumbWheelZoom(delta: Int, stepsPerRevolution: Int, began: Bool, ended: Bool, at timestamp: TimeInterval) {
+        if ballOwner != nil { cancelTrackballFrames() }
         if began { thumbZoom = nil; montageThumbZoom = nil }
         defer { if ended { thumbZoom = nil; montageThumbZoom = nil } }
         guard !isCheatSheetOpen() else { return }
@@ -4415,7 +4638,7 @@ import UniformTypeIdentifiers
         let local = convert(window.mouseLocationOutsideOfEventStream, from: nil)
         guard bounds.contains(local) else { return centre }
         let p = convertToBacking(local)
-        return CGPoint(x: p.x, y: size.height - p.y)
+        return canvasPoint(CGPoint(x: p.x, y: size.height - p.y))
     }
 
     func cancelLongImageInput() {

@@ -9,6 +9,8 @@ import InfoPanelKit
 import LoupeInspector
 import LoupeCore
 import LoupeRender
+import MouseContract
+import MouseClient
 import SettingsKit
 import StashKitUI
 import UniformTypeIdentifiers
@@ -788,6 +790,8 @@ import UniformTypeIdentifiers
             $0.applyToolbarVisibility()   // `⌥⌘T` in another window or tab since this one was in front
         }
         observe(NSWindow.didResignKeyNotification) {
+            $0.suspendTrackball()
+            $0.viewerView.stopTimeScrub()
             if NeighborOverview.enabled { $0.viewerView.neighbors.cancel() }
             $0.folderPresentation?.cancelPendingEdits()
             $0.pausePhotoShowForInput()
@@ -800,10 +804,14 @@ import UniformTypeIdentifiers
             $0.surfaceColour.cancel()
             $0.strip.windowDidResignKey()
         }
-        observe(NSWindow.willBeginSheetNotification) { $0.pausePhotoShowForInput() }
+        observe(NSWindow.didEndSheetNotification) { $0.refreshTrackball() }
+        observe(NSWindow.willBeginSheetNotification) { $0.suspendTrackball(); $0.viewerView.stopTimeScrub(); $0.pausePhotoShowForInput() }
         observe(NSWindow.willStartLiveResizeNotification) { $0.pausePhotoShowForInput() }
+        windowObservers.append(center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshTrackball() }
+        })
         windowObservers.append(center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.pausePhotoShowForInput() }
+            MainActor.assumeIsolated { self?.suspendTrackball(); self?.pausePhotoShowForInput() }
         })
         homeObservers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification,
             object: nil, queue: .main) { [weak self] _ in
@@ -909,6 +917,7 @@ import UniformTypeIdentifiers
 
     /// The window goes away: nothing it does from here on is the user's choice of full screen or not.
     func windowWillClose(_ notification: Notification) {
+        viewerView.stopTimeScrub()
         clockTask?.cancel()
         cueTask?.cancel()
         if NeighborOverview.enabled { viewerView.neighbors.cancel() }
@@ -937,6 +946,7 @@ import UniformTypeIdentifiers
         // not be remembered as the user choosing a window.
         isTerminating = true
         recentOpen.cancel()
+        suspendTrackball(forget:true)
         isClosed = true
         dropOpen?.cancel()
         dropOpen = nil
@@ -955,6 +965,7 @@ import UniformTypeIdentifiers
 
     func windowDidBecomeKey(_ notification: Notification) {
         syncViewerSetup()
+        refreshTrackball()
         viewerView.transportChanged()
         refreshStandaloneCustomViewerVisibility()
         activeViewerContent.windowBecameKey()
@@ -1446,6 +1457,7 @@ import UniformTypeIdentifiers
             viewerView.cancelLongImageInput()
         }
         isTabOverviewVisible = visible
+        refreshTrackball()
         syncFolderPresentation()
         if isShowingStart { updateStartPage() }
         activeViewerContent.setOverviewVisible(visible)
@@ -2163,6 +2175,7 @@ import UniformTypeIdentifiers
     }
 
     private func setViewerCoveredByHome(_ covered: Bool) {
+        defer { refreshTrackball() }
         viewerView.browser62(covered)
         if fileHistoryCoveredByHome != covered {
             fileHistoryCoveredByHome = covered
@@ -2291,6 +2304,129 @@ import UniformTypeIdentifiers
             viewerView.frameSubjectNow()
             folderSlots?.refreshSmartZoom()
         default: break // Info, key bindings and steps are routed by the toolbar's existing actions.
+        }
+    }
+
+    private let ball = PointingMotionCapture()
+    private var requestedBall: String?
+    private var ballHeld = false
+    private var roller = RelativeStepAccumulator()
+    private var ballMonitor: Any?
+    private var autoPhoto: URL?
+
+    private var canPanWithBall: Bool {
+        !isClosed && NSApp.isActive && window?.isKeyWindow == true && window?.attachedSheet == nil &&
+        NSApp.modalWindow == nil && !(window?.firstResponder is NSText) && !isTabOverviewVisible &&
+        !isShowingHome && !cheatSheet.isOpen && !fileHistoryCoveredByHome && !hasCustomViewer && !viewerView.isHiddenOrHasHiddenAncestor &&
+        !viewerView.timeScrubbing && session.entry != nil && session.entry?.url == session.playlist?.current
+    }
+
+    private func suspendTrackball(forget: Bool = false) {
+        roller.reset()
+        if forget { requestedBall = nil }
+        ballHeld = false
+        viewerView.cancelTrackballFrames()
+        viewerView.trackballCaptured = false
+        ball.stop()
+        if let ballMonitor { NSEvent.removeMonitor(ballMonitor); self.ballMonitor = nil }
+    }
+
+    func refreshTrackball() {
+        guard canPanWithBall else {
+            if ball.isActive { suspendTrackball() }
+            return
+        }
+        let profile = (NSApp.delegate as? AppDelegate)?.motionProfile ?? .empty
+        if effectiveConfig.trackballPanAuto, autoPhoto != session.entry?.url, let source = profile.motionSource {
+            autoPhoto = session.entry?.url
+            requestedBall = source
+        }
+        guard let source = requestedBall, !ball.isActive else { return }
+        viewerView.cancelTrackballFrames()
+        ball.profile = profile
+        ball.onOtherMouse = { [weak self] in self?.suspendTrackball(forget:true) }
+        guard ball.start(sourceName:source, onMove:{ [weak self] sample in
+            guard let self, !ballHeld else { return }
+            guard canPanWithBall else { suspendTrackball(); return }
+            pausePhotoShowForInput()
+            viewerView.trackballPan(sample)
+        }, onDisconnect:{ [weak self] in self?.suspendTrackball(forget:true) }) else {
+            requestedBall = nil
+            autoPhoto = nil
+            return
+        }
+        viewerView.trackballCaptured = true
+        ballMonitor = NSEvent.addLocalMonitorForEvents(matching:[.keyDown,.scrollWheel]) { [weak self] event in
+            if event.type == .scrollWheel {
+                guard let self, canPanWithBall, NativeWheel.isTimed(event.cgEvent) else { return event }
+                pausePhotoShowForInput()
+                viewerView.scrollWheel(with:event)
+                return nil
+            }
+            guard event.keyCode == 53 else { return event }
+            self?.suspendTrackball(forget:true)
+            return nil
+        }
+    }
+
+    func pointingCommand(_ request: String, profile: PointingProfile = .empty) {
+        if request == "modifierUp" {
+            ballHeld = false
+            if ball.isActive { CGAssociateMouseAndMouseCursorPosition(0) }
+            viewerView.holdTimeScrub(false)
+            return
+        }
+        guard NSApp.isActive, window?.isKeyWindow == true, window?.attachedSheet == nil,
+              !(window?.firstResponder is NSText), !isShowingHome, !isShowingComparison,
+              !hasCustomViewer, session.entry != nil else { return }
+        let parts = request.split(separator: ":", maxSplits: 1)
+        switch parts.first {
+        case "toggleScrub", "togglePan":
+            if ball.isActive || requestedBall != nil {
+                suspendTrackball(forget:true)
+                toast.show("Trackball pointer")
+                return
+            }
+            guard parts.count == 2, canPanWithBall else { return }
+            pausePhotoShowForInput()
+            autoPhoto = session.entry?.url
+            requestedBall = String(parts[1])
+            refreshTrackball()
+            toast.show(ball.isActive ? "Trackball pan · Esc to leave" : "Trackball unavailable")
+        case "toggleTimeScrub":
+            suspendTrackball(forget:true)
+            if viewerView.timeScrubbing { viewerView.stopTimeScrub(); toast.show("Time scrub off"); return }
+            guard parts.count == 2 else { return }
+            pausePhotoShowForInput()
+            guard viewerView.contextCinemaEnabled else { toast.show("Select Cinematic to scrub time"); return }
+            toast.show(viewerView.startTimeScrub(source: String(parts[1]), profile: profile) ?
+                       "Time scrub · → forward · Esc to leave" : "Time scrub unavailable")
+        case "modifierDown":
+            ballHeld = true
+            if ball.isActive { viewerView.cancelTrackballFrames() }
+            viewerView.holdTimeScrub(true)
+        case "zoomIn", "zoomOut":
+            guard canPanWithBall else { return }
+            pausePhotoShowForInput()
+            if ball.isActive {
+                guard roller.accepts(delta: request == "zoomIn" ? 1 : -1,
+                                     reportsPerStep: effectiveConfig.trackballRollerStep) else { return }
+                viewerView.cancelTrackballFrames()
+                viewerView.wheelStep(down: request == "zoomIn", at: ProcessInfo.processInfo.systemUptime)
+            } else {
+                viewerView.trackballTurn(request == "zoomIn" ? 1 : -1, at:CACurrentMediaTime())
+            }
+        case "manual", "smart", "cinema":
+            viewerView.stopTimeScrub()
+            selectZoomWorkflow(request == "manual" ? .manual : request == "smart" ? .smart : .cinema)
+        case "playCamera":
+            viewerView.stopTimeScrub()
+            viewerView.toggleMontagePlayback()
+        case "previousTarget": performViewerAction(.previousTarget)
+        case "autoUp", "autoDown", "vibranceUp", "vibranceDown", "toggleAutoColor", "toggleVibrance",
+             "toggleSmartZoom", "toggleFitActual", "nextTarget", "cycleStats", "toggleInfoPanel":
+            _ = controlSurfaceReply(request)
+        default: break
         }
     }
 
@@ -2440,6 +2576,14 @@ import UniformTypeIdentifiers
     }
 
     private let windowTabs = MissionWindowTabs()
+
+    fileprivate func scrollMissionTabs(_ event: NSEvent) -> Bool {
+        guard let window, let strip = windowTabs.strip, strip.window === window,
+              !strip.isHiddenOrHasHiddenAncestor,
+              strip.bounds.contains(strip.convert(event.locationInWindow, from: nil)) else { return false }
+        strip.scrollWheel(with: event)
+        return true
+    }
     private var appliedTabCaptions: Bool?
     private weak var browserTabMount: MissionTabMount?
     var missionTabImage: CGImage? { compactTab.picture }
@@ -5043,6 +5187,7 @@ import UniformTypeIdentifiers
     }
 
     private func sessionDidChange() {
+        refreshTrackball()
         lastMotionChromeUpdate = CACurrentMediaTime()
         surfaceColour.invalidateIfChanged(session.playlist?.current)
         updateWebImageViewer()
@@ -5152,7 +5297,13 @@ import UniformTypeIdentifiers
             && !changingFolder && config.selectedCameraProfile?.name == effectiveConfig.selectedCameraProfile?.name
         let photoShowDwellChanged = config.photoShowDwellSeconds != effectiveConfig.photoShowDwellSeconds
         let requestedPanAnalysis = requestsSubjectPanAnalysis
+        let autoChanged = effectiveConfig.trackballPanAuto != config.trackballPanAuto
         effectiveConfig = config
+        if autoChanged {
+            autoPhoto = nil
+            if config.trackballPanAuto { refreshTrackball() }
+            else { suspendTrackball(forget:true) }
+        }
         if keepZoomChanged, !changingFolder { session.rebaseManualZoom(keeping: config.keepZoomPosition) }
         updatePlayback()
         viewerView.zoomStopMode = config.zoomStopMode
@@ -5514,8 +5665,7 @@ import UniformTypeIdentifiers
             return false
         }
         if let pilot = folderPresentation, pilot.running {
-            if pilot.ownsInput { return false }
-            if event.keyCode == 44, !(window.firstResponder is NSTextView),
+            if !pilot.ownsInput, event.keyCode == 44, !(window.firstResponder is NSTextInputClient),
                event.modifierFlags.intersection([.command, .option, .control]).isEmpty {
                 pilot.focusSearch(event.modifierFlags.contains(.shift))
                 return true
@@ -5532,31 +5682,38 @@ import UniformTypeIdentifiers
             if viewerView.handleKey(event) { return true }
         }
         let responder = window.firstResponder
-        guard responder !== viewerView, !(responder is NSTextInputClient) else { return false }
+        guard (responder !== viewerView || isShowingHome), !(responder is NSTextInputClient) else { return false }
         // A name being typed in the grid ("Sofa") takes its F: full screen only as a first letter.
         if let browser = homeView?.browser, responder === browser, browser.isTypingName(at: event.timestamp) { return false }
+        guard let shortcut = windowShortcut(event, inGrid: isShowingHome && responder === homeView?.browser) else { return false }
+        shortcut()
+        return true
+    }
+
+    // The native grid uses the same window bindings before starting a name search.
+    // Its type-select buffer decides whether an idle shortcut or another letter wins.
+    func windowShortcut(_ event: NSEvent, inGrid: Bool) -> (() -> Void)? {
+        guard let window, window.isKeyWindow, window.attachedSheet == nil else { return nil }
         let flags = event.modifierFlags
-        guard flags.isDisjoint(with: [.command, .control]) else { return false }
+        guard flags.isDisjoint(with: [.command, .control]) else { return nil }
         var modifiers: KeyModifiers = []
         if flags.contains(.shift) { modifiers.insert(.shift) }
         if flags.contains(.option) { modifiers.insert(.option) }
         let key = KeyboardLayout.characters(for: event)?.lowercased()
         // The filmstrip owns T in the viewer. In the grid, honor custom bindings and ongoing type select.
-        if isShowingHome, responder === homeView?.browser, modifiers.isEmpty, key == "t",
+        if inGrid, modifiers.isEmpty, key == "t",
            Settings.shared.inputMap.keys.action(keyCode: event.keyCode, character: key,
                                                modifiers: modifiers, isRepeat: false) == .toggleStrip {
-            if !event.isARepeat { registry?.showTabOverview() }
-            return true
+            if event.isARepeat { return {} }
+            return { [weak self] in self?.missionOverview() }
         }
         switch Settings.shared.inputMap.keys.windowLookup(keyCode: event.keyCode, character: key, modifiers: modifiers,
                                                           isRepeat: event.isARepeat) {
-        case .action(.action(.toggleFullScreen)): window.toggleFullScreen(nil)
-        case .action(.action(.showTabOverview)): registry?.showTabOverview()
-        case .action: return false
-        case .ignoredRepeat: break                                      // a held F: not typed into Home's names
-        case .unbound: return false
+        case .action(.action(.toggleFullScreen)): return { [weak window] in window?.toggleFullScreen(nil) }
+        case .action(.action(.showTabOverview)): return { [weak self] in self?.missionOverview() }
+        case .ignoredRepeat: return {} // A held one-shot shortcut stays consumed.
+        case .action, .unbound: return nil
         }
-        return true
     }
 
     // A single AppKit multi-click sequence can span two presentation owners.
@@ -5648,6 +5805,7 @@ import UniformTypeIdentifiers
             cheatSheet.hide()
         }
         DebugLog.log(open ? "cheat sheet open" : "cheat sheet closed")
+        refreshTrackball()
         strip.staysShown = open
         viewerView.overlayDidChange()
     }
@@ -7577,6 +7735,8 @@ private final class ViewerWindow: NSWindow {
             }
             return
         }
+        if event.type == .scrollWheel, let controller = windowController as? ViewerWindowController,
+           controller.scrollMissionTabs(event) { return }
         if (event.type == .otherMouseDown || event.type == .otherMouseUp),
            (event.buttonNumber == 3 || event.buttonNumber == 4),
            let controller = windowController as? ViewerWindowController,

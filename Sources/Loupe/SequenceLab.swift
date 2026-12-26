@@ -54,6 +54,8 @@ import LoupeRender
     // Remain in manual control across asynchronous anchor loads. Flow is a
     // playback preference, not a command to restart on every wheel tick.
     private var manualTravel = false
+    // A notch is a discrete cut request even when automatic playback stays paused.
+    private var manualStepTransition = false
     private var preciseTravel = 0.0
     private var width = 7
     private var mode = 1
@@ -263,6 +265,7 @@ import LoupeRender
     private var pendingStep = 0
     private var pendingTravel = 0.0
     private var geometry = [Int: MontageTile]()
+    var displayedFrame: MontageFrame? { submitted?.frame }
     private var submitted:(frame:MontageFrame,sources:[Int],urls:[URL],owner:URL)?
     private var submittedKeys = [Int]()
 
@@ -851,14 +854,16 @@ import LoupeRender
         return true
     }
 
-    private func takeManualControl() {
-        if !manualTravel { viewer?.interruptContextTransition() }
+    private func takeManualControl(stepping: Bool = false) {
+        // A discrete step needs the last presented frame as its transition source.
+        if !stepping && (!manualTravel || manualStepTransition) { viewer?.interruptContextTransition() }
         manualTravel = true
+        manualStepTransition = stepping
         pause()
     }
 
-    func step(_ direction: Int, manual:Bool = false) {
-        if manual { takeManualControl() }
+    func step(_ direction: Int, manual:Bool = false, animateStep:Bool = true) {
+        if manual { takeManualControl(stepping:animateStep) }
         else { manualTravel = false; pause() }
         if loading || (beats.isEmpty && indexing != nil) {
             pendingStep = direction.signum()
@@ -890,7 +895,7 @@ import LoupeRender
         if mode == 2 {
             seek(points / 145 * tuning.speed / tuning.dwell)
         } else if abs(preciseTravel) >= 55 {
-            step(preciseTravel > 0 ? 1 : -1,manual:true)
+            step(preciseTravel > 0 ? 1 : -1,manual:true,animateStep:false)
             preciseTravel.formTruncatingRemainder(dividingBy: 55)
         }
     }
@@ -923,7 +928,12 @@ import LoupeRender
         } else {
             hit = beats[position].panels.last(where:{ geometry[$0]?.rect.contains(point) == true })
         }
-        guard let id = hit, let tile = geometry[id] else { return nil }
+        guard let id = hit else { return nil }
+        return panel(id:id)
+    }
+
+    private func panel(id:Int) -> (Int, MontageTile, URL, ViewTransform)? {
+        guard let viewer, let tile = geometry[id] else { return nil }
         let source = SequenceLabPlan.source(id)
         guard plan.shots.indices.contains(source), let image = images[source] else { return nil }
         let size = image.grid.imageSize
@@ -937,6 +947,12 @@ import LoupeRender
     func zoomPanel(at point: CGPoint) -> (MontageTile,URL,ViewTransform)? {
         guard let (_,tile,url,view) = panel(at:point) else { return nil }
         return (tile,url,view)
+    }
+
+    func setCanvas(_ view: ViewTransform) {
+        pause()
+        submitted?.frame.canvas = view
+        refreshTextures()
     }
 
     func adjust(at point: CGPoint, delta: CGPoint = .zero, factor: CGFloat = 1) {
@@ -1168,7 +1184,7 @@ import LoupeRender
     }
 
     private func show(transition:Bool = true) {
-        let animate = transition && !manualTravel
+        let animate = transition && (!manualTravel || manualStepTransition)
         stopClock()
         readyForMotion = false
         route = nil
@@ -1182,7 +1198,7 @@ import LoupeRender
             pendingStep = 0
             pendingTravel = 0
             let previous = position
-            if stepBy != 0 { step(stepBy,manual:manualTravel) } else { seek(travel) }
+            if stepBy != 0 { step(stepBy,manual:manualTravel,animateStep:manualStepTransition) } else { seek(travel) }
             if previous != position || loading { return }
         }
         if let viewer, !bounds.isEmpty { prepareGuard(viewer,refresh:false) }

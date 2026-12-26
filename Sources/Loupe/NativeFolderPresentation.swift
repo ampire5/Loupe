@@ -838,10 +838,10 @@ import HomeScreenModel
          "dropped": images.dropped, "ranges": ranges]
     }
 
-    private func typeName(_ key: String, overviewKey: Bool) {
+    private func typeName(_ key: String, idleShortcut: (() -> Void)?) {
         let epoch = focusEpoch
-        gridBridge.typeName(key, overviewKey: overviewKey,
-                            at: ProcessInfo.processInfo.systemUptime, overview: { self.overview?() }) { [weak self] id, index in
+        gridBridge.typeName(key, overviewKey: idleShortcut != nil,
+                            at: ProcessInfo.processInfo.systemUptime, overview: { idleShortcut?() }) { [weak self] id, index in
             guard let self, self.hasGridFocus, self.focusEpoch == epoch else { return }
             self.home?.performFolderCommand(.card(BrowserCardCommand(multiple: false, middle: false, command: false, shift: false, double: false), id))
             if let grid = self.native55 { grid.reveal(index); return }
@@ -957,14 +957,14 @@ import HomeScreenModel
 
     func routeNavigation(_ event: NSEvent) -> Bool {
         if sidebarFocused { return false }
-        guard running, gridReady, !showsStart, !resetQueued, currentSurface != nil,
-              tab.phase == .visible, lastGrid == collection.location else { return false }
+        guard event.type == .keyDown, running, gridReady, !showsStart, !resetQueued, currentSurface != nil,
+              tab.phase == .visible, lastGrid == collection.location,
+              let window = contentWindow, window.isKeyWindow, window.attachedSheet == nil else { return false }
         if let native55 {
-            guard event.type == .keyDown else { return false }
             if !native55.focused {
-                guard (123...126).contains(event.keyCode) ,
-                      let window = contentWindow, window.isKeyWindow, window.attachedSheet == nil,
-                      !(window.firstResponder is NSTextInputClient),
+                // AppKit may leave focus on the window or the covered viewer after
+                // a grid transition. Restore it before dispatching any grid shortcut.
+                guard !(window.firstResponder is NSTextInputClient),
                       !(window.firstResponder is NSControl) else { return false }
                 native55.focus()
             }
@@ -1149,7 +1149,9 @@ extension NativeFolderPresentation {
         guard flags.isSubset(of: .shift), let key = event.characters, key.count == 1,
               let scalar = key.unicodeScalars.first, scalar.value >= 33, scalar.value < 0xf700 else { return false }
         if key == "/" || key == "?" { focusSearch(flags.contains(.shift)); return true }
-        if !event.isARepeat { typeName(key, overviewKey: flags.isEmpty && event.keyCode == 17) }
+        if !event.isARepeat {
+            typeName(key, idleShortcut: labOwner?.windowShortcut(event, inGrid: true))
+        }
         return true
     }
 

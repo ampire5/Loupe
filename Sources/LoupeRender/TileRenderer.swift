@@ -329,7 +329,7 @@ public final class TileRenderer {
     /// so a large establishing view and an inset close-up need no extra decode or resampling surface.
     /// Returns the selected scales and levels to the view's normal presentation/detail accounting.
     public func encodeMontage(image: TiledImage, orientation: ImageOrientation,
-                              panels: [MontageTile], softness: Double, curved: Bool,
+                              panels: [MontageTile], softness: Double, curved: Bool, canvas: ViewTransform? = nil,
                               panelImages: [TiledImage]? = nil, panelColors: [ColorFrame?]? = nil,
                               mirrorContextMargins: Bool = false, sharpReflections: Bool = false, fold: MontageFold = .none, foldOpacity: Float = 1, layout: Int32 = 0,
                               into commands: MTLCommandBuffer, target: MTLTexture)
@@ -340,6 +340,8 @@ public final class TileRenderer {
                   panelImages.allSatisfy({ $0.colorSpace == image.colorSpace }) else { return nil }
         }
         let viewSize = CGSize(width: target.width, height: target.height)
+        let canvasScale = canvas?.scale ?? 1
+        let canvasOrigin = canvas?.viewPoint(forImage: .zero) ?? .zero
         let leadResident = image.montageSource()
         var frames: [LevelFrame] = []
         var uniforms: [MontagePanelUniforms] = []
@@ -358,13 +360,13 @@ public final class TileRenderer {
             guard rect.width > 0, rect.height > 0, crop.width > 0, crop.height > 0,
                   [rect.minX, rect.minY, rect.width, rect.height, crop.minX, crop.minY, crop.width, crop.height]
                     .allSatisfy(\.isFinite) else { return nil }
-            let scale = max(rect.width / (crop.width * imageSize.width),
+            let scale = canvasScale * max(rect.width / (crop.width * imageSize.width),
                             rect.height / (crop.height * imageSize.height))
             guard scale.isFinite else { return nil }
             var transform = ViewTransform(imageSize: imageSize, viewSize: viewSize, mode: .actual(scale))
             // Keep the checkerboard and source grain aligned to the projected source image.
-            let origin = CGPoint(x: rect.minX - crop.minX / crop.width * rect.width,
-                                 y: rect.minY - crop.minY / crop.height * rect.height)
+            let origin = CGPoint(x: canvasOrigin.x + canvasScale * (rect.minX - crop.minX / crop.width * rect.width),
+                                 y: canvasOrigin.y + canvasScale * (rect.minY - crop.minY / crop.height * rect.height))
             let currentOrigin = transform.viewPoint(forImage: .zero)
             transform.offset = CGVector(dx: origin.x - currentOrigin.x, dy: origin.y - currentOrigin.y)
             guard var frame = LevelFrame(image: source, transform: transform, orientation: orientation,
@@ -468,7 +470,8 @@ public final class TileRenderer {
             var empty:UInt32 = 0
             encoder.setFragmentBytes(&empty,length:4,index:4)
         }
-        var info = MontageUniforms(viewSize: SIMD2(Float(viewSize.width), Float(viewSize.height)),
+        var info = MontageUniforms(canvasOrigin: SIMD2(Float(canvasOrigin.x), Float(canvasOrigin.y)),
+                                   canvasScale: Float(canvasScale), viewSize: SIMD2(Float(viewSize.width), Float(viewSize.height)),
                                    softness: Float(max(0, min(softness, min(viewSize.width, viewSize.height) * 0.12))),
                                    count: UInt32(panels.count), curved: curved ? 1 : 0,
                                    mirror: margins,

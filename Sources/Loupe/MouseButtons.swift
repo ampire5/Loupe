@@ -1,3 +1,4 @@
+import MouseContract
 import AppKit
 import HomeScreenKit
 import LoupeCore
@@ -34,7 +35,7 @@ import LoupeCore
 
     /// The side buttons' control IDs LogiMouse hears itself right now (`LogiMouse.watching`, set by `AppDelegate`):
     /// their AppKit events are dropped (`AppKitButtonFilter`, M4c spec §12.1). Empty without a Logitech mouse.
-    var heardSideButtons: () -> Set<UInt16> = { [] }
+    var heardSideButtons: () -> Set<PointerControl> = { [] }
     /// Physical state is injectable for deterministic modifier-release tests.
     var pressedButtons: () -> Int = { NSEvent.pressedMouseButtons }
     private var appKitFilter = AppKitButtonFilter()

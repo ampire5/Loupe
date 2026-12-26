@@ -26,6 +26,17 @@ import Testing
         #expect(hard[seam] == 255 && hard[seam + 2] == 0)
         #expect(soft[seam] > 100 && soft[seam + 2] > 100)
         #expect(soft[seam + 3] == 255)
+
+        // The seam moves from x=50 to x=70. Scaling individual crops would leave it at 50.
+        let size = CGSize(width:100,height:50)
+        let canvas = ViewTransform(imageSize:size,viewSize:size,mode:.actual(2))
+            .panned(by:CGVector(dx:20,dy:0))
+        let moved = try await render(image, panels:panels, softness:0, canvas:canvas)
+        #expect(moved[seam + 19*4 + 2] == 255)
+        #expect(moved[seam + 20*4] == 255)
+        let independent = try await render(image, panels:panels, softness:0, panelImages:[image,image], canvas:canvas)
+        #expect(independent[seam + 19*4 + 2] == 255)
+        #expect(independent[seam + 20*4] == 255)
     }
 
     @Test func fivePanelsCoverTheDrawableAndUseTheSameImage() async throws {
@@ -218,7 +229,7 @@ import Testing
     }
 
     private func render(_ image: TiledImage, panels: [MontageTile], softness: Double, panelImages: [TiledImage]? = nil, colors:[ColorFrame?]? = nil,
-                        curved: Bool = false, mirror: Bool = false, sharp: Bool = false, fold: MontageFold = .none, opacity: Float = 1, layout: Int32 = 0) async throws -> [UInt8] {
+                        curved: Bool = false, mirror: Bool = false, sharp: Bool = false, fold: MontageFold = .none, opacity: Float = 1, layout: Int32 = 0, canvas: ViewTransform? = nil) async throws -> [UInt8] {
         let context = MetalContext.shared
         let target = TestImages.renderTarget(100, 50)
         await withCheckedContinuation { continuation in
@@ -229,7 +240,7 @@ import Testing
         let renderer = TileRenderer(context: context, pixelFormat: target.pixelFormat)
         let commands = try #require(context.queue.makeCommandBuffer())
         let levels = try #require(renderer.encodeMontage(image: image, orientation: .up, panels: panels,
-                                                           softness: softness, curved: curved, panelImages: panelImages, panelColors:colors, mirrorContextMargins:mirror, sharpReflections: sharp, fold: fold, foldOpacity: opacity, layout:layout,
+                                                           softness: softness, curved: curved, canvas: canvas, panelImages: panelImages, panelColors:colors, mirrorContextMargins:mirror, sharpReflections: sharp, fold: fold, foldOpacity: opacity, layout:layout,
                                                            into: commands, target: target))
         #expect(levels.count == panels.count)
         commands.commit()

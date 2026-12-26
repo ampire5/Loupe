@@ -1,6 +1,7 @@
 import AppKit
 import PDFKit
 import LoupeCore
+import MouseClient
 
 /// Route a press before PDFKit's text view enters its own tracking loop. Once claimed,
 /// a drag stays ours even when the pointer leaves the page or crosses the toolbar.
@@ -17,6 +18,7 @@ import LoupeCore
     private var clicks = PrimaryClickGestures()
     private var glide: InertiaCoast?
     private var wheelGate = StepGate()
+    private var photoWheelInput = DiscreteWheelInput()
     private var thumb: ThumbZoom?
     private var rightHeld = false
     private var rightAxis = GestureAxisLock()
@@ -38,6 +40,7 @@ import LoupeCore
         cancelLinkInteraction()
         thumb = nil
         wheelGate.cancel()
+        photoWheelInput.reset()
         velocity.reset()
         glide = nil
         zoom = nil
@@ -172,9 +175,10 @@ import LoupeCore
         case .scrollWheel:
             cancelLinkInteraction()
             guard overCanvas(p) else { return false }
-            if buttons.wheel(event) { return true }
+            if buttons.wheel(event) { photoWheelInput.reset(); return true }
             // AppKit owns precise scrolling, including the device's momentum phase.
             if event.hasPreciseScrollingDeltas || event.scrollingDeltaY == 0 { cancel(); return false }
+            guard photoWheelInput.acceptsStep(event) else { return true }
             guard !wheelGate.isActive else { return true }
             let next = Settings.shared.config.wheelDirection.isNext(deltaY: event.scrollingDeltaY,
                                                                     invertedFromDevice: event.isDirectionInvertedFromDevice)
