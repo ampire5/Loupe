@@ -2438,6 +2438,14 @@ import UniformTypeIdentifiers
     }
 
     private let windowTabs = MissionWindowTabs()
+
+    fileprivate func scrollMissionTabs(_ event: NSEvent) -> Bool {
+        guard let window, let strip = windowTabs.strip, strip.window === window,
+              !strip.isHiddenOrHasHiddenAncestor,
+              strip.bounds.contains(strip.convert(event.locationInWindow, from: nil)) else { return false }
+        strip.scrollWheel(with: event)
+        return true
+    }
     private var appliedTabCaptions: Bool?
     private weak var browserTabMount: MissionTabMount?
     var missionTabImage: CGImage? { compactTab.picture }
@@ -7556,6 +7564,8 @@ private final class ViewerWindow: NSWindow {
             }
             return
         }
+        if event.type == .scrollWheel, let controller = windowController as? ViewerWindowController,
+           controller.scrollMissionTabs(event) { return }
         if (event.type == .otherMouseDown || event.type == .otherMouseUp),
            (event.buttonNumber == 3 || event.buttonNumber == 4),
            let controller = windowController as? ViewerWindowController,

@@ -2045,6 +2045,7 @@ dims available side images, dropping them when the tab becomes inactive.
 The strip keeps tab width and horizontal scrolling stable during a vertical drag. HomeScreenKit coalesces
 height changes to the display cadence while the pointer moves; the active mount consumes its local displayed
 height. The full-width bottom edge owns drag and double-click actions.
+Wheel events over the strip reach its horizontal scroll view before general viewer or playback input routing.
 MissionTitleAction defers to visible titlebar accessories before testing underlying content.
 The resize grip opts out of AppKit window dragging. Double-click toggles compact titles
 and the last expanded previews. Preferences and cross-window refresh are committed after the gesture.
