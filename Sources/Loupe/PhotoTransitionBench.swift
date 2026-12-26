@@ -691,9 +691,15 @@ import QuartzCore
             let flow = CommandLine.arguments.contains("--raw-flow")
             _ = style(flow ? .opticalFlowRaw : .dissolve, duration: 300)
             try await wait("initial transition capture") { captured(files[0], after: 0) }
+            func roller(forward: Bool) {
+                for _ in 0..<controller.effectiveConfig.trackballRollerStep {
+                    controller.pointingCommand(forward ? "zoomIn" : "zoomOut")
+                }
+            }
+            try await ensureForeground()
             for (step, index) in [(1,1),(-1,0)] {
                 let input = CACurrentMediaTime()
-                view.wheelStep(down:step > 0,at:input)
+                roller(forward: step > 0)
                 try await wait("single photo destination") { session.entry?.url == files[index] }
                 try await Task.sleep(for:.milliseconds(500))
                 let count = visible(files[index],after:input).filter { ($0.frame.fraction ?? 0) > 0 && $0.frame.visible }.count
@@ -719,7 +725,7 @@ import QuartzCore
                 try require(count > 0, "missing intermediate frames")
                 try require(!view.cameraPlaying, "wheel started playback")
                 let reverse = CACurrentMediaTime()
-                view.wheelStep(down:false,at:reverse)
+                roller(forward: false)
                 try await wait("roller destination") { view.contextReport?.numbers.first == 1 }
                 try await Task.sleep(for:.milliseconds(450))
                 let back = visible(files[0],after:reverse).filter { ($0.frame.fraction ?? 0) > 0 && $0.frame.visible }.count

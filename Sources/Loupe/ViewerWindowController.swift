@@ -2408,14 +2408,12 @@ import UniformTypeIdentifiers
         case "zoomIn", "zoomOut":
             guard canPanWithBall else { return }
             pausePhotoShowForInput()
-            if ball.isActive {
-                guard roller.accepts(delta: request == "zoomIn" ? 1 : -1,
-                                     reportsPerStep: effectiveConfig.trackballRollerStep) else { return }
-                viewerView.cancelTrackballFrames()
-                viewerView.wheelStep(down: request == "zoomIn", at: ProcessInfo.processInfo.systemUptime)
-            } else {
-                viewerView.trackballTurn(request == "zoomIn" ? 1 : -1, at:CACurrentMediaTime())
-            }
+            // MouseService labels right roller directions as zoom commands on the pointing port.
+            let forward = request == "zoomIn"
+            guard roller.accepts(delta: forward ? 1 : -1,
+                                 reportsPerStep: effectiveConfig.trackballRollerStep) else { return }
+            viewerView.cancelTrackballFrames()
+            viewerView.wheelStep(down: forward, at: ProcessInfo.processInfo.systemUptime)
         case "manual", "smart", "cinema":
             viewerView.stopTimeScrub()
             selectZoomWorkflow(request == "manual" ? .manual : request == "smart" ? .smart : .cinema)

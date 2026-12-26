@@ -2607,7 +2607,8 @@ disconnect and motion from another mouse return control to the pointer.
 ViewerView sums both Game Controller axes in physical pixels until the next
 display frame. Positive Y is converted to the viewer's downward axis. A single
 display link runs while travel or zoom remains. In pointer mode the native ring
-and the right roller's pointing commands zoom the panel under the pointer.
+zooms the panel under the pointer. In both modes the right roller steps through
+photos using the same transition path as the mouse wheel.
 During capture a multi-panel MontageFrame carries one viewport transform.
 TileRenderer selects levels at the projected scale. The Metal fragment maps
 drawable positions back into canvas coordinates before sampling seams, masks
