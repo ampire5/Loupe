@@ -2393,6 +2393,8 @@ The layout derives both sections in constant space and maps arrows between secti
 GridMetal.GridTransition projects the cells and their hit rectangles together. Native55 owns
 scrolling, visible indices, hit testing and keyboard focus. GridRenameEditor owns the
 transient AppKit field. BrowserGridBridge maps the viewport to card identities.
+The native grid resolves idle name-entry shortcuts through the same window binding map as the viewer window.
+An active name search keeps its subsequent characters, and text editors receive their own keys.
 BrowserImageStore supplies resident JPEG bytes and texture revisions directly.
 One parked Native55 retains the last confirmed Metal frame and caption masks.
 Parking another grid releases that frame. GridMetal.GridAtlas batches adjacent quads using the

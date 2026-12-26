@@ -5507,8 +5507,7 @@ import UniformTypeIdentifiers
             return false
         }
         if let pilot = folderPresentation, pilot.running {
-            if pilot.ownsInput { return false }
-            if event.keyCode == 44, !(window.firstResponder is NSTextView),
+            if !pilot.ownsInput, event.keyCode == 44, !(window.firstResponder is NSTextInputClient),
                event.modifierFlags.intersection([.command, .option, .control]).isEmpty {
                 pilot.focusSearch(event.modifierFlags.contains(.shift))
                 return true
@@ -5525,31 +5524,38 @@ import UniformTypeIdentifiers
             if viewerView.handleKey(event) { return true }
         }
         let responder = window.firstResponder
-        guard responder !== viewerView, !(responder is NSTextInputClient) else { return false }
+        guard (responder !== viewerView || isShowingHome), !(responder is NSTextInputClient) else { return false }
         // A name being typed in the grid ("Sofa") takes its F: full screen only as a first letter.
         if let browser = homeView?.browser, responder === browser, browser.isTypingName(at: event.timestamp) { return false }
+        guard let shortcut = windowShortcut(event, inGrid: isShowingHome && responder === homeView?.browser) else { return false }
+        shortcut()
+        return true
+    }
+
+    // The native grid uses the same window bindings before starting a name search.
+    // Its type-select buffer decides whether an idle shortcut or another letter wins.
+    func windowShortcut(_ event: NSEvent, inGrid: Bool) -> (() -> Void)? {
+        guard let window, window.isKeyWindow, window.attachedSheet == nil else { return nil }
         let flags = event.modifierFlags
-        guard flags.isDisjoint(with: [.command, .control]) else { return false }
+        guard flags.isDisjoint(with: [.command, .control]) else { return nil }
         var modifiers: KeyModifiers = []
         if flags.contains(.shift) { modifiers.insert(.shift) }
         if flags.contains(.option) { modifiers.insert(.option) }
         let key = KeyboardLayout.characters(for: event)?.lowercased()
         // The filmstrip owns T in the viewer. In the grid, honor custom bindings and ongoing type select.
-        if isShowingHome, responder === homeView?.browser, modifiers.isEmpty, key == "t",
+        if inGrid, modifiers.isEmpty, key == "t",
            Settings.shared.inputMap.keys.action(keyCode: event.keyCode, character: key,
                                                modifiers: modifiers, isRepeat: false) == .toggleStrip {
-            if !event.isARepeat { registry?.showTabOverview() }
-            return true
+            if event.isARepeat { return {} }
+            return { [weak self] in self?.missionOverview() }
         }
         switch Settings.shared.inputMap.keys.windowLookup(keyCode: event.keyCode, character: key, modifiers: modifiers,
                                                           isRepeat: event.isARepeat) {
-        case .action(.action(.toggleFullScreen)): window.toggleFullScreen(nil)
-        case .action(.action(.showTabOverview)): registry?.showTabOverview()
-        case .action: return false
-        case .ignoredRepeat: break                                      // a held F: not typed into Home's names
-        case .unbound: return false
+        case .action(.action(.toggleFullScreen)): return { [weak window] in window?.toggleFullScreen(nil) }
+        case .action(.action(.showTabOverview)): return { [weak self] in self?.missionOverview() }
+        case .ignoredRepeat: return {} // A held one-shot shortcut stays consumed.
+        case .action, .unbound: return nil
         }
-        return true
     }
 
     // A single AppKit multi-click sequence can span two presentation owners.
