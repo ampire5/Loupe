@@ -265,7 +265,7 @@ import UniformTypeIdentifiers
         let (activities, sink) = AsyncStream.makeStream(of: CacheActivity.self)
         return Task {
             if LibraryCommands.usesPreviewWorker || (detector.detects && !UserDefaults.standard.bool(forKey: "DisablePassiveLibrary")) {
-                await store.enablePassiveLibrary(LibraryCommands.passiveClassifier, providers: LibraryCommands.providers, detector: detector, priority: LibraryCommands.priorityPreview, cropQuality: MissionWorkspace.contextEditorEnabled)
+                await store.enablePassiveLibrary(LibraryCommands.passiveClassifier, providers: LibraryCommands.providers, detector: detector, priority: LibraryCommands.priorityPreview, cropQuality: MissionWorkspace.contextEditorEnabled, analyzeDirector: MissionWorkspace.contextEditorEnabled)
             }
             await store.setOnThumbnail { url in
                 Task { @MainActor in NotificationCenter.default.post(name: .thumbnailChanged, object: url) }
@@ -296,23 +296,42 @@ import UniformTypeIdentifiers
     private func finishLaunchOpening(in controller: ViewerWindowController, after previousApp: NSRunningApplication?) {
         launchViewer = controller
         let earlyCount = pendingExternalOpens.count
-        let generation = externalOpenGeneration
+        registry.restoringStartup = true
+        // Probe arguments and read the workspace concurrently. Keep Finder
+        // and handover requests queued until every window has its own tabs.
+        let restoration = Task { [weak self, weak controller] in
+            let windows = await MissionWorkspace.startupWindows(
+                sessions:self?.sessions, restoreAll:Settings.shared.config.sessionRestore == .last)
+            guard let self, let controller, self.canUseLaunchViewer(controller) else { return }
+            await self.restoreStartup(windows,in:controller)
+        }
         registry.openRequests.submit(.arguments(Array(CommandLine.arguments.dropFirst()))) {
             [weak self, weak controller] targets in
-            guard let self, !self.isTerminating, !self.registry.controllers.isEmpty else { return }
-            let pending = self.pendingExternalOpens
-            self.pendingExternalOpens = []
-            self.externalOpensReady = true
-            if !targets.isEmpty { self.routeExternal(targets, after: previousApp) }
-            for (index, event) in pending.enumerated() {
-                // A path argument takes precedence over Finder URLs already present at launch.
-                if !targets.isEmpty, index < earlyCount, case .finder = event.request { continue }
-                self.queueExternal(event)
-            }
-            if targets.isEmpty, let controller {
-                self.restoreLaunchFallback(in: controller, generation: generation)
+            Task { @MainActor [weak self, weak controller] in
+                await restoration.value
+                guard let self, !self.isTerminating, !self.registry.controllers.isEmpty else { return }
+                self.registry.restoringStartup = false
+                let pending = self.pendingExternalOpens
+                self.pendingExternalOpens = []
+                self.externalOpensReady = true
+                let restored = self.launchViewer == nil
+                if !targets.isEmpty { self.routeExternal(targets,after:previousApp,preserve:restored) }
+                for (index,event) in pending.enumerated() {
+                    if !targets.isEmpty, index < earlyCount, case .finder = event.request { continue }
+                    self.queueExternal(event,preserve:restored)
+                }
+                if targets.isEmpty, self.externalOpenGeneration == 0, let controller {
+                    self.startUnusedViewer(controller)
+                }
             }
         }
+    }
+
+    private func startUnusedViewer(_ controller:ViewerWindowController) {
+        guard launchViewer === controller, canUseLaunchViewer(controller) else { return }
+        launchViewer = nil
+        controller.startEmpty()
+        if launchFullScreen, NSApp.isActive { controller.enterFullScreen() }
     }
 
     private func canUseLaunchViewer(_ controller: ViewerWindowController) -> Bool {
@@ -321,40 +340,30 @@ import UniformTypeIdentifiers
             && !controller.isShowingHome && !controller.isShowingComparison
     }
 
-    private func restoreLaunchFallback(in controller: ViewerWindowController, generation: Int) {
-        guard canUseLaunchViewer(controller), generation == externalOpenGeneration else { return }
-        Task { [weak self, weak controller] in
-            let windows = await MissionWorkspace.startupWindows(
-                sessions: self?.sessions, restoreAll: Settings.shared.config.sessionRestore == .last)
-            guard let self, let controller, !self.isTerminating, self.canUseLaunchViewer(controller),
-                  generation == self.externalOpenGeneration else { return }
-            guard let first = windows.first, controller.missionSessions?.restore(first) == true else {
-                controller.startEmpty()
-                if self.launchFullScreen, NSApp.isActive { controller.enterFullScreen() }
-                return
-            }
-            var fullScreen = [ViewerWindowController]()
-            if first.fullScreen ?? self.launchFullScreen { fullScreen.append(controller) }
-            controller.activateMission()
-            controller.warmMissionCovers()
-            var origin = controller.window?.frame.origin ?? .zero
-            for snapshot in windows.dropFirst() {
-                await Task.yield()
-                guard !self.isTerminating, generation == self.externalOpenGeneration else { break }
-                let other = self.makeController()
-                guard other.missionSessions?.restore(snapshot) == true else { other.window?.close(); continue }
-                origin = other.window?.cascadeTopLeft(from: NSPoint(x: origin.x, y: origin.y + (controller.window?.frame.height ?? 0))) ?? origin
-                other.window?.order(.below, relativeTo: controller.window?.windowNumber ?? 0)
-                other.activateMission()
-                other.warmMissionCovers()
-                if snapshot.fullScreen == true { fullScreen.append(other) }
-                origin = other.window?.frame.origin ?? origin
-            }
-            self.registry.restoreFullScreenWindows(fullScreen, front: controller, whileAllowed: { [weak self] in
-                guard let self else { return false }
-                return !self.isTerminating && generation == self.externalOpenGeneration && NSApp.isActive
-            })
+    private func restoreStartup(_ windows:[MissionTabSessions.Snapshot],in controller:ViewerWindowController) async {
+        guard let first = windows.first, controller.missionSessions?.restore(first) == true else { return }
+        launchViewer = nil
+        var fullScreen = [ViewerWindowController]()
+        if first.fullScreen ?? self.launchFullScreen { fullScreen.append(controller) }
+        controller.activateMission()
+        controller.warmMissionCovers()
+        var origin = controller.window?.frame.origin ?? .zero
+        for snapshot in windows.dropFirst() {
+            await Task.yield()
+            guard !self.isTerminating, self.registry.hasViewer(controller) else { return }
+            let other = self.makeController()
+            guard other.missionSessions?.restore(snapshot) == true else { other.window?.close(); continue }
+            origin = other.window?.cascadeTopLeft(from: NSPoint(x: origin.x, y: origin.y + (controller.window?.frame.height ?? 0))) ?? origin
+            other.window?.order(.below, relativeTo: controller.window?.windowNumber ?? 0)
+            other.activateMission()
+            other.warmMissionCovers()
+            if snapshot.fullScreen == true { fullScreen.append(other) }
+            origin = other.window?.frame.origin ?? origin
         }
+        self.registry.restoreFullScreenWindows(fullScreen, front: controller, whileAllowed: { [weak self] in
+            guard let self else { return false }
+            return !self.isTerminating && NSApp.isActive
+        })
     }
 
     /// Finder, the Dock and loupe://open links share the same tab routing.
@@ -369,7 +378,7 @@ import UniformTypeIdentifiers
         }
     }
 
-    private func queueExternal(_ event: ExternalOpen) {
+    private func queueExternal(_ event: ExternalOpen, preserve:Bool = false) {
         let finder: Bool
         let expectsTarget: Bool
         switch event.request {
@@ -400,18 +409,18 @@ import UniformTypeIdentifiers
                     (self.registry.current ?? self.registry.controllers.last)?.bringToFront()
                 }
                 // A rejected handover path leaves an unused launch window eligible for its usual fallback.
-                if expectsTarget, let controller = self.launchViewer {
-                    self.restoreLaunchFallback(in: controller, generation: generation)
+                if expectsTarget, generation == self.externalOpenGeneration, let controller = self.launchViewer {
+                    self.startUnusedViewer(controller)
                 }
                 return
             }
-            self.routeExternal(targets, after: event.previousApp)
+            self.routeExternal(targets, after: event.previousApp,preserve:preserve)
         }
         if accepted { externalOpenGeneration = generation }
         else if finder { NSSound.beep() }
     }
 
-    private func routeExternal(_ targets: [OpenTarget], after previousApp: NSRunningApplication?) {
+    private func routeExternal(_ targets: [OpenTarget], after previousApp: NSRunningApplication?, preserve:Bool = false) {
         guard !isTerminating, !registry.controllers.isEmpty else { return }
         for target in targets {
             let activating = WindowRegistry.canActivate(after: previousApp)
@@ -423,7 +432,7 @@ import UniformTypeIdentifiers
                 controller.bringToFront(activating: activating)
                 if activating, launchFullScreen { controller.enterFullScreen() }
             } else {
-                registry.open(target, activating: activating)
+                registry.open(target, activating: activating, preservingRestoredTabs:preserve)
             }
         }
         // If ordering the viewer couldn't activate Loupe, ask Launch Services to bring the running
@@ -457,7 +466,9 @@ import UniformTypeIdentifiers
         SettingsPanel.endEditing()
         registry.controllers.forEach { $0.flushCardSize() }
         let front = registry.current
-        MissionWorkspace.save(registry.controllers.sorted { a, b in a === front && b !== front })
+        if externalOpensReady && !registry.restoringStartup {
+            MissionWorkspace.save(registry.controllers.sorted { a, b in a === front && b !== front })
+        }
         let initialDrain = Settings.shared.stopFileWorkForQuit()
         Task {
             var settingsWrites = initialDrain
@@ -941,7 +952,7 @@ import UniformTypeIdentifiers
                     Task {
                         if detector.detects || LibraryCommands.usesPreviewWorker {
                             await store.enablePassiveLibrary(LibraryCommands.passiveClassifier,
-                                providers: LibraryCommands.providers, detector: detector, priority: LibraryCommands.priorityPreview, cropQuality: MissionWorkspace.contextEditorEnabled)
+                                providers: LibraryCommands.providers, detector: detector, priority: LibraryCommands.priorityPreview, cropQuality: MissionWorkspace.contextEditorEnabled, analyzeDirector: MissionWorkspace.contextEditorEnabled)
                         } else { await store.disablePassiveLibrary() }
                     }
                 }

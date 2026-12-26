@@ -32,6 +32,9 @@ enum ViewerMontageAction: Equatable {
     private let actions: Actions
     private var items: [NSToolbarItem.Identifier: NSToolbarItem] = [:]
     private let statusView = ViewerToolbarStatusView()
+    #if DEBUG
+    var auditPosition:String { statusView.positionButton.title }
+    #endif
     private var sliders: [String: NSSlider] = [:]
     private weak var hostWindow: NSWindow?
     private var modeItem = Item.zoomModes
@@ -43,20 +46,37 @@ enum ViewerMontageAction: Equatable {
     private var tuningPopover: NSPopover?
     private let tuningButton = NSButton()
     var onContext: ((Int) -> Void)?
-    var onDetail: ((ContextSettings.Detail) -> Void)?
-    private let depth = NSSlider(value:1,minValue:0,maxValue:3,target:nil,action:nil)
-    private let depthLabel = NSTextField(labelWithString:"Balanced")
+    let director = DirectorToolbar()
+    private let compactDirector = NSButton()
+    private var directorPopover:NSPopover?
+    private var compact = false
 
-    @objc private func detailChanged(_ sender: NSSlider) {
-        guard let value = ContextSettings.Detail(rawValue:sender.integerValue) else { return }
-        onDetail?(value)
+    @objc private func showDirector() {
+        guard compact, compactDirector.window != nil else { return }
+        if directorPopover?.isShown == true { directorPopover?.performClose(nil); return }
+        let pop = NSPopover()
+        pop.behavior = .transient
+        pop.animates = false
+        let vc = NSViewController()
+        vc.view = NSView()
+        let row = director.row
+        row.removeFromSuperview()
+        vc.view.addSubview(row)
+        row.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([row.leadingAnchor.constraint(equalTo:vc.view.leadingAnchor,constant:12),
+                                     row.centerYAnchor.constraint(equalTo:vc.view.centerYAnchor)])
+        pop.contentViewController = vc
+        pop.contentSize = NSSize(width:row.fittingSize.width+28,height:row.fittingSize.height+28)
+        directorPopover = pop
+        pop.show(relativeTo:compactDirector.bounds,of:compactDirector,preferredEdge:.minY)
     }
 
-    func updateDetail(_ value: ContextSettings.Detail) {
-        if depth.integerValue != value.rawValue { depth.integerValue = value.rawValue }
-        depthLabel.stringValue = value.title
-        depth.setAccessibilityValueDescription(value.title)
-        depth.toolTip = "Detail · " + value.title + " — Explore more angles before the next photo"
+    func updateDirector(_ settings:ContextSettings,name:String) {
+        updateContext(settings.mode)
+        director.update(settings,name:name)
+        if let pop = directorPopover, pop.isShown {
+            pop.contentSize = NSSize(width:director.row.fittingSize.width+28,height:director.row.fittingSize.height+28)
+        }
     }
 
     @objc private func contextClicked(_ sender: NSToolbarItemGroup) {
@@ -67,7 +87,6 @@ enum ViewerMontageAction: Equatable {
     func updateContext(_ index: Int) {
         selectedContext = index
         select(ContextSettings.controlOrder.firstIndex(of:index) ?? 1, in: .context)
-        depth.isEnabled = index != ContextSettings.classic
     }
     func updateTransport(_ sample: MontageReadout) { statusView.updateTransport(sample) }
     var onCollageChange: ((MontageOptions) -> Void)?
@@ -92,7 +111,7 @@ enum ViewerMontageAction: Equatable {
             case .zoomSet: 110
             case .zoom: 100
             case .context: 140
-            case .detail: 104
+            case .detail: 139
             case .collage: 96
             case .navigation: 90
             case .zoomModes, .smartModes, .cinemaModes: 80
@@ -135,7 +154,7 @@ enum ViewerMontageAction: Equatable {
     /// AppKit centres the status relative to the window when space allows;
     /// its compact layout and visibility priority handle narrower windows.
     private static let order: [NSToolbarItem.Identifier] = [
-        Item.back, .navigation, .comparison, .zoom, .zoomSet, .zoomModes, .context, .detail, .collage, .keepZoom, .smartZoom,
+        Item.back, .navigation, .context, .detail, .comparison, .zoom, .zoomSet, .zoomModes, .collage, .keepZoom, .smartZoom,
     ].map(\.identifier) + [Item.status.identifier, .flexibleSpace] + [
         Item.layout, .transitions, .quickTuning, .autoColour, .strength, .vibranceSwitch, .vibrance, .neighbors, .strip, .stats, .scaling,
     ].map(\.identifier)
@@ -182,7 +201,19 @@ enum ViewerMontageAction: Equatable {
 
     @objc private func updateWidthBudget() {
         guard let hostWindow, let item = items[Item.status.identifier] else { return }
-        let width = min(statusView.preferredWidth, 680, max(140, hostWindow.frame.width - 800))
+        let narrow = hostWindow.frame.width < 1180
+        let wide = hostWindow.frame.width >= 1360
+        director.layout(compact:narrow,wide:wide)
+        if narrow != compact, let controls = items[Item.detail.identifier] {
+            compact = narrow
+            directorPopover?.performClose(nil)
+            directorPopover = nil
+            director.row.removeFromSuperview()
+            director.row.translatesAutoresizingMaskIntoConstraints = true
+            controls.view = narrow ? compactDirector : director.row
+        }
+        let reserve:CGFloat = !narrow && actions.montage != nil && MissionWorkspace.contextEditorEnabled ? (wide ? 1270 : 1200) : 822
+        let width = min(statusView.preferredWidth, 680, max(140, hostWindow.frame.width - reserve))
         if item.minSize.width != width { item.minSize = NSSize(width: width, height: ViewerToolbarStatusView.height) }
     }
 
@@ -223,29 +254,25 @@ enum ViewerMontageAction: Equatable {
         case .context:
             let control = group(item, [("photo", "Classic", "Classic · One photo without collages. Keep Manual or SmartZoom."),
                 ("rectangle.split.2x1", "Single", "Single · Explore one photo with the director"),
-                ("rectangle.stack", "Window", "Context · Scroll through neighbors, set window size in SmartZoom → Collage"),
-                ("film", "Story / Compilation", "One folder keeps grid order. Several folders form themed chapters. Choose themes and effects in SmartZoom → Collage.")],
+                ("rectangle.stack", "Sequence", "Sequence · Explore nearby photos in order"),
+                ("film", "Story", "Story · One folder keeps grid order. Several folders form themed chapters. Choose themes and effects in SmartZoom → Collage.")],
                 mode: .selectOne, action: #selector(contextClicked(_:)))
             control.selectedIndex = ContextSettings.controlOrder.firstIndex(of:selectedContext) ?? 1
             return control
         case .detail:
-            depth.controlSize = .small
-            depth.numberOfTickMarks = ContextSettings.Detail.allCases.count
-            depth.allowsTickMarkValuesOnly = true
-            depth.target = self
-            depth.action = #selector(detailChanged(_:))
-            depth.setAccessibilityLabel("Viewing detail")
-            depth.identifier = .init("context.toolbar.detail")
-            depthLabel.font = .systemFont(ofSize:11,weight:.medium)
-            depthLabel.alignment = .center
-            let row = NSStackView(views:[depth,depthLabel])
-            row.spacing = 4
-            depth.widthAnchor.constraint(equalToConstant:72).isActive = true
-            depthLabel.widthAnchor.constraint(equalToConstant:54).isActive = true
             let control = NSToolbarItem(itemIdentifier:item.identifier)
-            control.label = "Viewing detail"
+            control.label = "Director"
             control.isBordered = false
-            control.view = row
+            compactDirector.image = image("slider.horizontal.3","Director")
+            compactDirector.title = "Director"
+            compactDirector.imagePosition = .imageLeading
+            compactDirector.bezelStyle = .toolbar
+            compactDirector.isBordered = false
+            compactDirector.target = self
+            compactDirector.action = #selector(showDirector)
+            compactDirector.toolTip = "Director · Detail, creativity and profile"
+            compactDirector.setAccessibilityLabel("Director")
+            control.view = director.row
             return control
         case .collage:
             let name = "Collage"
@@ -473,7 +500,8 @@ enum ViewerMontageAction: Equatable {
         let smartMode = status.zoomDetails?.mode ?? .off
         let hasPhoto = status.photo != nil
         if !hasPhoto { collagePopover?.performClose(nil) }
-        depth.isEnabled = hasPhoto && selectedContext != ContextSettings.classic
+        director.enable(hasPhoto)
+        compactDirector.isEnabled = hasPhoto
         for item in [Item.zoom, .context, .zoomSet, .zoomModes, .smartModes, .cinemaModes, .keepZoom, .smartZoom, .neighbors, .layout, .transitions] {
             if let control = items[item.identifier], control.isEnabled != hasPhoto { control.isEnabled = hasPhoto }
         }
@@ -536,13 +564,14 @@ enum ViewerMontageAction: Equatable {
 
     var hasPhoto: Bool { statusView.hasPhoto }
     var trackingNumbers: Bool {
-        statusView.trackingNumbers || tuningPopover?.isShown == true || collagePopover?.isShown == true
+        statusView.trackingNumbers || directorPopover?.isShown == true || tuningPopover?.isShown == true || collagePopover?.isShown == true
     }
     var onNumbersClosed: (() -> Void)? {
         get { statusView.onNumbersClosed }
         set { statusView.onNumbersClosed = newValue }
     }
     func dismissNumbers() {
+        directorPopover?.performClose(nil)
         statusView.dismissPopover()
         tuningPopover?.performClose(nil)
         collagePopover?.performClose(nil)

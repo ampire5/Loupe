@@ -29,8 +29,10 @@ struct SequenceLabPlan: Sendable {
             let top = max(0,min(1-h,band.midY-h/2))
             return CGRect(x:0,y:top,width:1,height:h)
         }
+        var visual:DirectorFeatures?
         var accentConfidence:Double = 0
         var attention = [String:Double]()
+        var closeSubjects = [String:Double]()
         var subjects = [String:CGRect]()
         var featureKeys = [String]()
         var lenses: [CGRect] { targets + reserve }
@@ -295,6 +297,7 @@ struct SequenceLabPlan: Sendable {
         var soloFallback: CGRect?
         var settled = false
         var theme:String?
+        var mirrorSides = false
         var companion:String?
         var destination: CGRect?
         var widthApproach = false
@@ -312,6 +315,16 @@ struct SequenceLabPlan: Sendable {
         var windowReason:String?
         var intent:Intent?
         var editorialNote:String?
+        var originalFrames = Set<Int>()
+        var directedFraming = false
+
+        func wantsDetail(_ id:Int,cell:Int,mode:Int,position:Int,variation:Int,ids:[Int]) -> Bool {
+            if detailSource == id || (inspection && cell > 0) || id < 0 { return true }
+            guard (mode == 2 || cell == 0), !ids.contains(~id) else { return false }
+            // A distant insert must not flip every following crop.
+            if directedFraming { return matched[id] != nil || !variation.isMultiple(of:2) }
+            return (position-cell+variation) % 2 == 1
+        }
 
         func cameraCrop(from start:CGRect, phase:Double) -> CGRect {
             guard let end = destination, start.width >= end.width*(widthApproach ? 1.12 : 1.35),
@@ -354,10 +367,12 @@ struct SequenceLabPlan: Sendable {
         var closing: Bool { role == "Close" || role == "Final close" }
     }
     let shots: [Shot]
+    var direction:ContextSettings.Direction?
     var events = [Int:Event]() // Grid numbers survive changes to the local index.
     var viewport = CGSize(width:1600,height:900)
     var zoom: CGFloat = 2.7
     var screenPixels: CGSize?
+    var zoomGuard = DetailLimit()
     var allowsCloseUps = true
     var prefersDetail = false
     var emphasis: CompositionOptions.Emphasis = .narrative
@@ -416,6 +431,7 @@ struct SequenceLabPlan: Sendable {
             }
             var stamps = [URL: FileStamp]()
             for url in missing { stamps[url] = list.stamps[url] }
+            let grids = await store.directorGrids(stamps)
             let cues = await store.cameraActions(stamps)
             for (gridIndex,url) in zip(entries,urls) {
                 try Task.checkCancellation()
@@ -426,6 +442,14 @@ struct SequenceLabPlan: Sendable {
                 }
                 var shot = plannedShot(quality:quality[url],url:url,gridIndex:gridIndex,dimensions:dimensions[url],boxes:boxes[url],
                                          cues:cues[url] ?? [],rules:rules,maximum:maximum,intensity:intensity,viewport:viewport,framing:framing,instances:masks[url])
+                if let grid = grids[url] {
+                    var regions = shot.subjects
+                    for key in shot.closeSubjects.keys where regions[key] == nil {
+                        regions[key] = boxes[url]?.detections.filter { $0.kind.rawValue == key && $0.score >= 0.65 }
+                            .max(by:{ $0.score < $1.score })?.rect
+                    }
+                    shot.visual = grid.sample(regions)
+                }
                 shot.setForeground(masks[url])
                 shot.setQuality(quality[url])
                 shots.append(shot)
@@ -471,6 +495,7 @@ struct SequenceLabPlan: Sendable {
         var reserve = [CGRect]()
         var protectedDetails = [CGRect]()
         var attention = [String:Double]()
+        var closeSubjects = [String:Double]()
         let oriented = boxes.flatMap { $0.applied && $0.version == SubjectBoxes.version ? $0 : nil }
         if var b = oriented {
             if rules.detector == nil { b.detections = [] }
@@ -505,8 +530,15 @@ struct SequenceLabPlan: Sendable {
             for hit in b.detections where hit.score >= 0.65 && (rules.chain.contains(hit.kind) || featured.contains(hit.kind)) {
                 guard eligible(hit.kind,hit.rect) else { continue }
                 let box = hit.rect
-                guard !box.isEmpty, max(box.width,box.height) < 0.65 else { continue }
+                guard !box.isEmpty else { continue }
                 let key = hit.kind.rawValue
+                // A finished close view is evidence for editing, never a request to zoom again.
+                if max(box.width,box.height) >= 0.65 {
+                    let floor = featured.contains(hit.kind) ? (framing.visibilityRequired.contains(hit.kind) ? 3.8 : 2.8) : 0
+                    let weight = max(floor,rules.composition.weights[hit.kind] ?? 1)
+                    closeSubjects[key] = max(closeSubjects[key] ?? 0, weight)
+                    continue
+                }
                 if let old = subjects[key], old.width*old.height >= box.width*box.height { continue }
                 if subjects.count >= 8 && !featured.contains(hit.kind) { continue }
                 subjects[key] = box
@@ -611,7 +643,7 @@ struct SequenceLabPlan: Sendable {
                           faces:faces, portraitBounds:faces.map { Shot.portrait($0,poses:boxes?.poses ?? []) }, standalone:standalone, aspect:aspect ?? 1,reserve:reserve,
                           action:cue?.label ?? signals.first(where:{ !$0.signalsAccent })?.label,
                           actionSubject:cue?.subject.rawValue ?? pair?.name,protectedBand:band,nativeSize:dimensions,
-                          accentConfidence:confidence,attention:attention,subjects:subjects,
+                          accentConfidence:confidence,attention:attention,closeSubjects:closeSubjects,subjects:subjects,
                           featureKeys:framing.portraitCompanions.union(framing.featuredDetails).map(\.rawValue)
                               .filter { subjects[$0] != nil }.sorted(),protectedDetails:protectedDetails,
                           outlines:oriented?.outlines ?? [],
@@ -1324,6 +1356,7 @@ struct SequenceLabPlan: Sendable {
             vary(&result,memory:&memory)
             editDetails(&result,mode:.story,detail:detail)
             finishPages(&result, map:anthology ? [:] : map, story:true, detail:detail)
+            if direction != nil { result = finalStops(directed(result,window:nil)) }
         }
         return result
     }

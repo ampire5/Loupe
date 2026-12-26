@@ -64,12 +64,25 @@ package actor NativeDetail {
         // Mixed differences reject noise that would otherwise score as sharp.
         // Look for repeated 8-pixel seams in either axis, independent of phase.
         var mixed = 0, variation = 0
+        var edges = 0, halos = 0
+        // Paired overshoot on opposite sides of a strong edge can otherwise
+        // score as fine detail. Require two smaller, reversed gradients.
+        func inspect(_ before:Int,_ a:Int,_ b:Int,_ after:Int) {
+            let jump = b-a, size = abs(jump)
+            guard size >= 40 else { return }
+            edges += 1
+            let left = before-a, right = b-after
+            if left*jump > 0, right*jump > 0, min(abs(left),abs(right)) >= max(6,size/12),
+               max(abs(left),abs(right)) < size/2 { halos += 1 }
+        }
         var columns = [Int](repeating:0,count:side), rows = columns
         for y in 1..<(side-1) {
             for x in 1..<(side-1) {
                 let i = y*stride+x*4
                 let l = luma(i-4), r = luma(i+4), t = luma(i-stride), b = luma(i+stride)
                 let v = luma(i), dx = abs(r-v), dy = abs(b-v)
+                if dx >= 40 && x+2 < side { inspect(l,v,r,luma(i+8)) }
+                if dy >= 40 && y+2 < side { inspect(t,v,b,luma(i+2*stride)) }
                 variation += dx+dy
                 mixed += abs(v-r-b+luma(i+stride+4))
                 columns[x] += dx
@@ -103,7 +116,8 @@ package actor NativeDetail {
             }
             return min(1,worst)
         }
-        let defects = max(noise,blocking(columns),blocking(rows))
+        let ringing = min(1,Double(halos)/Double(max(8,edges))*1.5)
+        let defects = max(noise,blocking(columns),blocking(rows),ringing)
         let detail = gradient > 600 ? min(1,Double(curvature)/Double(gradient)*2.6) : 0.72
         return min(detail,1-0.86*defects)
     }

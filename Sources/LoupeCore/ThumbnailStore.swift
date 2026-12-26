@@ -272,6 +272,7 @@ public actor ThumbnailStore {
     }
 
     var passive = PassiveLibrary()
+    var directorVectors:DirectorCache?
     var activity = CacheActivity.idle
     /// Covers' thumbnail reads in flight (`coverCell`), by number: cancelled when the viewer's current photo needs the
     /// share (`setActivity(.current)`), and made again once the viewer is idle.

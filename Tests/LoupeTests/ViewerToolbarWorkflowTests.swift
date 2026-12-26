@@ -387,3 +387,86 @@ import Testing
         }
     }
 }
+
+extension ViewerToolbarWorkflowTests {
+    @Test func directionDraftIsLocalAndRetainsIndependentWeights() throws {
+        _ = NSApplication.shared
+        var settings = ContextSettings()
+        settings.mode = 1
+        var options = settings.inheritedDirection
+        options.apply(.init(weights:["ball":120]),window:false,both:false)
+        options.apply(.init(weights:["ball":60]),window:true,both:false)
+        settings.direction = options
+        var applied:ContextSettings?
+        let editor = DirectorEditor(settings,keys:["ball"],chain:[],review:nil) { applied = $0 }
+        editor.section.selectedSegment = 3
+        editor.selectSection()
+        editor.motion.selectedSegment = 1
+        editor.motion.sendAction(editor.motion.action,to:editor.motion.target)
+        editor.pace.selectedSegment = 2
+        editor.pace.sendAction(editor.pace.action,to:editor.pace.target)
+        editor.qualityGuard.selectItem(withTitle:"Strict")
+        editor.zoomCeiling.selectItem(withTitle:"125%")
+        editor.zoomCeiling.sendAction(editor.zoomCeiling.action,to:editor.zoomCeiling.target)
+        editor.detail.integerValue = 94
+        editor.creativity.integerValue = 23
+        editor.priority.selectItem(at:2)
+        editor.detail.sendAction(editor.detail.action,to:editor.detail.target)
+        #expect(applied == nil)
+        editor.section.selectedSegment = 1
+        editor.selectSection()
+        #expect(editor.weight.integerValue == 60)
+        editor.weight.integerValue = 155
+        editor.update(editor.weight)
+        editor.commitDraft()
+        var saved = try #require(applied)
+        #expect(saved.cameraMotion == .focus && saved.hold == .long)
+        #expect(saved.activeDirection?.depth == 94 && saved.activeDirection?.creativity == 23)
+        #expect(saved.activeDirection?.profile == .close)
+        #expect(saved.artifactLimit == .strict && saved.zoomCeiling == .modest)
+        #expect(saved.activeDirection?.priorities["ball"] == 155)
+        saved.mode = 2
+        #expect(saved.activeDirection?.priorities["ball"] == 120)
+    }
+
+    @Test func directorControlsUseExactPercentagesAndKeepSeparatePolicies() throws {
+        _ = NSApplication.shared
+        let toolbar = DirectorToolbar()
+        var settings = ContextSettings()
+        settings.mode = 2
+        var direction = settings.inheritedDirection
+        direction.depth = 87
+        direction.creativity = 93
+        direction.apply(.init(weights:["ball":135]),window:false,both:false)
+        direction.apply(.init(weights:["ball":75]),window:true,both:false)
+        settings.direction = direction
+        toolbar.update(settings,name:"A")
+        toolbar.enable(true)
+        #expect(toolbar.detail.integerValue == 87)
+        #expect(toolbar.creativity.integerValue == 93)
+        #expect(toolbar.profile.titleOfSelectedItem == "A")
+        settings.mode = 1
+        toolbar.update(settings,name:"B")
+        toolbar.change = { settings.adjustDirector($0,value:$1) }
+        toolbar.detail.integerValue = 46
+        toolbar.detail.sendAction(toolbar.detail.action,to:toolbar.detail.target)
+        toolbar.creativity.integerValue = 18
+        toolbar.creativity.sendAction(toolbar.creativity.action,to:toolbar.creativity.target)
+        #expect(settings.activeDirection?.depth == 46)
+        #expect(settings.activeDirection?.creativity == 18)
+        #expect(settings.activeDirection?.priorities["ball"] == 75)
+        settings.mode = 2
+        #expect(settings.activeDirection?.priorities["ball"] == 135)
+        settings.mode = 0
+        toolbar.update(settings,name:"B")
+        #expect(toolbar.detail.numberOfTickMarks == 4)
+        #expect(!toolbar.creativity.isEnabled)
+        settings.adjustDirector(.detail,value:3)
+        #expect(settings.detail == .study)
+        settings.mode = ContextSettings.classic
+        toolbar.update(settings,name:"B")
+        #expect(!toolbar.detail.isEnabled)
+        #expect(toolbar.profile.isEnabled)
+        #expect(settings.direction?.depth == 46)
+    }
+}

@@ -175,3 +175,36 @@ extension SequenceLabPlan {
         page.spread = CardSpread(aspect:b.aspect,boxes:b.boxes,crops:page.pageCrops,mask:0,reason:"Held lead")
     }
 }
+
+extension SequenceLabPlan {
+    // Reframe an existing inspection. A loupe must enlarge its target relative
+    // to its actual projected size, including margins on a fitted background.
+    func directedInset(_ draft:Beat,screen:CGSize) -> Beat? {
+        let id = draft.lead
+        guard draft.panels == [id,~id], draft.nativeCell == nil, draft.layout == .standard,
+              draft.cut == nil, draft.destination == nil, draft.inspection,
+              screen.width > 0, screen.height > 0 else { return nil }
+        let shot = shots[id], index = draft.choices[id] ?? 0
+        guard let target = draft.matched[~id] ?? (shot.lenses.indices.contains(index) ? shot.lenses[index] : nil),
+              !target.isEmpty, shot.aspect > 0, shot.legibilityLoss(target) < 0.3 else { return nil }
+        let fit = min(screen.width/shot.aspect,screen.height)
+        let w = screen.width/(fit*shot.aspect), h = screen.height/fit
+        let main = CGRect(x:(1-w)/2,y:(1-h)/2,width:w,height:h)
+        let ratio = target.width*shot.aspect/target.height
+        let shape = abs(ratio-1) < 0.2 ? 1 : min(1.55,max(0.65,ratio))
+        guard let slot = shot.lensFrame(crop:main,screen:screen,preferRight:target.midX < 0.5,anchor:target,shape:shape),
+              let crop = ovalCrop(shot,target:target,size:slot.size,shape:shape,cap:zoom),
+              slot.width*w/(screen.width*crop.width) >= 1.85 else { return nil }
+        let box = CGRect(x:slot.minX/screen.width,y:slot.minY/screen.height,
+                         width:slot.width/screen.width,height:slot.height/screen.height)
+        var page = draft
+        page.matched[~id] = target
+        page.pageCrops = [id:main,~id:crop]
+        page.layout = .framing
+        page.soloFallback = main
+        page.spread = CardSpread(aspect:screen.width/screen.height,
+            boxes:[CGRect(x:0,y:0,width:1,height:1),box],crops:page.pageCrops,mask:38,reason:"Magnified detail")
+        page.editorialNote = "Context and enlarged detail"
+        return page
+    }
+}

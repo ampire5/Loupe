@@ -6,12 +6,19 @@ import LoupeRender
     private weak var viewer: ViewerView?
     private var plan = SequenceLabPlan(shots: [])
     private var indices = [URL:Int]()
+    private(set) var directionSubjects = [String]()
     private(set) var tags = [String]()
     private(set) var multipleSets = false
     private var stages = [String]()
     private var detail = ContextSettings.Detail.balanced
     private var beats = [SequenceLabPlan.Beat]()
     private var replayStart: Int?
+    var review:DirectorReview? {
+        guard !plan.shots.isEmpty else { return nil }
+        let count = viewer?.session.playlist?.files.count ?? plan.shots.count
+        let anchors = mode == 1 ? SequenceLabPlan.WindowSchedule(index:gridIndex,count:count,width:width).anchors : nil
+        return DirectorReview(plan:plan,stages:stages,limit:limit,replay:replayWidth,anchors:anchors,cold:coldAnchors)
+    }
     private var position = 0
     private var elapsed = 0.0
     private var enterFromEnd = false
@@ -23,6 +30,13 @@ import LoupeRender
         didSet { if (preview == nil) != (oldValue == nil) { viewer?.transportChanged() } }
     }
     private var hold: (start:Double,elapsed:Double,rate:Double,span:Double)?
+    private var route:SequenceLabPlan.CameraRoute?
+    private var routeStart = 0.0
+    private var routeRate:Double {
+        guard let route, beats.indices.contains(position) else { return 1 }
+        let minimum = (route.finish == nil ? 3.6 : 6.2) * (viewer?.contextSettings.hold.factor ?? 1)
+        return min(1,max(0.001,duration(position)-routeStart)/minimum)
+    }
     private var readyForMotion = false
     private var continuous = false
     private(set) var playing = false {
@@ -34,9 +48,12 @@ import LoupeRender
         }
         let phase = hold.map { $0.elapsed + max(0, now - $0.start) * $0.rate } ?? elapsed
         return .init(playing: playing, panels: panels, elapsed: phase,
-                     span: hold?.span ?? duration(position), rate: hold?.rate ?? tuning.speed / tuning.dwell,
+                     span: hold?.span ?? duration(position), rate: hold?.rate ?? routeRate * tuning.speed / tuning.dwell,
                      advancing: playing && preview != nil)
     }
+    // Remain in manual control across asynchronous anchor loads. Flow is a
+    // playback preference, not a command to restart on every wheel tick.
+    private var manualTravel = false
     private var preciseTravel = 0.0
     private var width = 7
     private var mode = 1
@@ -180,6 +197,23 @@ import LoupeRender
         let a = start.panels[0].source, b = end.panels[0].source
         return a != b && abs(a.width*b.height-b.width*a.height) < 0.0001
     }
+    // Use real decoded pixels with deterministic neutral subject metadata.
+    func auditCameraSetup() {
+        pause()
+        let id = beats[position].lead
+        var shots = plan.shots
+        shots[id].subjects = ["ball":CGRect(x:0.31,y:0.38,width:0.12,height:0.16)]
+        shots[id].attention = ["ball":1]
+        plan = SequenceLabPlan(shots:shots,direction:.init(enabled:true))
+        var single = SequenceLabPlan.Beat(lead:id,panels:[id],seconds:5,chapter:"Test")
+        single.originalFrames = [id]
+        single.directedFraming = true
+        beats = [single]
+        position = 0
+        elapsed = 0
+        show(transition:false)
+    }
+
     var auditElapsed: Double { elapsed }
     var auditReady:Bool { readyForMotion }
     var auditRetained:Int { sharp.values.reduce(0){ $0 + $1.byteCount } }
@@ -296,7 +330,7 @@ import LoupeRender
         if mode == 2 { restoreStoryURL = list.current }
         width = view.contextSettings.width
         stages = view.contextSettings.stages
-        detail = view.contextSettings.detail
+        detail = view.contextSettings.planningDetail
         let options = view.montageOptions
         tuning = options.tuning
         reversedLayout = options.flipped
@@ -373,6 +407,7 @@ import LoupeRender
         let projection = bounds.size
         let windowed = mode == 1
         let options = view.contextSettings
+        let zoomGuard = view.detailLimit
         let coldVisits = Set(schedule.anchors.compactMap { coldAnchors.contains($0+1) ? $0+1 : nil })
         let priorStamps = indexedStamps
         let retained = windowed && !invalidateAnalysis && !staleAnalysis ? (previousShots + plan.shots).filter {
@@ -420,9 +455,16 @@ import LoupeRender
             }
             #endif
             let tags = Set(plan.shots.flatMap(\.tags)).sorted()
+            var keys = Set<String>()
+            for shot in plan.shots {
+                keys.formUnion(shot.subjects.keys)
+                keys.formUnion(shot.closeSubjects.keys)
+            }
             var map = [URL:Int]()
             for (i,shot) in plan.shots.enumerated() { map[shot.url] = i }
             var prepared = SequenceLabPlan.WindowScript()
+            plan.zoomGuard = zoomGuard
+            plan.direction = options.activeDirection
             plan.editorial = options.referenceDirector != true
             plan.coverage = options.coverage
             plan.closeRate = options.closeRate
@@ -437,15 +479,15 @@ import LoupeRender
             plan.zoom = max(1,camera.maximumFitScale)*magnification
             if windowed {
                 guard let script = try? await plan.windowScript(anchors:schedule.anchors,width:options.width,
-                    limit:cap,detail:options.detail,coldAnchors:coldVisits) else { return }
+                    limit:cap,detail:options.planningDetail,coldAnchors:coldVisits) else { return }
                 prepared = script
             }
             let multiple = !windowed && plan.spansFolders
-            await self?.ready(plan, map, tags, prepared, multiple, list.stamps)
+            await self?.ready(plan, map, tags, keys.sorted(), prepared, multiple, list.stamps)
         }
     }
 
-    private func ready(_ result: SequenceLabPlan, _ map: [URL:Int], _ names: [String], _ prepared: SequenceLabPlan.WindowScript, _ multiple:Bool, _ stamps:[URL:FileStamp]) {
+    private func ready(_ result: SequenceLabPlan, _ map: [URL:Int], _ names: [String], _ subjects:[String], _ prepared: SequenceLabPlan.WindowScript, _ multiple:Bool, _ stamps:[URL:FileStamp]) {
         guard !Task.isCancelled else { return }
         loading = false
         indexing = nil
@@ -471,6 +513,7 @@ import LoupeRender
         updateProjection()
         indices = map
         multipleSets = multiple
+        directionSubjects = subjects
         tags = names
         viewer?.contextOptionsChanged?()
         rebuild()
@@ -512,7 +555,7 @@ import LoupeRender
         direction = enterFromEnd ? -1 : 1
         gridIndex = list.index
         anchor = list.current
-        playing = continuous
+        playing = continuous && !manualTravel
         if loading || indices[list.current].flatMap({ scripts[$0] }) == nil {
             load(list)
         } else { rebuild() }
@@ -590,19 +633,21 @@ import LoupeRender
 
     func configure(_ settings: ContextSettings) {
         includesReplay = settings.bestMoments
-        let editing = plan.editorial != (settings.referenceDirector != true) || plan.coverage != settings.coverage || plan.mix != settings.mix || plan.accent != settings.accent
+        let editing = plan.direction != settings.activeDirection || plan.editorial != (settings.referenceDirector != true) || plan.coverage != settings.coverage || plan.mix != settings.mix || plan.accent != settings.accent
             || plan.closeRate != settings.closeRate || plan.nativeRate != settings.nativeRate
+        if let viewer { plan.zoomGuard = viewer.detailLimit }
+        plan.direction = settings.activeDirection
         plan.editorial = settings.referenceDirector != true
         plan.coverage = settings.coverage
         plan.closeRate = settings.closeRate
         plan.nativeRate = settings.nativeRate
-        let resize = width != settings.width || detail != settings.detail || editing
+        let resize = width != settings.width || detail != settings.planningDetail || editing
         plan.mix = settings.mix
         plan.accent = settings.accent
         let changedThemes = stages != settings.stages
         if resize || changedThemes { detailHistory.resetEdit() }
         width = settings.width
-        detail = settings.detail
+        detail = settings.planningDetail
         stages = settings.stages
         if resize && (mode == 1 || loading), let list = viewer?.session.playlist { load(list); return }
         guard !loading else { return }
@@ -690,6 +735,7 @@ import LoupeRender
     func playHighlights() {
         guard mode == 2 else { return }
         pause()
+        manualTravel = false
         if let start = replayStart {
             position = start
             elapsed = 0
@@ -707,6 +753,7 @@ import LoupeRender
         guard viewer?.contextCinemaEnabled == true else { pause(); return }
         if playing { pause(); drawBeat(animated:false) }
         else if mode == 2, position == beats.count-1, beats.indices.contains(position), elapsed >= duration(position) {
+            manualTravel = false
             position = 0
             elapsed = 0
             playing = true
@@ -717,12 +764,13 @@ import LoupeRender
     }
 
     func scrub(_ seconds:Double) {
-        pause()
+        takeManualControl()
         seek(seconds * tuning.speed / tuning.dwell, wrapping:continuous && mode == 1)
     }
 
     func resume(velocity:Double = 1) {
         guard viewer?.contextMotionAllowed == true else { return }
+        manualTravel = false
         if !playing {
             playing = true
             viewer?.onSmartZoomChanged?()
@@ -730,8 +778,24 @@ import LoupeRender
         guard readyForMotion, !loading, beats.indices.contains(position), preview == nil else { return }
         let span = duration(position)
         let beat = beats[position]
-        let moving = (mode == 2 && (!beat.replay || beat.cameraTarget != nil)) || beat.destination != nil || velocity != 1
-        if elapsed >= span { elapsed = 0; drawBeat(animated:false) }
+        if elapsed >= span { elapsed = 0; route = nil; drawBeat(animated:false) }
+        let motion = viewer?.contextSettings.cameraMotion ?? .explore
+        if route == nil, beat.directedFraming, !beat.replay, preset == nil, framing[beat.lead] == nil,
+           let submitted, submitted.sources == [beat.lead], let tile = submitted.frame.panels.first {
+            let shot = plan.shots[beat.lead]
+            if let image = shot.nativeSize ?? sourceSizes[shot.url] {
+                routeStart = elapsed
+                route = plan.cameraRoute(beat,from:tile.source,pixels:tile.rect.size,image:image,motion:motion) {
+                    detailHistory.loss(grid:shot.gridNumber,step:position,url:shot.url,target:$0)
+                }
+                if route != nil { refine(ids:submittedKeys,tiles:submitted.frame.panels) }
+            }
+        }
+        let legacy = !beat.directedFraming && (mode == 2 || beat.destination != nil)
+        let moving = route != nil || legacy || (beat.replay && beat.cameraTarget != nil) || velocity != 1
+        // Stretch only an actual move. Keep the edit clock in its original
+        // units so seeking and pause/resume use the same timeline.
+        let rate = routeRate
         let start = CACurrentMediaTime()
         if !moving { hold = (start,elapsed,tuning.speed/tuning.dwell,span) }
         var previous = 0.0
@@ -742,7 +806,7 @@ import LoupeRender
                       viewer?.contextMotionAllowed == true, viewer?.isCovered() == false else { pause(); return }
                 let t = CACurrentMediaTime()-start
                 let time = t+(velocity-1)*0.22*(1-exp(-t/0.22))
-                elapsed = min(span,max(0,elapsed + (time-previous)*tuning.speed/tuning.dwell))
+                elapsed = min(span,max(0,elapsed + (time-previous)*rate*tuning.speed/tuning.dwell))
                 previous = time
                 if elapsed >= span {
                     hold = nil
@@ -787,8 +851,15 @@ import LoupeRender
         return true
     }
 
-    func step(_ direction: Int) {
+    private func takeManualControl() {
+        if !manualTravel { viewer?.interruptContextTransition() }
+        manualTravel = true
         pause()
+    }
+
+    func step(_ direction: Int, manual:Bool = false) {
+        if manual { takeManualControl() }
+        else { manualTravel = false; pause() }
         if loading || (beats.isEmpty && indexing != nil) {
             pendingStep = direction.signum()
             return
@@ -797,7 +868,7 @@ import LoupeRender
         self.direction = direction.signum()
         let next = position + self.direction
         if beats.indices.contains(next) {
-            if mode == 1 { playing = continuous }
+            if mode == 1 { playing = continuous && !manualTravel }
             position = next
             // Land on the readable part of a cut. Continuous input can seek
             // back into the handoff, including the first instant of the shot.
@@ -805,7 +876,7 @@ import LoupeRender
             show()
         } else if mode == 1 {
             viewer?.session.go(by: direction.signum())
-            if continuous { resume() }
+            if continuous && !manualTravel { resume() }
         } else {
             elapsed = direction > 0 ? duration(position) : 0
             drawBeat(animated: false)
@@ -813,13 +884,13 @@ import LoupeRender
     }
 
     func travel(_ points: Double, began: Bool) {
-        pause()
+        takeManualControl()
         if began { preciseTravel = 0 }
         preciseTravel += points
         if mode == 2 {
             seek(points / 145 * tuning.speed / tuning.dwell)
         } else if abs(preciseTravel) >= 55 {
-            step(preciseTravel > 0 ? 1 : -1)
+            step(preciseTravel > 0 ? 1 : -1,manual:true)
             preciseTravel.formTruncatingRemainder(dividingBy: 55)
         }
     }
@@ -929,6 +1000,7 @@ import LoupeRender
     override func layout() {
         super.layout()
         if bounds.size != framingSize {
+            route = nil
             framingSize = bounds.size
             framing.removeAll()
         }
@@ -942,11 +1014,16 @@ import LoupeRender
                               limit:viewer.detailLimit,refresh:refresh)
     }
 
-    func refreshZoomGuard() {
+    func refreshZoomGuard(refreshSamples:Bool = true) {
+        if let viewer { plan.zoomGuard = viewer.detailLimit }
         guard readyForMotion, !loading, beats.indices.contains(position), let viewer, !bounds.isEmpty else { return }
-        prepareGuard(viewer,refresh:true)
+        let restart = playing
+        if restart { pause() }
+        route = nil
+        prepareGuard(viewer,refresh:refreshSamples)
         stageRegion(regionRequest(beats[position]),visible:true)
         drawBeat(animated:false)
+        if restart { resume() }
     }
 
     func refreshReport() { if readyForMotion { drawBeat(animated:false) } }
@@ -1091,9 +1168,10 @@ import LoupeRender
     }
 
     private func show(transition:Bool = true) {
-        let animate = transition
+        let animate = transition && !manualTravel
         stopClock()
         readyForMotion = false
+        route = nil
         submitted = nil
         preset = nil
         warm?.cancel()
@@ -1104,7 +1182,7 @@ import LoupeRender
             pendingStep = 0
             pendingTravel = 0
             let previous = position
-            if stepBy != 0 { step(stepBy) } else { seek(travel) }
+            if stepBy != 0 { step(stepBy,manual:manualTravel) } else { seek(travel) }
             if previous != position || loading { return }
         }
         if let viewer, !bounds.isEmpty { prepareGuard(viewer,refresh:false) }
@@ -1542,6 +1620,9 @@ import LoupeRender
         let offset = beat.replay ? replayStart ?? 0 : 0
         var report = ContextReadout(replay:beat.replay,step:position+1-offset,
                                     total:beat.replay ? beats.count-offset : replayStart ?? beats.count)
+        let displayed = plan.shots[beat.lead]
+        report.leadIndex = displayed.gridNumber-1
+        report.leadSize = displayed.nativeSize ?? sourceSizes[displayed.url]
         var mirror = reversedLayout != (mode == 1 && ids.count == 2 && layout == .standard &&
             beat.cut == nil && plan.shots[beat.lead].gridNumber.isMultiple(of:2))
         if layout.overlay && !layout.customSpread, let subject = plan.shots[beat.lead].interaction ?? plan.shots[beat.lead].focus {
@@ -1577,7 +1658,7 @@ import LoupeRender
             var scale = min(fill,max(fit,cap))
             if let f = focus, !f.isEmpty {
                 let safe = min(frame.width/(iw*f.width),frame.height/(ih*f.height)) * 0.87
-                let close = beat.detailSource == id || (beat.inspection && j > 0) || id < 0 || ((mode == 2 || j == 0) && (position-j+variation) % 2 == 1 && !ids.contains(~id))
+                let close = beat.wantsDetail(id,cell:j,mode:mode,position:position,variation:variation,ids:ids)
                 let wanted = close ? safe : max(fill,fit * 1.12)
                 scale = max(fit,min(safe,wanted,cap))
             }
@@ -1586,7 +1667,7 @@ import LoupeRender
                 iw > ih && frame.width/iw <= fit*1.4 {
                 scale = frame.width/iw
             }
-            if mode == 2 && j == 0 && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            if !beat.directedFraming && mode == 2 && j == 0 && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                 scale = fit + (scale - fit) * (0.5 - 0.5*cos(.pi*fraction))
             }
             if let preset {
@@ -1612,6 +1693,10 @@ import LoupeRender
             if let manual = framing[id] {
                 normalized = manual
                 scale = frame.width/(iw*manual.width)
+            } else if preset == nil && beat.originalFrames.contains(id) {
+                scale = fit
+                let dx = frame.width/(iw*fit), dy = frame.height/(ih*fit)
+                normalized = CGRect(x:(1-dx)/2,y:(1-dy)/2,width:dx,height:dy)
             } else if preset == nil {
                 let safe: CGRect
                 if ids.count == 1, !excluded.isEmpty, let fallback = beat.soloFallback,
@@ -1660,7 +1745,7 @@ import LoupeRender
                     camera.destination = shot.detailCrop(target,in:frame.size,zoom:ceiling,imageAspect:iw/ih)
                     normalized = camera.cameraCrop(from:safe,phase:max(0,(fraction-0.16)/0.78))
                     scale = frame.width/(iw*normalized.width)
-                } else if mode == 1, j == 0, elapsed > 0, viewer.contextMotionAllowed,
+                } else if !beat.directedFraming, mode == 1, j == 0, elapsed > 0, viewer.contextMotionAllowed,
                    ids == beat.panels, beat.destination != nil {
                     // The catalog may not yet know the native aspect, or the
                     // window may have resized since the reel was indexed.
@@ -1685,8 +1770,26 @@ import LoupeRender
                     scale = frame.width/(iw*safe.width)
                 }
             }
+            // The samples are frozen on entry. Moving seams, overlays registered
+            // to a silhouette and manually framed cells must keep their geometry.
+            if preset == nil, framing[id] == nil, !layout.customSpread,
+               viewer.detailLimit.level != .off, let native, scale > fit {
+                let focus = focus ?? normalized.intersection(CGRect(x:0,y:0,width:1,height:1))
+                let originalLoss = detailHistory.loss(grid:plan.shots[beat.lead].gridNumber,step:position,
+                                              url:shot.url,target:focus)
+                let loss = shot.zoomLoss(focus,native:originalLoss)
+                let pixels = CGSize(width:frame.width*backing,height:frame.height*backing)
+                let proposed = normalized
+                normalized = viewer.detailLimit.adjusted(proposed,image:native,pixels:pixels,loss:loss ?? 0)
+                report.zoomGuard.record(cell:j,planned:proposed,shown:normalized,image:native,pixels:pixels,loss:loss)
+                scale = frame.width/(iw*normalized.width)
+            }
+            if let route, j == 0, preset == nil, framing[id] == nil, viewer.contextMotionAllowed {
+                normalized = route.crop(at:(elapsed-routeStart)/max(0.001,duration(position)-routeStart))
+                scale = frame.width/(iw*normalized.width)
+            }
             if j == 0 { plannedLead = MontageTile(rect:destination,source:normalized) }
-            // Compare the intended shots before applying the display limit.
+            // Compare the magnification the viewer will actually see.
             // Reflow once without an inset that only shrinks the same image.
             if id < 0, layout != .parallel, beat.spread?.mask != 38, limit == 0, preset == nil, framing[id] == nil,
                let main = plannedLead, Self.redundantInsert(main:main,rect:destination,crop:normalized,target:focus) {
@@ -1697,19 +1800,12 @@ import LoupeRender
                 drawBeat(animated:animated,excluded:excluded.union([id]),refining:refining)
                 return
             }
-            // The samples are frozen on entry. Moving seams, overlays registered
-            // to a silhouette and manually framed cells must keep their geometry.
-            if preset == nil, framing[id] == nil, !layout.customSpread,
-               viewer.detailLimit.level != .off, let native, let focus, scale > fit {
-                let loss = detailHistory.loss(grid:plan.shots[beat.lead].gridNumber,step:position,
-                                              url:shot.url,target:focus)
-                let pixels = CGSize(width:frame.width*backing,height:frame.height*backing)
-                let proposed = normalized
-                normalized = viewer.detailLimit.adjusted(proposed,image:native,pixels:pixels,loss:loss ?? 0)
-                report.zoomGuard.record(cell:j,planned:proposed,shown:normalized,image:native,pixels:pixels,loss:loss)
-                scale = frame.width/(iw*normalized.width)
-            }
             var tile = MontageTile(rect:destination,source:normalized)
+            if beat.mirrorSides, ids.count == 3, !layout.overlay, !layout.isFilm,
+               let key = beat.theme, let subject = shot.subjects[key],
+               abs(destination.midX-bounds.width/2) > bounds.width*0.20 {
+                tile.mirrorImage = (subject.midX-normalized.midX)*(destination.midX-bounds.width/2) > 0
+            }
             if j == 1, layout.customSpread, let spread = beat.spread {
                 if let matte = spread.matte { tile.boundary = matte.bits }
                 else if spread.curve.count == 33 { tile.boundary = spread.curve.withUnsafeBytes { Data($0) } }
@@ -1789,10 +1885,16 @@ import LoupeRender
             report.caption = .context(beat, event: plan.events[plan.shots[beat.lead].gridNumber],
                                       layout: layout, tiles: tiles, seconds: duration(position) * tuning.dwell / tuning.speed)
         }
+        if let route {
+            let time = routeStart + max(0,duration(position)-routeStart)/routeRate
+            report.caption?.seconds = time*tuning.dwell/tuning.speed
+            let note = route.finish == nil ? "Camera · One subject" : "Camera · Two subjects"
+            if report.caption?.notes.last != note { report.caption?.notes.append(note) }
+        }
         if viewer.contextDebug { report.panels += report.caption?.notes ?? [] }
         if viewer.contextDebug, mode == 2, !beat.chapter.isEmpty {
             report.panels.append((multipleSets ? "Theme · " : "Scene · ") + beat.chapter + " · " + layout.rawValue)
-            report.panels.append((beat.chapterRole ?? "Detail") + String(format:" · %.1f s",duration(position)*tuning.dwell/tuning.speed))
+            report.panels.append((beat.chapterRole ?? "Detail") + String(format:" · %.1f s",report.caption?.seconds ?? duration(position)*tuning.dwell/tuning.speed))
         }
         if viewer.contextDebug, let event = plan.events[plan.shots[beat.lead].gridNumber] {
             report.panels.append("Arc \(event.scene+1) · " + event.role + (event.phase.map { " · " + $0.rawValue } ?? "") + (event.climax ? " · Climax" : ""))
@@ -1832,6 +1934,9 @@ import LoupeRender
             let crop = tile.source
             guard crop.width > 0, crop.height > 0 else { continue }
             var end = mode == 1 && playing && id == ids.first ? beats[position].destination ?? crop : crop
+            if let route, id == ids.first {
+                end = [route.focus,route.finish ?? route.focus].min { $0.width < $1.width } ?? crop
+            }
             if beats[position].replay, let target = beats[position].cameraTarget {
                 end = plan.shots[source].detailCrop(target,in:tile.rect.size,zoom:maximumZoom*tuning.zoom)
             }
@@ -2066,6 +2171,7 @@ extension SequenceLab {
               frame.entry.isEmpty else { return }
         let tile = frame.panels[j]
         frame.panels[j] = MontageTile(rect:tile.rect,source:patch.source)
+        frame.panels[j].mirrorImage = tile.mirrorImage
         sources[j] = patch.image
     }
 

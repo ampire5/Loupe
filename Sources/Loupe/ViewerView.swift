@@ -492,6 +492,19 @@ import UniformTypeIdentifiers
 
     private var lastSingleIndex: Int?
     private var singleTravel: CGFloat = 0
+    // Consumed when the newly requested photo reaches the montage, even if
+    // its texture arrives after the wheel event has returned.
+    private var singleWheelOrigin:URL?
+    private var wheelControlsSingle:Bool {
+        MissionWorkspace.contextEditorEnabled && contextSettings.mode == 0 &&
+        session.smartZoom.mode != .off && usesMontage
+    }
+    private func beginSingleWheelStep() {
+        guard wheelControlsSingle else { return }
+        singleWheelOrigin = session.playlist?.current
+        montage.pause()
+        renderLoop.endContextTransition()
+    }
 
     func singleCaption(_ sample: MontageReadout) -> DirectorCaption? {
         guard contextSettings.mode == 0, session.entry?.url == session.playlist?.current,
@@ -558,6 +571,10 @@ import UniformTypeIdentifiers
                           nativeLosses: contextSettings.mode == 0 && MissionWorkspace.contextEditorEnabled
                               ? session.playlist.map { eventIndex.singleQuality($0,cache:session.cache) } ?? [] : [],
                           boxes: { session.subjectBoxes(url) }, analyze: montageScene)
+        if let origin = singleWheelOrigin, origin != url, session.playlist?.current == url {
+            singleWheelOrigin = nil
+            if montage.pending { montage.pause() }
+        }
         if let list = session.playlist, list.current == url, !montage.singleFrames.isEmpty {
             if lastSingleIndex == list.index+1 { _ = montage.stepSingle(montage.singleFrames.count-1) }
             lastSingleIndex = list.index
@@ -764,6 +781,8 @@ import UniformTypeIdentifiers
     private(set) var contextReport: ContextReadout?
     var contextMultipleSets: Bool { contextCanvas?.multipleSets == true }
     var contextEditTitle: String { contextMultipleSets ? "Compilation" : "Story" }
+    var directionReview:DirectorReview? { contextCanvas?.review }
+    var directionSubjects:[String] { contextCanvas?.directionSubjects ?? [] }
     var contextTags: [String] { contextCanvas?.tags ?? [] }
     var contextDebug = false {
         didSet { if contextDebug != oldValue { contextCanvas?.refreshReport(); reportSingle() } }
@@ -796,14 +815,16 @@ import UniformTypeIdentifiers
     func configureContext(_ settings: ContextSettings, remember: Bool = true) {
         guard settings != contextSettings else { return }
         let switching = settings.mode != contextSettings.mode
-        let geometryChanged = settings.referenceDirector != contextSettings.referenceDirector
+        let geometryChanged = settings.direction != contextSettings.direction
+            || settings.referenceDirector != contextSettings.referenceDirector
             || settings.coverage != contextSettings.coverage || settings.width != contextSettings.width || settings.detail != contextSettings.detail
             || settings.closeRate != contextSettings.closeRate || settings.nativeRate != contextSettings.nativeRate
             || settings.mix != contextSettings.mix || settings.accent != contextSettings.accent
         let shapeChanged = settings.shape != contextSettings.shape
         let replayChanged = settings.bestMoments != contextSettings.bestMoments
-        let guardChanged = settings.artifactLimit != contextSettings.artifactLimit
-        let preferencesChanged = guardChanged || geometryChanged || shapeChanged || replayChanged || settings.hold != contextSettings.hold
+        let guardChanged = settings.artifactLimit != contextSettings.artifactLimit || settings.zoomCeiling != contextSettings.zoomCeiling
+        let playbackChanged = settings.cameraMotion != contextSettings.cameraMotion || settings.hold != contextSettings.hold
+        let preferencesChanged = playbackChanged || guardChanged || geometryChanged || shapeChanged || replayChanged
         let timelineChanged = geometryChanged || replayChanged || settings.stages != contextSettings.stages
         contextSettings = settings
         if remember && preferencesChanged && MissionWorkspace.contextEditorEnabled {
@@ -813,7 +834,7 @@ import UniformTypeIdentifiers
         if switching { lastSingleIndex = nil; setPhotoContext(settings.mode, remember: remember) }
         else {
             if timelineChanged { contextCanvas?.configure(settings) }
-            else if guardChanged {
+            else if guardChanged || playbackChanged {
                 contextCanvas?.refreshZoomGuard()
                 if settings.mode == 0, let url = montage.owner {
                     montage.updateGuard(detailLimit,latest:eventIndex.refreshSingleQuality(url))
@@ -987,6 +1008,10 @@ import UniformTypeIdentifiers
     var auditCorrectedURLs:[URL] { contextColors.compactMap { $0.cube == nil ? nil : $0.url } }
     #endif
     private var contextColors = [ShownColor<ColorLUT>]()
+    func interruptContextTransition() {
+        renderLoop.endContextTransition()
+    }
+
     func presentContext(_ canvas: SequenceLab, frame: MontageFrame, images: [TiledImage], urls:[URL],
                         owner: URL, direction: Int, animated: Bool) {
         guard canvas === contextCanvas, !didTearDown, let image = images.first,
@@ -1064,6 +1089,7 @@ import UniformTypeIdentifiers
         }
         resetContinuousZoom()
         lastSingleIndex = nil
+        singleWheelOrigin = nil
         singleTravel = 0
         endRMBZoom()
         panelPan = nil
@@ -1380,7 +1406,7 @@ import UniformTypeIdentifiers
 
     /// Physical pixels per point of the window the view is in.
     private var pixelPitch = DetailLimit().pitch
-    var detailLimit:DetailLimit { DetailLimit(level:contextSettings.artifactLimit ?? .normal,pitch:pixelPitch) }
+    var detailLimit:DetailLimit { DetailLimit(level:contextSettings.artifactLimit ?? .normal,pitch:pixelPitch,ceiling:contextSettings.zoomCeiling ?? .automatic) }
     private var backing: CGFloat { window?.backingScaleFactor ?? 1 }
 
     /// Event location in the transform's space: physical pixels, origin top-left, y down.
@@ -1551,7 +1577,7 @@ import UniformTypeIdentifiers
                 let next = Settings.shared.config.wheelDirection.isNext(deltaY: dy, invertedFromDevice: event.isDirectionInvertedFromDevice)
                 if precise && (!phase.isEmpty || !momentum.isEmpty) {
                     contextCanvas.travel(next ? abs(dy) : -abs(dy), began: phase.contains(.began))
-                } else { contextCanvas.step(next ? 1 : -1) }
+                } else { contextCanvas.step(next ? 1 : -1,manual:true) }
             }
             return
         }
@@ -1564,7 +1590,9 @@ import UniformTypeIdentifiers
             if abs(singleTravel) >= 55 {
                 let step = singleTravel > 0 ? 1 : -1
                 singleTravel.formTruncatingRemainder(dividingBy:55)
-                if !stepSingle(step) { _ = session.go(by:step, beforeMove:cancelCinematicRoute) }
+                if !stepSingle(step) {
+                    _ = session.go(by:step) { beginSingleWheelStep(); cancelCinematicRoute() }
+                }
             }
             return
         }
@@ -1659,9 +1687,10 @@ import UniformTypeIdentifiers
         wakeWheelLink()
         let step = down ? 1 : -1
         if stepSingle(step) { return }
-        let motion = photoStep(.wheel, at: event.timestamp, repeated: !momentum.isEmpty, direction: step)
+        let motion = wheelControlsSingle ? PhotoStepMotion() : photoStep(.wheel, at: event.timestamp, repeated: !momentum.isEmpty, direction: step)
         let wait = Settings.shared.config.wheelStep
         let moved = session.go(by: step, wait: wait, transition: motion.transition, cinematic: motion.cinematic) {
+            beginSingleWheelStep()
             invalidateSmartZoomRequest()
             stopInertiaAtZoomTarget()
         }
@@ -2528,10 +2557,15 @@ import UniformTypeIdentifiers
         cursorAutohide.activity()
     }
 
+    private func refreshDisplayLimit() {
+        contextCanvas?.refreshZoomGuard(refreshSamples:false)
+        if contextSettings.mode == 0 { montage.updateGuard(detailLimit) }
+    }
     @objc private func windowDidChangePhotoScreen(_ notification: Notification) {
         pixelPitch = DetailLimit.pitch(on:window?.screen)
         cancelPhotoTransition()
         renderLoop.invalidatePhotoTransitionOutput()
+        refreshDisplayLimit()
     }
 
     @objc private func windowWillChangeFullScreen(_ notification: Notification) {
@@ -4557,6 +4591,7 @@ import UniformTypeIdentifiers
         super.viewDidChangeBackingProperties()
         pixelPitch = DetailLimit.pitch(on:window?.screen)
         syncDrawableSize()
+        refreshDisplayLimit()
     }
 
     /// The backing scale the render loop last got (`syncDrawableSize`); 0 before the first.

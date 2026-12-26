@@ -191,6 +191,7 @@ extension PassiveLibraryTests {
         let rows = try await ThumbnailStore.missingPreviews(path, seed: id, providers: [], passes: passes, classify: false)
         let file = try #require(rows.first)
         #expect(file.passes.map(\.key) == [passes[1].key])
+        #expect(!file.missing && file.needsPreview)
         try db.subjectIndex.savePreview(file, results: [(passes[1], [])])
         #expect(try db.subjectIndex.primaryHits(id, pass: passes[0]) == [hit])
         #expect(try db.subjectIndex.primaryHits(id, pass: passes[1]) == [])
@@ -381,5 +382,34 @@ extension PassiveLibraryTests {
         #expect(abs(sharp.light-soft.light) < 5)
         #expect(soft.edge < sharp.edge)
         #expect(soft.penalty(relativeTo:sharp) > 0.1)
+    }
+}
+
+struct DirectorCacheTests {
+    @Test func invalidationAndRegionalLookup() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
+        defer { try? FileManager.default.removeItem(at:dir) }
+        let cache = try DirectorCache(path:dir.appending(path:"catalog").path)
+        let file = ThumbnailStore.File(id:12,size:200,modified:3,catalog:"a",name:"a.jpg",missing:false,missingProviders:[],passes:[])
+        try cache.save(file,Data([0]))
+        #expect(try cache.read(12,"a",3,200) == nil)
+        var bytes = Data(repeating:0,count:DirectorGrid.length)
+        bytes[1] = 60
+        bytes[1024] = 1
+        bytes[1024+255*384+1] = 50
+        try cache.save(file,bytes)
+        #expect(try cache.read(12,"a",3,200,check:true) != nil)
+        #expect(try cache.read(12,"b",3,200) == nil)
+        #expect(try cache.read(12,"a",4,200) == nil)
+        #expect(try cache.read(12,"a",3,201) == nil)
+        let data = try #require(try cache.read(12,"a",3,200))
+        let grid = DirectorGrid(bytes:data)
+        let a = grid.sample(["ball":CGRect(x:0,y:0,width:0.05,height:0.05)])
+        let b = grid.sample(["ball":CGRect(x:0.97,y:0.97,width:0.05,height:0.05)])
+        #expect(a.similarity(b,theme:"ball").scene == 1)
+        #expect(a.similarity(b,theme:"ball").local == 0)
+        #expect(a.similarity(a,theme:"ball").local == 1)
+        #expect(a.similarity(b,theme:"dog").local == nil)
     }
 }

@@ -792,6 +792,12 @@ extension SequenceLabTests {
                 pixels:CGSize(width:cell,height:cell),loss:loss)
         }
         #expect(result(.off) == crop)
+        #expect(result(.normal,side:2000,loss:0).width > crop.width)
+        #expect(result(.normal,cell:400,side:2000,loss:0) == crop)
+        let limited = DetailLimit(ceiling:.native).adjusted(crop,image:CGSize(width:4000,height:4000),
+                                                           pixels:CGSize(width:2100,height:2100),loss:0)
+        #expect(abs(limited.width-0.525) < 0.0001)
+        #expect(limited.contains(crop))
         #expect(result(.normal,loss:0.1) == crop)
         #expect(result(.normal,cell:500) == crop)
         #expect(result(.normal,side:12000) == crop)
@@ -831,8 +837,10 @@ extension SequenceLabTests {
         var settings = ContextSettings.load(from:defaults)
         #expect(settings.artifactLimit == nil)
         settings.artifactLimit = .strict
+        settings.zoomCeiling = .modest
         settings.save(to:defaults)
         #expect(ContextSettings.load(from:defaults).artifactLimit == .strict)
+        #expect(ContextSettings.load(from:defaults).zoomCeiling == .modest)
         let data = try JSONEncoder().encode(settings)
         #expect(try JSONDecoder().decode(ContextSettings.self,from:data).artifactLimit == .strict)
     }

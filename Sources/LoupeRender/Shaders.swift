@@ -529,6 +529,7 @@ enum Shaders {
                                 texture2d_array<float, access::sample> grainTexture) {
         constexpr sampler sampleTile(coord::pixel, address::clamp_to_edge, filter::linear);
         float2 uv = panel.source.xy + (position - panel.rect.xy) * (panel.source.zw / panel.rect.zw);
+        if (panel.pad != 0) uv.x = 2.0 * panel.source.x + panel.source.z - uv.x;
         if (lead && any(info.axes != 0.0)) {
             // Reflect only the far half-space, before orientation and tile selection.
             float2 side = sign(info.axes);

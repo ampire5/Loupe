@@ -25,7 +25,7 @@ struct DirectorCaption: Equatable {
     }
 
     func hint(mode: String, settings: ContextSettings, tuning: MontageTuning) -> String {
-        var lines = [title, description, mode + " · " + settings.detail.title]
+        var lines = [title, description, mode + " · " + settings.planningDetail.title]
         lines += notes
         if reach > 0 { lines.append("Context · \(reach) photos") }
         lines.append("Mix · " + settings.mix.rawValue + " · " + settings.accent.rawValue)

@@ -633,6 +633,18 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         }
     }
 
+    // Discard both pending intent and an already submitted dissolve. A new
+    // montage step may have the same URL as the old one.
+    func endContextTransition() {
+        changeIfNeeded { s in
+            guard s.pages.montage != nil else { return false }
+            s.transition = nil
+            s.transitionRetries = 0
+            s.transitionEpoch &+= 1
+            return true
+        }
+    }
+
     func cancelPhotoTransition(generation: UInt64) {
         changeIfNeeded { s in
             guard s.transition?.generation == generation else { return false }

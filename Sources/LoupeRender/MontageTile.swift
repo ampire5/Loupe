@@ -9,6 +9,7 @@ public struct MontageTile: Equatable, Sendable {
     public let rect: CGRect
     public let source: CGRect
     package var boundary:Data?
+    package var mirrorImage = false
     package var subjectPreview:ForegroundMap?
     package var diagnosticCrop:CGRect?
     package var diagnosticBoxes:[CGRect] = []

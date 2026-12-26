@@ -53,6 +53,9 @@ import LoupeCore
     private var usesCompactZoom = false
 
     private var status = ImageStatus()
+    #if DEBUG
+    var auditStatus:ImageStatus { status }
+    #endif
     private var heightConstraint: NSLayoutConstraint!
     /// `stats-bar-rows`.
     private var rows = Config().statsBarRows

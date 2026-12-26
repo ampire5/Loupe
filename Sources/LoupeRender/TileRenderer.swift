@@ -377,7 +377,7 @@ public final class TileRenderer {
                 rect: SIMD4(Float(rect.minX), Float(rect.minY), Float(rect.width), Float(rect.height)),
                 source: SIMD4(Float(crop.minX), Float(crop.minY), Float(crop.width), Float(crop.height)),
                 extent: frame.orientedExtent, levelSize: SIMD2(Float(levelSize.width), Float(levelSize.height)),
-                orient: frame.orient, shift: frame.shift, columns: UInt32(frame.columns),
+                orient: frame.orient, shift: frame.shift, columns: UInt32(frame.columns), pad: panel.mirrorImage ? 1 : 0,
                 backdrop: transparencyParams(frame), grain: grain)
             uniforms.append(data)
             frames.append(frame)

@@ -178,7 +178,8 @@ extension SequenceLabPlan {
                 var output = composition
                 for (j,target) in selected.enumerated() {
                     let i = tiles.count-count+j, tile = tiles[i]
-                    let loss = nativeLosses.first { similar($0.0,target,threshold:0.76) }?.1
+                    let sample = nativeLosses.first { similar($0.0,target,threshold:0.76) }?.1
+                    let loss = shot.zoomLoss(target,native:sample)
                     record(pages.count,i,tile.source,target,loss)
                     let crop = guardLimit.adjusted(tile.source,image:image,pixels:tile.rect.size,loss:loss ?? 0)
                     output.panels[i] = MontageTile(rect:tile.rect,source:crop)

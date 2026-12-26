@@ -153,6 +153,7 @@ struct ViewerStatusChoices {
         shownZoomMode = zoomMode
         hasStatus = true
         if new.photo != status.photo {
+            exposure = nil
             dismissPopover()
         } else if popover?.isShown == true, let page = popover?.contentViewController as? ViewerStatusPopover {
             if page.kind == .position, new.count != status.count { page.updatePhotoCount(new.count) }
@@ -162,7 +163,7 @@ struct ViewerStatusChoices {
         }
         status = new
         if !new.pending.contains(.exposure) || exposure == nil { exposure = new.facts.first { $0.kind == .exposure } }
-        zoomDetails = new.zoomDetails
+        zoomDetails = new.value(.zoom) == nil && director != nil ? nil : new.zoomDetails
         set(titleLabel, new.title.isEmpty ? "Loupe" : new.title)
         titleLabel.textColor = ProCameraStyle.color(new.titleTone, monochrome: false)
         // A root-volume display-name lookup would perform synchronous I/O. The pure path label suffices here.

@@ -116,6 +116,35 @@ import QuartzCore
             guard let canvas = view.subviews.compactMap({ $0 as? SequenceLab }).first else {
                 throw Failure(description:"no canvas")
             }
+            if CommandLine.arguments.contains("--manual-scroll") {
+                view.photoTransitionReduceMotionForBench = false
+                view.photoTransitionConfiguration = .init(style:.dissolve,durationMS:240)
+                for mode in [1,2] {
+                    view.configureContext(.init(mode:mode,width:5,detail:.quick))
+                    guard let current = view.subviews.compactMap({ $0 as? SequenceLab }).first else { throw Failure(description:"canvas") }
+                    try await wait("initial frame") { current.auditReady }
+                    let initial = view.auditContextGeneration
+                    for delta in [1,-1,1,-1] {
+                        current.step(delta,manual:true)
+                        try await wait("wheel frame") { current.auditReady }
+                        try await Task.sleep(for:.milliseconds(35))
+                        guard let i = view.contextReport?.leadIndex, files.indices.contains(i) else {
+                            throw Failure(description:"missing displayed lead")
+                        }
+                        let (status,position) = controller.auditLeadStatus
+                        try require(status.photo == files[i] && status.index == i && position == status.value(.position),
+                                    "lead status mismatch at \(i): \(position)")
+                    }
+                    let wheel = view.auditContextGeneration
+                    for delta in [60.0,300,-300,-60] {
+                        current.travel(delta,began:true)
+                        try await wait("trackpad frame") { current.auditReady }
+                    }
+                    print("manual transitions",mode,initial &- wheel,wheel &- view.auditContextGeneration,current.playing)
+                    try require(initial == wheel && wheel == view.auditContextGeneration && !current.playing,"scroll started motion")
+                }
+                return
+            }
             var settled = [Int:Int]()
             var misses = 0
             for i in [0,1,2,1,0] {
@@ -238,9 +267,77 @@ import QuartzCore
             try require(misses == 0,"warm reversal or cadence failure count \(misses)")
             return
         }
+        if CommandLine.arguments.contains("--director-toolbar") {
+            window.setContentSize(NSSize(width:1440,height:850))
+            window.makeKeyAndOrderFront(nil)
+            controller.benchViewerPresentation(fullScreen:false,pinned:true)
+            window.contentView?.layoutSubtreeIfNeeded()
+            CATransaction.flush()
+            session.setActivity(active:true,visible:true,lastActive:1)
+            session.openSource(files,current:files[0])
+            try await wait("toolbar photo") { session.entry != nil }
+            var settings = view.contextSettings
+            settings.mode = 2
+            settings.direction = .init(enabled:true,depth:88,creativity:92)
+            view.configureContext(settings,remember:false)
+            guard let bar = window.toolbar else { throw Failure(description:"no toolbar") }
+            bar.isVisible = true
+            for w in [1440,850,1200] {
+                window.setContentSize(NSSize(width:w,height:850))
+                try await Task.sleep(for:.milliseconds(300))
+                guard let item = bar.items.first(where:{$0.itemIdentifier.rawValue == "viewer.detail"}),let root = item.view else { throw Failure(description:"no director toolbar") }
+                print("director width",w,root.frame,bar.visibleItems?.contains(item) == true)
+                if let button = root as? NSButton {
+                    button.performClick(nil)
+                    try await Task.sleep(for:.milliseconds(100))
+                    guard let pop = window.childWindows?.first(where:{ $0.isVisible }) else { throw Failure(description:"compact popover") }
+                    print("compact width",pop.frame.width)
+                    controller.closeBenchNumbers()
+                    continue
+                }
+                func find(_ root:NSView,_ key:String)->NSView? {
+                    if root.identifier?.rawValue == "context.toolbar."+key { return root }
+                    for v in root.subviews { if let hit = find(v,key) { return hit } }
+                    return nil
+                }
+                guard let detail = find(root,"detail") as? NSSlider, let creativity = find(root,"creativity") as? NSSlider,
+                      let menu = find(root,"profile") as? NSPopUpButton,let pencil = find(root,"editor") as? NSButton else {
+                    throw Failure(description:"incomplete toolbar")
+                }
+                print("director frames",detail.frame,creativity.frame,menu.frame,pencil.frame)
+                try require(detail.frame.height >= 18 && creativity.frame.height >= 18 &&
+                            bar.visibleItems?.contains(item) == true,"toolbar size and visibility")
+                if let rep = root.bitmapImageRepForCachingDisplay(in:root.bounds) {
+                    root.cacheDisplay(in:root.bounds,to:rep)
+                    try rep.representation(using:.png,properties:[:])?.write(to:URL(fileURLWithPath:".build/director-row-\(w).png"))
+                }
+                for round in 1...3 {
+                    let t = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                    detail.integerValue = 80+round
+                    detail.sendAction(detail.action,to:detail.target)
+                    let mid = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                    creativity.integerValue = 90+round
+                    creativity.sendAction(creativity.action,to:creativity.target)
+                    print("director controls ms",round,Double(mid-t)/1e6,Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)-mid)/1e6)
+                    try require(view.contextSettings.activeDirection?.depth == 80+round && view.contextSettings.activeDirection?.creativity == 90+round,"toolbar lost value")
+                }
+                if w == 1440 {
+                    pencil.performClick(nil)
+                    try await wait("profile sheet") { window.attachedSheet != nil }
+                    if let sheet = window.attachedSheet { window.endSheet(sheet) }
+                    try await Task.sleep(for:.milliseconds(300))
+                }
+            }
+            return
+        }
         if CommandLine.arguments.contains("--context-sidebar") {
             session.openSource(files, current: files[0])
             view.setPhotoContext(1)
+            if CommandLine.arguments.contains("--direction-controls") {
+                var initial = view.contextSettings
+                initial.direction = .init(enabled:false)
+                view.configureContext(initial,remember:false)
+            }
             let panel = controller.makeSmartZoomPanel()
             panel.contextViewer = view
             panel.changeContext = { [weak view] in view?.configureContext($0) }
@@ -277,7 +374,7 @@ import QuartzCore
                 }
                 depth.integerValue = round == 2 ? 0 : 2
                 let adjust = measure(depth)
-                try require(view.contextSettings.detail.rawValue == depth.integerValue, "depth change")
+                try require((view.contextSettings.activeDirection?.depth ?? view.contextSettings.detail.rawValue) == depth.integerValue, "depth change")
                 guard let shape = find(panel.view,"context.two-panels") as? NSPopUpButton else {
                     throw Failure(description:"missing static shape selector")
                 }
@@ -302,7 +399,56 @@ import QuartzCore
                     print("editor CPU ms",round,name,cost)
                 }
                 try require(find(panel.view,"context.director-effects") == nil,"obsolete director control")
-                if round == 1, let rep = panel.view.bitmapImageRepForCachingDisplay(in: panel.view.bounds) {
+                if CommandLine.arguments.contains("--direction-controls") {
+                    guard let director = find(panel.view,"context.director") as? NSPopUpButton,
+                          let creativity = find(panel.view,"context.creativity") as? NSSlider else {
+                        throw Failure(description:"missing direction controls")
+                    }
+                    director.selectItem(withTitle:"Directed")
+                    let enable = measure(director)
+                    depth.integerValue = 61+round
+                    let change = measure(depth)
+                    creativity.integerValue = 91-round
+                    let mix = measure(creativity)
+                    let options = view.contextSettings.activeDirection
+                    try require(options?.depth == 61+round && options?.creativity == 91-round,"independent controls")
+                    guard let edit = find(panel.view,"context.policy") as? NSButton else { throw Failure(description:"missing policy") }
+                    let open = measure(edit)
+                    guard let editor = panel.directorEditor else { throw Failure(description:"missing editor") }
+                    editor.sheet.contentView?.layoutSubtreeIfNeeded()
+                    if round == 1, let root = editor.sheet.contentView,
+                       let rep = root.bitmapImageRepForCachingDisplay(in:root.bounds) {
+                        root.cacheDisplay(in:root.bounds,to:rep)
+                        try rep.representation(using:.png,properties:[:])?.write(to:URL(fileURLWithPath:".build/director-subjects.png"))
+                    }
+                    try require(editor.detail.integerValue == 61+round && editor.creativity.integerValue == 91-round,"draft values")
+                    editor.detail.integerValue = 100
+                    _ = measure(editor.detail)
+                    try require(view.contextSettings.activeDirection?.depth == 61+round,"draft isolated")
+                    editor.section.selectedSegment = 1
+                    _ = measure(editor.section)
+                    editor.weight.integerValue = 130+round
+                    let priority = measure(editor.weight)
+                    try require(editor.weightLabel.stringValue == "\(130+round)%","subject preview")
+                    editor.section.selectedSegment = 2
+                    let switchCost = measure(editor.section)
+                    editor.sheet.contentView?.layoutSubtreeIfNeeded()
+                    try require(editor.topic.isHiddenOrHasHiddenAncestor && !editor.style.isHiddenOrHasHiddenAncestor,"editor section")
+                    editor.strength.integerValue = 150
+                    let adjust = measure(editor.strength)
+                    try require(editor.strengthLabel.stringValue == "150%","style preview")
+                    editor.section.selectedSegment = 3
+                    let cameraCost = measure(editor.section)
+                    editor.sheet.contentView?.layoutSubtreeIfNeeded()
+                    try require(!editor.motion.isHiddenOrHasHiddenAncestor && editor.motion.selectedSegment == 2,"camera controls")
+                    editor.motion.selectedSegment = 1
+                    print("camera CPU ms",round,cameraCost,measure(editor.motion))
+                    editor.cancel()
+                    try await wait("close policy") { panel.directorEditor == nil }
+                    print("policy CPU ms",round,open,switchCost,adjust)
+                    director.selectItem(withTitle:"Editorial")
+                    print("direction CPU ms",round,enable,change,mix,priority,measure(director))
+                } else if round == 1, let rep = panel.view.bitmapImageRepForCachingDisplay(in: panel.view.bounds) {
                     panel.view.cacheDisplay(in: panel.view.bounds, to: rep)
                     try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: ".build/sidebar.png"))
                 }
@@ -399,6 +545,35 @@ import QuartzCore
             }
         }
         try await ensureForeground()
+        if CommandLine.arguments.contains("--director-motion") {
+            try await open(files)
+            _ = session.smartZoom.select(.frame)
+            view.photoTransitionReduceMotionForBench = false
+            view.cinematicConfiguration.enabled = true
+            view.montageOptions.flow = false
+            for mode in [1,2] {
+                view.configureContext(.init(mode:mode,detail:.detailed),remember:false)
+                guard let canvas = view.subviews.compactMap({ $0 as? SequenceLab }).first else {
+                    throw Failure(description:"missing director")
+                }
+                try await wait("ready") { canvas.auditReady }
+                canvas.auditCameraSetup()
+                try await wait("solo") { canvas.auditReady && canvas.auditFrame?.panels.count == 1 }
+                let start = canvas.auditFrame!.panels[0].source
+                canvas.resume()
+                try await wait("push in") { (canvas.auditFrame?.panels.first?.source.width ?? 100) < 0.95*start.width }
+                canvas.pause()
+                let held = canvas.auditFrame!.panels[0].source
+                canvas.refreshReport()
+                try await Task.sleep(for:.milliseconds(90))
+                try require(canvas.auditFrame?.panels.first?.source == held,"pause jumped")
+                canvas.resume()
+                try await wait("continue") { (canvas.auditFrame?.panels.first?.source.width ?? 100) < 0.95*held.width }
+                canvas.pause()
+                print("camera widths",mode,start.width,held.width,canvas.auditFrame!.panels[0].source.width)
+            }
+            return
+        }
         if CommandLine.arguments.contains("--context-cinema") {
             try await open(files)
             _ = session.smartZoom.select(.frame)

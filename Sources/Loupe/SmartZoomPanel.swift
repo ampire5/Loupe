@@ -319,6 +319,24 @@ import LoupeCore
     private let contextGroup = NSStackView()
     private let contextMode = NSPopUpButton()
     private let widthMenu = NSPopUpButton()
+    private let imagination = NSSlider(value:80,minValue:0,maxValue:100,target:nil,action:nil)
+    private let creativityValue = NSTextField(labelWithString:"")
+    private lazy var creativityRow = NSStackView(views:[label("Creativity",size:12),imagination,creativityValue])
+    private(set) var directorEditor:DirectorEditor?
+    private lazy var editDirection = NSButton(title:"Director settings…",target:self,action:#selector(editPolicy))
+    @objc private func editPolicy() {
+        guard let viewer = contextViewer, let window = view.window, directorEditor == nil else { return }
+        guard let options = viewer.contextSettings.activeDirection else { return }
+        let keys = Set((snapshot?.kinds ?? []).map(\.rawValue)).union(viewer.directionSubjects)
+            .union(options.priorities.keys).union([SubjectKind.face.rawValue]).sorted()
+        let editor = DirectorEditor(viewer.contextSettings,keys:keys,
+            chain:snapshot?.profileChain.map(\.rawValue) ?? [],review:viewer.directionReview) { [weak self] settings in
+            self?.changeContext?(settings)
+            self?.refreshContext()
+        }
+        directorEditor = editor
+        window.beginSheet(editor.sheet) { [weak self] _ in self?.directorEditor = nil }
+    }
     private let directorMenu = NSPopUpButton()
     private lazy var directorRow = row("Director",directorMenu)
     private let moreEditing = NSButton(checkboxWithTitle:"Advanced composition",target:nil,action:nil)
@@ -328,6 +346,8 @@ import LoupeCore
     private lazy var coverageRow = row("Screen fill",coverageMenu)
     private let closeRateMenu = NSPopUpButton()
     private let limitMenu = NSPopUpButton()
+    private let pixelLimit = NSPopUpButton()
+    private lazy var pixelLimitRow = row("Pixel limit",pixelLimit)
     private let guardInfo = NSTextField(labelWithString:"")
     private lazy var limitRow = row("Zoom guard",limitMenu)
     private let nativeRateMenu = NSPopUpButton()
@@ -348,7 +368,7 @@ import LoupeCore
     private let playHighlights = NSButton(title:"Play Best Moments",target:nil,action:nil)
     private let contextHint = NSTextField(wrappingLabelWithString:"")
     private let shotInfo = NSTextField(wrappingLabelWithString: "")
-    private lazy var widthRow = row("Window", widthMenu)
+    private lazy var widthRow = row("Range", widthMenu)
     private lazy var themeRow = row("Themes", theme)
     private lazy var depthRow = NSStackView(views: [label("Detail", size: 12), depth, level])
 
@@ -358,10 +378,13 @@ import LoupeCore
         contextGroup.spacing = 8
         contextGroup.isHidden = true
         wide(contextGroup, in: collagePage)
-        contextGroup.addArrangedSubview(heading("Editor · Lab", "slider.horizontal.3"))
-        contextMode.addItems(withTitles: ["Classic · no collage", "Single photo", "Window", "Compilation"])
-        directorMenu.addItems(withTitles:["Editorial","Reference"])
-        directorMenu.toolTip = "Editorial uses contact edges, oval comparisons and continuity across shots. Reference keeps the earlier composition rules."
+        contextGroup.addArrangedSubview(heading("Direction", "slider.horizontal.3"))
+        contextMode.addItems(withTitles: ["Classic · no collage", "Single", "Sequence", "Story"])
+        directorMenu.addItems(withTitles:["Editorial","Reference","Directed","Compare"])
+        imagination.toolTip = "Vary combinations, series and framing."
+        imagination.isContinuous = false
+        imagination.setContentHuggingPriority(.defaultLow,for:.horizontal)
+        directorMenu.toolTip = "Editorial uses contact edges, oval comparisons and continuity across shots. Reference keeps the earlier composition rules. Directed and Compare use automatic panels. Compare keeps Editorial on screen and reports both step counts in shot details."
         moreEditing.target = self
         moreEditing.action = #selector(toggleEditingOptions)
         mixMenu.addItems(withTitles:ContextSettings.Mix.allCases.map(\.rawValue))
@@ -370,6 +393,8 @@ import LoupeCore
         coverageMenu.toolTip = "Target screen coverage for single overviews and automatic landscape pairs. Protected subjects and resolution take priority."
         closeRateMenu.addItems(withTitles:ContextSettings.CloseRate.allCases.map(\.rawValue))
         limitMenu.addItems(withTitles:DetailLimit.Level.allCases.map(\.rawValue))
+        pixelLimit.addItems(withTitles:DetailLimit.Ceiling.allCases.map(\.title))
+        pixelLimit.toolTip = "100% aims for one display pixel per source pixel. Automatic framing still fills the panel."
         limitMenu.toolTip = "Pull back automatic details when softness, grain or block edges would show at this display size. Off disables this extra limit. Manual zoom is unchanged."
         nativeRateMenu.addItems(withTitles:ContextSettings.NativeRate.allCases.map(\.rawValue))
         holdMenu.addItems(withTitles:ContextSettings.Hold.allCases.map(\.rawValue))
@@ -390,7 +415,7 @@ import LoupeCore
         level.widthAnchor.constraint(equalToConstant: 60).isActive = true
         depth.setContentHuggingPriority(.defaultLow, for: .horizontal)
         for (control, name) in [(contextMode as NSControl, "Context"), (widthMenu, "Window size"), (directorMenu, "Director"), (shapeMenu, "Two panels"),
-                                (theme, "Themes"), (coverageMenu, "Screen fill"), (mixMenu, "Mix"), (accentMenu, "Focus"), (closeRateMenu, "Close-ups"), (nativeRateMenu, "Extreme"), (limitMenu, "Zoom guard"), (holdMenu, "Hold"), (depth, "Detail"), (debugShots, "Show shot details")] {
+                                (theme, "Themes"), (coverageMenu, "Screen fill"), (mixMenu, "Mix"), (accentMenu, "Focus"), (closeRateMenu, "Close-ups"), (nativeRateMenu, "Extreme"), (limitMenu, "Zoom guard"), (pixelLimit, "Pixel limit"), (holdMenu, "Hold"), (depth, "Detail"), (imagination,"Creativity"), (debugShots, "Show shot details")] {
             control.identifier = .init("context." + name.lowercased().replacingOccurrences(of: " ", with: "-"))
             control.setAccessibilityLabel(name)
             control.target = self
@@ -399,15 +424,19 @@ import LoupeCore
         wide(row("Mode", contextMode), in: contextGroup)
         wide(widthRow, in: contextGroup)
         wide(themeRow, in: contextGroup)
-        wide(depthRow, in: contextGroup)
         wide(directorRow,in:contextGroup)
+        wide(depthRow,in:contextGroup)
+        wide(creativityRow,in:contextGroup)
+        editDirection.identifier = .init("context.policy")
+        wide(editDirection,in:contextGroup)
+        wide(moreEditing,in:contextGroup)
         wide(holdRow,in:contextGroup)
         wide(closeRateRow,in:contextGroup)
-        wide(moreEditing,in:contextGroup)
         wide(mixRow,in:contextGroup)
         wide(accentRow,in:contextGroup)
         wide(nativeRateRow,in:contextGroup)
         wide(limitRow,in:contextGroup)
+        wide(pixelLimitRow,in:contextGroup)
         guardInfo.font = .monospacedDigitSystemFont(ofSize:11,weight:.regular)
         guardInfo.textColor = .secondaryLabelColor
         guardInfo.lineBreakMode = .byTruncatingTail
@@ -446,7 +475,20 @@ import LoupeCore
         if sender === playHighlights { viewer.playBestMoments(); refreshContext(); return }
         if sender === replay { settings.bestMoments = replay.state == .on }
         if sender === contextMode { settings.mode = ContextSettings.controlOrder[contextMode.indexOfSelectedItem] }
-        if sender === directorMenu { settings.referenceDirector = directorMenu.indexOfSelectedItem == 1 ? true : nil }
+        if sender === directorMenu {
+            let index = directorMenu.indexOfSelectedItem
+            settings.referenceDirector = index == 1 ? true : nil
+            var options = settings.direction ?? settings.inheritedDirection
+            options.enabled = index >= 2
+            options.compare = index == 3
+            settings.direction = options
+        }
+        if settings.activeDirection != nil {
+            var options = settings.direction ?? settings.inheritedDirection
+            if sender === depth { options.depth = depth.integerValue }
+            if sender === imagination { options.creativity = imagination.integerValue }
+            settings.direction = options
+        }
         if sender === mixMenu { settings.mix = ContextSettings.Mix.allCases[mixMenu.indexOfSelectedItem] }
         if sender === accentMenu { settings.accent = ContextSettings.Accent.allCases[accentMenu.indexOfSelectedItem] }
         if sender === coverageMenu {
@@ -454,12 +496,13 @@ import LoupeCore
             settings.coverage = index >= 0 ? ContextSettings.Coverage.allCases[index] : nil
         }
         if sender === closeRateMenu { settings.closeRate = ContextSettings.CloseRate.allCases[closeRateMenu.indexOfSelectedItem] }
+        if sender === pixelLimit { settings.zoomCeiling = DetailLimit.Ceiling.allCases[pixelLimit.indexOfSelectedItem] }
         if sender === limitMenu { settings.artifactLimit = DetailLimit.Level.allCases[limitMenu.indexOfSelectedItem] }
         if sender === nativeRateMenu { settings.nativeRate = ContextSettings.NativeRate.allCases[nativeRateMenu.indexOfSelectedItem] }
         if sender === holdMenu { settings.hold = ContextSettings.Hold.allCases[holdMenu.indexOfSelectedItem] }
         if sender === shapeMenu { settings.shape = ContextSettings.Shape.allCases[shapeMenu.indexOfSelectedItem] }
         if sender === widthMenu { settings.width = widths[widthMenu.indexOfSelectedItem] }
-        if sender === depth { settings.detail = ContextSettings.Detail(rawValue: depth.integerValue) ?? .balanced }
+        if sender === depth && settings.activeDirection == nil { settings.detail = ContextSettings.Detail(rawValue: depth.integerValue) ?? .balanced }
         if sender === theme {
             if let tag = theme.selectedItem?.representedObject as? String {
                 if settings.stages.contains(tag) { settings.stages.removeAll { $0 == tag } }
@@ -479,11 +522,21 @@ import LoupeCore
         replay.state = settings.bestMoments ? .on : .off
         replay.isHidden = settings.mode != 2
         playHighlights.isEnabled = viewer.session.playlist != nil && viewer.contextCinemaEnabled
-        directorMenu.selectItem(at:settings.referenceDirector == true ? 1 : 0)
+        let active = settings.activeDirection
+        editDirection.isHidden = active == nil
+        directorMenu.selectItem(at:active.map { $0.compare ? 3 : 2 } ?? (settings.referenceDirector == true ? 1 : 0))
+        creativityRow.isHidden = active == nil
+        if let options = active {
+            imagination.integerValue = options.creativity
+            creativityValue.stringValue = "\(options.creativity)%"
+            imagination.setAccessibilityValueDescription(creativityValue.stringValue)
+        }
         limitRow.isHidden = settings.isClassic
-        for row in [directorRow,closeRateRow,holdRow] { row.isHidden = !settings.usesSequence }
+        pixelLimitRow.isHidden = settings.isClassic || settings.artifactLimit == .off
+        pixelLimit.selectItem(withTitle:(settings.zoomCeiling ?? .automatic).title)
+        directorRow.isHidden = !settings.usesSequence
         moreEditing.isHidden = !settings.usesSequence
-        for row in [coverageRow,mixRow,accentRow,nativeRateRow,shapeRow] {
+        for row in [holdRow,closeRateRow,coverageRow,mixRow,accentRow,nativeRateRow,shapeRow] {
             row.isHidden = !settings.usesSequence || moreEditing.state != .on
         }
         mixMenu.selectItem(withTitle:settings.mix.rawValue)
@@ -494,13 +547,13 @@ import LoupeCore
         limitMenu.selectItem(withTitle:(settings.artifactLimit ?? .normal).rawValue)
         nativeRateMenu.selectItem(withTitle:settings.nativeRate.rawValue)
         holdMenu.selectItem(withTitle:settings.hold.rawValue)
-        mixMenu.isEnabled = settings.detail.explores
+        mixMenu.isEnabled = settings.planningDetail.explores
         accentMenu.isEnabled = mixMenu.isEnabled && settings.mix != .profile
         let ratesEnabled = accentMenu.isEnabled && viewer.montageOptions.panels <= 1 && viewer.montageOptions.addsCloseUps
         closeRateMenu.isEnabled = ratesEnabled
         nativeRateMenu.isEnabled = ratesEnabled
         shapeMenu.selectItem(withTitle:settings.shape.rawValue)
-        contextMode.item(at:3)?.title = settings.mode == 2 ? viewer.contextEditTitle : "Story / Compilation"
+        contextMode.item(at:3)?.title = settings.mode == 2 ? viewer.contextEditTitle : "Story"
         contextMode.selectItem(at: ContextSettings.controlOrder.firstIndex(of:settings.mode) ?? 1)
         widthRow.isHidden = !settings.usesSequence
         widthMenu.selectItem(at: widths.firstIndex(of: settings.width) ?? 2)
@@ -511,12 +564,17 @@ import LoupeCore
         let title = anthology ? "Automatic chapters" : "All photos in order"
         theme.addItem(withTitle: settings.stages.isEmpty ? title : settings.stages.joined(separator: anthology ? " → " : " + "))
         depth.isEnabled = !settings.isClassic
-        depth.integerValue = settings.detail.rawValue
-        level.stringValue = settings.detail.title
+        depth.allowsTickMarkValuesOnly = false
+        depth.numberOfTickMarks = active == nil ? ContextSettings.Detail.allCases.count : 0
+        depth.maxValue = active == nil ? 3 : 100
+        depth.allowsTickMarkValuesOnly = active == nil
+        depth.isContinuous = active == nil
+        depth.integerValue = active?.depth ?? settings.detail.rawValue
+        level.stringValue = active.map { "\($0.depth)%" } ?? settings.detail.title
         depth.setAccessibilityValueDescription(level.stringValue)
         contextHint.isHidden = !settings.usesSequence
         if settings.mode == 2 {
-            let pace = switch settings.detail {
+            let pace = switch settings.planningDetail {
             case .quick: "Short shots and pairs."
             case .balanced: "Longer shots with scene overviews."
             case .detailed: "Adds close-ups and matched series."
@@ -527,8 +585,8 @@ import LoupeCore
         }
         if settings.mode == 1 {
             widthMenu.toolTip = "Photos considered around the current image"
-            let count = settings.detail.windowStops(settings.width)
-            let extra = switch settings.detail {
+            let count = settings.planningDetail.windowStops(settings.width)
+            let extra = switch settings.planningDetail {
             case .quick: "One step per photo."
             case .balanced: "Up to \(count) base steps per photo."
             case .detailed: "Up to \(count) base steps plus shared details."
@@ -542,6 +600,15 @@ import LoupeCore
             default: "Adaptive · 3–11 photos per scene."
             }
             contextHint.stringValue = reach + " " + extra + " Width selects photos. Detail selects views."
+        }
+        if let active {
+            if viewer.montageOptions.panels > 1 || !viewer.montageOptions.addsCloseUps || settings.mix == .profile {
+                contextHint.stringValue = "For thematic combinations use Auto panels, Close-ups and Balanced or More variety mix."
+            } else if active.compare {
+                contextHint.stringValue = "Showing Editorial. Show shot details to compare step counts. Choose Directed to see the new cut."
+            } else if active.depth < 30 {
+                contextHint.stringValue = "Increase Detail to 30% or more for new thematic combinations."
+            }
         }
         debugShots.state = viewer.contextDebug ? .on : .off
         refreshContextReadout(viewer.contextReport)
@@ -966,9 +1033,9 @@ import LoupeCore
         } else if let viewer = contextViewer {
             let context = viewer.contextSettings
             let width = context.width == 0 ? "Adaptive" : String(context.width)
-            let mode = context.isClassic ? "Classic" : context.mode == 0 ? "Single" : context.mode == 1 ? "Window · " + width : viewer.contextEditTitle
+            let mode = context.isClassic ? "Classic" : context.mode == 0 ? "Single" : context.mode == 1 ? "Sequence · " + width : viewer.contextEditTitle
             let layout = state.montage.panels == 0 ? "Auto layout" : state.montage.panels == 1 ? "One panel" : String(state.montage.panels) + " panels"
-            let summary = context.isClassic ? "Classic · One photo without collages" : mode + " · " + context.detail.title + " · " + layout
+            let summary = context.isClassic ? "Classic · One photo without collages" : mode + " · " + context.planningDetail.title + " · " + layout
             hint = status + " · All windows" + "\n" + summary
         } else { hint = status + " · All windows" }
         if scopeHint.stringValue != hint { scopeHint.stringValue = hint }
@@ -1442,7 +1509,7 @@ import LoupeCore
         reflection.action = #selector(reflectionChanged)
         wide(reflection)
         mirrorMargins.identifier = .init("montage.mirrorContextMargins")
-        mirrorMargins.toolTip = "Fill empty space in Window and Story with reflected image edges."
+        mirrorMargins.toolTip = "Fill empty space in Sequence and Story with reflected image edges."
         mirrorMargins.target = self
         mirrorMargins.action = #selector(marginsChanged)
         addArrangedSubview(mirrorMargins)

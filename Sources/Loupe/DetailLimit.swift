@@ -6,13 +6,16 @@ struct DetailLimit: Equatable, Sendable {
     enum Level:String, Codable, CaseIterable, Sendable {
         case off = "Off", gentle = "Gentle", normal = "Normal", strict = "Strict"
     }
+    enum Ceiling:Int, Codable, CaseIterable, Sendable {
+        case automatic = 0, native = 100, modest = 125, medium = 150, double = 200
+        var title:String { self == .automatic ? "Auto" : "\(rawValue)%" }
+    }
     struct Report: Equatable {
         private var changes = [String]()
         private var checked = 0, missing = 0
 
         mutating func record(cell:Int, planned:CGRect, shown:CGRect, image:CGSize, pixels:CGSize, loss:Double?) {
-            guard loss != nil else { missing += 1; return }
-            checked += 1
+            if loss == nil { missing += 1 } else { checked += 1 }
             if shown.width > planned.width*1.001 {
                 let base = pixels.width/image.width*100
                 changes.append(String(format:"Cell %d · %.0f%% → %.0f%%",cell+1,base/planned.width,base/shown.width))
@@ -22,12 +25,14 @@ struct DetailLimit: Equatable, Sendable {
         var text:String {
             if !changes.isEmpty { return changes.joined(separator:"   ") }
             if checked > 0 { return missing > 0 ? "No limit · \(missing) unmeasured" : "Checked · No reduction" }
-            return missing > 0 ? "No original sample for this view" : "No automatic detail"
+            return missing > 0 ? "Checked resolution only" : "No automatic detail"
         }
     }
 
     var level:Level = .normal
     var pitch:CGFloat = 0.156 // approximate mm per pixel on a 27-inch UHD panel
+
+    var ceiling:Ceiling = .automatic
 
     @MainActor static func pitch(on screen:NSScreen?) -> CGFloat {
         guard let screen, let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
@@ -41,17 +46,24 @@ struct DetailLimit: Equatable, Sendable {
     /// Enlarge the source rectangle without losing any of the intended crop.
     /// The caller supplies actual backing pixels, never points or preview sizes.
     func adjusted(_ crop:CGRect, image:CGSize, pixels:CGSize, loss:Double) -> CGRect {
-        guard level != .off, loss > 0.3, image.width > 0, image.height > 0,
+        guard level != .off, image.width > 0, image.height > 0,
               pixels.width > 0, pixels.height > 0, !crop.isEmpty else { return crop }
-        let severity = min(1,(loss-0.3)/0.7)
+        let severity = max(0,min(1,(loss-0.3)/0.7))
         let weight:CGFloat = level == .strict ? 1.25 : level == .gentle ? 0.72 : 1
         let span = sqrt(pixels.width*pixels.height)*pitch
         let prominence = min(1,max(0.35,span/230))
         let visibility = min(1.35,max(0.75,pitch/0.156))*prominence
-        let ceiling = max(0.36,1.10-0.65*severity*weight)/visibility
-        let scale = pixels.width/(image.width*crop.width)
-        // Do not introduce bars in an otherwise filled cell.
-        let growth = min(scale/ceiling,1/crop.width,1/crop.height)
+        // A missing native patch still has a known source pixel budget.
+        // Taper continuously into the artifact ceiling instead of switching
+        // from unlimited zoom to near-native at the first imperfect sample.
+        let clean:CGFloat = level == .strict ? 1.25 : level == .gentle ? 2.25 : 1.65
+        let artifact = max(0.36,1.10-0.65*severity*weight)
+        let blend = min(1,severity*3)
+        let adaptive = (clean+(artifact-clean)*blend)/visibility
+        let maximum = ceiling == .automatic ? adaptive : min(adaptive,CGFloat(ceiling.rawValue)/100)
+        let scale = max(pixels.width/(image.width*crop.width),pixels.height/(image.height*crop.height))
+        // Preserve the composition's existing margins and never add bars.
+        let growth = min(scale/maximum,1/crop.width,1/crop.height)
         guard growth > 1.02 else { return crop }
         let w = crop.width*growth, h = crop.height*growth
         return CGRect(x:max(0,min(1-w,crop.midX-w/2)),y:max(0,min(1-h,crop.midY-h/2)),width:w,height:h)
@@ -91,9 +103,20 @@ extension SequenceLabPlan {
                 let id = beat.panels[j], shot = shots[SequenceLabPlan.source(id)]
                 if let target = beat.matched[id], let crop = beat.pageCrops[id], let size = shot.nativeSize {
                     let value = loss(grid:stop.grid,step:step,url:shot.url,target:target)
-                    beat.projectedNativeCrop = limit.adjusted(crop,image:size,pixels:slots[j].size,loss:value ?? 0)
+                    let risk = shot.zoomLoss(target,native:value)
+                    beat.projectedNativeCrop = limit.adjusted(crop,image:size,pixels:slots[j].size,loss:risk ?? 0)
                 }
             }
         }
+    }
+}
+
+extension SequenceLabPlan.Shot {
+    /// A preview has no reliable native grain or compression signal. Use it
+    /// conservatively for local softness only until the original is sampled.
+    func zoomLoss(_ target:CGRect,native:Double?) -> Double? {
+        if let native { return native }
+        guard quality != nil, reference != nil, !target.isEmpty else { return nil }
+        return legibilityLoss(target)*0.75
     }
 }

@@ -228,12 +228,61 @@ extension SequenceLabPlan {
     func joinWindows(_ script:inout [Int:[Beat]], boundariesOnly:Bool = false) {
         for i in script.keys.sorted() {
             if boundariesOnly && !shots[i].gridNumber.isMultiple(of:WindowSchedule.blockSize) { continue }
-            guard var pages = script[i], pages.count > 1, let exit = pages.last,
-                  let entry = script[i+1]?.first, exit.echoes(entry),
+            guard var pages = script[i], var next = script[i+1],
                   shots[i+1].gridNumber == shots[i].gridNumber+1 else { continue }
-            pages.removeLast()
+            while let exit = pages.last, let entry = next.first,
+                  exit.echoes(entry) || exit.repeatsComposition(entry) {
+                if pages.count > 1 { pages.removeLast() }
+                else if next.count > 1 { next.removeFirst() }
+                else { break }
+            }
             script[i] = pages
+            script[i+1] = next
         }
+    }
+
+    // Run after arc editing and the director. Both can add or replace the
+    // pages previously compared at the seam.
+    func finalStops(_ draft:[Beat]) -> [Beat] {
+        var kept = [Beat]()
+        for page in draft {
+            if let prior = kept.last, prior.lead == page.lead, prior.repeatsComposition(page) || sameInspection(prior,page) {
+                if page.settled { kept[kept.count-1] = page }
+            } else { kept.append(page) }
+        }
+        return kept
+    }
+
+    // Two different lens indices can resolve to the same visible area,
+    // especially when the source has fewer pixels than its display cell.
+    private func sameInspection(_ a:Beat,_ b:Beat) -> Bool {
+        guard a.inspection, b.inspection, a.panels == b.panels, a.panels.count >= 2,
+              a.layout == .standard, b.layout == .standard, a.columns == b.columns,
+              abs(a.leadShare-b.leadShare) < 0.06, a.mirrorSides == b.mirrorSides,
+              a.originalFrames == b.originalFrames, let screen = screenPixels,
+              let lead = a.panels.first, a.panels.first == a.lead,
+              a.pageCrops[lead] == b.pageCrops[lead], a.matched[lead] == b.matched[lead] else { return false }
+        func projected(_ page:Beat) -> [CGRect]? {
+            guard page.destination == nil, page.cameraTarget == nil, !page.replay,
+                  page.cut == nil, page.nativeCell == nil, page.spread == nil else { return nil }
+            let cells = SequenceLab.slots(count:page.panels.count,size:screen,share:page.leadShare,
+                                          fraction:1,nested:false,columns:page.columns)
+            var crops = [CGRect]()
+            for (j,key) in page.panels.enumerated().dropFirst() {
+                let id = Self.source(key), shot = shots[id], size = cells[j].size
+                let targets = direction?.detail == .study || prefersDetail ? shot.lenses : shot.targets
+                let index = page.choices[id] ?? 0
+                guard let target = page.matched[key] ?? (targets.indices.contains(index) ? targets[index] : nil),
+                      !shot.standalone, !page.originalFrames.contains(key) else { return nil }
+                let ceiling = page.detailCeilings[key] ?? Beat.lensZoom(zoom,study:direction?.detail == .study,cell:j)
+                let crop = page.pageCrops[key] ?? shot.detailCrop(target,in:size,zoom:ceiling)
+                crops.append(zoomGuard.adjusted(crop,image:shot.nativeSize ?? .zero,pixels:size,
+                                                loss:shot.zoomLoss(target,native:nil) ?? 0))
+            }
+            return crops
+        }
+        guard let x = projected(a), let y = projected(b) else { return false }
+        return zip(x,y).allSatisfy { Self.similar($0,$1,threshold:0.87) }
     }
 
     // Compare projected silhouettes in the row, not just the coordinates
@@ -295,6 +344,34 @@ extension SequenceLabPlan {
 }
 
 extension SequenceLabPlan.Beat {
+    // A changed anchor or editorial label does not change a still composition.
+    // Unknown crops need matching focus choices. Never infer a full-frame
+    // view from a missing crop on just one side.
+    func repeatsComposition(_ next:Self) -> Bool {
+        guard panels.count == next.panels.count, !panels.isEmpty,
+              !replay, !next.replay, cut == nil, next.cut == nil,
+              destination == nil, next.destination == nil,
+              cameraTarget == nil, next.cameraTarget == nil,
+              mirrorSides == next.mirrorSides, columns == next.columns,
+              layout == next.layout, spread == next.spread,
+              nativeCell == next.nativeCell, originalFrames == next.originalFrames,
+              panels.count == 1 || abs(leadShare-next.leadShare) < 0.06,
+              panels == next.panels || (lead != next.lead && panels.allSatisfy({ $0 >= 0 })
+                && panels.sorted() == next.panels.sorted()) else { return false }
+        for key in panels {
+            if let a = pageCrops[key], let b = next.pageCrops[key] {
+                guard SequenceLabPlan.similar(a,b,threshold:0.89),
+                      max(a.width,b.width) <= min(a.width,b.width)*1.1 else { return false }
+            } else {
+                let source = SequenceLabPlan.source(key)
+                guard pageCrops[key] == next.pageCrops[key], matched[key] == next.matched[key],
+                      (choices[source] ?? 0) == (next.choices[source] ?? 0),
+                      detailCeilings[key] == next.detailCeilings[key] else { return false }
+            }
+        }
+        return true
+    }
+
     func echoes(_ next:Self) -> Bool {
         guard panels.count == 2, next.panels.count == 2, sourceSet.count == 2,
               sourceSet == next.sourceSet, panels.allSatisfy({ $0 >= 0 }),

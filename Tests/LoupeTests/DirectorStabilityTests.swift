@@ -119,4 +119,32 @@ extension DirectorStabilityTests {
             }.value
         }
     }
+    @Test func triptychAtBlockBoundaryIgnoresLeadAndMetadataButNotAChangedCrop() {
+        let plan = fixture(7)
+        let solo = Plan.Beat(lead:4,panels:[4],seconds:1,chapter:"")
+        let exit = Plan.Beat(lead:4,panels:[3,4,5],seconds:1,chapter:"A",inspection:true)
+        var entry = Plan.Beat(lead:5,panels:[3,4,5],seconds:1,chapter:"B",theme:"ball")
+        var script = [4:[solo,exit,exit],5:[entry]]
+        plan.joinWindows(&script,boundariesOnly:true)
+        #expect(script[4] == [solo])
+        #expect(script[5] == [entry])
+        entry.pageCrops[5] = CGRect(x:0.25,y:0.25,width:0.5,height:0.5)
+        script = [4:[solo,exit],5:[entry]]
+        plan.joinWindows(&script,boundariesOnly:true)
+        #expect(script[4]?.count == 2)
+    }
+    @Test func distinctTargetsCollapseOnlyWhenProjectedViewsCoincide() {
+        var shots = fixture(2).shots
+        shots[1].aspect = 1
+        shots[1].nativeSize = CGSize(width:400,height:400)
+        shots[1].alternatives = [CGRect(x:0.76,y:0.68,width:0.12,height:0.13)]
+        var plan = Plan(shots:shots,direction:.init(enabled:true,depth:100))
+        plan.screenPixels = CGSize(width:2000,height:1000)
+        let a = Plan.Beat(lead:0,panels:[0,1],seconds:1,chapter:"",choices:[1:0],leadShare:0.5,inspection:true)
+        var b = a
+        b.choices[1] = 1
+        #expect(plan.finalStops([a,b]).count == 1)
+        plan.zoomGuard.level = .off
+        #expect(plan.finalStops([a,b]).count == 2)
+    }
 }

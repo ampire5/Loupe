@@ -25,6 +25,7 @@ import StashKitUI
     /// The last viewer window closed (not when the app quits with windows open).
     var onLastClosed: (() -> Void)?
     /// The app is quitting (`applicationWillTerminate`): the windows closing then hand the active session to none.
+    var restoringStartup = false
     var isQuitting = false {
         didSet {
             guard isQuitting, !oldValue else { return }
@@ -436,7 +437,7 @@ import StashKitUI
     /// goes back to when it lands in `from` itself.
     func open(_ target: OpenTarget, force: OpenForce? = nil, openIn: OpenIn? = nil, from: ViewerWindowController? = nil,
               stashPick: StashGalleryPick? = nil, returnTo: HomeTab? = nil, recursive: RecursivePhotoListing? = nil,
-              activating: Bool = true, unseenNameFilter: String? = nil) {
+              activating: Bool = true, unseenNameFilter: String? = nil, preservingRestoredTabs:Bool = false) {
         guard !isQuitting else { return }
         if let from, !hasViewer(from) { return }
         let front = from ?? current ?? lastKey
@@ -447,7 +448,7 @@ import StashKitUI
         let destinations = openDestinations()
         let frontID = destinations.first { $0.current && $0.controller === front }?.facts.tab
         let decision = OpenRouter.route(target, tabs: destinations.map(\.facts), front: frontID,
-                                        openIn: destination, force: force)
+                                        openIn: destination, force: force, preservingRestoredTabs:preservingRestoredTabs)
         DebugLog.log("open \(Self.describe(target)): \(decision)")
         switch decision {
         case .focus(let tab, let url):
@@ -969,7 +970,7 @@ import StashKitUI
     /// done), else the last key one left. A later key change re-activates as usual.
     private func closed(_ controller: ViewerWindowController) {
         guard let i = index(of: controller) else { return }
-        if !isQuitting, controller.missionSessions != nil,
+        if !isQuitting, !restoringStartup, controller.missionSessions != nil,
            !entries.contains(where: { $0.controller !== controller && $0.controller.missionSessions != nil }) {
             MissionWorkspace.save([controller])
         }

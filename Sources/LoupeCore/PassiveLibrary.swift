@@ -20,6 +20,7 @@ package typealias PreviewClassifier = @Sendable ([PassivePreview]) async throws 
 struct PassiveLibrary {
     var enabled = false
     var cropQuality = false
+    var analyzeDirector = false
     var requiredProviders = Set<String>()
     var fast: PriorityPreview?
     var focus = [PriorityPreview.Item]()
@@ -58,16 +59,17 @@ extension ThumbnailStore {
     }
 
     package func enablePassiveLibrary(_ classifier: PreviewClassifier?, providers: Set<String> = [], detector: DetectorSetup = .init(),
-                                      priority: PriorityPreview? = nil, cropQuality: Bool = false) {
+                                      priority: PriorityPreview? = nil, cropQuality: Bool = false, analyzeDirector:Bool = false) {
         let fast = priority.flatMap { classifier != nil && providers.contains($0.provider) ? $0 : nil }
         let passes = detector.passes.map { PassiveDetection($0, combined: detector.analysisID) }
-        if passive.enabled, passive.cropQuality == cropQuality, passive.fast?.provider == fast?.provider, passive.requiredProviders == providers,
+        if passive.enabled, passive.analyzeDirector == analyzeDirector, passive.cropQuality == cropQuality, passive.fast?.provider == fast?.provider, passive.requiredProviders == providers,
            passive.passes.map(\.key) == passes.map(\.key),
            (passive.classifier == nil) == (classifier == nil) { return }
         passive.worker?.cancel()
         passive.fast = fast
         passive.maskQueue = []
         passive.cropQuality = cropQuality
+        passive.analyzeDirector = analyzeDirector
         passive.focus = []
         passive.sequenceSetup = detector
         passive.passes = passes
@@ -241,8 +243,9 @@ extension ThumbnailStore {
                     seed = candidate.seed
                     next = candidate.folder
                 } else { return }
+                let vectors = visit != nil && passive.analyzeDirector ? directorCache(db) : nil
                 let files = try await Self.missingPreviews(db.subjectIndex.db.path, seed: seed,
-                    providers: passive.requiredProviders, passes: passive.passes, classify: classifier != nil)
+                    providers: passive.requiredProviders, passes: passive.passes, classify: classifier != nil, includeAnalyzed:vectors != nil)
                 try Task.checkCancellation()
                 // Start with the viewed batch. Preserve sequence order for temporal classifiers.
                 let current = visit == nil ? 0 : (files.firstIndex { $0.id == seed } ?? 0)
@@ -250,7 +253,11 @@ extension ThumbnailStore {
                 var cachedIDs = Set<Int64>()
                 var batch = [PassivePreview]()
                 var maskBatch = 0
+                var changedSubjects = false
                 defer {
+                    if changedSubjects, let visit {
+                        NotificationCenter.default.post(name:Self.passiveLabelsChanged,object:visit.directory)
+                    }
                     if maskBatch > 0, let visit {
                         NotificationCenter.default.post(name:Self.personMasksReady,object:visit.directory)
                     }
@@ -267,12 +274,12 @@ extension ThumbnailStore {
                         }
                         guard cachedIDs.contains(file.id) else { continue }
                     }
-                    guard file.missing || !file.passes.isEmpty else { continue }
+                    guard file.needsPreview else { continue }
                     let jpeg: Data
                     if let cached = try db.thumbnail(file.id)?.jpeg {
                         jpeg = cached
                     } else {
-                        guard file.missing, let visit, let made = try await makePassivePreview(file, visit, db) else { continue }
+                        guard let visit, let made = try await makePassivePreview(file, visit, db) else { continue }
                         jpeg = made
                     }
                     // Reuse the current JPEG instead of parking all masks
@@ -291,7 +298,7 @@ extension ThumbnailStore {
                         try Task.checkCancellation()
                         guard database() === db else { return }
                         try db.subjectIndex.savePreview(file, results: results)
-                        if !results.isEmpty { passive.revision &+= 1 }
+                        if !results.isEmpty { passive.revision &+= 1; changedSubjects = true }
                     }
                     guard file.missing, let classifier else { continue }
                     var existing = [String: [String: Double]]()
@@ -332,6 +339,31 @@ extension ThumbnailStore {
                 if passive.cropQuality {
                     if visit != nil, try await !measureForeground(seed:seed,db:db) { return }
                     guard try await measureCrops(seed:seed,db:db) else { return }
+                }
+                // Give indexing, detections and geometry priority over similarity.
+                // A completed label scan must not hide a missing grid. Stay within
+                // the cache horizon even for folders larger than the cache.
+                if let vectors {
+                    for offset in files.indices.prefix(4600) {
+                        try Task.checkCancellation()
+                        await Task.yield()
+                        guard activity == .idle, jobs.isEmpty, uncommitted.isEmpty, database() === db else { return }
+                        let file = files[(current+offset)%files.count]
+                        guard try vectors.read(file.id,file.catalog,file.modified,file.size,check:true) == nil,
+                              let jpeg = try db.thumbnail(file.id)?.jpeg else { continue }
+                        do {
+                            let data = try await DirectorEncoder.shared.encode(jpeg)
+                            try Task.checkCancellation()
+                            guard database() === db else { return }
+                            try vectors.save(file,data)
+                            changedSubjects = true
+                            passive.revision &+= 1
+                        } catch {
+                            try Task.checkCancellation()
+                            log?("Director features unavailable for this pass: \(error)")
+                            break
+                        }
+                    }
                 }
                 if let next { passive.cursor = next }
             } catch {
@@ -403,6 +435,8 @@ extension ThumbnailStore {
         let missing: Bool
         let missingProviders: Set<String>
         let passes: [PassiveDetection]
+        // A completed label provider says nothing about missing object scans.
+        var needsPreview:Bool { missing || !passes.isEmpty }
     }
 
     // Only revisit catalogued sets. No directory enumeration or mounting offline volumes.
@@ -420,7 +454,7 @@ extension ThumbnailStore {
     }
 
     @concurrent static func missingPreviews(_ path: String, seed: Int64, providers: Set<String>,
-                                            passes: [PassiveDetection] = [], classify: Bool = true) async throws -> [File] {
+                                            passes: [PassiveDetection] = [], classify: Bool = true, includeAnalyzed:Bool = false) async throws -> [File] {
         let db = try SQLiteConnection(path: path, pragmas: [], readOnly: true)
         var files = [File]()
         let required = String(decoding: try JSONEncoder().encode(providers), as: UTF8.self)
@@ -445,7 +479,7 @@ extension ThumbnailStore {
                               missing: classify && (row.int(7) != 0 || !missing.isEmpty),
                               missingProviders: missing, passes: needed))
         }
-        guard files.contains(where: { $0.missing || !$0.passes.isEmpty }) else { return [] }
+        guard includeAnalyzed || files.contains(where: { $0.missing || !$0.passes.isEmpty }) else { return [] }
         return files.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 

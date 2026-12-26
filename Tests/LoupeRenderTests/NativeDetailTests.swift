@@ -23,6 +23,11 @@ import Testing
         #expect(score { x,y in (x/8+y/8)%2 == 0 ? 120 : 142 } < 0.4)
         #expect(score { x,_ in x < 16 ? 60 : 195 } > 0.9)
         #expect(score { _,_ in 120 } > 0.7)
+        #expect(score { x,_ in
+            if x == 15 { return 30 }
+            if x == 16 { return 225 }
+            return x < 16 ? 60 : 195
+        } < 0.7)
     }
 
     @Test func readsAcrossTileBoundariesAndRejectsAnEvictedNativeLevel() async throws {

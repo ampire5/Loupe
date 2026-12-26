@@ -895,7 +895,13 @@ The separate Zoom Lab keeps its own workspace. The application uses the existing
 release database. At launch, `MissionWorkspace` reads its own windows.json
 and falls back to converting the previous native session when no logical snapshot is
 available. It applies the restore preference, preserving selected identity when
-grouping pinned tabs. See `MissionTabImportTests` and `MissionWorkspaceStartupTests`.
+grouping pinned tabs. AppDelegate probes launch arguments concurrently with
+workspace restore. It holds Finder and handover requests in the bounded queue
+until the restored windows own their tabs. WindowRegistry and OpenRouter preserve
+the selected file of a restored tab on cold open. They can focus an exact match.
+Quit and last-window close skip snapshot replacement while startup is incomplete.
+See `MissionTabImportTests`, `MissionWorkspaceStartupTests`, `OpenRouterTests` and
+the isolated cold-file case in `NativeWorkspaceRelaunchBench`.
 
 The registry leaves the previous last-session record available for migration. File positions and other
 shared state use the existing database. Named sessions convert to logical windows on restore, keeping
@@ -1006,11 +1012,79 @@ directs an individual Window phrase. DetailLimit.swift owns projection and froze
 sample history. SequenceSingle.swift creates single-photo pages. SequenceLab.swift
 owns the canvas, playback, prefetch and texture delivery.
 
-The viewer toolbar offers Single, Window and Story / Compilation. Single leaves
-ViewerView in charge. The other two mount a click-through SequenceLab subview.
-ViewerView owns per-viewer ContextSettings. The toolbar and SmartZoom’s
-Collage page share mode and detail. The page also sets window width and ordered
-themes. Lab preferences restore width and detail. A separate key remembers the explicit
+DirectorFeatures.swift supplies optional visual similarity to Directed. Users
+provide their own compatible compiled Core ML models in Application Support
+under Loupe/DirectorModels/v1. Scene takes planar RGB [1,3,256,256] in 0…1
+and returns 512 floats. Regions takes normalized RGB [1,3,224,224] and
+returns 16 × 16 row-major tokens of 384 floats each. Both inputs are named x.
+Change the cache suffix and model directory together when changing the
+feature space. For visited sets the single PassiveLibrary worker uses cached
+JPEGs after labels and geometry. It checks cancellation between models and
+before writing, and drops idle models after 30 seconds. The store actor owns
+the disposable Catalog.db.director-v1 SQLite connection, separate from
+the catalog schema. Keys include catalog identity, file ID, reference-date
+mtime and size. Oldest entries rotate out above 4,800 records. No original is
+opened for similarity alone. Absent weights, cache misses and inference
+failure leave geometric scoring available. A new planning snapshot samples
+tokens per detected region in batches of 32. The live sequence stays frozen.
+
+DirectorPolicy.swift stores independent Window and Story policies and the
+previous edit in the viewing profile. SmartZoomPanel opens DirectorEditor
+for an isolated draft. The subject and technique tables share the draft
+with their selected-row controls. Cinema settings (pace, camera and zoom
+guard) are shared by both director modes. DirectorReview replays the current snapshot off-main,
+cancels superseded work and compares proposed layouts, crops and appearances.
+Side panels eligible for reflection carry a sampling flag through MontageTile
+to the Metal fragment. No source pixels are changed. See DirectorCacheTests,
+SequenceDirectionTests and the real-window benchmark in PhotoTransitionBench.
+
+During Cinema playback SequenceLab.resume resolves a CameraRoute in
+SequenceDirection.swift from the first submitted solo crop, eligible motifs,
+display pixels and frozen DetailLimit evidence. Focus chooses one endpoint.
+Explore can add a second stop. Still keeps the directed composition.
+The route shares the edit clock, anticipates decode demand at its closest
+stop, survives pause and is discarded on a cut or projection change.
+Replay, manual framing, collages and native patches retain their own framing.
+PhotoTransitionBench --director-motion checks both modes with a neutral
+fixture and real frame submissions.
+
+SequenceDirection.swift owns the default Directed pass over finished automatic
+Window phrases and Story chapters. ContextSettings.Direction stores independent depth,
+creativity, attention profile and per-subject weights. Profiles with no explicit choice inherit Directed at their existing detail band.
+Explicit Reference and Editorial choices are retained. SequenceCollection.swift
+owns bounded history, partner search and protected presentation of comparisons,
+including orientation-aware slots and film strips. SequenceEditorial.swift can
+convert an inspection to a magnified inset if it clears the subject. For visited
+folders, PassiveLibrary can rebuild an evicted preview to complete a missing
+detector pass even with all labels present. Background catalog traversal still
+reads only cached previews. Completion invalidates future planning snapshots. SequenceLabPlan.plannedShot retains large subject evidence
+separately from crop candidates. Motifs compete by their strongest individual priority,
+with bonuses for existing close views and interactions. The pass reads a bounded
+history of the input draft, so newly selected partners cannot affect distant rankings.
+It shares the existing cancellable off-main planning tasks. Compare reports both
+draft sizes in the inspector and submits the original edit. The renderer uses the
+beat's originalFrames for fit and wantsDetail for stable zoom after earlier edits.
+Manual framing and explicit zoom presets take precedence. Single, fixed panel
+counts and highlights keep their existing layout paths. See SequenceDirectionTests
+and the [native direction measurements](bench/native-direction.md).
+
+The viewer toolbar offers Classic, Single, Sequence (internally Window) and
+Story. Classic and Single leave ViewerView in charge. The other two mount
+a click-through SequenceLab subview. ViewerView owns per-viewer ContextSettings.
+DirectorToolbar and the Collage page share the selected profile, mode and
+exact Directed detail and creativity percentages. Dragging previews the
+number locally and commits once on release. Single and legacy planners retain
+the four discrete detail bands. Classic hides both sliders. The profile menu
+uses the same setDetector path as the sidebar, and the pencil presents
+DirectorEditor with a copy of the current review. The inline slider labels
+and percentages move with the same controls into a stacked popover below
+1180 points. The editor drafts detail, creativity and selection priority on
+Direction. Subjects owns individual weights and placement, and Editing
+techniques owns style weights. Only Apply writes the draft. Changing only
+the two sliders preserves independent per-mode weight history.
+The Collage page groups timing and close-up frequency with advanced
+composition and links to the same editor. The page also sets window
+width and ordered themes. Lab preferences restore width and detail. A separate key remembers the explicit
 mode at the first eligible multi-file photo visit in a new viewer. The initial
 default is Single. A restored canvas starts paused. Temporary replay and
 automatic fallback leave the saved choice alone. For static Smart Zoom Auto, SequenceLabPlan.singleFrames keeps a
@@ -1241,10 +1315,14 @@ close cancels the corresponding work. The first visit to an inspection
 freezes even a missing measurement. DetailHistory identifies a stop by
 grid number and script position, storing evidence by source URL because
 the window can rebase its indices. A later
-score has no render callback. NativeDetail discounts incoherent variation
-and repeated block boundaries. DetailLimit applies the profile’s Zoom guard
+score has no render callback. NativeDetail discounts incoherent variation,
+paired edge overshoot and repeated block boundaries. A missing native
+sample falls back to local preview legibility and then to the source pixel
+budget alone. DetailLimit applies the profile’s Zoom guard
 to local evidence at the projected backing scale, using a cached estimate of
-display pixel pitch. Native patches use the corrected crop before dispatch.
+display pixel pitch. ContextSettings.zoomCeiling optionally tightens the
+adaptive limit. Both the Collage panel and DirectorEditor expose this
+choice. A monitor change reprojects the frozen evidence. Native patches use the corrected crop before dispatch.
 Single applies the same limit after accepting the composition. Native
 scores never rank or substitute targets. An explicit guard edit may adopt
 newly available evidence and reproject the same stop. ContextReadout
@@ -1502,9 +1580,21 @@ order and can retain the prior lead as a supporting view. An act's mapped
 peak and following overview can earn extra dwell. No page is inserted or
 reordered in this pass. Inspector notes expose comparisons and timing choices.
 
-The toolbar and StatsBar share DirectorStatus. Folder labels use the
+The toolbar and StatsBar share DirectorStatus. ContextReadout supplies the rendered lead's
+playlist index and native size. ImageStatus.showLead uses its URL for cached metadata, position
+and progress while the session retains its independent navigation anchor. Folder labels use the
 submitted lead during context playback and survive a position-only note. Cinema owns playback controls
 in every context. Smart Zoom keeps manual navigation in Window and Story.
+
+After automatic direction, SequenceOccupancy.finalStops compares consecutive
+stills within a lead. For implicit inspection lenses it also projects the
+source crops into the actual cells with the screen budget. joinWindows
+runs again after direction and across five-anchor boundaries. It retains
+a visit for each playlist item, even if both sides have only one page.
+SequenceDirection.completeViews checks single-panel coverage after local collection choices in
+both modes. It compares crop overlap, honours subject and technique exclusions, and tests
+source resolution before adding detail. DirectorEditor separates subject priorities from
+editing techniques and opens DirectorReview on per-photo coverage.
 
 The Collage page hosts the context editor. ContextSettings persists mix,
 accent, hold and both shot frequencies. Changing mix, focus or frequency
@@ -1588,10 +1678,14 @@ sources in the existing thumbnail and ColorCorrector queues. For photos
 without listing stamps, ColorCorrector takes the coarsest resident tile
 through the background upload queue, keeping results local to visible panels.
 RenderPages.montageColors carries independent fades into the Metal pass,
-which applies the cubes before blending the seams. Window and timeline
-steps use the configured photo transition. Story scores full-size slot
+which applies the cubes before blending the seams. Automatic playback uses
+the configured photo transition. Manual travel cancels a pending dissolve
+even if the next composition keeps the same lead URL.
+The manual flag survives asynchronous window indexing
+and prevents Flow from restarting on the next anchor. In Smart Single, a
+wheel change of photo suppresses the pending automatic camera at arrival. Story scores full-size slot
 arrangements by usable area and lead share. Jumps across multiple beats
-during scrubbing skip the transition. For Window dissolves PhotoTransitionRenderer includes
+during scrubbing skip the transition, as do individual scrub crossings. For Window dissolves PhotoTransitionRenderer includes
 submission time up to a quarter of the transition. RenderLoop interpolates
 compatible full-height panel boundaries. MontageFrame.layoutMask carries
 diagonal or curved seam direction and rectangular or circular inset

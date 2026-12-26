@@ -877,6 +877,11 @@ extension SequenceLabPlan {
                 result = Dictionary(grouping:sequence,by:\.lead)
             }
         }
+        if limit == 0, direction != nil {
+            let draft = result.keys.sorted().flatMap { result[$0] ?? [] }
+            result = Dictionary(grouping:finalStops(directed(draft,window:width)),by: \.lead)
+            joinWindows(&result)
+        }
         return result
     }
 }

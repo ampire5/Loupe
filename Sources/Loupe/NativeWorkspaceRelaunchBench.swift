@@ -26,7 +26,7 @@ import HomeScreenKit
     static func checkLaunch(_ viewer: ViewerWindowController) {
         let environment = ProcessInfo.processInfo.environment
         guard Bundle.main.bundleIdentifier == "local.loupe.mission-check",
-              let phase = environment["LOUPE_RELAUNCH_PHASE"], ["seed", "restore"].contains(phase),
+              let phase = environment["LOUPE_RELAUNCH_PHASE"], ["seed", "restore", "cold-file"].contains(phase),
               let path = environment["LOUPE_NATIVE_RELAUNCH_FIXTURE"],
               DebugLog.isEnabled,
               environment["LOUPE_RELAUNCH_DIR"]?.isEmpty == false,
@@ -39,6 +39,19 @@ import HomeScreenKit
                 let folder = URL(fileURLWithPath: path, isDirectory: true)
                     .appendingPathComponent("Roll 001", isDirectory: true)
                 let toolbar = try require(window.toolbar, "Missing retained native toolbar")
+                if phase == "cold-file" {
+                    let expected = folder.appendingPathComponent("external.jpg")
+                    try await wait("file beside restored tabs") {
+                        sessions.tabs.count == 3 && viewer.session.playlist?.current.path == expected.path
+                    }
+                    try check(sessions.tabs.prefix(2).allSatisfy { $0.pinned }, "Missing pinned tabs")
+                    try check(sessions.tabs.first?.viewer?.lastPathComponent == "previous.jpg", "Saved photo changed")
+                    try check(sessions.current.id == sessions.tabs.last?.id, "File did not become active")
+                    print("MISSION_APP PASS cold-file")
+                    fflush(nil)
+                    NSApp.perform(#selector(NSApplication.terminate(_:)), with:nil, afterDelay:0)
+                    return
+                }
                 if phase == "seed" {
                     try await wait("Start") {
                         viewer.isShowingHome && viewer.directFolder?.gridMount.startPage?.isHidden == false

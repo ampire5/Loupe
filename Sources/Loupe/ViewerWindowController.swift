@@ -456,21 +456,29 @@ import UniformTypeIdentifiers
             updateMontageOptions(options)
         }
         viewerToolbar.updateQuickTuning(viewerView.montageOptions.tuning)
-        viewerToolbar.updateDetail(viewerView.contextSettings.detail)
-        viewerToolbar.onDetail = { [weak self] detail in
-            guard let self, viewerView.contextSettings.detail != detail else { return }
+        refreshDirectorToolbar()
+        viewerToolbar.director.change = { [weak self] parameter, value in
+            guard let self else { return }
+            var next = viewerView.contextSettings
+            next.adjustDirector(parameter,value:value)
+            guard next != viewerView.contextSettings else { return }
             pausePhotoShowForInput()
-            var value = viewerView.contextSettings
-            value.detail = detail
-            viewerView.configureContext(value)
+            viewerView.configureContext(next)
         }
+        viewerToolbar.director.profiles = { [weak self] in
+            ["Vision"] + (self?.effectiveConfig.detectorSetup.modes.map(\.name) ?? [])
+        }
+        viewerToolbar.director.selectProfile = { [weak self] name in
+            self?.setDetector(name == "Vision" ? nil : name)
+        }
+        viewerToolbar.director.edit = { [weak self] in self?.editDirectorFromToolbar() }
         viewerToolbar.onContext = { [weak self] index in
             guard let self else { return }
             pausePhotoShowForInput()
             viewerView.setPhotoContext(index)
         }
-        viewerView.contextChanged = { [weak self] in
-            self?.viewerToolbar.updateContext($0)
+        viewerView.contextChanged = { [weak self] _ in
+            self?.refreshDirectorToolbar()
             if let self { viewerToolbar.updateCollage(viewerView.montageOptions, available: montageAvailable) }
             self?.singleCaption = nil
             self?.syncTransport()
@@ -479,19 +487,13 @@ import UniformTypeIdentifiers
         }
         viewerView.contextOptionsChanged = { [weak self] in
             guard let self else { return }
-            viewerToolbar.updateDetail(viewerView.contextSettings.detail)
+            refreshDirectorToolbar()
             folderSlots?.refreshContext()
         }
         viewerView.contextReportChanged = { [weak self] report in
             guard let self else { return }
             folderSlots?.refreshContextReadout(report)
-            if lastCaption != report?.caption || lastContextSummary != report?.title || lastContextStep != report?.step || lastContextTotal != report?.total {
-                lastCaption = report?.caption
-                lastContextSummary = report?.title
-                lastContextStep = report?.step
-                lastContextTotal = report?.total
-                applyContextStatus()
-            }
+            applyContextStatus()
         }
         viewerToolbar.onCollageChange = { [weak self] options in self?.applyMontageOptions(options) }
         viewerToolbar.updateCollage(viewerView.montageOptions, available: montageAvailable)
@@ -4573,11 +4575,7 @@ import UniformTypeIdentifiers
 
     /// The one status of the photo on screen, to the stats bar and the toolbar's chip. A move to another photo brings back a
     /// stats bar that hides by itself.
-    private var lastCaption: DirectorCaption?
     private var singleCaption: DirectorCaption?
-    private var lastContextSummary: String?
-    private var lastContextStep: Int?
-    private var lastContextTotal: Int?
     private var ordinaryStatus: ImageStatus?
 
     private var showsTransport: Bool {
@@ -4637,13 +4635,21 @@ import UniformTypeIdentifiers
         return sample.playing && sample.advancing
     }
 
+    #if DEBUG
+    var auditLeadStatus:(ImageStatus,String) { (statsBar.auditStatus,viewerToolbar.auditPosition) }
+    #endif
+
     private func applyContextStatus() {
         guard var status = ordinaryStatus else { return }
         let settings = viewerView.contextSettings
         let report = viewerView.contextReport
-        let mode = report?.replay == true ? "Best Moments" : ["Single", "Window", viewerView.contextEditTitle, "Classic"][settings.mode]
-        if let owner = viewerView.contextOwner, report != nil {
-            status.folder = owner.deletingLastPathComponent()
+        let mode = report?.replay == true ? "Best Moments" : ["Single", "Sequence", viewerView.contextEditTitle, "Classic"][settings.mode]
+        if settings.usesSequence, let report, let owner = viewerView.contextOwner,
+           let i = report.leadIndex, let list = session.playlist, list.files.indices.contains(i), list.files[i] == owner {
+            status.showLead(owner,index:i,count:list.files.count,counted:session.folderCounted,
+                            size:report.leadSize,metadata:session.photoFacts[owner],bytes:list.stamps[owner]?.size)
+            status.zoomDetails?.group = report.caption?.theme ?? "—"
+            askPhotoFacts(owner)
         }
         var step = ""
         if let report, !report.numbers.isEmpty, settings.mode != 0 || report.total > 1 {
@@ -4666,10 +4672,11 @@ import UniformTypeIdentifiers
             let text = String(format:scale < 0.1 ? "%.1f%%" : "%.0f%%",scale*100)
             status.compactZoom = text
             if let i = status.facts.firstIndex(where:{ $0.kind == .zoom }) { status.facts[i] = .init(.zoom,text) }
+            else { status.facts.append(.init(.zoom,text)) }
         }
         status.zoomDetails?.cinematic = !settings.isClassic && effectiveConfig.cinematicMotion
         statsBar.update(status, director: director)
-        viewerToolbar.updateStatus(status, zoomMode:lastPanelScale == nil ? (session.zoomTarget ?? session.transform).mode : nil, director: director)
+        viewerToolbar.updateStatus(status, zoomMode:lastPanelScale == nil && report?.leadIndex == nil ? (session.zoomTarget ?? session.transform).mode : nil, director: director)
     }
 
     private func updateStatus() {
@@ -6920,7 +6927,7 @@ import UniformTypeIdentifiers
         session.browse.forgetSizes()
         updateEffectiveConfig()
         Settings.detectorPreferences.set(session.smartZoom.rememberedValues, forKey: SmartZoomState.preferenceKey)
-        viewerToolbar.updateDetail(viewerView.contextSettings.detail)
+        refreshDirectorToolbar()
         updateStatus()
         folderSlots?.refreshSmartZoom()
         askSubjects()
@@ -7016,6 +7023,26 @@ import UniformTypeIdentifiers
         folderSlots?.refreshSmartZoom()
         viewerToolbar.updateMontage(playing: viewerView.cameraPlaying, transitions: effectiveConfig.photoTransition != .off)
         viewerToolbar.updateCollage(viewerView.montageOptions, available: montageAvailable)
+    }
+
+    private func refreshDirectorToolbar() {
+        guard MissionWorkspace.contextEditorEnabled else { return }
+        viewerToolbar.updateDirector(viewerView.contextSettings,
+            name:activeSetup?.name ?? effectiveConfig.selectedCameraProfile?.name ?? "Vision")
+    }
+
+    private func editDirectorFromToolbar() {
+        guard let window, window.attachedSheet == nil, let active = viewerView.contextSettings.activeDirection else { return }
+        viewerToolbar.dismissNumbers()
+        pausePhotoShowForInput()
+        let chain = ZoomRules(config:effectiveConfig,editingProfile:true).chain
+        let keys = Set(chain.flatMap(\.parts).map(\.rawValue)).union(viewerView.directionSubjects)
+            .union(active.priorities.keys).union([SubjectKind.face.rawValue]).sorted()
+        let editor = DirectorEditor(viewerView.contextSettings,keys:keys,chain:chain.map(\.rawValue),
+                                    review:viewerView.directionReview) { [weak self] settings in
+            self?.viewerView.configureContext(settings)
+        }
+        window.beginSheet(editor.sheet) { [editor] _ in withExtendedLifetime(editor) {} }
     }
 
     func makeSmartZoomPanel() -> SmartZoomPanel {
