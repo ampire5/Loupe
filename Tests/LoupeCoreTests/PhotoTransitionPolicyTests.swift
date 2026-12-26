@@ -2,6 +2,26 @@ import Testing
 @testable import LoupeCore
 
 struct PhotoTransitionPolicyTests {
+    @Test func ringMatchesKeyTimingAndAbsorbsAlternatingGaps() {
+        var cadence = PhotoTransitionPolicy.Cadence()
+        func turn(_ time: Double) -> Int {
+            _ = cadence.record(at: time, direction: 1, ring: true)
+            return cadence.durationMS(limit: 600)
+        }
+        #expect(turn(1) == 600)
+        #expect(turn(1.34) == 204)
+        #expect(turn(1.68) == 204)
+        _ = turn(1.975)
+        let late = turn(2.36)
+        let early = turn(2.655)
+        #expect(late < 204 && early > 204)
+        #expect(turn(3.855) == 600)
+        #expect(turn(4.195) == 204)
+        _ = cadence.record(at: 4.49)
+        #expect(cadence.durationMS(limit: 600) == 177)
+        #expect(cadence.durationMS(limit: 600, reusableFlow: true) == 210)
+    }
+
     @Test func reversingDirectionStartsAnEffectEvenInsideTheDebounceWindow() {
         var cadence = PhotoTransitionPolicy.Cadence()
         func step(_ time: Double, _ direction: Int) -> Bool { cadence.record(at: time, direction: direction) }

@@ -10,7 +10,7 @@ struct PhotoTransitionIntent: Equatable, Sendable {
         var samplesBoth: Bool { blends && self != .dissolve }
         var opticalFlow: Bool { self == .opticalFlowSmooth || self == .opticalFlowRaw }
     }
-    enum Source: String, Sendable { case keyboard, wheel, trackpad, mouseButton, menu, slideshow }
+    enum Source: String, Sendable { case keyboard, wheel, ring, trackpad, mouseButton, menu, slideshow }
 
     struct Configuration: Equatable, Sendable {
         var style: Style = .instant

@@ -2625,6 +2625,16 @@ configured stride. Single-photo ring steps update the playlist directly,
 without waiting for the previous render or queueing work for later frames.
 Capture stays active during loading, with pan suspended until the image matches.
 
+Ring transitions use the keyboard timing budget, including optical flow.
+For adjacent step intervals within a factor of 1.5, use the mean and compensate
+for half the last gap's deviation. Larger speed changes follow the new rate
+immediately. This only changes transition duration. The actual timestamps
+still drive burst detection. Run `--photo-transition-bench --ring-cadence`
+with three local photos and three reports per step to compare arrow keys,
+regular ring reports and alternating 295/385 ms gaps. The first and midpoint
+times are relative to 340 ms slots. A midpoint of -1 means the next step
+interrupted the effect before its halfway frame.
+
 TrackballZoom feeds signed report travel to ThumbZoom before interpolating
 the presentation in log scale. Each report uses 1/52 of the configured trackball
 zoom speed, based on the full-turn measurements in MouseService docs/tb900.md.

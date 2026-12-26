@@ -1261,7 +1261,8 @@ import UniformTypeIdentifiers
                   now:now,durationMs:Settings.shared.config.autoColorFadeMilliseconds)
         }
         pages.montageColors = contextColors
-        let config = photoTransitionConfiguration
+        var config = photoTransitionConfiguration
+        if let duration = canvas.ringDurationMS { config.durationMS = min(config.durationMS, duration) }
         var transition: PhotoTransitionIntent?
         if animated, let previous = contextOwner, config.style != .instant, config.durationMS > 0,
            !reducePhotoMotion {
@@ -1910,7 +1911,7 @@ import UniformTypeIdentifiers
     /// synchronously even when its previous destination has not rendered yet.
     func ringStep(down: Bool, at timestamp: TimeInterval) {
         if let contextCanvas {
-            contextCanvas.ringStep(down ? 1 : -1)
+            contextCanvas.ringStep(down ? 1 : -1, at: timestamp)
             return
         }
         let fresh = EndBump.isFreshNotch(at: timestamp, previous: lastWheelNotch)
@@ -1922,7 +1923,7 @@ import UniformTypeIdentifiers
     private func navigateWheel(down: Bool, at timestamp: TimeInterval, repeated: Bool, fresh: Bool, gated: Bool) {
         let step = down ? 1 : -1
         if stepSingle(step) { return }
-        let motion = photoStep(.wheel, at: timestamp, repeated: repeated, direction: step)
+        let motion = photoStep(gated ? .wheel : .ring, at: timestamp, repeated: repeated, direction: step)
         let wait = Settings.shared.config.wheelStep
         let moved = session.go(by: step, wait: wait, transition: motion.transition, cinematic: motion.cinematic) {
             beginSingleWheelStep()
@@ -2021,7 +2022,7 @@ import UniformTypeIdentifiers
         var cadence = photoTransitionCadence
         let time = timestamp > 0 ? timestamp : ProcessInfo.processInfo.systemUptime
         let rapid = source != .slideshow && cadence.record(at: time, direction: direction,
-                                                           debounceMS: config.debounceMS, resumeMS: config.resumeMS)
+                                                           debounceMS: config.debounceMS, resumeMS: config.resumeMS, ring: source == .ring)
         let cameraRapid = source != .slideshow && cadence.cameraRapid
         // Camera arrival keeps its own burst thresholds even with transition debounce disabled.
         let arrival: ViewerSession.CameraArrival = cameraRapid || repeated ? .afterBurst : .immediate

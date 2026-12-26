@@ -686,6 +686,64 @@ import QuartzCore
             try require(canvas.displayedTiles == tiles,"refinement changed composition")
             return
         }
+        if CommandLine.arguments.contains("--ring-cadence") {
+            let stride = controller.effectiveConfig.trackballRollerStep
+            try require(!controller.effectiveConfig.trackballRingZoom && stride >= 2, "use ring browsing with at least two reports")
+            for device in ["keys", "ring", "uneven"] {
+                try await open(files)
+                view.photoTransitionReduceMotionForBench = false
+                _ = style(.opticalFlowRaw, duration:600)
+                _ = try key(1)
+                try await Task.sleep(for:.milliseconds(900))
+                _ = try key(-1)
+                try await Task.sleep(for:.milliseconds(1100))
+                try await ensureForeground()
+                let start = CACurrentMediaTime()
+                var inputs = [(Double, Double, URL)]()
+                var first = [Int](), middle = [Int](), effects = [Int]()
+                func sleepUntil(_ deadline: Double) async throws {
+                    let delay = deadline - CACurrentMediaTime()
+                    if delay > 0 { try await Task.sleep(for:.seconds(delay)) }
+                }
+                for i in 0..<8 {
+                    try await ensureForeground()
+                    let direction = i % 4 < 2 ? 1 : -1
+                    let target = files[[1,2,1,0][i % 4]]
+                    let slot = start + Double(i) * 0.34
+                    let jitter = device == "uneven" && i % 2 == 1 ? -0.045 : 0
+                    try await sleepUntil(slot + jitter)
+                    let input = CACurrentMediaTime()
+                    if device == "keys" {
+                        _ = try key(direction)
+                    } else {
+                        for j in 0..<stride {
+                            if j > 0 { try await sleepUntil(slot + Double(j) * 0.34 / Double(stride)) }
+                            let event = CGEvent(scrollWheelEvent2Source:nil, units:.line, wheelCount:1,
+                                                wheel1:Int32(direction), wheel2:0, wheel3:0)!
+                            event.flags = []
+                            event.setIntegerValueField(.eventSourceUserData, value:NativeWheel.marker(reportsPerStep:1))
+                            view.scrollWheel(with:NSEvent(cgEvent:event)!)
+                        }
+                    }
+                    try await sleepUntil(slot + 0.28)
+                    try require(session.playlist?.current == target, "cadence destination at \(device) \(i), key=\(window.isKeyWindow), index=\(session.playlist?.index ?? -1)")
+                    inputs.append((slot,input,target))
+                }
+                try await Task.sleep(for:.milliseconds(500))
+                for (i, (slot,input,target)) in inputs.enumerated() {
+                    let end = i+1 < inputs.count ? inputs[i+1].1 : CACurrentMediaTime()
+                    let frames = visible(target, after:input).filter { $0.frame.visible && $0.frame.encodedAt < end }
+                    guard let initial = frames.first?.time else { print("missing",device,i); continue }
+                    let mid = frames.first { ($0.frame.fraction ?? 1) >= 0.5 }?.time
+                    first.append(Int(((initial - slot)*1000).rounded()))
+                    middle.append(mid.map { Int((($0-slot)*1000).rounded()) } ?? -1)
+                    effects.append(frames.filter { ($0.frame.fraction ?? 0) > 0 }.count)
+                }
+                print(device, "first ms", first, "mid ms", middle, "effect frames", effects)
+                try require(first.count == inputs.count, "missing presentation during cadence comparison")
+            }
+            return
+        }
         if CommandLine.arguments.contains("--wheel-transitions") {
             try await open(files)
             view.photoTransitionReduceMotionForBench = false

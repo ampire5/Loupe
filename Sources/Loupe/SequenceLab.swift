@@ -53,7 +53,14 @@ import LoupeRender
     }
     // Remain in manual control across asynchronous anchor loads. Flow is a
     // playback preference, not a command to restart on every wheel tick.
-    private var manualTravel = false
+    private var manualTravel = false {
+        didSet {
+            if !manualTravel {
+                ringDurationMS = nil
+                ringCadence = .init()
+            }
+        }
+    }
     // A notch is a discrete cut request even when automatic playback stays paused.
     private var manualStepTransition = false
     private var preciseTravel = 0.0
@@ -263,6 +270,8 @@ import LoupeRender
     private var maskRequest:Task<Void,Never>?
     private var warm: Task<Void,Never>?
     private var pendingRingOffset = 0
+    private var ringCadence = PhotoTransitionPolicy.Cadence()
+    private(set) var ringDurationMS: Int?
     private var pendingStep = 0
     private var pendingTravel = 0.0
     private var geometry = [Int: MontageTile]()
@@ -864,12 +873,17 @@ import LoupeRender
         pause()
     }
 
-    func ringStep(_ direction: Int) {
+    func ringStep(_ direction: Int, at time: TimeInterval) {
+        takeManualControl(stepping:true)
+        if let config = viewer?.photoTransitionConfiguration {
+            let rapid = ringCadence.record(at: time, direction: direction,
+                debounceMS: config.debounceMS, resumeMS: config.resumeMS, ring: true)
+            ringDurationMS = rapid ? 0 : ringCadence.durationMS(limit: config.durationMS)
+        }
         guard loading || (beats.isEmpty && indexing != nil) else {
-            step(direction, manual:true)
+            advanceStep(direction)
             return
         }
-        takeManualControl(stepping:true)
         if mode == 1 {
             // The new window has no usable beats yet. Move its playlist anchor
             // now instead of replaying a stray step when preparation finishes.
@@ -886,6 +900,12 @@ import LoupeRender
     func step(_ direction: Int, manual:Bool = false, animateStep:Bool = true) {
         if manual { takeManualControl(stepping:animateStep) }
         else { manualTravel = false; pause() }
+        ringDurationMS = nil
+        ringCadence = .init()
+        advanceStep(direction)
+    }
+
+    private func advanceStep(_ direction: Int) {
         if loading || (beats.isEmpty && indexing != nil) {
             pendingRingOffset = 0
             pendingStep = direction.signum()
