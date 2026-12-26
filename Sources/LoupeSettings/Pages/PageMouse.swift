@@ -1,11 +1,11 @@
+import MouseContract
 import AppKit
-import LogiHIDPP
 import SettingsKit
 
 extension SettingsPanel {
     /// The `haptic-*` patterns as loupe.conf spells them: none, every pattern, then every pattern at the strong strength.
     static let hapticChoices: [(word: String, title: String)] = {
-        let plain = HapticPattern.all.map { (word: $0.configName, title: $0.name.prefix(1).uppercased() + $0.name.dropFirst()) }
+        let plain = PointerHapticPattern.all.map { (word: $0.configName, title: $0.name.prefix(1).uppercased() + $0.name.dropFirst()) }
         return [(word: "none", title: "None")] + plain + plain.map { (word: $0.word + " strong", title: $0.title + ", strong") }
     }()
 

@@ -1,24 +1,24 @@
+import MouseContract
 import Foundation
 import LoupeCore
-import LogiHIDPP
 
-/// Plays a haptic pattern on the mouse by its LogiHIDPP `HapticPattern`, at `strength` (0…100) or, nil, the mouse's normal
+/// Plays a semantic `PointerHapticPattern`, at `strength` (0…100) or, nil, the pointing device's normal
 /// strength. The app's player goes through MouseService (`AppDelegate`); without one (a secondary launch) nothing
 /// vibrates.
 @MainActor protocol HapticPlaying: AnyObject {
-    func play(_ pattern: HapticPattern, strength: UInt8?)
+    func play(_ pattern: PointerHapticPattern, strength: UInt8?)
 }
 
 /// The mouse's haptic answers (M4c spec §5, §11): which pattern each event plays comes from loupe.conf
 /// (`haptic-zoom-stop`, `haptic-limit`, `haptic-step`, `haptic-detent`, `haptic-long-armed`, `haptic-toggle`,
 /// `haptic-end`), read at each call so a reload applies at once; `none` or `mouse-haptics=no` plays nothing. A value that ends in `strong` plays at `haptic-strong-strength`, the rest at
 /// the mouse's normal strength (MouseService's setting). Only events a mouse or a key started call these: a trackpad
-/// gesture keeps its own trackpad tick. MouseService plays nothing while Loupe is not in front, and LogiHIDPP behind it
+/// gesture keeps its own trackpad tick. MouseService plays nothing while Loupe is not in front, and its driver
 /// lets a newer pattern replace one not yet sent, so fast steps do not queue up.
 @MainActor final class MouseHaptics {
     static let shared = MouseHaptics()
 
-    /// Set once a `LogiMouse` exists; nil plays nothing.
+    /// Set once the pointing client exists; nil plays nothing.
     var player: HapticPlaying?
 
     private init() {}
@@ -47,10 +47,10 @@ import LogiHIDPP
     /// when).
     func end() { play(Settings.shared.config.hapticEnd, "end") }
 
-    private func play(_ choice: HapticChoice?, _ event: String) {
+    private func play(_ choice: PointerHapticChoice?, _ event: String) {
         let config = Settings.shared.config
         guard config.mouseHaptics, let choice, let player else { return }
-        DebugLog.log("haptic \(event) \(HapticChoice.text(choice))")
+        DebugLog.log("haptic \(event) \(PointerHapticChoice.text(choice))")
         player.play(choice.pattern, strength: choice.strong ? UInt8(config.hapticStrongStrength) : nil)   // 0…100
     }
 }

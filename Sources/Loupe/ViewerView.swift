@@ -1,6 +1,8 @@
 import AppKit
 import LoupeCore
 import LoupeRender
+import MouseClient
+import MouseContract
 import QuartzCore
 import UniformTypeIdentifiers
 
@@ -424,6 +426,43 @@ import UniformTypeIdentifiers
         sessionDidChange()
     }
 
+    private var timeInput: CameraMotionInput?
+    private var timeOwner: URL?
+    var timeScrubbing: Bool { timeInput != nil }
+
+    func startTimeScrub(source: String, profile: PointingProfile = .empty) -> Bool {
+        guard contextCinemaEnabled, let url = session.entry?.url,
+              let input = CameraMotionInput(source: source, profile: profile) else { return false }
+        if let contextCanvas {
+            contextCanvas.pause()
+        } else {
+            guard canPreviewCinematicRoute || montage.timeline else { return false }
+            if !montage.timeline { playMontage(advance: false) }
+            guard montage.timeline else { return false }
+            montage.pause()
+        }
+        guard input.start(move: { [weak self] seconds in
+            guard let self else { return }
+            guard contextCinemaEnabled, window?.isKeyWindow == true, session.entry?.url == timeOwner else {
+                stopTimeScrub()
+                return
+            }
+            if let contextCanvas { contextCanvas.scrub(seconds) }
+            else { montage.seek(seconds) }
+            sessionDidChange()
+        }, stop: { [weak self] in self?.stopTimeScrub() }) else { return false }
+        timeOwner = url
+        timeInput = input
+        return true
+    }
+
+    func holdTimeScrub(_ held: Bool) { timeInput?.hold(held) }
+    func stopTimeScrub() {
+        timeInput?.stop()
+        timeInput = nil
+        timeOwner = nil
+    }
+
     func nextMontage() {
         guard contextCinemaEnabled else { regenerateLayout(); return }
         if let contextCanvas { contextCanvas.newLayout(); return }
@@ -620,7 +659,7 @@ import UniformTypeIdentifiers
     private var endBump = EndBump()
     /// The event time of the last wheel notch, stepped or dropped: a notch after `EndBump.wheelPause` is a new push.
     private var lastWheelNotch: TimeInterval?
-    private var photoWheelInput = PhotoWheelInput()
+    private var photoWheelInput = DiscreteWheelInput()
     /// Horizontal scroll while a mouse button is held: one folder step per press (see "Folder step by a held
     /// button" below). Once it fired, the held button neither pans nor zooms until every button is up.
     private var folderScroll = FolderScrollGesture()
@@ -1108,6 +1147,7 @@ import UniformTypeIdentifiers
     /// Pushes the session's image, its orientation and the transform to the render thread when the image, its resident
     /// levels (`revision`), the orientation or the transform changed; called on every session change.
     func sessionDidChange() {
+        if timeScrubbing && (timeOwner != session.entry?.url || !contextCinemaEnabled) { stopTimeScrub() }
         guard !didTearDown else { return }
         if pendingContextRestore, let list = session.playlist, list.files.count > 1 || lastContextMode == ContextSettings.classic,
            list.current.isFileURL, Playlist.imageExtensions.contains(list.current.pathExtension.lowercased()),

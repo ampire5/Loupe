@@ -1,5 +1,5 @@
+import MouseContract
 import Testing
-import LogiHIDPP
 import Foundation
 @testable import LoupeCore
 
@@ -1590,8 +1590,8 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
 @Test func m4cMouseKeysDefaultsAndParse() {
     let d = Config()
     #expect(d.mouseLongPressMilliseconds == 400 && d.mouseMoveStep == 20 && d.mouseHaptics)
-    #expect(d.hapticZoomStop == HapticChoice(pattern: .subtleCollision) && d.hapticLimit == HapticChoice(pattern: .sharpCollision)
-            && d.hapticStep == HapticChoice(pattern: .whisperCollision) && d.hapticToggle == HapticChoice(pattern: .sharpStateChange))
+    #expect(d.hapticZoomStop == PointerHapticChoice(pattern: .subtleCollision) && d.hapticLimit == PointerHapticChoice(pattern: .sharpCollision)
+            && d.hapticStep == PointerHapticChoice(pattern: .whisperCollision) && d.hapticToggle == PointerHapticChoice(pattern: .sharpStateChange))
     #expect(d.text(forKey: "mouse-long-press") == "400" && d.text(forKey: "mouse-move-step") == "20"
             && d.text(forKey: "mouse-haptics") == "yes")
     #expect(d.text(forKey: "haptic-zoom-stop") == "subtle-collision" && d.text(forKey: "haptic-limit") == "sharp-collision"
@@ -1603,8 +1603,8 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
     let (c, w) = Config.parse("mouse-long-press=150\nmouse-move-step=4.5\nmouse-haptics=no\nhaptic-step=none\nhaptic-limit=knock\nhaptic-zoom-stop=0x1b\nhaptic-toggle=Damp_Collision\n")
     #expect(w.isEmpty && c.mouseLongPressMilliseconds == 150 && c.mouseMoveStep == 4.5 && !c.mouseHaptics)
     #expect(c.hapticStep == nil && c.text(forKey: "haptic-step") == "none")
-    #expect(c.hapticLimit == HapticChoice(pattern: .knock) && c.hapticZoomStop == HapticChoice(pattern: .whisperCollision)
-            && c.hapticToggle == HapticChoice(pattern: .dampCollision))
+    #expect(c.hapticLimit == PointerHapticChoice(pattern: .knock) && c.hapticZoomStop == PointerHapticChoice(pattern: .whisperCollision)
+            && c.hapticToggle == PointerHapticChoice(pattern: .dampCollision))
     #expect(Config.parse(Config.keys.compactMap { k in c.text(forKey: k).map { "\(k)=\($0)" } }.joined(separator: "\n")) == (c, []))
     for bad in ["mouse-long-press=149", "mouse-long-press=2001", "mouse-move-step=3", "mouse-move-step=201",
                 "mouse-haptics=maybe", "haptic-toggle=bzzz", "haptic-limit=15"] {
@@ -1616,17 +1616,17 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
 
 @Test func hapticArmedAndDetentKeys() {
     let d = Config()
-    #expect(d.hapticLongArmed == HapticChoice(pattern: .dampStateChange) && d.hapticDetent == HapticChoice(pattern: .dampCollision))
+    #expect(d.hapticLongArmed == PointerHapticChoice(pattern: .dampStateChange) && d.hapticDetent == PointerHapticChoice(pattern: .dampCollision))
     #expect(d.text(forKey: "haptic-long-armed") == "damp-state-change" && d.text(forKey: "haptic-detent") == "damp-collision")
     for key in ["haptic-long-armed", "haptic-detent"] { #expect(Config.keys.contains(key), "\(key)") }
     let (c, w) = Config.parse("haptic-long-armed=0x1b strong\nhaptic-detent=knock\n")
-    #expect(w.isEmpty && c.hapticLongArmed == HapticChoice(pattern: .whisperCollision, strong: true)
-            && c.hapticDetent == HapticChoice(pattern: .knock))
+    #expect(w.isEmpty && c.hapticLongArmed == PointerHapticChoice(pattern: .whisperCollision, strong: true)
+            && c.hapticDetent == PointerHapticChoice(pattern: .knock))
     #expect(c.text(forKey: "haptic-long-armed") == "whisper-collision strong" && c.text(forKey: "haptic-detent") == "knock")
     let (n, nw) = Config.parse("haptic-long-armed=none\nhaptic-detent=none\n")
     #expect(nw.isEmpty && n.hapticLongArmed == nil && n.hapticDetent == nil
             && n.text(forKey: "haptic-long-armed") == "none" && n.text(forKey: "haptic-detent") == "none")
-    #expect(Config.parse("haptic-detent=4").0.hapticDetent == HapticChoice(pattern: .subtleCollision))
+    #expect(Config.parse("haptic-detent=4").0.hapticDetent == PointerHapticChoice(pattern: .subtleCollision))
     #expect(Config.parse(Config.keys.compactMap { k in c.text(forKey: k).map { "\(k)=\($0)" } }.joined(separator: "\n")) == (c, []))
     #expect(Config.parse(Config.keys.compactMap { k in n.text(forKey: k).map { "\(k)=\($0)" } }.joined(separator: "\n")) == (n, []))
     for bad in ["haptic-long-armed=bzzz", "haptic-detent=bzzz", "haptic-detent=strong", "haptic-long-armed=none strong",
@@ -1639,9 +1639,9 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
 @Test func hapticValueSpellings() {
     let (c, w) = Config.parse("haptic-end=  Sharp_Collision   STRONG \nhaptic-step=sharp state change\n"
                               + "haptic-limit=0X0C\nhaptic-detent=4\tstrong\nhaptic-toggle=NONE\n")
-    #expect(w.isEmpty && c.hapticEnd == HapticChoice(pattern: .sharpCollision, strong: true)
-            && c.hapticStep == HapticChoice(pattern: .sharpStateChange) && c.hapticLimit == HapticChoice(pattern: .knock)
-            && c.hapticDetent == HapticChoice(pattern: .subtleCollision, strong: true) && c.hapticToggle == nil)
+    #expect(w.isEmpty && c.hapticEnd == PointerHapticChoice(pattern: .sharpCollision, strong: true)
+            && c.hapticStep == PointerHapticChoice(pattern: .sharpStateChange) && c.hapticLimit == PointerHapticChoice(pattern: .knock)
+            && c.hapticDetent == PointerHapticChoice(pattern: .subtleCollision, strong: true) && c.hapticToggle == nil)
     #expect(c.text(forKey: "haptic-end") == "sharp-collision strong" && c.text(forKey: "haptic-step") == "sharp-state-change"
             && c.text(forKey: "haptic-toggle") == "none")
 }
@@ -1658,7 +1658,7 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
 @Test func m4cStrongStrengthAndPatternKeys() {
     let d = Config()
     #expect(d.hapticStrongStrength == 80)
-    #expect(d.hapticEnd == HapticChoice(pattern: .sharpCollision, strong: true))
+    #expect(d.hapticEnd == PointerHapticChoice(pattern: .sharpCollision, strong: true))
     #expect(d.text(forKey: "haptic-strong-strength") == "80" && d.text(forKey: "haptic-end") == "sharp-collision strong")
     for key in ["haptic-strong-strength", "haptic-end"] {
         #expect(Config.keys.contains(key), "\(key)")
@@ -1667,8 +1667,8 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
     let (c, w) = Config.parse("haptic-strong-strength=81\n"
                               + "haptic-end=sharp-collision strong\nhaptic-step=whisper-collision strong\nhaptic-limit=knock\n")
     #expect(w.isEmpty)
-    #expect(c.hapticEnd == HapticChoice(pattern: .sharpCollision, strong: true) && c.hapticStep == HapticChoice(pattern: .whisperCollision, strong: true))
-    #expect(c.hapticLimit == HapticChoice(pattern: .knock, strong: false))
+    #expect(c.hapticEnd == PointerHapticChoice(pattern: .sharpCollision, strong: true) && c.hapticStep == PointerHapticChoice(pattern: .whisperCollision, strong: true))
+    #expect(c.hapticLimit == PointerHapticChoice(pattern: .knock, strong: false))
     #expect(c.text(forKey: "haptic-end") == "sharp-collision strong" && c.text(forKey: "haptic-step") == "whisper-collision strong")
     #expect(Config.parse(Config.keys.compactMap { k in c.text(forKey: k).map { "\(k)=\($0)" } }.joined(separator: "\n")) == (c, []))
     let factory = Config.parse("haptic-end=none").0

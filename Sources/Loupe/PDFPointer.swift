@@ -1,6 +1,7 @@
 import AppKit
 import PDFKit
 import LoupeCore
+import MouseClient
 
 /// Route a press before PDFKit's text view enters its own tracking loop. Once claimed,
 /// a drag stays ours even when the pointer leaves the page or crosses the toolbar.
@@ -17,7 +18,7 @@ import LoupeCore
     private var clicks = PrimaryClickGestures()
     private var glide: InertiaCoast?
     private var wheelGate = StepGate()
-    private var photoWheelInput = PhotoWheelInput()
+    private var photoWheelInput = DiscreteWheelInput()
     private var thumb: ThumbZoom?
     private var rightHeld = false
     private var rightAxis = GestureAxisLock()

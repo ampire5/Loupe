@@ -1,6 +1,5 @@
 import AppKit
 import HomeChrome
-import LogiHIDPP
 import LoupeCore
 import LoupeRender
 import LoupeSettings
@@ -61,7 +60,7 @@ import UniformTypeIdentifiers
     /// thumb wheel `input.conf` binds, and the haptics. Made after the first window is up, by the primary instance only.
     private var mouseClient: MouseClient?
     /// What the mouse was last asked to divert and watch; a reload that changes it sends a new wish.
-    private var divertedInputs: (cids: Set<UInt16>, watched: Set<UInt16>, thumbWheel: Bool)?
+    private var divertedInputs: (controls: Set<PointerControl>, watched: Set<PointerControl>, thumbWheel: Bool)?
     /// The settings window's store over loupe.conf, made on the first ⌘, (`Settings.settingsStore` holds it weakly).
     private var settingsStore: ConfigSettingsStore?
     /// What refreshes the settings window's folder notes (`observeFolderNotes`).
@@ -80,6 +79,7 @@ import UniformTypeIdentifiers
     }
 
     private var controlSurface: ControlSurfacePort?
+    private var pointingControls: ControlSurfacePort?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let primary = Self.primaryInstance() {
@@ -87,6 +87,12 @@ import UniformTypeIdentifiers
             return
         }
         NSWindow.allowsAutomaticWindowTabbing = false
+        CameraMotionInput.prepare()
+        pointingControls = ControlSurfacePort(name: "local.loupe.pointing.v1.\(getpid())") { [weak self] request in
+            guard NSApp.modalWindow == nil, let viewer = self?.registry.current else { return [:] }
+            viewer.pointingCommand(request, profile: self?.mouseClient?.pointingProfile ?? .empty)
+            return [:]
+        }
         controlSurface = ControlSurfacePort(name: "local.loupe.controlSurface") { [weak self] request in
             guard NSApp.modalWindow == nil, let viewer = self?.registry.current, viewer.window?.attachedSheet == nil else {
                 return ["status": "No viewer"]
@@ -971,8 +977,8 @@ import UniformTypeIdentifiers
     private func startMouseClient() {
         let client = MouseClient()
         mouseClient = client
-        MouseButtons.shared.heardSideButtons = { [weak client] in client?.watching ?? [] }
-        client.onButton = { cid, pressed, time in Self.button(cid, pressed: pressed, at: time) }
+        MouseButtons.shared.heardSideButtons = { [weak client] in client?.watchedControls ?? [] }
+        client.observeControls { control, pressed, time in Self.button(control, pressed: pressed, at: time) }
         client.onThumbWheel = { [weak client] delta, touching, phase, time in
             Self.thumbWheel(delta: delta, touching: touching, phase: phase,
                             stepsPerRevolution: client?.device.thumbWheelStepsPerRevolution, at: time)
@@ -989,28 +995,28 @@ import UniformTypeIdentifiers
         guard let mouseClient else { return }
         let map = Settings.shared.inputMap
         let side = Settings.shared.config.mxSideButtons
-        let wanted = (cids: map.divertedCIDs.union(side.divertedCIDs), watched: side.watchedCIDs,
+        let wanted = (controls: map.divertedControls.union(side.divertedControls), watched: side.watchedControls,
                       thumbWheel: map.wantsThumbWheel || Settings.shared.config.thumbWheelZoom)
         if let divertedInputs, divertedInputs == wanted { return }
         divertedInputs = wanted
-        DebugLog.log("mx divert \(wanted.cids.sorted().map(Self.hex)) watch \(wanted.watched.sorted().map(Self.hex)) "
+        DebugLog.log("mx divert \(wanted.controls.map(\.rawValue).sorted()) watch \(wanted.watched.map(\.rawValue).sorted()) "
                      + "thumb wheel \(wanted.thumbWheel)")
-        mouseClient.want(Want(divert: wanted.cids, watch: wanted.watched, thumbWheel: wanted.thumbWheel))
+        mouseClient.wantControls(divert: wanted.controls, watch: wanted.watched, thumbWheel: wanted.thumbWheel)
     }
 
     /// A button by its control ID goes to `MouseButtons` like an AppKit button; an unknown ID is ignored. A watched
     /// side button (`mx-side-buttons=watch`) comes the same way as a diverted one, through `AppKitButtonFilter`. Times
     /// are the service's, on NSEvent's clock (`systemUptime`).
-    private static func button(_ cid: UInt16, pressed: Bool, at time: TimeInterval) {
+    private static func button(_ control: PointerControl, pressed: Bool, at time: TimeInterval) {
         guard !keyWindowShowsTabOverview else { return }
-        DebugLog.log("mx \(pressed ? "pressed" : "released") \(hex(cid))")
-        guard let b = MouseButton(cid: cid) else { return }
+        DebugLog.log("mx \(pressed ? "pressed" : "released") \(control)")
+        guard let b = MouseButton(control: control) else { return }
         guard pressed else {
             MouseButtons.shared.mouseRelease(b, at: time)
             return
         }
         // Watched, not taken: the system delivers it too (only the side buttons, with `mx-side-buttons=watch`).
-        let watched = Settings.shared.config.mxSideButtons == .watch && SideButtonsMode.watch.watchedCIDs.contains(cid)
+        let watched = Settings.shared.config.mxSideButtons == .watch && SideButtonsMode.watch.watchedControls.contains(control)
         MouseButtons.shared.mousePress(b, at: time, watched: watched)
     }
 
@@ -1039,8 +1045,6 @@ import UniformTypeIdentifiers
     private static var keyWindowShowsTabOverview: Bool {
         (NSApp.keyWindow?.windowController as? ViewerWindowController)?.isTabOverviewVisible == true
     }
-
-    private static func hex(_ cid: UInt16) -> String { "0x" + String(format: "%04x", cid) }
 
     /// File › Stash Library's tag, to find it again (`refreshStashItem`).
     private static let stashItemTag = 0x5354
@@ -1423,7 +1427,7 @@ private extension NSMenu {
 
     init(client: MouseClient) { self.client = client }
 
-    func play(_ pattern: HapticPattern, strength: UInt8?) {
-        client.play(pattern: pattern.rawValue, strength: strength)
+    func play(_ pattern: PointerHapticPattern, strength: UInt8?) {
+        client.play(pattern, strength: strength)
     }
 }

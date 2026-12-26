@@ -9,6 +9,7 @@ import InfoPanelKit
 import LoupeInspector
 import LoupeCore
 import LoupeRender
+import MouseContract
 import SettingsKit
 import StashKitUI
 import UniformTypeIdentifiers
@@ -786,6 +787,7 @@ import UniformTypeIdentifiers
             $0.applyToolbarVisibility()   // `⌥⌘T` in another window or tab since this one was in front
         }
         observe(NSWindow.didResignKeyNotification) {
+            $0.viewerView.stopTimeScrub()
             if NeighborOverview.enabled { $0.viewerView.neighbors.cancel() }
             $0.folderPresentation?.cancelPendingEdits()
             $0.pausePhotoShowForInput()
@@ -798,7 +800,7 @@ import UniformTypeIdentifiers
             $0.surfaceColour.cancel()
             $0.strip.windowDidResignKey()
         }
-        observe(NSWindow.willBeginSheetNotification) { $0.pausePhotoShowForInput() }
+        observe(NSWindow.willBeginSheetNotification) { $0.viewerView.stopTimeScrub(); $0.pausePhotoShowForInput() }
         observe(NSWindow.willStartLiveResizeNotification) { $0.pausePhotoShowForInput() }
         windowObservers.append(center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.pausePhotoShowForInput() }
@@ -907,6 +909,7 @@ import UniformTypeIdentifiers
 
     /// The window goes away: nothing it does from here on is the user's choice of full screen or not.
     func windowWillClose(_ notification: Notification) {
+        viewerView.stopTimeScrub()
         clockTask?.cancel()
         cueTask?.cancel()
         if NeighborOverview.enabled { viewerView.neighbors.cancel() }
@@ -2289,6 +2292,37 @@ import UniformTypeIdentifiers
             viewerView.frameSubjectNow()
             folderSlots?.refreshSmartZoom()
         default: break // Info, key bindings and steps are routed by the toolbar's existing actions.
+        }
+    }
+
+    func pointingCommand(_ request: String, profile: PointingProfile = .empty) {
+        guard NSApp.isActive, window?.isKeyWindow == true, window?.attachedSheet == nil,
+              !(window?.firstResponder is NSText), !isShowingHome, !isShowingComparison,
+              !hasCustomViewer, session.entry != nil else { return }
+        let parts = request.split(separator: ":", maxSplits: 1)
+        switch parts.first {
+        case "toggleScrub":
+            if viewerView.timeScrubbing { viewerView.stopTimeScrub(); toast.show("Time scrub off"); return }
+            guard parts.count == 2 else { return }
+            pausePhotoShowForInput()
+            guard viewerView.contextCinemaEnabled else { toast.show("Select Cinematic to scrub time"); return }
+            toast.show(viewerView.startTimeScrub(source: String(parts[1]), profile: profile) ?
+                       "Time scrub · → forward · Esc to leave" : "Time scrub unavailable")
+        case "modifierDown", "modifierUp":
+            viewerView.holdTimeScrub(request == "modifierDown")
+        case "zoomIn", "zoomOut":
+            _ = controlSurfaceReply(request)
+        case "manual", "smart", "cinema":
+            viewerView.stopTimeScrub()
+            selectZoomWorkflow(request == "manual" ? .manual : request == "smart" ? .smart : .cinema)
+        case "playCamera":
+            viewerView.stopTimeScrub()
+            viewerView.toggleMontagePlayback()
+        case "previousTarget": performViewerAction(.previousTarget)
+        case "autoUp", "autoDown", "vibranceUp", "vibranceDown", "toggleAutoColor", "toggleVibrance",
+             "toggleSmartZoom", "toggleFitActual", "nextTarget", "cycleStats", "toggleInfoPanel":
+            _ = controlSurfaceReply(request)
+        default: break
         }
     }
 

@@ -2479,8 +2479,18 @@ Use a disposable configuration directory. See [6.9 measurements](bench/zoom69.md
 
 ### Pointing controls
 
-MouseService's Native ring mode with the timed-ring marker preserves the original
-wheel event for AppKit scrolling surfaces. PhotoWheelInput groups two marked reports
-into a discrete navigation step in ViewerView and PDFPointer after their bound
-mouse gestures are handled. File View and the directory sidebar receive native
-scroll deltas and acceleration.
+The process-specific pointing port routes discrete commands to the active viewer.
+MouseService owns physical input assignments. The shared MouseClient translates
+logical buttons, native wheel metadata and haptic patterns without a hardware
+driver dependency in Loupe. Contract 1.4 supplies the calibration snapshot for
+the active application's profile over the existing XPC connection.
+CameraMotionInput uses MouseClient's direct motion capture and maps its scaled
+travel to the existing montage or sequence clock, with one pending 8 ms batch
+at most. Escape, disconnect, sheet, focus loss and photo changes end capture.
+
+Native wheel metadata preserves the original event for AppKit scrolling surfaces.
+DiscreteWheelInput groups marked reports into a discrete navigation step in
+ViewerView and PDFPointer after their bound mouse gestures are handled. Legacy
+markers retain the established two-report step; a current profile can specify
+one or more reports. File View and the directory sidebar receive native scroll
+deltas and acceleration.

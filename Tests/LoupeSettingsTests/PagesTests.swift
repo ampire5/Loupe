@@ -1,7 +1,7 @@
+import MouseContract
 import Testing
 import AppKit
 import SettingsKit
-import LogiHIDPP
 import LoupeCore
 @testable import LoupeSettings
 
@@ -230,7 +230,7 @@ struct PagesTests {
         #expect(set("spread-direction") == ["ltr", "rtl"])
         #expect(set("spread-landscape") == ["alone", "pair"])
         // Every pattern, plain and strong, and none.
-        let patterns = HapticPattern.all.map(\.configName)
+        let patterns = PointerHapticPattern.all.map(\.configName)
         let haptics = Set(["none"] + patterns + patterns.map { $0 + " strong" })
         for key in Config.keys where key.hasPrefix("haptic-") && key != "haptic-strength" && key != "haptic-strong-strength" {
             #expect(set(key) == haptics, "\(key)")

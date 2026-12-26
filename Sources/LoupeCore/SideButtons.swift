@@ -1,39 +1,38 @@
-/// `mx-side-buttons` (M4c spec §12.1): how Loupe gets the MX Master's back and forward buttons. A mouse utility such as
-/// Mac Mouse Fix takes them from the system before any app sees them, but the mouse still reports each press over
-/// HID++ (analytics key events), and LogiMouse can listen to that without taking the button.
+import MouseContract
+/// `mx-side-buttons` is the legacy configuration key for routing managed Back and Forward controls.
+/// A pointer utility may capture the normal system events. MouseService can still observe supported controls.
 ///
-/// - `watch` (default): LogiMouse listens (`LogiMouse.watch`); the system and the utility still get the buttons. While
-///   the mouse confirms the watch (`LogiMouse.watching`), AppKit's events of these buttons are dropped
+/// - `watch` (default): MouseService listens; the system and the utility still get the buttons. While
+///   the service confirms the watch, AppKit's events of these buttons are dropped
 ///   (`AppKitButtonFilter`): they would double the press. Another mouse's back / forward are dropped with them then.
-/// - `take`: LogiMouse diverts them (`LogiMouse.divert`): Loupe's alone while it is in front, AppKit sees none.
+/// - `take`: MouseService diverts them while Loupe is in front; AppKit sees none.
 /// - `system`: AppKit's events only, as before §12.
 public enum SideButtonsMode: String, Sendable, CaseIterable {
     case watch, take, system
 
-    /// The control IDs to hand to `LogiMouse.watch`.
-    public var watchedCIDs: Set<UInt16> { self == .watch ? Self.sideCIDs : [] }
+    /// The logical controls to observe through MouseService.
+    public var watchedControls: Set<PointerControl> { self == .watch ? Self.sideControls : [] }
 
-    /// The control IDs to add to the diverted set (`LogiMouse.divert`).
-    public var divertedCIDs: Set<UInt16> { self == .take ? Self.sideCIDs : [] }
+    /// The logical controls to divert through MouseService.
+    public var divertedControls: Set<PointerControl> { self == .take ? Self.sideControls : [] }
 
-    private static let sideCIDs = Set(MouseButton.allCases.compactMap(\.sideCID))
+    private static let sideControls = Set(MouseButton.allCases.compactMap(\.sideControl))
 }
 
 extension MouseButton {
-    /// The LogiHIDPP control ID of a side button macOS reports itself (`MBTN_BACK` 0x53, `MBTN_FORWARD` 0x56), which
-    /// LogiMouse can watch or take (`mx-side-buttons`); nil for the others. Kept apart from `cid`, the controls a
+    /// The logical control for a side button that macOS also reports; nil for the others. Kept apart from `control`, the controls a
     /// binding diverts: the side buttons are diverted only by `mx-side-buttons=take`.
-    public var sideCID: UInt16? {
+    public var sideControl: PointerControl? {
         switch self {
-        case .back: 0x53
-        case .forward: 0x56
+        case .back: .back
+        case .forward: .forward
         default: nil
         }
     }
 
-    /// The button a LogiMouse control ID stands for: an `MX_*` button by `cid`, a side button by `sideCID`.
-    public init?(cid: UInt16) {
-        guard let b = Self.allCases.first(where: { $0.cid == cid || $0.sideCID == cid }) else { return nil }
+    /// Maps a logical managed control onto the existing input bindings.
+    public init?(control: PointerControl) {
+        guard let b = Self.allCases.first(where: { $0.control == control || $0.sideControl == control }) else { return nil }
         self = b
     }
 }
@@ -65,12 +64,12 @@ public struct AppKitButtonFilter: Sendable {
     public init() {}
 
     /// Whether an AppKit event of `b` is dropped right now: LogiMouse brings that button itself.
-    public static func drops(_ b: MouseButton, heard: Set<UInt16>) -> Bool {
-        b.sideCID.map(heard.contains) ?? false
+    public static func drops(_ b: MouseButton, heard: Set<PointerControl>) -> Bool {
+        b.sideControl.map(heard.contains) ?? false
     }
 
     /// An AppKit button down at `t` (NSEvent's clock): true when it goes to the recogniser.
-    public mutating func down(_ b: MouseButton, heard: Set<UInt16>, at t: Double) -> Bool {
+    public mutating func down(_ b: MouseButton, heard: Set<PointerControl>, at t: Double) -> Bool {
         let pass = !Self.drops(b, heard: heard)
         held[b] = pass
         if pass { passedAt[b] = t }
@@ -78,7 +77,7 @@ public struct AppKitButtonFilter: Sendable {
     }
 
     /// An AppKit button up: true when it goes to the recogniser.
-    public mutating func up(_ b: MouseButton, heard: Set<UInt16>) -> Bool {
+    public mutating func up(_ b: MouseButton, heard: Set<PointerControl>) -> Bool {
         held.removeValue(forKey: b) ?? !Self.drops(b, heard: heard)
     }
 
@@ -87,7 +86,7 @@ public struct AppKitButtonFilter: Sendable {
     /// goes to the recogniser.
     public mutating func mousePress(_ b: MouseButton, at t: Double, watched: Bool, overOwnWindow: Bool) -> Bool {
         var pass = true
-        if b.sideCID != nil {
+        if b.sideControl != nil {
             let duplicate = held[b] == true || passedAt[b].map { t - $0 < Self.duplicateWindow } ?? false
             pass = !duplicate && (!watched || overOwnWindow)
         }

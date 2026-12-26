@@ -1,8 +1,8 @@
+import MouseContract
 import FilmstripModel
 import Foundation
 import SlotModel
 import HomeScreenModel
-import LogiHIDPP
 
 /// `appearance`: light or dark windows and Home (the photo and everything over it stay dark). `system` follows macOS.
 public enum AppAppearance: String, Sendable {
@@ -520,21 +520,21 @@ public struct Config: Equatable, Sendable {
     public var mxSideButtons = SideButtonsMode.watch
     /// `haptic-strong-strength`: 0…100, the strength of a `haptic-*` value that ends in `strong`.
     public var hapticStrongStrength = 80
-    /// The `haptic-*` keys: a LogiHIDPP pattern, optionally strong, `nil` for `none` (M4c spec §5, §10.4).
+    /// The `haptic-*` keys: a semantic pointing-device pattern, optionally strong, `nil` for `none`.
     /// `haptic-zoom-stop`: a right-button zoom or a `zoom-step` meets a zoom stop.
-    public var hapticZoomStop: HapticChoice? = HapticChoice(pattern: .subtleCollision)
+    public var hapticZoomStop: PointerHapticChoice? = PointerHapticChoice(pattern: .subtleCollision)
     /// `haptic-limit`: a right-button zoom or a `zoom-step` reaches its limit, an `add` reaches the end of its range.
-    public var hapticLimit: HapticChoice? = HapticChoice(pattern: .sharpCollision)
+    public var hapticLimit: PointerHapticChoice? = PointerHapticChoice(pattern: .sharpCollision)
     /// `haptic-step`: a step of `add`.
-    public var hapticStep: HapticChoice? = HapticChoice(pattern: .whisperCollision)
+    public var hapticStep: PointerHapticChoice? = PointerHapticChoice(pattern: .whisperCollision)
     /// `haptic-long-armed`: a held button whose long press fires on release reaches the long-press deadline (M4c spec §11).
-    public var hapticLongArmed: HapticChoice? = HapticChoice(pattern: .dampStateChange)
+    public var hapticLongArmed: PointerHapticChoice? = PointerHapticChoice(pattern: .dampStateChange)
     /// `haptic-detent`: an `add` step lands on or crosses 25 / 50 / 75 % of the key's range (M4c spec §11).
-    public var hapticDetent: HapticChoice? = HapticChoice(pattern: .dampCollision)
+    public var hapticDetent: PointerHapticChoice? = PointerHapticChoice(pattern: .dampCollision)
     /// `haptic-toggle`: a toggling action (`toggle-*`, `cycle-*`).
-    public var hapticToggle: HapticChoice? = HapticChoice(pattern: .sharpStateChange)
+    public var hapticToggle: PointerHapticChoice? = PointerHapticChoice(pattern: .sharpStateChange)
     /// `haptic-end`: a previous / next step by the wheel, a key or a mouse button stopped at an end of the folder.
-    public var hapticEnd: HapticChoice? = HapticChoice(pattern: .sharpCollision, strong: true)
+    public var hapticEnd: PointerHapticChoice? = PointerHapticChoice(pattern: .sharpCollision, strong: true)
 
     /// `config-warnings`: loupe.conf problems are shown in the window as well as on stderr (Task 17c; `no`: stderr only).
     public var configWarnings = true
@@ -913,13 +913,13 @@ public struct Config: Equatable, Sendable {
         case "trackpad-haptic-pattern": return trackpadHapticPattern.rawValue
         case "trackpad-navigation-haptics": return trackpadNavigationHaptics ? "yes" : "no"
         case "mouse-haptics": return mouseHaptics ? "yes" : "no"
-        case "haptic-zoom-stop": return HapticChoice.text(hapticZoomStop)
-        case "haptic-limit": return HapticChoice.text(hapticLimit)
-        case "haptic-step": return HapticChoice.text(hapticStep)
-        case "haptic-toggle": return HapticChoice.text(hapticToggle)
-        case "haptic-end": return HapticChoice.text(hapticEnd)
-        case "haptic-long-armed": return HapticChoice.text(hapticLongArmed)
-        case "haptic-detent": return HapticChoice.text(hapticDetent)
+        case "haptic-zoom-stop": return PointerHapticChoice.text(hapticZoomStop)
+        case "haptic-limit": return PointerHapticChoice.text(hapticLimit)
+        case "haptic-step": return PointerHapticChoice.text(hapticStep)
+        case "haptic-toggle": return PointerHapticChoice.text(hapticToggle)
+        case "haptic-end": return PointerHapticChoice.text(hapticEnd)
+        case "haptic-long-armed": return PointerHapticChoice.text(hapticLongArmed)
+        case "haptic-detent": return PointerHapticChoice.text(hapticDetent)
         case "mx-side-buttons": return mxSideButtons.rawValue
         case "haptic-strong-strength": return String(hapticStrongStrength)
         case "rmb-zoom-speed": return formatNumber(rmbZoomSpeed)
@@ -1270,19 +1270,19 @@ public struct Config: Equatable, Sendable {
         case "mouse-haptics":
             if let v = Self.bool(value) { mouseHaptics = v } else { return .badValue }
         case "haptic-zoom-stop":
-            if let v = HapticChoice.parse(value) { hapticZoomStop = v } else { return .badValue }
+            if let v = PointerHapticChoice.parse(value) { hapticZoomStop = v } else { return .badValue }
         case "haptic-limit":
-            if let v = HapticChoice.parse(value) { hapticLimit = v } else { return .badValue }
+            if let v = PointerHapticChoice.parse(value) { hapticLimit = v } else { return .badValue }
         case "haptic-step":
-            if let v = HapticChoice.parse(value) { hapticStep = v } else { return .badValue }
+            if let v = PointerHapticChoice.parse(value) { hapticStep = v } else { return .badValue }
         case "haptic-toggle":
-            if let v = HapticChoice.parse(value) { hapticToggle = v } else { return .badValue }
+            if let v = PointerHapticChoice.parse(value) { hapticToggle = v } else { return .badValue }
         case "haptic-end":
-            if let v = HapticChoice.parse(value) { hapticEnd = v } else { return .badValue }
+            if let v = PointerHapticChoice.parse(value) { hapticEnd = v } else { return .badValue }
         case "haptic-long-armed":
-            if let v = HapticChoice.parse(value) { hapticLongArmed = v } else { return .badValue }
+            if let v = PointerHapticChoice.parse(value) { hapticLongArmed = v } else { return .badValue }
         case "haptic-detent":
-            if let v = HapticChoice.parse(value) { hapticDetent = v } else { return .badValue }
+            if let v = PointerHapticChoice.parse(value) { hapticDetent = v } else { return .badValue }
         case "mx-side-buttons":
             if let v = SideButtonsMode(rawValue: value.lowercased()) { mxSideButtons = v } else { return .badValue }
         case "haptic-strong-strength":

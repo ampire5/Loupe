@@ -1,3 +1,4 @@
+import MouseContract
 /// The effective layout: the built-in keys (`KeyMap.standard`) and mouse buttons (`standardMouse`, spec §4), with the
 /// lines of `input.conf` on top (spec §2.1). The view, the menus, the cheat sheet and the button recogniser read it.
 public struct InputMap: Sendable, Equatable {
@@ -128,8 +129,8 @@ public struct InputMap: Sendable, Equatable {
     }
 
     /// The control IDs of the Logitech buttons with any binding: the ones to divert from the system.
-    public var divertedCIDs: Set<UInt16> {
-        Set(buttons.keys.compactMap(\.button.cid))
+    public var divertedControls: Set<PointerControl> {
+        Set(buttons.keys.compactMap(\.button.control))
     }
 
     /// Whether any binding uses the thumb wheel, which is diverted from the system only then.
