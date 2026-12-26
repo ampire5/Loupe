@@ -66,6 +66,13 @@ public enum PlaybackMedia: Equatable, Sendable {
         return (true, CGImageSourceCreateThumbnailAtIndex(source, 0, options))
     }
 
+    public static func nominalFrameRate(_ url: URL) async -> Double? {
+        let asset = AVURLAsset(url: url)
+        guard let track = try? await asset.loadTracks(withMediaType: .video).first,
+              let rate = try? await track.load(.nominalFrameRate), rate.isFinite, rate > 0 else { return nil }
+        return Double(rate)
+    }
+
     /// Blocks its caller. Thumbnail and selected-poster work use bounded pools, never the UI thread.
     public static func videoPoster(_ url: URL, maximumSide: Int) throws -> CGImage {
         let generator = posterGenerator(for: AVURLAsset(url: url), maximumSide: maximumSide)

@@ -2,6 +2,8 @@ import AppKit
 import LoupeCore
 import LoupeRender
 import Testing
+import MouseClient
+import MouseContract
 @testable import Loupe
 
 @MainActor struct TrackballTests {
@@ -87,11 +89,11 @@ import Testing
         #expect(frame.canvasView(size:view.viewSize) == nil)
     }
 
-    @Test func ringStartsImmediatelyAndNeverCarriesTravelAcrossTurns() {
+    @Test func ringRequiresCompleteStepsAfterReversalAndIdle() {
         var ring = TrackballRingSteps()
-        let events: [(Int, Double)] = [(1,1), (1,1.02), (1,1.04), (-1,1.05), (1,1.06), (1,1.5), (1,1.51)]
+        let events: [(Int, Double)] = [(1,1), (1,1.02), (1,1.04), (-1,1.05), (1,1.06), (1,2.5), (1,2.51)]
         let steps = events.map { ring.accepts($0.0, reportsPerStep: 2, at: $0.1) }
-        #expect(steps == [true,false,true,true,true,true,false])
+        #expect(steps == [false,true,false,false,false,false,true])
     }
 
     @Test func ringCountsRawReportsEvenWithinOneFrame() {
@@ -99,9 +101,44 @@ import Testing
             var ring = TrackballRingSteps()
             for i in 0..<64 {
                 let accepted = ring.accepts(1, reportsPerStep: stride, at: 1 + Double(i) / 1000)
-                #expect(accepted == (i % stride == 0))
+                #expect(accepted == ((i + 1) % stride == 0))
             }
         }
+    }
+
+    @Test func fiveReportsAreRequiredAfterEveryTurn() {
+        var ring = TrackballRingSteps()
+        var time = 0.0
+        func send(_ sign: Int, _ count: Int) -> Int {
+            var total = 0
+            for _ in 0..<count {
+                time += 0.35
+                if ring.accepts(sign, reportsPerStep:5, at:time) { total += 1 }
+            }
+            return total
+        }
+        #expect(send(1,4) == 0)
+        #expect(send(-1,4) == 0)
+        #expect(send(1,4) == 0)
+        time += 2
+        #expect(send(1,4) == 0)
+        #expect(send(1,1) == 1)
+        #expect(send(1,10) == 2)
+    }
+
+    @Test func horizontalBallScrubUsesFrameRateAndSignedFractions() {
+        var scrub = TrackballVideoScrub()
+        func move(_ x: Double, fps: Double = 25, speed: Double = 1) -> Int {
+            let sample = PointingMotionSample(x:x, y:100, time:1, calibration:.init(strokeUnits:1200))
+            return scrub.frames(sample, fps:fps, speed:speed)
+        }
+        #expect(move(0) == 0)
+        #expect(move(47) == 0)
+        #expect(move(-4) == 0)
+        #expect(move(5) == 1)
+        #expect(move(-96) == -2)
+        #expect(move(20,fps:60) == 1)
+        #expect(move(40,fps:60,speed:0.5) == 1)
     }
 
     @Test func sensitivityDefaults() {

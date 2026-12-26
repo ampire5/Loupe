@@ -1,6 +1,7 @@
 #if DEBUG
 import AppKit
 import MouseContract
+import MouseClient
 import LoupeCore
 import LoupeRender
 import os
@@ -716,8 +717,7 @@ import QuartzCore
                     if device == "keys" {
                         _ = try key(direction)
                     } else {
-                        for j in 0..<stride {
-                            if j > 0 { try await sleepUntil(slot + Double(j) * 0.34 / Double(stride)) }
+                        for _ in 0..<stride {
                             let event = CGEvent(scrollWheelEvent2Source:nil, units:.line, wheelCount:1,
                                                 wheel1:Int32(direction), wheel2:0, wheel3:0)!
                             event.flags = []
@@ -785,7 +785,34 @@ import QuartzCore
                     try await wait("video selection") { session.playlist?.current == files[1] && session.entry == nil }
                     try await Task.sleep(for:.milliseconds(400))
                     try await ensureForeground()
-                    if forward {
+                    if CommandLine.arguments.contains("--video-scrub") {
+                        func move(_ x: Double) {
+                            controller.trackballMotion(.init(x:x, y:0, time:CACurrentMediaTime()))
+                        }
+                        func position() async throws -> Double {
+                            try await wait("scrub delivery") {
+                                controller.benchPlayback?.hasRemotePicture == true &&
+                                controller.benchPlayback?.hasPendingFrameSteps == false
+                            }
+                            let result = OSAllocatedUnfairLock(initialState: -2.0)
+                            controller.benchPlayback?.readPresentedTime { time in result.withLock { $0 = time } }
+                            try await wait("presented time") { result.withLock { $0 >= 0 } }
+                            return result.withLock { $0 }
+                        }
+                        if forward {
+                            controller.pointingCommand("cinema")
+                            try await wait("playing video") { controller.benchPlayback?.hasRemotePicture == true }
+                            try await Task.sleep(for:.milliseconds(350))
+                        }
+                        try await ensureForeground()
+                        for _ in 0..<100 { move(9.6) }
+                        let later = try await position()
+                        for _ in 0..<50 { move(-9.6) }
+                        let earlier = try await position()
+                        try require(later > 0.85 && abs(later-earlier-0.5) < 0.1, "incorrect video scrub travel")
+                        print("ball scrub seconds", later, earlier)
+                        try await ensureForeground()
+                    } else if forward {
                         controller.pointingCommand("cinema")
                         try require(controller.benchPlayback?.playbackRequested == true, "Cinema did not request playback")
                         if CommandLine.arguments.contains("--video-provider") {
@@ -825,9 +852,13 @@ import QuartzCore
             try await ensureForeground()
             if !ringZoom {
                 // No display refresh or decoder callback can run between these reports.
+                for _ in 1..<controller.effectiveConfig.trackballRollerStep {
+                    report(ring:true, forward:false)
+                    try require(session.playlist?.current == files[0], "partial ring step moved")
+                }
                 report(ring:true, forward:false)
-                try require(session.playlist?.current == files[1], "first ring report dropped")
-                report(ring:true, forward:true)
+                try require(session.playlist?.current == files[1], "complete ring step dropped")
+                browse(forward:false)
                 try require(session.playlist?.current == files[0], "ring reversal dropped")
                 browse(forward:true)
                 browse(forward:true)
@@ -884,8 +915,8 @@ import QuartzCore
                 try require(back > 0 && !view.cameraPlaying, "trackball cut or started playback")
                 if !ringZoom {
                     try await ensureForeground()
-                    report(ring:true, forward:false)
-                    report(ring:true, forward:true)
+                    browse(forward:true)
+                    browse(forward:false)
                     try await Task.sleep(for:.milliseconds(550))
                     try require(view.contextReport?.numbers.first == 1, "late context step after reversal")
                 }

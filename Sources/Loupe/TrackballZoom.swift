@@ -2,29 +2,17 @@ import AppKit
 import MouseContract
 import LoupeCore
 
-/// Start a turn on its first report. Only uninterrupted travel in the same
-/// direction is divided by the configured step size. Nothing fires on a timer.
+/// Count every physical report, including the first after a pause or reversal.
+/// Forget incomplete travel after a full second of inactivity.
 struct TrackballRingSteps {
     private var last: TimeInterval?
-    private var direction = 0
-    private var stride = 0
-    private var remaining = 0
+    private var steps = RelativeStepAccumulator()
 
     mutating func accepts(_ sign: Int, reportsPerStep: Int, at time: TimeInterval) -> Bool {
-        guard sign != 0, time.isFinite, reportsPerStep > 0 else { return false }
-        if sign != direction || reportsPerStep != stride || time < (last ?? time)
-            || EndBump.isFreshNotch(at: time, previous: last) {
-            remaining = 0
-        }
+        guard sign != 0, time.isFinite else { return false }
+        if let last, time < last || time - last >= 1 { steps.reset() }
         last = time
-        direction = sign
-        stride = reportsPerStep
-        if remaining > 0 {
-            remaining -= 1
-            return false
-        }
-        remaining = stride - 1
-        return true
+        return steps.accepts(delta: Double(sign), reportsPerStep: reportsPerStep)
     }
 }
 

@@ -6,6 +6,7 @@ import Testing
 @Test func videoCardUsesTheStreamDimensionsAndFormat() async throws {
     let clip = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .appendingPathComponent("Fixtures/blue-720p.mp4")
+    #expect(await PlaybackMedia.nominalFrameRate(clip) == 25)
     let fileSize = try #require(clip.resourceValues(forKeys: [.fileSizeKey]).fileSize)
     let (jpeg, info) = try await PlaybackMedia.videoThumbnail(clip, maximumSide: 160, fileSize: fileSize)
     let poster = try #require(ThumbnailMaker.decodeImage(jpeg))

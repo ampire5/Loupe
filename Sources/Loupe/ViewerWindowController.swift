@@ -2320,7 +2320,7 @@ import UniformTypeIdentifiers
         guard canReceiveTrackball else { return }
         pausePhotoShowForInput()
         let stride = effectiveConfig.trackballRollerStep
-        if ring == effectiveConfig.trackballRingZoom {
+        if ring == effectiveConfig.trackballRingZoom && !(ring && ball.isActive && trackballVideo) {
             ringSteps = .init()
             viewerView.trackballTurn(direction, at: time)
         } else if ring {
@@ -2365,10 +2365,24 @@ import UniformTypeIdentifiers
         ringSteps = .init()
         if forget { requestedBall = nil }
         ballHeld = false
+        embeddedPlayback?.endBallScrub()
         viewerView.cancelTrackballFrames()
         viewerView.trackballCaptured = false
         ball.stop()
         if let ballMonitor { NSEvent.removeMonitor(ballMonitor); self.ballMonitor = nil }
+    }
+
+    func trackballMotion(_ sample: PointingMotionSample) {
+        guard !ballHeld else { return }
+        guard canReceiveTrackball else { suspendTrackball(); return }
+        if session.entry == nil, trackballVideo {
+            guard sample.x != 0 else { return }
+            pausePhotoShowForInput()
+            embeddedPlayback?.scrubVideo(sample, speed: effectiveConfig.trackballVideoSpeed)
+        } else if canPanWithBall {
+            pausePhotoShowForInput()
+            viewerView.trackballPan(sample)
+        }
     }
 
     func refreshTrackball() {
@@ -2386,11 +2400,7 @@ import UniformTypeIdentifiers
         ball.profile = profile
         ball.onOtherMouse = { [weak self] in self?.suspendTrackball(forget:true) }
         guard ball.start(sourceName:source, onMove:{ [weak self] sample in
-            guard let self, !ballHeld else { return }
-            guard canReceiveTrackball else { suspendTrackball(); return }
-            guard canPanWithBall else { return }
-            pausePhotoShowForInput()
-            viewerView.trackballPan(sample)
+            self?.trackballMotion(sample)
         }, onDisconnect:{ [weak self] in self?.suspendTrackball(forget:true) }) else {
             requestedBall = nil
             autoPhoto = nil
@@ -5342,7 +5352,8 @@ import UniformTypeIdentifiers
         let photoShowDwellChanged = config.photoShowDwellSeconds != effectiveConfig.photoShowDwellSeconds
         let requestedPanAnalysis = requestsSubjectPanAnalysis
         let autoChanged = effectiveConfig.trackballPanAuto != config.trackballPanAuto
-        if effectiveConfig.trackballRingZoom != config.trackballRingZoom ||
+        if effectiveConfig.trackballRollerStep != config.trackballRollerStep ||
+            effectiveConfig.trackballRingZoom != config.trackballRingZoom ||
             effectiveConfig.zoomStopMode != config.zoomStopMode ||
             effectiveConfig.zoomStops != config.zoomStops ||
             effectiveConfig.zoomStopBreakaway != config.zoomStopBreakaway ||
@@ -6601,7 +6612,7 @@ import UniformTypeIdentifiers
         embeddedPlayback?.update(url: url, mayPlay: mayPlay, active: playbackActive, autoplay: effectiveConfig.playbackAutoplay)
         if media == .video, mayPlay, ball.isActive, !trackballVideoHintShown {
             trackballVideoHintShown = true
-            toast.show("Video · Cinema button to play or pause")
+            toast.show("Video · Roll left or right to scrub · Cinema to play or pause")
         }
         updatePlaybackStripLayout()
     }

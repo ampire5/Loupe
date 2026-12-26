@@ -328,6 +328,7 @@ public struct Config: Equatable, Sendable {
     public var trackballPanSpeed = 0.6
     public var trackballRollerStep = 2
     public var trackballZoomSpeed = 3.6
+    public var trackballVideoSpeed = 1.0
 
     /// `thumb-wheel-zoom`: the MX Master's thumb wheel with no button held zooms smoothly at the pointer, right = in
     /// (`ThumbZoom`); `no` leaves it to the system's horizontal scrolling.
@@ -768,7 +769,7 @@ public struct Config: Equatable, Sendable {
                               "cinematic-motion", "cinematic-style", "cinematic-ending", "cinematic-close-ups", "cinematic-attention", "cinematic-move-duration", "cinematic-pause-duration",
                               "cinematic-max-zoom", "cinematic-final-crop", "cinematic-intensity", "photo-slideshow-dwell",
                               "spread", "spread-shift", "spread-direction", "spread-landscape", "spread-wide-ratio",
-                              "trackball-pan-auto", "trackball-ring-zoom", "trackball-pan-speed", "trackball-roller-step", "trackball-zoom-speed",
+                              "trackball-pan-auto", "trackball-ring-zoom", "trackball-pan-speed", "trackball-roller-step", "trackball-zoom-speed", "trackball-video-speed",
                               "thumb-wheel-zoom", "thumb-zoom-speed", "thumb-zoom-stops", "thumb-zoom-invert",
                               "cache-full", "cache-previews", "cache-far-previews", "cache-files", "cache-memory", "keep-share", "cache-idle-trim", "cache-idle-keep",
                               "jxl-threads-current", "jxl-threads-other", "jxl-dc-preview",
@@ -933,6 +934,7 @@ public struct Config: Equatable, Sendable {
         case "rmb-zoom-inertia": return rmbZoomInertia ? "yes" : "no"
         case "trackball-pan-speed": return formatNumber(trackballPanSpeed)
         case "trackball-roller-step": return String(trackballRollerStep)
+        case "trackball-video-speed": return formatNumber(trackballVideoSpeed)
         case "trackball-zoom-speed": return formatNumber(trackballZoomSpeed)
         case "trackball-ring-zoom": return trackballRingZoom ? "yes" : "no"
         case "trackball-pan-auto": return trackballPanAuto ? "yes" : "no"
@@ -1309,6 +1311,9 @@ public struct Config: Equatable, Sendable {
         case "trackball-roller-step":
             guard let v = Int(value), (1...8).contains(v) else { return .badValue }
             trackballRollerStep = v
+        case "trackball-video-speed":
+            guard let v = Double(value), (0.01...10).contains(v) else { return .badValue }
+            trackballVideoSpeed = v
         case "trackball-zoom-speed":
             guard let v = Double(value), (0.25...8).contains(v) else { return .badValue }
             trackballZoomSpeed = v

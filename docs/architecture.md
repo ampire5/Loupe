@@ -2603,7 +2603,13 @@ right motion binding sends `toggleScrub` with that source. Loupe accepts it as
 The optional `trackball-pan-auto` setting captures the ball on photo or video open.
 Navigation follows the playlist even when a video has no photo cache entry.
 On video, pointing commands `cinema` and `playCamera` use the same playback
-toggle as Space. Pan and zoom resume on the next photo. The key
+toggle as Space. During capture the ring always browses the queue on video.
+Horizontal ball motion uses FrameScrub's 240 input units per second at 1×,
+scaled by the MouseService calibration and `trackball-video-speed`. The
+nominal frame rate defaults to 30 until metadata arrives. Fractional motion
+stays local. The provider accepts one frame request at a time and combines
+travel while busy. A first step opens the poster paused at the requested frame.
+Pan and zoom resume on the next photo. The key
 viewer suspends capture while covered or inactive. Escape, a second press,
 disconnect and motion from another mouse return control to the pointer.
 
@@ -2622,9 +2628,9 @@ retain their individual framing. Each new composition starts at fit.
 The Mouse & Trackpad page sets `trackball-pan-speed` (0.6 physical pixels per
 count), `trackball-roller-step` (two reports per photo during a turn) and `trackball-zoom-speed` (3.6 doublings per 52 reports).
 
-The ring takes the first step immediately on a reversal or after the same
-300 ms pause used for wheel end feedback. Subsequent reports follow the
-configured stride. Single-photo ring steps update the playlist directly,
+Each ring step requires the full configured number of same-direction reports.
+A reversal, a one-second gap or a stride change discards incomplete travel.
+Single-photo ring steps update the playlist directly,
 without waiting for the previous render or queueing work for later frames.
 Capture stays active during loading, with pan suspended until the image matches.
 

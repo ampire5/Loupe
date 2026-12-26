@@ -2,6 +2,28 @@ import AppKit
 import ExtensionFoundation
 import ExtensionKit
 import LoupeCore
+import MouseClient
+import MouseContract
+
+/// Match FrameScrub's horizontal travel in input units. A small opposite
+/// motion subtracts from the remainder instead of starting a new frame.
+struct TrackballVideoScrub {
+    private var rate = PointingRate()
+    private var remainder = 0.0
+    private var previousStep = 0.0
+
+    mutating func frames(_ sample: PointingMotionSample, fps: Double, speed: Double) -> Int {
+        guard sample.x != 0 else { return 0 }
+        let motion = sample.scaled(defaultSensitivity: 0.25, rate: &rate)
+        let step = 240 / ((fps.isFinite && fps > 0 ? fps : 30) * motion.sensitivity * speed)
+        guard step.isFinite, step > 0, motion.travel.isFinite else { return 0 }
+        if step != previousStep { remainder = 0; previousStep = step }
+        let distance = remainder + motion.travel
+        guard let count = Int(exactly: (distance / step).rounded(.towardZero)) else { return 0 }
+        remainder = distance - Double(count) * step
+        return count
+    }
+}
 
 extension AppExtensionPoint {
     @Definition
@@ -88,6 +110,8 @@ final class EmbeddedPlayback: NSViewController, NSMenuDelegate {
     private var rightWheel = MediaScrubGesture()
     private var rightWheelAxis = GestureAxisLock()
     private var firstScrub: Int?
+    private var ballScrub = TrackballVideoScrub()
+    private var videoFPS = 30.0
     private var trackingNavigation = false
     private var gestureFlags: NSEvent.ModifierFlags?
     private let scrubLockButton = NSButton(title: "Scrub Lock", target: nil, action: nil)
@@ -220,6 +244,7 @@ final class EmbeddedPlayback: NSViewController, NSMenuDelegate {
 
     func reset() {
         selection = UUID()
+        videoFPS = 30
         selected = nil
         kind = nil
         autoplayTried = false
@@ -232,6 +257,22 @@ final class EmbeddedPlayback: NSViewController, NSMenuDelegate {
             progress.stopAnimation(nil)
             progress.isHidden = true
             view.isHidden = true
+        }
+    }
+
+    func endBallScrub() { ballScrub = .init() }
+
+    func scrubVideo(_ sample: PointingMotionSample, speed: Double) {
+        guard kind == .video, mayPlay, !view.isHidden else { return }
+        let count = ballScrub.frames(sample, fps:videoFPS, speed:speed)
+        guard count != 0 else { return }
+        // RemoteScene.step already coalesces displacement behind one in-flight
+        // frame. Before the provider connects, keep only the net movement.
+        if ready {
+            step(count)
+        } else {
+            firstScrub = (firstScrub ?? 0) + count
+            requestPlayback(automatically:false)
         }
     }
 
@@ -512,6 +553,8 @@ final class EmbeddedPlayback: NSViewController, NSMenuDelegate {
             }
             guard !Task.isCancelled, let self, self.selection == selection else { return }
             if let (matched, image) = result, matched { self.showPoster(for: candidate, image: image) }
+            if candidate == .video, let fps = await PlaybackMedia.nominalFrameRate(url),
+               !Task.isCancelled, self.selection == selection { self.videoFPS = fps }
         }
     }
 
@@ -668,6 +711,7 @@ final class EmbeddedPlayback: NSViewController, NSMenuDelegate {
     }
 
     private func stopProvider() {
+        endBallScrub()
         cancelNavigation()
         cancelRightClick()
         input.exit()

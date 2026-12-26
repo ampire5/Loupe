@@ -1216,7 +1216,7 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
     "trackpad-navigation-haptics": ("no", "maybe"), "trackpad-haptic-pattern": ("alignment", "strong"),
     "zoom-stop-breakaway": ("0.125", "0"), "zoom-stop-haptics": ("no", "maybe"), "rmb-zoom-speed": ("2", "9"), "rmb-zoom-inertia": ("yes", "maybe"),
     "trackball-pan-speed": ("0.8", "0"), "trackball-roller-step": ("3", "1.5"),
-    "trackball-zoom-speed": ("4.2", "9"),
+    "trackball-zoom-speed": ("4.2", "9"), "trackball-video-speed": ("0.125", "0"),
     "trackball-pan-auto": ("yes", "maybe"), "trackball-ring-zoom": ("yes", "maybe"),
     "thumb-wheel-zoom": ("no", "maybe"), "thumb-zoom-speed": ("4", "9"), "thumb-zoom-stops": ("tick", "stop"),
     "thumb-zoom-invert": ("yes", "maybe"),
