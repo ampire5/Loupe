@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import MouseContract
 import LoupeCore
 import LoupeRender
 import os
@@ -691,21 +692,43 @@ import QuartzCore
             let flow = CommandLine.arguments.contains("--raw-flow")
             _ = style(flow ? .opticalFlowRaw : .dissolve, duration: 300)
             try await wait("initial transition capture") { captured(files[0], after: 0) }
-            func roller(forward: Bool) {
-                for _ in 0..<controller.effectiveConfig.trackballRollerStep {
+            let ringZoom = controller.effectiveConfig.trackballRingZoom
+            func report(ring: Bool, forward: Bool) {
+                if ring {
+                    let event = CGEvent(scrollWheelEvent2Source:nil, units:.line, wheelCount:1,
+                                        wheel1:forward ? -1 : 1, wheel2:0, wheel3:0)!
+                    event.flags = []
+                    event.setIntegerValueField(.eventSourceUserData, value: NativeWheel.marker(reportsPerStep:1))
+                    view.scrollWheel(with:NSEvent(cgEvent:event)!)
+                } else {
                     controller.pointingCommand(forward ? "zoomIn" : "zoomOut")
+                }
+            }
+            func browse(forward: Bool) {
+                for _ in 0..<controller.effectiveConfig.trackballRollerStep {
+                    report(ring: !ringZoom, forward: forward)
                 }
             }
             try await ensureForeground()
             for (step, index) in [(1,1),(-1,0)] {
                 let input = CACurrentMediaTime()
-                roller(forward: step > 0)
+                browse(forward: step > 0)
                 try await wait("single photo destination") { session.entry?.url == files[index] }
                 try await Task.sleep(for:.milliseconds(500))
                 let count = visible(files[index],after:input).filter { ($0.frame.fraction ?? 0) > 0 && $0.frame.visible }.count
                 print("single transition",step,count)
                 try require(count > 0, "missing single photo transition")
             }
+            let initialScale = session.transform.scale
+            for _ in 0..<4 { report(ring: ringZoom, forward: true) }
+            try await wait("trackball zoom in") { session.transform.scale > initialScale }
+            try await Task.sleep(for:.milliseconds(150))
+            let enlarged = session.transform.scale
+            for _ in 0..<4 { report(ring: ringZoom, forward: false) }
+            try await wait("trackball zoom out") { session.transform.scale < enlarged }
+            try await Task.sleep(for:.milliseconds(150))
+            try require(session.entry?.url == files[0], "zoom changed photo")
+            print("trackball zoom", ringZoom ? "ring" : "right roller", initialScale, enlarged, session.transform.scale)
             for mode in [1,2] {
                 view.configureContext(.init(mode:mode,width:5,detail:.quick),remember:false)
                 try await wait("initial context") { view.contextReport?.numbers.first == 1 }
@@ -725,12 +748,12 @@ import QuartzCore
                 try require(count > 0, "missing intermediate frames")
                 try require(!view.cameraPlaying, "wheel started playback")
                 let reverse = CACurrentMediaTime()
-                roller(forward: false)
-                try await wait("roller destination") { view.contextReport?.numbers.first == 1 }
+                browse(forward: false)
+                try await wait("trackball destination") { view.contextReport?.numbers.first == 1 }
                 try await Task.sleep(for:.milliseconds(450))
                 let back = visible(files[0],after:reverse).filter { ($0.frame.fraction ?? 0) > 0 && $0.frame.visible }.count
-                print("roller transition",mode,back)
-                try require(back > 0 && !view.cameraPlaying, "roller cut or started playback")
+                print("trackball transition",mode,back)
+                try require(back > 0 && !view.cameraPlaying, "trackball cut or started playback")
                 view.configureContext(.init(mode:0),remember:false)
             }
             return

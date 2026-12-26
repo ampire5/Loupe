@@ -23,13 +23,15 @@ extension SettingsPanel {
         ]),
         SettingsSection("Trackball", rows: [
             .toggle("trackball-pan-auto", "Pan when opening a photo", symbol: "hand.draw.fill",
-                    description: "Use the trackball assigned in MouseService. The upper right button switches between pointer and pan. The right roller changes photos in both modes. The ring zooms the panel under the pointer or the entire collage in pan mode. Esc returns to the pointer."),
+                    description: "Use the trackball assigned in MouseService. The upper right button switches between pointer and pan. Zoom affects the panel under the pointer or the entire collage in pan mode. Esc returns to the pointer."),
+            .toggle("trackball-ring-zoom", "Use ring for zoom", symbol: "arrow.triangle.2.circlepath.circle.fill",
+                    description: "Off by default. The ring changes photos and the right roller zooms. Turn on to swap them in both pointer and pan modes."),
             .number("trackball-pan-speed", "Pan speed", unit: "×", step: 0.1, symbol: "hand.point.up.left.fill",
                     description: "Distance moved per ball movement. 0.1–4, default 0.6."),
-            .number("trackball-roller-step", "Right roller steps per photo", unit: "", step: 1, symbol: "rectangle.stack.fill",
+            .number("trackball-roller-step", "Steps per photo", unit: "", step: 1, symbol: "rectangle.stack.fill",
                     description: "In both modes, a higher number slows browsing. 1–8, default 2."),
             .number("trackball-zoom-speed", "Trackball zoom speed", unit: "", step: 0.1, symbol: "magnifyingglass.circle.fill",
-                    description: "Scale doublings per ring turn. 0.25–8, default 3.6."),
+                    description: "Scale doublings per 52 steps of the selected zoom control. 0.25–8, default 3.6."),
         ]),
         SettingsSection("Wheel", rows: [
             .choice("wheel-direction", "Wheel direction", [

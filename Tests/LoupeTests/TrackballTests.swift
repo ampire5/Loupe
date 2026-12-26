@@ -19,6 +19,19 @@ import Testing
         #expect(!zoom.moving && zoom.shown == zoom.target && zoom.shown < 0.4)
     }
 
+    @Test func fixedStopsReleaseOnNextNotchDuringContinuousTravel() {
+        var zoom = TrackballZoom(view:view, stops:[.fitWidth], fixed:true, breakaway:0.1, time:1)
+        #expect(zoom.turn(0.34, at:1) == .stop)
+        #expect(zoom.target == 0.5)
+        _ = zoom.turn(0.05, at:1.01)
+        #expect(zoom.target > 0.5)
+        #expect(zoom.turn(-0.06, at:1.02) == .stop)
+        #expect(zoom.target == 0.5)
+        _ = zoom.turn(-0.05, at:1.03)
+        zoom.advance(to:1.12, immediate:false)
+        #expect(zoom.shown < 0.5 && !zoom.moving)
+    }
+
     @Test func rawTravelOwnsCaptureAndBreakaway() {
         var zoom = TrackballZoom(view:view, stops:[.fitWidth], fixed:false, breakaway:0.1, time:1)
         #expect(zoom.turn(0.34, at:1) == .stop)
@@ -53,6 +66,7 @@ import Testing
 
     @Test func sensitivityDefaults() {
         let config = Config()
+        #expect(!config.trackballRingZoom)
         #expect(config.trackballPanSpeed == 0.6)
         #expect(config.trackballRollerStep == 2)
         #expect(config.trackballZoomSpeed == 3.6)

@@ -481,6 +481,7 @@ import UniformTypeIdentifiers
         displayedMontage?.canvas?.imagePoint(forView:point) ?? point
     }
 
+    var onTrackballRing: ((Int, TimeInterval) -> Void)?
     var trackballCaptured = false
     func trackballTurn(_ direction: Int, at time: TimeInterval) {
         guard !isCheatSheetOpen(), session.entry?.url == session.playlist?.current else { return }
@@ -1747,7 +1748,7 @@ import UniformTypeIdentifiers
         }
         if !timeScrubbing, let direction = TrackballZoom.ringDirection(event) {
             photoWheelInput.reset()
-            trackballTurn(direction, at:event.timestamp)
+            onTrackballRing?(direction, event.timestamp)
             return
         }
         if ballOwner != nil { cancelTrackballFrames() }

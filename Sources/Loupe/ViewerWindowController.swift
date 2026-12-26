@@ -561,6 +561,9 @@ import UniformTypeIdentifiers
         windowedToolbarReveal.onVisibilityChange = { [weak self] in self?.applyStatsLayout() }
         windowedToolbarReveal.trackingNumbers = { [weak self] in self?.viewerToolbar.trackingNumbers ?? false }
         viewerToolbar.onNumbersClosed = { [weak self] in self?.windowedToolbarReveal.interactionEnded() }
+        viewerView.onTrackballRing = { [weak self] direction, time in
+            self?.trackballInput(ring: true, direction: direction, at: time)
+        }
         viewerView.onToggleToolbarPin = { [weak self] in self?.toggleToolbarPin() }
         viewerView.onShowToolbar = { [weak self] in self?.setViewerToolbar($0, pinInFullScreen: true) }
         viewerView.onShowStrip = { [weak self] in self?.strip.setStripVisibility($0) }
@@ -2310,7 +2313,18 @@ import UniformTypeIdentifiers
     private let ball = PointingMotionCapture()
     private var requestedBall: String?
     private var ballHeld = false
-    private var roller = RelativeStepAccumulator()
+    private var photoSteps = RelativeStepAccumulator()
+
+    private func trackballInput(ring: Bool, direction: Int, at time: TimeInterval) {
+        guard canPanWithBall else { return }
+        pausePhotoShowForInput()
+        if ring == effectiveConfig.trackballRingZoom {
+            viewerView.trackballTurn(direction, at: time)
+        } else if photoSteps.accepts(delta: Double(direction), reportsPerStep: effectiveConfig.trackballRollerStep) {
+            viewerView.cancelTrackballFrames()
+            viewerView.wheelStep(down: direction > 0, at: time)
+        }
+    }
     private var ballMonitor: Any?
     private var autoPhoto: URL?
 
@@ -2322,7 +2336,7 @@ import UniformTypeIdentifiers
     }
 
     private func suspendTrackball(forget: Bool = false) {
-        roller.reset()
+        photoSteps.reset()
         if forget { requestedBall = nil }
         ballHeld = false
         viewerView.cancelTrackballFrames()
@@ -2406,14 +2420,8 @@ import UniformTypeIdentifiers
             if ball.isActive { viewerView.cancelTrackballFrames() }
             viewerView.holdTimeScrub(true)
         case "zoomIn", "zoomOut":
-            guard canPanWithBall else { return }
-            pausePhotoShowForInput()
-            // MouseService labels right roller directions as zoom commands on the pointing port.
-            let forward = request == "zoomIn"
-            guard roller.accepts(delta: forward ? 1 : -1,
-                                 reportsPerStep: effectiveConfig.trackballRollerStep) else { return }
-            viewerView.cancelTrackballFrames()
-            viewerView.wheelStep(down: forward, at: ProcessInfo.processInfo.systemUptime)
+            // The pointing port labels right roller directions as zoom commands.
+            trackballInput(ring: false, direction: request == "zoomIn" ? 1 : -1, at: CACurrentMediaTime())
         case "manual", "smart", "cinema":
             viewerView.stopTimeScrub()
             selectZoomWorkflow(request == "manual" ? .manual : request == "smart" ? .smart : .cinema)
@@ -5296,6 +5304,11 @@ import UniformTypeIdentifiers
         let photoShowDwellChanged = config.photoShowDwellSeconds != effectiveConfig.photoShowDwellSeconds
         let requestedPanAnalysis = requestsSubjectPanAnalysis
         let autoChanged = effectiveConfig.trackballPanAuto != config.trackballPanAuto
+        if effectiveConfig.trackballRingZoom != config.trackballRingZoom ||
+            effectiveConfig.zoomStopMode != config.zoomStopMode {
+            photoSteps.reset()
+            viewerView.cancelTrackballFrames()
+        }
         effectiveConfig = config
         if autoChanged {
             autoPhoto = nil

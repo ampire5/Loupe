@@ -15,6 +15,8 @@ struct TrackballZoom {
     }
 
     private var zoom: ThumbZoom
+    private let fixedMarks: [ZoomStopScale]?
+    private let limits: ClosedRange<Double>
     private(set) var shown: Double
     private(set) var target: Double
     private(set) var stop: ZoomStop?
@@ -24,13 +26,12 @@ struct TrackballZoom {
 
     init(view: ViewTransform, cell: MontageZoomGesture? = nil, stops: [ZoomStop], fixed: Bool,
          breakaway: Double, time: TimeInterval) {
-        if let cell {
-            zoom = ThumbZoom(startScale: cell.shown, stops: cell.marks, limits: cell.limits,
-                             mode: .halt, fixed: fixed, breakaway: breakaway)
-        } else {
-            zoom = ThumbZoom(transform: view, stops: stops, mode: .halt, fixed: fixed, breakaway: breakaway)
-        }
+        let marks = cell?.marks ?? ZoomStops.scales(of: stops, for: view)
+        fixedMarks = fixed ? marks : nil
+        limits = cell?.limits ?? view.scaleLimits
         shown = cell?.shown ?? view.scale
+        zoom = ThumbZoom(startScale: shown, stops: marks, limits: limits,
+                         mode: .halt, fixed: fixed, breakaway: breakaway)
         target = shown
         lastReport = time
         lastFrame = time
@@ -42,6 +43,11 @@ struct TrackballZoom {
         lastReport = time
         target = result.scale
         stop = result.stop
+        // Fixed holds until gesture end. Each trackball notch can leave the previous
+        // stop, even during continuous rotation. Keep the display easing uninterrupted.
+        if let fixedMarks, stop != nil {
+            zoom = ThumbZoom(startScale: target, stops: fixedMarks, limits: limits, mode: .halt, fixed: true)
+        }
         return result.bump
     }
 
