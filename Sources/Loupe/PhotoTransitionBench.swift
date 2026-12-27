@@ -499,7 +499,7 @@ import QuartzCore
             if presented { finishes.append(generation) } else { abandoned.append(generation) }
         }
         func ensureForeground() async throws {
-            func isForeground() -> Bool { window.isKeyWindow && window.occlusionState.contains(.visible) }
+            func isForeground() -> Bool { app.isActive && window.isKeyWindow && window.occlusionState.contains(.visible) }
             for _ in 0..<2 where !isForeground() {
                 app.activate(ignoringOtherApps: true)
                 window.makeKeyAndOrderFront(nil)
@@ -844,6 +844,7 @@ import QuartzCore
                 return
             }
             for (step, index) in [(1,1),(-1,0)] {
+                try await ensureForeground()
                 let input = CACurrentMediaTime()
                 browse(forward: step > 0)
                 try await wait("single photo destination") { session.entry?.url == files[index] }
@@ -909,6 +910,7 @@ import QuartzCore
                 print("wheel transition",mode,count)
                 try require(count > 0, "missing intermediate frames")
                 try require(!view.cameraPlaying, "wheel started playback")
+                try await ensureForeground()
                 let reverse = CACurrentMediaTime()
                 browse(forward: false)
                 try await wait("trackball destination") { view.contextReport?.numbers.first == 1 }
