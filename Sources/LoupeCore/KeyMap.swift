@@ -15,7 +15,7 @@ public enum KeyAction: String, CaseIterable, Sendable {
     case toggleZoomSet, screenShare, fillSubject, cycleSubjectTarget
     /// SmartZoom profiles: M / ⇧M cycle forward / backward; ⌥⇧M saves the framed size in detector.conf.
     /// N / ⇧N cycle the groups detected on the current photo.
-    case cycleDetectorMode, previousDetectorMode, saveDetectorSize, nextTarget, previousTarget
+    case cycleDetectorMode, previousDetectorMode, saveDetectorSize
     /// Optional explicit feedback; also assignable to mouse buttons through input.conf.
     case confirmDetail, confirmOverview, confirmDetailAndNext, confirmOverviewAndNext
     case undoFramingFeedback, showFramingFeedback, compareFraming, toggleFramingIntent
@@ -187,7 +187,7 @@ public struct KeyMap: Sendable, Equatable {
         .fit, .actual100, .actual200, .actual400, .fitWidth, .fitHeight, .fill, .toggleFitActual, .zoomIn, .zoomOut,
         .cycleZoomStops, .saveZoomStops, .toggleNeuralUpscale, .saveNeuralUpscale, .toggleUpscaleOriginal, .toggleKeepZoom, .saveKeepZoom, .toggleZoomCarry, .saveZoomCarry,
         .zoomSubject, .cycleStepPan, .saveStepPan, .cycleZoomAnchor, .saveZoomAnchor,
-        .toggleZoomSet, .screenShare, .fillSubject, .cycleSubjectTarget, .cycleDetectorMode, .saveDetectorSize, .nextTarget, .toggleSubjects, .rememberZoom, .toggleStepZoom, .toggleSmartZoom, .manualZoom,
+        .toggleZoomSet, .screenShare, .fillSubject, .cycleSubjectTarget, .cycleDetectorMode, .saveDetectorSize, .toggleSubjects, .rememberZoom, .toggleStepZoom, .toggleSmartZoom, .manualZoom,
         .cycleFilter, .saveFilters, .toggleAntiring, .saveAntiring, .toggleAutoColor, .saveAutoColor, .toggleVibrance, .saveVibrance, .toggleGrain, .saveGrain, .toggleDeband, .saveDeband,
         .togglePhotoTransition, .savePhotoTransition, .toggleStrip, .toggleStripPlacement, .cycleStats, .cheatSheet, .cyclePanIndicators, .savePanIndicators, .toggleInfoPanel,
         .toggleSpread, .saveSpread, .shiftSpread,
@@ -316,11 +316,9 @@ public struct KeyMap: Sendable, Equatable {
         .fillSubject: ("Fill the window, centred on the subject", .zoom),
         .cycleSubjectTarget: ("Zoom to: a face / a person / an object / where the eye goes (this folder)", .zoom),
         .previousDetectorMode: ("Previous SmartZoom profile", .zoom),
-        .previousTarget: ("Previous detected group in the selected profile", .zoom),
         .toggleToolbarPin: ("Pin toolbar / automatically hide it", .view),
         .cycleDetectorMode: ("Next SmartZoom profile", .zoom),
         .saveDetectorSize: ("Save the size on screen as the custom detector's mode's size (detector.conf)", .zoom),
-        .nextTarget: ("The next target found on the photo, framed on the next steps too", .zoom),
         .toggleSubjects: ("Show or hide what Vision found: the subjects, the frame, its centre", .view),
         .rememberZoom: ("Save settings of the active zoom workflow for this folder", .zoom),
         .toggleSmartZoom: ("SmartZoom on/off, preserving the current view", .zoom),
@@ -443,7 +441,6 @@ public struct KeyMap: Sendable, Equatable {
         KeyBinding(character: "g", modifiers: [.option, .shift], allowsRepeat: false, action: .toggleStepZoom),   // before ⇧G, ⌥G
         KeyBinding(character: "g", modifiers: .shift, allowsRepeat: false, action: .toggleSubjects),   // before plain g
         KeyBinding(character: "g", allowsRepeat: false, action: .toggleZoomSet),
-        KeyBinding(character: "g", modifiers: .option, allowsRepeat: false, action: .cycleSubjectTarget),
         KeyBinding(character: "k", modifiers: .option, allowsRepeat: false, action: .cycleStepPan),
         KeyBinding(character: "k", modifiers: [.option, .shift], allowsRepeat: false, action: .saveStepPan),
         KeyBinding(character: "z", modifiers: .option, allowsRepeat: false, action: .cycleZoomAnchor),
@@ -458,8 +455,6 @@ public struct KeyMap: Sendable, Equatable {
         KeyBinding(character: "m", modifiers: [.option, .shift], allowsRepeat: false, action: .saveDetectorSize),
         KeyBinding(character: "m", modifiers: .shift, allowsRepeat: false, action: .previousDetectorMode),
         KeyBinding(character: "m", allowsRepeat: false, action: .cycleDetectorMode),
-        KeyBinding(character: "n", modifiers: [.option, .shift], allowsRepeat: false, action: .previousTarget),
-        KeyBinding(character: "n", modifiers: .option, allowsRepeat: false, action: .nextTarget),
         KeyBinding(character: "n", modifiers: .shift, allowsRepeat: false, action: .saveDeband),
         KeyBinding(character: "n", allowsRepeat: false, action: .toggleDeband),
         KeyBinding(character: "b", allowsRepeat: false, action: .toggleToolbarPin),

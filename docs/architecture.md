@@ -12,6 +12,7 @@ historical documents under `docs/superpowers/` explain decisions, not necessaril
 | LoupeCore | Navigation, image/cache policies, decoding, configuration and persistence | `Sources/LoupeCore/ImageCache.swift`, `Sources/LoupeCore/ThumbnailStore.swift` |
 | LoupeRender | Metal resources, tiled pyramid loading and rendering | `Sources/LoupeRender/MetalPyramidLoader.swift`, `Sources/LoupeRender/TileRenderer.swift` |
 | LoupeInspector | Reusable browser inspector presentation | `Sources/LoupeInspector/BrowserInspectorController.swift` |
+| LoupeDirector | Built-in Director plugin activation, timing and composition policy, feedback scoring | `Sources/LoupeDirector/DirectorPlugin.swift`, `DirectorPolicy.swift`, `DirectorExample.swift` |
 | LoupeSettings | SettingsKit integration and application settings pages | `Sources/LoupeSettings` |
 | LoupeBench | Executable measurements of core/render/UI paths | `Sources/LoupeBench/main.swift` |
 
@@ -604,7 +605,9 @@ effect: explicit values in other folders stay intact; redundant current-folder e
 only when their inherited replacement matches. A failed save leaves folder entries intact.
 Last non-off modes live as private metadata in the same bounded folder entries/DB batches; config
 layering, folder override UI and default saving exclude that metadata. No schema or timer is added.
-SmartZoom target stepping uses Option-N/Option-Shift-N. Menu checkmarks follow the active folder.
+SmartZoom group stepping stays in the panel. The photo key map and device actions
+do not cycle groups. Side taps retain browser history and PDF page navigation
+through BrowserButtons and InputMap.readerMouse. Menu checkmarks follow the active folder.
 The app wires `ConfigSettingsStore` Quality filter editors to merged folder values and a folder-write
 callback. Controls read the effective mode/parameters (including parent inheritance), write only the
 current folder, and leave saved defaults untouched. With no photo they edit the defaults. Own-only
@@ -998,11 +1001,17 @@ deliberate alternating steps with a three-panel SmartZoom collage. Add
 
 ## Context editor
 
-Standard and distribution app bundles include the editor. To compare a local
-build without it, set `LOUPE_CONTEXT_EDITOR=0` when running scripts/make-app.sh.
-Zoom Lab always enables it. MissionWorkspace.contextEditorEnabled gates the
-controls, editor preferences, single-image detail mode and crop-quality collection.
-The workspace profile still selects windows, catalog and session persistence.
+Director is a statically linked native plugin. Standard and distribution
+bundles advertise availability via LoupeContextEditor. Setting
+`LOUPE_CONTEXT_EDITOR=0` when packaging a standard build hides the plugin.
+File → Plugins → Director writes only the local `plugins.director.enabled`
+preference. It defaults to false even when profiles exist. MissionWorkspace
+captures activation once per launch so all windows and background analysis
+agree. Debug context replays may opt in for one process. The plugin has no
+dependency on the viewer or its catalog. The host owns the AppKit and Metal
+adapters, scheduling, profile persistence and example storage. Disabling
+the plugin leaves local data intact. See DirectorPluginTests,
+ViewerToolbarStatusTests and ViewerMouseWorkflowTests.
 
 ContextSettings.swift owns context preferences and the readout. ViewerEventIndex.swift
 owns the cancellable metadata snapshot. SequenceLabPlan.swift builds the shared plan
@@ -1075,16 +1084,15 @@ DirectorToolbar and the Collage page share the selected profile, mode and
 exact Directed detail and creativity percentages. Dragging previews the
 number locally and commits once on release. Single and legacy planners retain
 the four discrete detail bands. Classic hides both sliders. The profile menu
-uses the same setDetector path as the sidebar, and the pencil presents
-DirectorEditor with a copy of the current review. The inline slider labels
-and percentages move with the same controls into a stacked popover below
-1180 points. The editor drafts detail, creativity and selection priority on
-Direction. Subjects owns individual weights and placement, and Editing
-techniques owns style weights. Only Apply writes the draft. Changing only
-the two sliders preserves independent per-mode weight history.
-The Collage page groups timing and close-up frequency with advanced
-composition and links to the same editor. The page also sets window
-width and ordered themes. Lab preferences restore width and detail. A separate key remembers the explicit
+uses the same setDetector path as the sidebar. Directed keeps its selection
+priority and Director button inline even below 1180 points, where the sliders
+are available in the editor. Overview drafts selection, detail, creativity,
+framing, zoom limits and playback together. Subjects and Techniques own the
+independent per-mode weights and placement. Review starts its baseline and
+comparison only when visited. Only Apply writes the draft.
+The Collage sidebar edits live. It exposes priority, camera and pace directly
+and groups the remaining options under Framing, Layout and Quality.
+The page also sets window width and ordered themes. Lab preferences restore width and detail. A separate key remembers the explicit
 mode at the first eligible multi-file photo visit in a new viewer. The initial
 default is Single. A restored canvas starts paused. Temporary replay and
 automatic fallback leave the saved choice alone. For static Smart Zoom Auto, SequenceLabPlan.singleFrames keeps a
@@ -1274,6 +1282,9 @@ SubjectOverlayView tints a single image. Montage panels sample masks at
 Metal buffer 5 and region rectangles at 7, both in original coordinates
 even when the sampled texture is a native patch. Switching diagnostics resubmits the current
 geometry without advancing playback or waiting on inference.
+The montage panel uniform reserves bit 31 for a deliberately reflected
+photo. The lower bits hold mask counts, region counts and the mask offset.
+The shader reflects the overlay coordinates only when it reflects the photo.
 See ContourTests, ContextReplayTests and MontageRendererTests.
 
 ViewerWindowController forwards completed full-screen transitions to
@@ -1603,8 +1614,29 @@ when the user opens the command. ViewerView retains only the submitted panel
 geometry and source URLs for the current context. DirectorExample.Book stores
 explicit reasons, local source references, framing and timing in profile-scoped
 defaults. Selecting the same reason again removes it. The most recent mark
-can also be removed after navigation. No image bytes are copied and no playback
-or ranking path reads these examples.
+can also be removed after navigation. No image bytes are copied. When loading
+a plan, SequenceLab snapshots DirectorTaste for the active profile and mode.
+Selected reasons weight only their own features (theme, panel count, crop
+area or rhythm). The playing edit stays immutable.
+
+SequenceSubjects samples individual regions from the cached DirectorGrid.
+It uses reciprocal matches within a scene and drops ambiguous links. Passive
+analysis fills missing grids from available previews while idle. With no
+grid, geometric matching uses a shorter reach.
+
+SequenceDirection invokes SequenceShotSearch on the planning worker before
+refining inserts. Directed edits at depth 40 or above with positive creativity
+can select alternate framing and panel geometry. Short runs score establishing
+views, interactions, follow-ups, details and releases together. Search keeps
+eight paths across at most twelve stops or thirty seconds. It checks
+cancellation between stops and preserves anchor order. Normal gives spatial
+coverage more weight. Wow can promote an already contextualized detail.
+Collection history and the search use projected area and reading time.
+The latter discounts recent exposure using a 16 × 16 mask per crop.
+The final ledger accounts for pauses during rolls after phrases are known.
+After episode assignment, quietStep marks small internal changes within one
+lead. SequenceLab.readableSteps skips them in direct and buffered navigation.
+Automatic timing retains them. See ShotSearchTests and docs/bench/director-coverage.md.
 
 SequenceContinuity.swift compares legal final layouts on the planning worker.
 Editorial keeps a bounded path of six stops in Detailed or eight in Study.
@@ -1631,6 +1663,20 @@ both modes. It compares crop overlap, honours subject and technique exclusions, 
 source resolution before adding detail. DirectorEditor separates subject priorities from
 editing techniques and opens DirectorReview on per-photo coverage.
 
+DirectorEditor offers Wow as an opt-in selection priority in Direction.
+It uses the same saved Direction.Profile for Sequence and Story. It gives
+readable joint subjects and strong framing more weight and reduces the
+cost of repeating a topic. Explicit topic gaps, disabled techniques, Solo,
+duplicate checks and zoom limits still apply. SequencePhrases favors
+promotion, reveal and match cuts within the existing motion budget.
+SequenceEpisodes scores accepted lead views at their projected cell size.
+A high score can shift the peak and shorten flexible lead-in holds to
+reserve up to two seconds for the peak within the 30 second budget.
+Outside episodes, isolated local maxima can receive a shorter hold.
+Beat.spotlight carries the score into edit notes and camera timing. A
+single camera move arrives earlier on a push or holds before a retreat.
+This changes neither the approved endpoints nor the color pipeline.
+
 SequenceFraming projects each proposed insert through the planning zoom guard
 at the intended cell size. Its composition score protects the target and
 nearby faces, accounts for margins and empty space, and permits nested
@@ -1647,10 +1693,47 @@ preserves a stable comparison anchor when another panel changes. This
 pass uses existing metadata and never requests a decode. See the
 [coverage replay](bench/director-coverage.md) and DirectorStabilityTests.
 
-SequencePhrases annotates edges of the accepted edit after finalStops.
-SequencePlanning.windowScript runs this pass after the final cross-block
+After finalStops, SequenceEpisodes.groupReveals can move a free comparison
+behind a related wide/detail pair within the same lead. SequenceCamera
+then reads adjacent accepted single-photo views.
+Within a scene it may reverse the second wide/detail pair to cut between
+related details at similar scale. It keeps lead order and the set of visits.
+CameraCue marks an establishing hold, continuous zoom, matched close view
+or release. SequenceExposure sets reading floors using scene density and
+event emphasis. SequenceLab takes the preceding submitted crop only on
+automatic advance within one photo. It resolves the live destination after
+the zoom guard and includes the tightest endpoint in staged quality demand.
+A joined move replaces the ordinary cut. Manual travel, Still and reduced
+motion retain discrete views. See SequenceDirectionTests.
+
+SequencePhrases annotates edges of this edit. Once roll holds and camera
+times are known, SequenceEpisodes chooses non-overlapping runs of 4–12
+stops with a common visible motif and at least two neighbouring photos.
+It preserves joined moves and phrase boundaries, prefers about 22 seconds
+and assigns a nominal 15–30 seconds including extra reading time on the
+peak. Free camera moves can follow the topic. Explicit crops stay intact.
+The last five episodes in this edit can inform a return to a shared
+visible subject after another episode if the action or framing changed.
+Folder and chapter changes clear this memory. Calm passages accentuate
+the peak. Brisk passages shorten flexible development holds, subject to
+the same camera and layout floors. A brisk passage gets a calm successor.
+SequenceActs reports the topic, role, rhythm, returns and nominal length. Playback speed,
+manual input and time spent waiting for pixels are outside that budget.
+
+SequenceLab accumulates signed steps during indexing and carries excess
+steps across Sequence windows. A delayed status shows the pending move
+or target while the previous drawable is held for panel readiness.
+ViewerSession marks a single-page JXL focus with active context sources
+as panelPlayback. CachePlan then requests compressed bytes only. ImageCache
+can start neighbour reads once the current bytes arrive. Clearing the
+context restores the ordinary preview and full-resolution plan.
+
+SequencePlanning.windowScript runs phrase and episode planning after the final cross-block
 join. Blocks keep independent phrase membership and share motion memory
-over the scheduled range. Each phrase stores the expected incoming and
+over the scheduled range. Match cuts compare subject scale and position projected through the
+actual planned slots and crops. When a single pose is associated with
+each visible subject, nose, ear and neck landmarks inform head direction
+and lean. Ambiguous poses fall back to geometry. Each phrase stores the expected incoming and
 outgoing panel keys, stage, focus and reason. A roll or build can reserve
 several consecutive edges. A cooldown leaves ordinary stops between phrases.
 A chapter or folder boundary clears the topic and technique history. The planner uses the existing
@@ -1662,7 +1745,12 @@ area-weighted seconds. Beat.screenFractions normalizes nominal slot areas
 after subtracting insets. It feeds CollectionHistory when choosing partners,
 theme exposure and the review ledger. A distinct crop contributes its peak
 share to full-screen equivalents. Holds add seconds without raising that
-peak unless the crop grows. Intermediate animation frames do not enter the ledger.
+peak unless the crop grows. Intermediate motion samples do not enter the ledger. For a multi-cell roll
+the stationary intervals between shifts share their seconds among visible
+cells without adding visits. PhraseFlight uses one travel interval and two
+stationary intervals per intermediate cell, with a separate final hold.
+The planner estimates steps from projected tiles and playback resolves
+the actual shift from the two submitted arrangements.
 Promotion requires spatial overlap with the enlarged crop. Closely spaced
 whole-row sweeps and cascades incur a larger style penalty than film rolls
 or single-cell shifts. MotionMemory also charges a shared, decaying cost
@@ -1761,7 +1849,7 @@ prioritizes both adjacent cuts over more distant sources. Finishing a visible
 job defers a second forecast until the current warm batch completes. Matching complete compressed bytes
 also bypass the cold refinement delay. Fallback decoding applies orientation
 and converts to the common color space. Cached thumbnail proxies can go
-straight to refinement. Missing proxies get a 1920-pixel navigation preview.
+straight to refinement. Missing proxies get a navigation preview up to 1920 pixels.
 
 SequenceLab.beginStaging holds the last drawable and defers the new dwell
 clock until all required sources are available. SequenceLab.refine combines
@@ -1782,12 +1870,34 @@ run outside the Swift cooperative executor.
 A bounded ten-image preview cache covers eight slots
 and two nearby images. After a foreground presentation, a utility task looks
 up to two steps ahead, or three if the nominal remaining step budget
-at entry is at least two seconds. SequenceLabPlan.upcoming crosses
+at entry is at least two seconds. Within an episode the forecast extends
+through the remaining stops in the travel direction. The two nearest
+stops take precedence over the peak and other distant requests. For a
+source first appearing only in cells up to one third of the viewport
+area, only enlargements within two stops increase the warm target.
+Larger first appearances use the maximum across the episode forecast.
+An already visible compact source can wait until its return is near.
+Visible compact cells omit the 1920-pixel overview floor. They still
+request the full backing-pixel projection through the tightest planned
+crop, sharing the largest demand among cells using the same source.
+Native inserts retain their separate region path. First steps and rapid
+scans defer speculative JXL work for 180 ms. Consecutive steps 180–1500 ms
+apart start preparation immediately. A shared JXL request finishes before
+the forecast checks the decoded dimensions for an imminent upgrade.
+Visible JXL
+reads scope a user-initiated process activity to the request, allowing
+idle sleep. SequenceLabPlan.upcoming crosses
 already planned Window passages in either direction. At most two
-ordinary sources are prepared serially at their first upcoming demand.
-A new visit cancels the ordinary warm task. Reindex and close also
-cancel the native region task. Index changes remap retained sources
-by URL. During initial indexing the most recent wheel step or accumulated
+ordinary sources are prepared. Two near requests can run together when
+the pool has two background slots, visible refinement is idle and both
+targets fit the pixel budget. Otherwise admission is serial. A new visit
+cancels the forecast loop. Useful decodes keyed by source can pass to the
+next forecast or directly to staging. The utility pool keeps a foreground
+slot reserved on machines with multiple slots. Each activity ends when
+its decode finishes. Staging checks all projected sizes before submission.
+Reindex and close cancel the shared decodes and the native region task.
+Index changes remap retained sources
+by URL. During initial indexing accumulated discrete steps or continuous
 timeline travel can be applied when the plan arrives. Geometric hit regions
 are computed from the final displayed crops. Loading, errors and progress remain AppKit overlays.
 ViewerView.presentContext submits an immutable RenderPages snapshot to the
@@ -2720,6 +2830,10 @@ of calibration. A missing source disables automatic capture. The existing upper
 right motion binding sends `toggleScrub` with that source. Loupe accepts it as
 `togglePan` and reserves `toggleTimeScrub` for explicit cinematic scrubbing.
 The optional `trackball-pan-auto` setting captures the ball on photo or video open.
+Successful automatic photo capture temporarily suppresses viewer tabs,
+toolbar, status, info, filmstrip and all three slot edges. ViewerWindowController
+restores the current settings on release or suspension. Slot pins and toolbar
+preferences stay intact. Manual capture and video scrubbing keep their controls.
 Navigation follows the playlist even when a video has no photo cache entry.
 On video, pointing commands `cinema` and `playCamera` use the same playback
 toggle as Space. During capture the ring always browses the queue on video.

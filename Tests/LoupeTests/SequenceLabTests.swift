@@ -11,6 +11,40 @@ struct SequenceLabTests {
         })
     }
 
+    @Test func pacedStepsSkipTheScanDelayOnlyForSustainedNavigation() {
+        #expect(!SequenceLab.pacedInterval(0.060))
+        #expect(SequenceLab.pacedInterval(0.700))
+        #expect(SequenceLab.pacedInterval(1))
+        #expect(!SequenceLab.pacedInterval(2.4))
+    }
+
+    @Test func compactCellsUseTheFullProjectedResolution() {
+        let screen = CGSize(width:6144,height:3456)
+        #expect(SequenceLab.smallPanel(CGSize(width:2048,height:3456),screen:screen))
+        #expect(!SequenceLab.smallPanel(CGSize(width:2049,height:3456),screen:screen))
+        #expect(!SequenceLab.smallPanel(.zero,screen:screen))
+        let rect = CGRect(x:0,y:0,width:1200,height:800)
+        let full = CGRect(x:0,y:0,width:1,height:1)
+        let detail = CGRect(x:0,y:0,width:0.25,height:0.25)
+        #expect(SequenceLab.cellDemand(rect:rect,crop:full,end:full,native:nil) == 1200)
+        #expect(SequenceLab.cellDemand(rect:rect,crop:full,end:detail,native:nil) == 4800)
+        #expect(SequenceLab.refinementEdge(1200.1,compactOnly:true,native:nil) == 1201)
+        #expect(SequenceLab.refinementEdge(1200.1,compactOnly:false,native:nil) == 1920)
+        #expect(SequenceLab.refinementEdge(4800,compactOnly:true,native:nil) == 4800)
+    }
+
+    @Test func compactForecastDefersOnlyDistantEnlargements() {
+        var cell = SequenceLab.PanelProjection(edge:1200,small:true)
+        var lead = SequenceLab.PanelProjection(edge:3456,small:false)
+        let enlarged = SequenceLab.PanelProjection(edge:6144,small:false)
+        cell.include(enlarged,stepsAhead:3)
+        #expect(cell.edge == 1200)
+        cell.include(enlarged,stepsAhead:2)
+        #expect(cell.edge == 6144)
+        lead.include(enlarged,stepsAhead:3)
+        #expect(lead.edge == 6144)
+    }
+
     @Test func cellReadinessUsesBackingPixelsAndTheTightestCrop() {
         let rect = CGRect(x:0,y:0,width:2048,height:3456)
         let crop = CGRect(x:0,y:0,width:0.5,height:1)

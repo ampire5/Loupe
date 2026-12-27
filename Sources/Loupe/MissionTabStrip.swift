@@ -122,7 +122,7 @@ typealias MissionTabMount = HomeScreenKit.MissionTabMount
         host.owner = owner
         host.registry = registry
         self.browser = browser
-        let viewer = !showingBrowser && (owner.missionSessions?.tabs.count ?? 1) > 1
+        let viewer = !showingBrowser && !owner.autoPanHidesPanels && (owner.missionSessions?.tabs.count ?? 1) > 1
         let native = viewer || (showingBrowser && nativeBrowserToolbar)
         if !native, let accessory {
             if !accessory.isHidden { accessory.isHidden = true }

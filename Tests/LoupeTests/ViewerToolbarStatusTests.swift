@@ -389,16 +389,19 @@ import Testing
         let count = descendants(view).count
         for _ in 0..<100 { view.update(sample()) }
         #expect(reads == 0 && descendants(view).count == count)
-        let menu = view.makeMenu(for: "profile")
+        let menu = view.makeMenu(for: "profile", directorEnabled: true)
         menu.performActionForItem(at: 0)
         #expect(reads == 1 && received == [.profile("balanced")])
         if let index = menu.items.firstIndex(where: { $0.title == "More Like This…" }) {
             menu.performActionForItem(at:index)
         }
         #expect(received.last == .moreLikeThis)
+        let disabled = view.makeMenu(for: "profile", directorEnabled: false)
+        #expect(disabled.item(withTitle: "Director Inspector") == nil)
+        #expect(disabled.item(withTitle: "More Like This…") == nil)
         version = 1
         #expect(view.makeMenu(for: "profile").items.first?.title == "scene")
-        #expect(reads == 2)
+        #expect(reads == 3)
         view.metadataButton.performClick(nil)
         #expect(received.last == .info)
     }

@@ -158,6 +158,13 @@ radius, protection padding and cut allowance for each class.
 
 In **Settings → Zoom & Pan**, choose how continuous zoom behaves at stops such as fit width, fit height and 100%. A slow gesture can settle at a stop, and continued movement carries the zoom past it.
 
+### Director
+
+Director is a built-in plugin for arranging photos into sequences and stories.
+It is off by default. Choose **File → Plugins → Director**, then quit and reopen
+Loupe to apply the change. The same command turns it off. Viewing profiles and
+marked examples stay on your Mac and remain available when you turn it back on.
+
 ### Folder panels
 
 While viewing a photo, bring the pointer to the right edge or press ⌃⌘→ for the neighbouring folders. The wheel, trackpad and visible scrollbar only browse folders; click or Return opens the selected folder. The open photo stays unchanged while browsing. Escape returns the selection to the open folder. The capsule pins the panel beside the photo or lets it float over it. Left and bottom slots use ⌃⌘← and ⌃⌘↓.

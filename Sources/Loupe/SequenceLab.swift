@@ -31,10 +31,12 @@ import LoupeRender
     }
     private var hold: (start:Double,elapsed:Double,rate:Double,span:Double)?
     private var route:SequenceLabPlan.CameraRoute?
+    private var joinOrigin:MontageTile?
     private var routeStart = 0.0
     private var routeRate:Double {
         guard let route, beats.indices.contains(position) else { return 1 }
-        let minimum = (route.finish == nil ? 3.6 : 6.2) * (viewer?.contextSettings.hold.factor ?? 1)
+        guard route.minimum > 0 else { return 1 }
+        let minimum = route.minimum * (viewer?.contextSettings.hold.factor ?? 1)
         return min(1,max(0.001,duration(position)-routeStart)/minimum)
     }
     private var readyForMotion = false
@@ -94,6 +96,7 @@ import LoupeRender
     #if DEBUG
     var displayedTiles: [MontageTile] { geometry.keys.sorted().compactMap { geometry[$0] } }
     #endif
+    private var previousPanels = [MontageTile]()
     private var previousTiles = [URL:MontageTile]()
     private var previousLayout = SequenceLabPlan.Layout.standard
     private var loading = false
@@ -101,7 +104,7 @@ import LoupeRender
     private var work: Task<Void,Never>?
     // Eight slots and at most two upcoming sources. See the wheel benchmark
     // in docs/bench/2026-12-22-montage.md for the measured working set.
-    private static let lookahead = 2
+    nonisolated private static let lookahead = 2
     private static let imageLimit = 8 + lookahead
     private var images = [Int: TiledImage]()
     private var indexedStamps = [URL:FileStamp]()
@@ -232,6 +235,10 @@ import LoupeRender
     }
 
     var auditElapsed: Double { elapsed }
+    var auditStepState:String {
+        "index \(position) loading \(loading) ready \(readyForMotion) staging \(stagedAnimation != nil) pending \(pendingQuality.count) running \(running.count) failed \(failedQuality.count) patch \(auditNative) status \(status.stringValue)"
+    }
+    var auditAtEnd:Bool { position == beats.count-1 }
     var auditReady:Bool { readyForMotion && stagedAnimation == nil }
     var auditRetained:Int { sharp.values.reduce(0){ $0 + $1.byteCount } }
     var displayedLeadWidth: Int { beats.indices.contains(position) ? (sharp[beats[position].lead] ?? images[beats[position].lead])?.availableSize.width ?? 0 : 0 }
@@ -281,10 +288,69 @@ import LoupeRender
     private var deferredRefinement = false
     private var maskRequest:Task<Void,Never>?
     private var warm: Task<Void,Never>?
+    // The forecast changes on every step. A blocking ImageIO call cannot
+    // stop mid-decode. Keep useful requests across changes of forecast.
+    private final class Flight {
+        let request:Request
+        let task:Task<(TiledImage,CGSize?)?,Never>
+        init(_ request:Request,resident:Resident?) {
+            self.request = request
+            task = Task(priority:.utility) {
+                guard !Task.isCancelled else { return nil }
+                // Avoid App Nap halfway through a cut. This does not raise
+                // the queue priority or occupy the reserved foreground lane.
+                let activity = ProcessInfo.processInfo.beginActivity(options:.userInitiatedAllowingIdleSystemSleep,
+                                                                      reason:"Prepare next director panel")
+                defer { ProcessInfo.processInfo.endActivity(activity) }
+                return await SequenceLab.decoded(request.url,edge:request.edge,resident:resident)
+            }
+        }
+    }
+    private var flights = [Int:Flight]()
+    private func retainFlights(_ ids:Set<Int>) {
+        for (id,flight) in flights where !ids.contains(id) {
+            flight.task.cancel()
+            flights[id] = nil
+        }
+    }
+
+    private func startFlight(_ request:Request) -> Flight {
+        if let active = flights[request.id] { return active }
+        let active = Flight(request,resident:resident)
+        flights[request.id] = active
+        return active
+    }
+
     private var pendingRingOffset = 0
     private var ringCadence = PhotoTransitionPolicy.Cadence()
     private(set) var ringDurationMS: Int?
     private var pendingStep = 0
+    private var preparationNotice:Task<Void,Never>?
+
+    // A held drawable can otherwise look like an ignored navigation key.
+    private func preparing(_ label:String) {
+        preparationNotice?.cancel()
+        preparationNotice = Task { [weak self] in
+            try? await Task.sleep(for:.milliseconds(180))
+            guard !Task.isCancelled, let self, canLoadPanels else { return }
+            status.stringValue = label
+            status.isHidden = false
+        }
+    }
+
+    nonisolated static func resolveSteps(_ offset:Int,from position:Int,count:Int) -> (index:Int,remainder:Int) {
+        let target = min(max(0,position+offset),max(0,count-1))
+        return (target,offset-(target-position))
+    }
+    nonisolated static func readableSteps(_ offset:Int,from position:Int,in pages:[SequenceLabPlan.Beat]) -> (index:Int,remainder:Int) {
+        var index = position, left = offset
+        let stride = offset.signum()
+        while left != 0 && pages.indices.contains(index+stride) {
+            index += stride
+            if !pages[index].quietStep { left -= stride }
+        }
+        return (index,left)
+    }
     private var pendingTravel = 0.0
     private var geometry = [Int: MontageTile]()
     var displayedFrame: MontageFrame? { submitted?.frame }
@@ -410,6 +476,9 @@ import LoupeRender
     func analysisChanged() { staleAnalysis = true }
 
     private func load(_ list: Playlist, invalidateAnalysis:Bool = false) {
+        retainFlights([])
+        previousStep = nil
+        pacedSteps = false
         cancelQuality()
         nativeProbe?.cancel()
         nativeProbe = nil
@@ -423,6 +492,7 @@ import LoupeRender
         work?.cancel()
         indexing?.cancel()
         loading = true
+        preparing("Planning sequence…")
         syncPlayback()
         if listingID != list.listingID || invalidateAnalysis { coldAnchors.removeAll() }
         listingID = list.listingID
@@ -434,6 +504,7 @@ import LoupeRender
         let projection = bounds.size
         let windowed = mode == 1
         let options = view.contextSettings
+        let tasteProfile = (view.window?.windowController as? ViewerWindowController)?.directorProfileName
         let zoomGuard = view.detailLimit
         let knownDetail = view.eventIndex.native
         let coldVisits = Set(schedule.anchors.compactMap { coldAnchors.contains($0+1) ? $0+1 : nil })
@@ -493,6 +564,10 @@ import LoupeRender
             var prepared = SequenceLabPlan.WindowScript()
             plan.prepareQuality(zoomGuard,samples:knownDetail)
             plan.direction = options.activeDirection
+            plan.plannedHold = options.hold
+            if let tasteProfile, plan.direction != nil {
+                plan.taste = DirectorTaste.load(tasteProfile,mode:options.mode)
+            }
             plan.editorial = options.referenceDirector != true
             plan.coverage = options.coverage
             plan.closeRate = options.closeRate
@@ -664,7 +739,12 @@ import LoupeRender
                 let result = plan.timeline(stages: stages, limit: limit, detail:detail,replayWidth:replayWidth)
                 if !Task.isCancelled { await self?.apply(result) }
             }
-        } else { status.isHidden = false; status.stringValue = "No local photo · Select Single"; needsLayout = true }
+        } else {
+            preparationNotice?.cancel()
+            status.isHidden = false
+            status.stringValue = "No local photo · Select Single"
+            needsLayout = true
+        }
     }
     private func apply(_ result: [SequenceLabPlan.Beat]) {
         guard !Task.isCancelled else { return }
@@ -691,6 +771,7 @@ import LoupeRender
             viewer?.clearContextFrame(self)
             status.isHidden = false
             pause()
+            preparationNotice?.cancel()
             status.stringValue = "No matching photos"
             needsLayout = true
         } else { show() }
@@ -700,9 +781,10 @@ import LoupeRender
 
     func configure(_ settings: ContextSettings) {
         includesReplay = settings.bestMoments
-        let editing = plan.direction != settings.activeDirection || plan.editorial != (settings.referenceDirector != true) || plan.coverage != settings.coverage || plan.mix != settings.mix || plan.accent != settings.accent
+        let editing = plan.plannedHold != settings.hold || plan.direction != settings.activeDirection || plan.editorial != (settings.referenceDirector != true) || plan.coverage != settings.coverage || plan.mix != settings.mix || plan.accent != settings.accent
             || plan.closeRate != settings.closeRate || plan.nativeRate != settings.nativeRate
         if let viewer { plan.zoomGuard = viewer.detailLimit }
+        plan.plannedHold = settings.hold
         plan.direction = settings.activeDirection
         plan.editorial = settings.referenceDirector != true
         plan.coverage = settings.coverage
@@ -860,7 +942,7 @@ import LoupeRender
             }
         }
         let legacy = !beat.directedFraming && (mode == 2 || beat.destination != nil)
-        let moving = route != nil || legacy || (beat.replay && beat.cameraTarget != nil) || velocity != 1
+        let moving = (route?.minimum ?? 0) > 0 || legacy || (beat.replay && beat.cameraTarget != nil) || velocity != 1
         // Stretch only an actual move. Keep the edit clock in its original
         // units so seeking and pause/resume use the same timeline.
         let rate = routeRate
@@ -890,8 +972,11 @@ import LoupeRender
                     }
                     elapsed = 0
                     direction = 1
-                    position = (position+1)%beats.count
-                    show()
+                    let next = (position+1)%beats.count
+                    let same = next > position && beats[next].lead == beat.lead && submitted?.sources == [beat.lead]
+                    let origin = same && preset == nil && framing.isEmpty ? submitted?.frame.panels.first : nil
+                    position = next
+                    show(origin:origin)
                     return
                 }
                 if moving { drawBeat(animated:false,refining:true) }
@@ -959,16 +1044,30 @@ import LoupeRender
         advanceStep(direction)
     }
 
+    private var previousStep:TimeInterval?
+    private var pacedSteps = false
+
+    // Keep the scan debounce for bursts. A sustained navigation cadence
+    // needs the entire interval for ImageIO (director-coverage.md).
+    nonisolated static func pacedInterval(_ interval:TimeInterval) -> Bool {
+        (0.180...1.5).contains(interval)
+    }
+
     private func advanceStep(_ direction: Int) {
+        let now = CACurrentMediaTime()
+        pacedSteps = previousStep.map { Self.pacedInterval(now-$0) } ?? false
+        previousStep = now
         if loading || (beats.isEmpty && indexing != nil) {
             pendingRingOffset = 0
-            pendingStep = direction.signum()
+            pendingStep += direction.signum()
+            preparing("Planning sequence…  \(pendingStep > 0 ? "+" : "")\(pendingStep)")
             return
         }
         guard !beats.isEmpty, direction != 0 else { return }
         self.direction = direction.signum()
-        let next = position + self.direction
-        if beats.indices.contains(next) {
+        let move = Self.readableSteps(self.direction,from:position,in:beats)
+        let next = move.index
+        if move.remainder == 0 {
             if mode == 1 { playing = continuous && !manualTravel }
             position = next
             // Land on the readable part of a cut. Continuous input can seek
@@ -1141,10 +1240,12 @@ import LoupeRender
     func refreshReport() { if readyForMotion { drawBeat(animated:false) } }
 
     func close() {
+        preparationNotice?.cancel()
         stagedAnimation = nil
         readyForMotion = false
         maskRequest?.cancel()
         viewer?.session.setContextSources([],space:nil)
+        retainFlights([])
         cancelQuality()
         nativeProbe?.cancel()
         nativeProbe = nil
@@ -1242,6 +1343,12 @@ import LoupeRender
         nonisolated static let pool = DecodePool(slots:SequenceLab.workerCount,reserved:1)
         func read(_ url: URL, edge:Int = 1920, resident:Resident? = nil, coldDelay:Int = 0, foreground:Bool = true, navigation:Bool = true) async -> (DecodedImage,CGSize?)? {
             guard !Task.isCancelled else { return nil }
+            // Keep the user-requested decode responsive through an AppKit
+            // occlusion change. A shared flight scopes its own activity.
+            let activity = foreground && url.pathExtension.lowercased() == "jxl"
+                ? ProcessInfo.processInfo.beginActivity(options:.userInitiatedAllowingIdleSystemSleep,
+                                                        reason:"Prepare visible JPEG XL panel") : nil
+            defer { if let activity { ProcessInfo.processInfo.endActivity(activity) } }
             var bytes = await resident?.bytes(url)
             if bytes == nil && coldDelay > 0 {
                 do { try await Task.sleep(for:.milliseconds(coldDelay)) } catch { return nil }
@@ -1249,18 +1356,21 @@ import LoupeRender
             }
             guard !Task.isCancelled else { return nil }
             return try? await Self.pool.run(forCurrent:foreground,rank:edge) { [bytes] in
-                Self.decode(url,edge:edge,bytes:bytes,space:resident?.space,navigation:navigation && coldDelay == 0)
+                autoreleasepool {
+                    Self.decode(url,edge:edge,bytes:bytes,space:resident?.space,navigation:navigation && coldDelay == 0)
+                }
             }
         }
         private static func decode(_ url:URL,edge:Int,bytes:Data?,space:CGColorSpace?,navigation:Bool) -> (DecodedImage,CGSize?)? {
             // The navigation pass only needs a screen preview. For large
             // JPEG XL sources use the embedded 1:8 level before refinement.
-            if navigation, edge == 1920, url.pathExtension.lowercased() == "jxl", JXLSetting.shared.options.dcPreview,
+            if navigation, edge <= 1920, url.pathExtension.lowercased() == "jxl", JXLSetting.shared.options.dcPreview,
                let data = bytes ?? (try? Data(contentsOf:url,options:.mappedIfSafe)) {
                 let decoder = JXLDecoder(role:.other)
                 if let info = try? decoder.probe(data), info.orientation == .up,
-                   (edge*7...edge*8).contains(max(info.pixelSize.width,info.pixelSize.height)),
+                   (1920*7...1920*8).contains(max(info.pixelSize.width,info.pixelSize.height)),
                    let preview = try? decoder.firstLook(data,info:info),
+                   edge == 1920 || max(preview.image.pixelSize.width,preview.image.pixelSize.height) >= edge,
                    let pixels = converted(preview.image,space:space) {
                     return (pixels,CGSize(width:info.pixelSize.width,height:info.pixelSize.height))
                 }
@@ -1309,7 +1419,8 @@ import LoupeRender
         }
     }
 
-    private func show(transition:Bool = true) {
+    private func show(transition:Bool = true,origin:MontageTile? = nil) {
+        joinOrigin = origin
         let animate = transition && (!manualTravel || manualStepTransition)
         stopClock()
         stagedAnimation = nil
@@ -1323,18 +1434,29 @@ import LoupeRender
         guard beats.indices.contains(position), let store = viewer?.session.thumbnails else { return }
         if pendingRingOffset != 0 {
             direction = pendingRingOffset.signum()
-            position = min(beats.count - 1, max(0, position + pendingRingOffset))
+            position = Self.readableSteps(pendingRingOffset,from:position,in:beats).index
             pendingRingOffset = 0
             elapsed = duration(position) * 0.5
         }
-        if pendingStep != 0 || pendingTravel != 0 {
-            let stepBy = pendingStep, travel = pendingTravel
+        if pendingStep != 0 {
+            direction = pendingStep.signum()
+            let move = Self.readableSteps(pendingStep,from:position,in:beats)
+            position = move.index
             pendingStep = 0
+            elapsed = mode == 2 ? duration(position)*0.5 : 0
+            if mode == 1, move.remainder != 0 {
+                pendingStep = move.remainder-direction
+                if viewer?.session.go(by:direction) == true { return }
+                pendingStep = 0
+            }
+        } else if pendingTravel != 0 {
+            let travel = pendingTravel
             pendingTravel = 0
             let previous = position
-            if stepBy != 0 { step(stepBy,manual:manualTravel,animateStep:manualStepTransition) } else { seek(travel) }
+            seek(travel)
             if previous != position || loading { return }
         }
+        preparing("Loading · #\(plan.shots[beats[position].lead].gridNumber) · \(position+1)/\(beats.count)")
         if let viewer, !bounds.isEmpty { prepareGuard(viewer,refresh:false) }
         let beat = beats[position]
         let current = regionRequest(beat)
@@ -1358,15 +1480,46 @@ import LoupeRender
         }
         for key in nearby.dropFirst(max(0,Self.imageLimit-sources.count)) { images[key] = nil }
         proxies = proxies.filter { images[$0] != nil }
+        if !flights.isEmpty {
+            let near = forecast().prefix(Self.lookahead).flatMap { $0.sourceSet }
+            retainFlights(Set(sources).union(near))
+        }
+        // Both decodes already run independently. A later close-up must
+        // never hold up a fully resident overview.
+        let incoming = sources.compactMap { id -> Flight? in
+            guard let candidate = flights[id] else { return nil }
+            if let size = (sharp[id] ?? images[id])?.grid.imageSize,
+               CGFloat(max(size.width,size.height)) >= projection(id,next:beat).edge { return nil }
+            return candidate
+        }
         let missing = sources.filter { images[$0] == nil }
-        if missing.isEmpty {
+        if missing.isEmpty && incoming.isEmpty {
             beginStaging(animate)
             return
         }
         let resident = self.resident
         work = Task(priority:.userInitiated) { [weak self, plan] in
+            for active in incoming {
+                let id = active.request.id
+                let result = await active.task.value
+                guard !Task.isCancelled, let self else { return }
+                guard flights[id] === active else { continue }
+                flights[id] = nil
+                if let (image,native) = result {
+                    if let native { sourceSizes[active.request.url] = native }
+                    let edge = max(image.grid.imageSize.width,image.grid.imageSize.height)
+                    let before = (sharp[id] ?? images[id])?.grid.imageSize
+                    if edge > max(before?.width ?? 0,before?.height ?? 0) {
+                        if edge > 1920 {
+                            sharp[id] = image
+                            if images[id] == nil { images[id] = image.snapshot(maxEdge:1920) }
+                        } else { images[id] = image }
+                        proxies.remove(id)
+                    }
+                }
+            }
             // A disk-cache hit can fill the whole composition before any network read.
-            for id in missing {
+            for id in missing where self?.images[id] == nil {
                 guard !Task.isCancelled else { return }
                 let url = plan.shots[id].url
                 if let (image,native) = await resident?.texture(url,edge:1920) {
@@ -1387,7 +1540,10 @@ import LoupeRender
             // A catalog proxy can go straight to the projected size. Only
             // unindexed sources need a separate navigation preview.
             let cold = missing.filter { self?.images[$0] == nil }
-            let jobs = cold.map { Request(id:$0,url:plan.shots[$0].url,edge:1920) }
+            let jobs = cold.map { id in
+                let edge = self?.projection(id,next:beat).edge ?? 1920
+                return Request(id:id,url:plan.shots[id].url,edge:Int(min(1920,ceil(edge))))
+            }
             await Self.batch(jobs,resident:resident) { [weak self] id,image,native in
                 self?.images[id] = image
                 self?.sourceSizes[plan.shots[id].url] = native
@@ -1396,6 +1552,7 @@ import LoupeRender
             if sources.contains(where:{ images[$0] == nil }) {
                 status.isHidden = false
                 pause()
+                preparationNotice?.cancel()
                 status.stringValue = "Preview unavailable"
                 geometry.removeAll()
                 if !presented { viewer?.clearContextFrame(self) }
@@ -1429,9 +1586,8 @@ import LoupeRender
 
     private static func decoded(_ url: URL, edge:Int, resident:Resident?) async -> (TiledImage,CGSize?)? {
         if let hit = await resident?.texture(url,edge:edge) {
-            let size = hit.0.availableSize
             let retained = hit.0.grid.imageSize
-            if max(size.width,size.height) >= edge-1 && (edge <= 1920 || max(retained.width,retained.height) >= 1920) { return hit }
+            if max(retained.width,retained.height) >= edge-1 { return hit }
         }
         guard !Task.isCancelled, let (pixels,native) = await decoder.read(url,edge:edge,resident:resident,foreground:false),
               !Task.isCancelled, let image = try? await TiledImage.make(from:pixels) else { return nil }
@@ -1485,22 +1641,56 @@ import LoupeRender
         return (fill <= fit*min(1.35,zoom) ? fill : fit) / min(1,aspect)
     }
 
-    private func projectedEdge(_ id:Int, next:SequenceLabPlan.Beat?) -> CGFloat {
-        guard let next, let screen = plan.screenPixels, next.panels.contains(where:{ SequenceLabPlan.source($0) == id }),
-              readyForMotion else { return 1920 }
+    nonisolated static func smallPanel(_ cell:CGSize,screen:CGSize) -> Bool {
+        guard min(cell.width,cell.height,screen.width,screen.height) > 0 else { return false }
+        return 3*cell.width*cell.height <= screen.width*screen.height+1
+    }
+
+    struct PanelProjection {
+        var edge:CGFloat
+        let small:Bool
+        // Preserve a single decode for an imminent promotion. More distant
+        // enlargements can wait until they enter the two-stop lookahead.
+        mutating func include(_ later:Self,stepsAhead:Int) {
+            if !small || stepsAhead <= SequenceLab.lookahead { edge = max(edge,later.edge) }
+        }
+    }
+
+    private func projection(_ id:Int, next:SequenceLabPlan.Beat) -> PanelProjection {
+        guard let screen = plan.screenPixels else { return PanelProjection(edge:1920,small:false) }
         let layout = next.layout.styled(viewer?.contextSettings.shape ?? .automatic,count:next.panels.count)
         let cells = pageSlots(next,ids:next.panels,layout:layout,size:screen)
         let shot = plan.shots[id]
         let native = shot.nativeSize ?? sourceSizes[shot.url]
         let aspect = native.map { $0.width / max(1,$0.height) } ?? shot.aspect
-        var desired:CGFloat = 1920
+        var desired:CGFloat = 0, small = true
         for (j,key) in next.panels.enumerated() where SequenceLabPlan.source(key) == id {
-            if next.nativeCell == j, regionRequest(next) != nil { continue }
+
             var size = cells[j].size
             if layout == .lens, j == 1, let box = next.lensBox {
                 size = CGSize(width:box.width*screen.width,height:box.height*screen.height)
             }
+            let compact = Self.smallPanel(size,screen:screen)
+            small = small && compact
+            if next.nativeCell == j, regionRequest(next) != nil {
+                desired = max(desired,1920)
+                continue
+            }
             let fit = min(size.width,size.height*aspect)
+            // A planned crop already defines the projection, including
+            // margins. Do not expand it to a hypothetical inspection lens.
+            if compact, next.destination == nil, next.cameraTarget == nil, native != nil {
+                if next.originalFrames.contains(key) {
+                    desired = max(desired,fit,fit/aspect)
+                    continue
+                }
+                if layout == next.layout, let crop = next.pageCrops[key], crop.height > 0,
+                   abs(crop.width*aspect/crop.height-size.width/size.height) < 0.005 {
+                    let rect = CGRect(origin:.zero,size:size)
+                    desired = max(desired,Self.cellDemand(rect:rect,crop:crop,end:crop,native:native))
+                    continue
+                }
+            }
             var projected = max(fit,fit/aspect)
             // Before the first header arrives the unit aspect is a placeholder.
             // A landscape overview uses slot width, even above fit.
@@ -1536,7 +1726,7 @@ import LoupeRender
         } else if let native {
             desired = min(desired,max(native.width,native.height))
         }
-        return desired
+        return PanelProjection(edge:small ? max(1,desired) : max(1920,desired),small:small)
     }
 
     // Budget one level in pixels, with the same bound for the full set of
@@ -1556,7 +1746,7 @@ import LoupeRender
         return ids
     }
 
-    private func warmEdge(_ id:Int, next:SequenceLabPlan.Beat, desired:CGFloat, reserving:Bool = false) -> Int {
+    private func warmEdge(_ id:Int, next:SequenceLabPlan.Beat, desired:CGFloat, reserving:Bool = false, reservedPixels:CGFloat = 0) -> Int {
         var used = sharp.reduce(CGFloat.zero) { sum,entry in
             guard entry.key != id else { return sum }
             let size = entry.value.grid.imageSize
@@ -1571,8 +1761,8 @@ import LoupeRender
         let edge = min(ceil(desired),8192)
         let required = edge*ceil(edge*ratio)
         if let image = sharp[id] ?? images[id] {
-            let size = image.availableSize
-            if CGFloat(max(size.width,size.height)) >= min(desired,8192) { return Int(min(desired,8192)) }
+            let size = image.grid.imageSize
+            if CGFloat(max(size.width,size.height)) >= edge { return Int(edge) }
         }
         if reserving && used+committed+required > Self.qualityBudget {
             let visible = Set(beats[position].panels.map(SequenceLabPlan.source))
@@ -1591,6 +1781,18 @@ import LoupeRender
                 used -= CGFloat(size.width*size.height)
                 if used+committed+required <= Self.qualityBudget { break }
             }
+            // A larger reverse panel used to crowd out the next stop even
+            // when only a small amount was missing. Retain its next mip.
+            for old in adjacent.sorted(by:{ (abs($0-id),$0) > (abs($1-id),$1) })
+                where used+committed+required > Self.qualityBudget && !visible.contains(old) &&
+                      !next.sourceSet.contains(old) && old != id {
+                guard let prior = sharp[old] else { continue }
+                let size = prior.grid.imageSize
+                let half = (max(size.width,size.height)+1)/2
+                guard half >= 1920, let lower = prior.snapshot(maxEdge:half) else { continue }
+                sharp[old] = lower
+                used -= CGFloat(size.width*size.height-lower.grid.imageSize.width*lower.grid.imageSize.height)
+            }
             // Following a manual 1:1 view a single oversized retained image
             // can consume the entire spare budget. Keep the smallest mip that
             // still covers all of its visible cells, never the preview alone.
@@ -1608,15 +1810,16 @@ import LoupeRender
                 }
             }
         }
-        let free = max(0,Self.qualityBudget-used-committed)
+        let free = max(0,Self.qualityBudget-used-committed-reservedPixels)
         var remaining = min(8192,floor(sqrt(free/ratio)))
         if remaining*ceil(remaining*ratio) > free { remaining -= 1 }
-        return max(1920,Int(min(8192,remaining.rounded(.down),desired.rounded(.up))))
+        return Int(min(desired.rounded(.up),max(reservedPixels > 0 ? 0 : 1920,remaining.rounded(.down))))
     }
 
     private func forecast() -> [SequenceLabPlan.Beat] {
         guard beats.indices.contains(position) else { return [] }
-        let horizon = duration(position)*tuning.dwell/max(0.01,tuning.speed) >= 2 ? 3 : 2
+        let ordinary = duration(position)*tuning.dwell/max(0.01,tuning.speed) >= 2 ? 3 : 2
+        let horizon = beats[position].episode?.horizon(direction:direction,minimum:ordinary) ?? ordinary
         return SequenceLabPlan.upcoming(beats,at:position,direction:direction,count:horizon,
                                         scripts:mode == 1 ? scripts : [:])
     }
@@ -1627,20 +1830,39 @@ import LoupeRender
         let future = forecast()
         var upcoming = [Int]()
         var demand = [Int:SequenceLabPlan.Beat]()
-        var edges = [Int:CGFloat]()
-        for page in future {
+        var forecasts = [Int:PanelProjection]()
+        var urgent = Set<Int>()
+        let screen = viewer?.session.transform.viewSize ?? plan.screenPixels ?? .zero
+        let visible = beats[position].sourceSet
+        let currentLarge = Set(geometry.compactMap { key,tile in
+            Self.smallPanel(tile.rect.size,screen:screen) ? nil : SequenceLabPlan.source(key)
+        })
+        let currentSmall = visible.subtracting(currentLarge)
+        for (offset,page) in future.enumerated() {
             var seen = Set<Int>()
             for key in page.panels {
                 let id = SequenceLabPlan.source(key)
                 guard seen.insert(id).inserted else { continue }
-                if demand[id] == nil {
+                let projected = projection(id,next:page)
+                if forecasts[id] != nil {
+                    forecasts[id]?.include(projected,stepsAhead:offset+1)
+                } else {
+                    // A small cell already on screen needs no speculative
+                    // upgrade for a distant return.
+                    if currentSmall.contains(id), offset >= Self.lookahead { continue }
+                    if offset == 0 {
+                        let size = (sharp[id] ?? images[id])?.grid.imageSize
+                        if CGFloat(max(size?.width ?? 0,size?.height ?? 0)) < projected.edge {
+                            urgent.insert(id)
+                        }
+                    }
                     demand[id] = page
                     upcoming.append(id)
+                    forecasts[id] = projected
                 }
-                // A supporting panel can become the hero on the next cut.
-                edges[id] = max(edges[id] ?? 0,projectedEdge(id,next:page))
             }
         }
+        let edges = forecasts.mapValues(\.edge)
         if let viewer, viewer.session.isKeyWindow {
             let beat = beats[position]
             let radius = min(11,max(1,beat.reach/2))
@@ -1657,7 +1879,7 @@ import LoupeRender
             }
         }
         if regionRequest(beats[position]) == nil {
-            let next = future.lazy.compactMap { self.regionRequest($0) }.first
+            let next = future.prefix(Self.lookahead).lazy.compactMap { self.regionRequest($0) }.first
             let used = sharp.values.reduce(CGFloat.zero) { sum,image in
                 let size = image.grid.imageSize
                 return sum + CGFloat(size.width*size.height)
@@ -1666,7 +1888,6 @@ import LoupeRender
                 stageRegion(next,visible:false)
             } else if next != nil && !pendingQuality.isEmpty { deferredWarm = true }
         }
-        let visible = Set(beats[position].panels.map(SequenceLabPlan.source))
         #if DEBUG
         if CommandLine.arguments.contains("--context-paced") { print("ahead",mode,position,upcoming,pendingQuality.count) }
         #endif
@@ -1674,28 +1895,65 @@ import LoupeRender
         var wanted = [Int]()
         // New sources first. A retained source may need far more pixels for
         // the next close-up than for its currently visible overview.
-        let urgent = future.first?.sourceSet ?? []
+        // A later upgrade of an already ready cell cannot evict the reverse cut.
+        // Warm the imminent cut first, then the next cut and the peak.
+        // Already resident sources cost no slot. The rest of the episode
+        // still informs projected size and the compressed preview queue.
+        let near = Set(future.prefix(Self.lookahead).flatMap { $0.sourceSet })
+        let peak = future.first { $0.episode?.role == .peak }?.lead
         let ordered = [true,false].flatMap { immediate in
             let group = upcoming.filter { urgent.contains($0) == immediate }
             return group.filter { !visible.contains($0) } + group.filter { visible.contains($0) }
         }
-        for id in ordered where !wanted.contains(id) && !pendingQuality.contains(where:{ $0.id == id }) {
+        let ranked = ordered.filter { near.contains($0) } +
+            ordered.filter { !near.contains($0) && $0 == peak } +
+            ordered.filter { !near.contains($0) && $0 != peak }
+        for id in ranked where !wanted.contains(id) && !pendingQuality.contains(where:{ $0.id == id }) {
             guard let first = demand[id], let desired = edges[id] else { continue }
             let edge = warmEdge(id,next:first,desired:desired,reserving:urgent.contains(id))
-            if edge == 1920 && !pendingQuality.isEmpty { deferredWarm = true }
+            if CGFloat(edge) < desired && !pendingQuality.isEmpty { deferredWarm = true }
+            // An undersized speculative JXL costs a full decode and can
+            // block the next close-up. Wait for space on the next cut.
+            if !urgent.contains(id), plan.shots[id].url.pathExtension.lowercased() == "jxl",
+               CGFloat(edge) < min(8192,projection(id,next:first).edge) { continue }
             if let image = sharp[id] ?? images[id] {
-                let size = image.availableSize
+                let size = image.grid.imageSize
                 if max(size.width,size.height) >= edge-1 { continue }
             }
             wanted.append(id)
             if wanted.count == Self.lookahead { break }
         }
+        retainFlights(Set(wanted))
         guard !wanted.isEmpty else { return }
-        warm = Task(priority:.utility) { [weak self,plan,resident,demand,edges] in
+        warm = Task(priority:.utility) { [weak self,plan,demand,edges] in
             defer {
                 if !Task.isCancelled, let self {
                     self.warm = nil
                     self.resumeDeferredWarm()
+                }
+            }
+            // On an unknown cadence or a burst, let short stops pass before
+            // spending a full JXL decode on lookahead.
+            if self?.playing == false, self?.pacedSteps != true,
+               wanted.contains(where:{ plan.shots[$0].url.pathExtension.lowercased() == "jxl" }) {
+                do { try await Task.sleep(for:.milliseconds(180)) } catch { return }
+            }
+            if let self, !Task.isCancelled, canLoadPanels, pendingQuality.isEmpty,
+               Self.workerCount >= 3, wanted.count == 2, wanted.allSatisfy(near.contains),
+               let first = demand[wanted[0]], let second = demand[wanted[1]],
+               let target = edges[wanted[0]], let nextTarget = edges[wanted[1]] {
+                let a = wanted[0], b = wanted[1]
+                let edge = flights[a]?.request.edge ?? warmEdge(a,next:first,desired:target)
+                let cost = CGFloat(edge)*ceil(CGFloat(edge)*pixelRatio(a))
+                let other = warmEdge(b,next:second,desired:nextTarget,reservedPixels:cost)
+                // Only overlap full requests. Leave a foreground slot free
+                // and fall back to serial admission under memory pressure.
+                if CGFloat(edge) >= min(target,8192), CGFloat(other) >= min(nextTarget,8192) {
+                    #if DEBUG
+                    if CommandLine.arguments.contains("--context-paced") { print("PAIR",a,edge,b,other) }
+                    #endif
+                    _ = startFlight(Request(id:a,url:plan.shots[a].url,edge:edge))
+                    _ = startFlight(Request(id:b,url:plan.shots[b].url,edge:other))
                 }
             }
             for id in wanted {
@@ -1705,8 +1963,18 @@ import LoupeRender
                 let url = plan.shots[id].url
                 #if DEBUG
                 if CommandLine.arguments.contains("--context-paced") { print("warm edge",id,edge) }
+                let started = CACurrentMediaTime()
+                defer {
+                    if CommandLine.arguments.contains("--context-paced") {
+                        print("WARMED",id,edge,Int((CACurrentMediaTime()-started)*1000),Task.isCancelled)
+                    }
+                }
                 #endif
-                guard let (image,native) = await Self.decoded(url,edge:edge,resident:resident),
+                guard let active = self?.startFlight(Request(id:id,url:url,edge:edge)) else { return }
+                let result = await active.task.value
+                guard !Task.isCancelled, self?.flights[id] === active else { return }
+                self?.flights[id] = nil
+                guard let (image,native) = result,
                       !Task.isCancelled, let self, canLoadPanels else { continue }
                 if images[id] == nil, images.count >= Self.imageLimit,
                    let victim = images.keys.filter({ !visible.contains($0) && !upcoming.contains($0) })
@@ -1715,15 +1983,22 @@ import LoupeRender
                     sharp[victim] = nil
                 }
                 guard images[id] != nil || images.count < Self.imageLimit else { continue }
-                if let prior = (sharp[id] ?? images[id])?.availableSize,
-                   max(prior.width,prior.height) >= max(image.availableSize.width,image.availableSize.height) { continue }
+                if let prior = (sharp[id] ?? images[id])?.grid.imageSize,
+                   max(prior.width,prior.height) >= max(image.grid.imageSize.width,image.grid.imageSize.height) { continue }
                 let actual = max(image.grid.imageSize.width,image.grid.imageSize.height)
                 if actual > 1920 {
-                    if actual <= warmEdge(id,next:first,desired:desired) { sharp[id] = image }
+                    if actual <= warmEdge(id,next:first,desired:max(desired,CGFloat(actual))) { sharp[id] = image }
                     if images[id] == nil { images[id] = image.snapshot(maxEdge:1920) }
-                } else if !visible.contains(id) { images[id] = image }
+                } else { images[id] = image }
                 proxies.remove(id)
                 if let native { sourceSizes[url] = native }
+                // Finish a shared decode before deciding on a larger one.
+                // Header dimensions can remove the forecast's safety margin.
+                if active.request.edge < edge, urgent.contains(id), url.pathExtension.lowercased() == "jxl",
+                   CGFloat(actual+1) < min(CGFloat(edge),projection(id,next:first).edge) {
+                    deferredWarm = true
+                    break
+                }
                 inspectNative([id])
                 // A future crop might not have had any resident bytes when
                 // lookahead started. Retry once after its preview arrives.
@@ -1756,7 +2031,7 @@ import LoupeRender
         let ids = beat.panels.filter { images[SequenceLabPlan.source($0)] != nil && !excluded.contains($0) }
         guard ids.first == beat.lead else { return }
         let fraction = mode == 2 ? elapsed / duration(position) : 0
-        if !status.isHidden { status.isHidden = true }
+
         let w = bounds.width, h = bounds.height
         if mode == 2 {
             CATransaction.begin()
@@ -1934,6 +2209,13 @@ import LoupeRender
             }
             // The samples are frozen on entry. Moving seams, overlays registered
             // to a silhouette and manually framed cells must keep their geometry.
+            if beat.directedFraming, preset == nil, framing[id] == nil, ids == [beat.lead],
+               beat.cameraCue == .establish || beat.cameraCue == .rest ||
+               beat.cameraCue == .pull || beat.cameraCue == .push {
+                let dx = frame.width/(iw*fit), dy = frame.height/(ih*fit)
+                normalized = CGRect(x:(1-dx)/2,y:(1-dy)/2,width:dx,height:dy)
+                scale = fit
+            }
             if preset == nil, framing[id] == nil, !layout.customSpread,
                viewer.detailLimit.level != .off, let native, scale > fit {
                 let focus = focus ?? normalized.intersection(CGRect(x:0,y:0,width:1,height:1))
@@ -1945,6 +2227,23 @@ import LoupeRender
                 normalized = viewer.detailLimit.adjusted(proposed,image:native,pixels:pixels,loss:loss ?? 0,target:focus,reading:originalLoss)
                 report.zoomGuard.record(cell:j,planned:proposed,shown:normalized,image:native,pixels:pixels,loss:loss,reading:originalLoss,limit:viewer.detailLimit,target:focus)
                 scale = frame.width/(iw*normalized.width)
+            }
+            // Resolve both endpoints before the quality gate. The incoming
+            // crop is the one actually shown, including the previous zoom guard.
+            if stagedAnimation != nil, route == nil, playing, elapsed == 0, !manualTravel,
+               viewer.contextMotionAllowed, beat.directedFraming, ids == [beat.lead],
+               preset == nil, framing.isEmpty, let native {
+                let motion = viewer.contextSettings.cameraMotion ?? .explore
+                routeStart = 0
+                if motion != .still, let origin = joinOrigin, origin.rect == destination,
+                   beat.cameraCue == .approach || beat.cameraCue == .withdraw,
+                   SequenceLabPlan.scaleChange(origin.source,normalized) {
+                    route = .init(start:origin.source,focus:normalized,finish:nil,joined:true,spotlight:beat.spotlight != nil)
+                } else {
+                    route = plan.cameraRoute(beat,from:normalized,pixels:destination.size,image:native,motion:motion) {
+                        detailHistory.reading(grid:shot.gridNumber,step:position,url:shot.url,target:$0)
+                    }
+                }
             }
             if let route, j == 0, preset == nil, framing[id] == nil, viewer.contextMotionAllowed {
                 report.zoomGuard.cameraStart = true
@@ -1999,6 +2298,7 @@ import LoupeRender
                 geometry.removeAll()
                 pause()
                 status.isHidden = false
+                preparationNotice?.cancel()
                 status.stringValue = "Full quality unavailable"
                 return
             }
@@ -2009,6 +2309,9 @@ import LoupeRender
             }
             sources = ids.compactMap { sharp[SequenceLabPlan.source($0)] ?? images[SequenceLabPlan.source($0)] }
         }
+        preparationNotice?.cancel()
+        preparationNotice = nil
+        if !status.isHidden { status.isHidden = true }
         var frame = MontageFrame(panels:tiles,softness:options.softness,curved:options.curved)
         frame.mirrorContextMargins = options.mirrorContextMargins == true
         frame.sharpReflections = options.sharpReflections ?? false
@@ -2048,6 +2351,8 @@ import LoupeRender
                     MontageTile(rect:CGRect(x:left ? size.width-edge : 0,y:0,width:edge,height:size.height),source:tiles[1].source)]
             }
         }
+        let oldPanels = previousPanels
+        previousPanels = tiles
         previousTiles.removeAll(keepingCapacity:true)
         for (id,tile) in zip(ids,tiles) where id >= 0 { previousTiles[plan.shots[id].url] = tile }
         let wasMasked = previousLayout.masked
@@ -2067,15 +2372,22 @@ import LoupeRender
         if animated && presented, let edge, ids == (backwards ? edge.before : edge.after),
            preset == nil, framing.isEmpty, !layout.masked, !wasMasked, ringDurationMS == nil {
             let previous = (backwards ? edge.after : edge.before).map { plan.shots[SequenceLabPlan.source($0)].url }
-            let budget = 0.32*duration(position)*tuning.dwell/max(tuning.speed,0.01)
-            let span = min(budget,min(1.15,max(0.36,Double(viewer.photoTransitionConfiguration.durationMS)/1000,
-                edge.kind == .roll ? 0.28*Double(edge.after.count) : 0.5)))
+            let available = duration(position)*tuning.dwell/max(tuning.speed,0.01)
+            let transition = Double(viewer.photoTransitionConfiguration.durationMS)/1000
+            let span:Double
+            let from = backwards ? tiles : oldPanels, to = backwards ? oldPanels : tiles
+            if edge.kind == .roll, from.count == edge.before.count, to.count == edge.after.count, !to.isEmpty {
+                let steps = edge.rollGeometry(from,to).3
+                span = min(available*0.70,edge.rollDuration(steps:steps,transition:transition))
+            } else {
+                span = min(0.32*available,min(1.15,max(0.5,transition)))
+            }
             if span >= 0.12 {
                 request = PhraseRequest(phrase:edge,previous:previous,reverse:backwards,duration:span)
             }
         }
         #if DEBUG
-        if CommandLine.arguments.contains("--context-fullscreen"), !refining {
+        if (CommandLine.arguments.contains("--context-fullscreen") || CommandLine.arguments.contains("--context-paced")), !refining {
             for (j,image) in sources.enumerated() {
                 let source = SequenceLabPlan.source(ids[j])
                 let original = plan.shots[source].nativeSize ?? sourceSizes[urls[j]]
@@ -2088,7 +2400,7 @@ import LoupeRender
         }
         #endif
         viewer.presentContext(self, frame:frame, images:sources, urls:urls, owner:plan.shots[beat.lead].url,
-                              direction:direction, animated:animated && presented,phrase:request)
+                              direction:direction, animated:animated && presented && route?.joined != true,phrase:request)
         presented = true
         if refining, let prior = viewer.contextReport, prior.step == report.step, prior.numbers == report.numbers,
            prior.caption?.panels == tiles.count {
@@ -2100,7 +2412,8 @@ import LoupeRender
         if let route {
             let time = routeStart + max(0,duration(position)-routeStart)/routeRate
             report.caption?.seconds = time*tuning.dwell/tuning.speed
-            let note = route.finish == nil ? "Camera · One subject" : "Camera · Two subjects"
+            let note = beat.cameraCue.map { "Camera · " + $0.rawValue } ??
+                (route.finish == nil ? "Camera · One subject" : "Camera · Two subjects")
             if report.caption?.notes.last != note { report.caption?.notes.append(note) }
         }
         if viewer.contextDebug { report.panels += report.caption?.notes ?? [] }
@@ -2140,6 +2453,11 @@ import LoupeRender
         return min(8192,pixels,native.map { max($0.width,$0.height) } ?? pixels)
     }
 
+    nonisolated static func refinementEdge(_ demand:CGFloat,compactOnly:Bool,native:CGSize?) -> Int {
+        let floor = compactOnly ? 0 : min(1920,max(native?.width ?? 1920,native?.height ?? 1920))
+        return max(Int(floor),Int(ceil(demand)))
+    }
+
     private func refine(ids:[Int], tiles:[MontageTile]) {
         deferredRefinement = !canLoadPanels
         guard !deferredRefinement else {
@@ -2149,13 +2467,15 @@ import LoupeRender
         var needs = [Int:CGFloat]()
         var minimum = [Int:CGFloat]()
         var order = [Int]()
+        let screen = viewer?.session.transform.viewSize ?? plan.screenPixels ?? .zero
+        var standardFloor = Set<Int>()
         for (id,tile) in zip(ids,tiles) {
             let source = SequenceLabPlan.source(id)
             let crop = tile.source
             guard crop.width > 0, crop.height > 0 else { continue }
             var end = mode == 1 && playing && id == ids.first ? beats[position].destination ?? crop : crop
             if let route, id == ids.first {
-                end = [route.focus,route.finish ?? route.focus].min { $0.width < $1.width } ?? crop
+                end = [route.start,route.focus,route.finish ?? route.focus].min { $0.width < $1.width } ?? crop
             }
             if beats[position].replay, let target = beats[position].cameraTarget {
                 end = plan.shots[source].detailCrop(target,in:tile.rect.size,zoom:maximumZoom*tuning.zoom)
@@ -2168,6 +2488,7 @@ import LoupeRender
                 beats[position].nativeCell.map { beats[position].panels[$0] == id } == true
             if patched { continue }
             let size = sourceSizes[plan.shots[source].url] ?? plan.shots[source].nativeSize
+            if !Self.smallPanel(tile.rect.size,screen:screen) { standardFloor.insert(source) }
             let demand = Self.cellDemand(rect:tile.rect,crop:crop,end:end,native:size)
             guard demand > 0 else { continue }
             if needs[source] == nil { order.append(source) }
@@ -2236,8 +2557,7 @@ import LoupeRender
             guard let edge = needs[source], let image = sharp[source] ?? images[source] else { continue }
             let size = qualitySize(image)
             let native = sourceSizes[plan.shots[source].url] ?? plan.shots[source].nativeSize
-            let floor = min(1920,max(native?.width ?? 1920,native?.height ?? 1920))
-            let wanted = max(Int(floor),Int(ceil(edge)))
+            let wanted = Self.refinementEdge(edge,compactOnly:!standardFloor.contains(source),native:native)
             #if DEBUG
             if CommandLine.arguments.contains("--context-paced"), wanted > max(size.width,size.height)+1 {
                 print("need edge",source,wanted,max(size.width,size.height))
@@ -2272,6 +2592,12 @@ import LoupeRender
         while running.count < Self.workerCount, !waiting.isEmpty {
             let job = waiting.removeFirst()
             let id = job.id
+            #if DEBUG
+            if CommandLine.arguments.contains("--director-steps") {
+                print("JOB",position,id,job.edge,CACurrentMediaTime())
+                fflush(nil)
+            }
+            #endif
             let delay = stagedAnimation != nil ? 0 : (proxies.contains(id) ? 120 : 300)
             running[id] = Task(priority:.userInitiated) { [weak self,resident] in
                 defer {
@@ -2283,6 +2609,12 @@ import LoupeRender
                             let limit = native.map { Int(max($0.width,$0.height)) } ?? job.edge
                             if max(size.width,size.height)+1 < min(limit,job.edge) { failedQuality.insert(id) }
                         }
+                        #if DEBUG
+                        if CommandLine.arguments.contains("--director-steps") {
+                            print("DONE",position,id,job.edge,(sharp[id] ?? self.images[id])?.grid.imageSize.width ?? 0,CACurrentMediaTime())
+                            fflush(nil)
+                        }
+                        #endif
                         running[id] = nil
                         pendingQuality.removeAll { $0.id == id }
                         inspectNative([id])

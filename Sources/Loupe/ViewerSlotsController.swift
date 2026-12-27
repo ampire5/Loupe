@@ -76,7 +76,10 @@ import HomeScreenModel
         host.onLayout = { [weak self] video, _ in
             guard let self else { return }
             let next = ViewerSlotLayout.pinnedInsets(video: video, area: area.frame)
-            guard next != insets else { return }; insets = next; onInsets?(next)
+            guard next != insets else { return }
+            insets = next
+            // A pinned reveal can deliver its completion after capture starts.
+            if host.isEnabled { onInsets?(next) }
         }
         host.onPersist = { [weak self] edge, value in
             guard let self, appliedSlots[edge] != value else { return }
@@ -187,6 +190,7 @@ import HomeScreenModel
             setting.mode = .pinned
             setting.shown = true
             host.configure(setting, edge: .right)
+            host.refreshLayout()
         } else {
             host.configure(appliedSlots[.right] ?? SlotConfiguration(), edge: .right)
         }
@@ -205,6 +209,12 @@ import HomeScreenModel
                 folders.replaceSource(diskSource, opened: .folder(folder.standardizedFileURL))
             } else { folders.synchronize(opened: .folder(folder.standardizedFileURL)) }
         }
+    }
+    func setPanSuppressed(_ hidden:Bool) {
+        if hidden { preview.show(title:nil,image:nil) }
+        guard host.isEnabled == hidden else { return }
+        host.isEnabled = !hidden
+        onInsets?(hidden ? .zero : insets)
     }
     func setActive(_ enabled: Bool) {
         guard active != enabled else { return }; active = enabled

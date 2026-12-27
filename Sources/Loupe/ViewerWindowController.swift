@@ -221,6 +221,10 @@ import UniformTypeIdentifiers
         appliedFullScreenTabs == .shown && (missionSessions?.tabs.count ?? 1) > 1
     }
     private var toolbarVisibility: ViewerToolbarVisibility {
+        if autoPanHidesPanels {
+            return ViewerToolbarVisibility(isFullScreen ? .fullScreen(enabled:false,tabsPinToolbar:false)
+                                                        : .windowed(enabled:false),pinOverride:nil)
+        }
         guard isFullScreen else { return windowedToolbarVisibility }
         return fullScreenToolbarVisibility(pinOverride: fullScreenToolbarPin)
     }
@@ -458,44 +462,46 @@ import UniformTypeIdentifiers
             updateMontageOptions(options)
         }
         viewerToolbar.updateQuickTuning(viewerView.montageOptions.tuning)
-        refreshDirectorToolbar()
-        viewerToolbar.director.change = { [weak self] parameter, value in
-            guard let self else { return }
-            var next = viewerView.contextSettings
-            next.adjustDirector(parameter,value:value)
-            guard next != viewerView.contextSettings else { return }
-            pausePhotoShowForInput()
-            viewerView.configureContext(next)
-        }
-        viewerToolbar.director.profiles = { [weak self] in
-            ["Vision"] + (self?.effectiveConfig.detectorSetup.modes.map(\.name) ?? [])
-        }
-        viewerToolbar.director.selectProfile = { [weak self] name in
-            self?.setDetector(name == "Vision" ? nil : name)
-        }
-        viewerToolbar.director.edit = { [weak self] in self?.editDirectorFromToolbar() }
-        viewerToolbar.onContext = { [weak self] index in
-            guard let self else { return }
-            pausePhotoShowForInput()
-            viewerView.setPhotoContext(index)
-        }
-        viewerView.contextChanged = { [weak self] _ in
-            self?.refreshDirectorToolbar()
-            if let self { viewerToolbar.updateCollage(viewerView.montageOptions, available: montageAvailable) }
-            self?.singleCaption = nil
-            self?.syncTransport()
-            self?.applyContextStatus()
-            self?.folderSlots?.refreshContext()
-        }
-        viewerView.contextOptionsChanged = { [weak self] in
-            guard let self else { return }
+        if MissionWorkspace.contextEditorEnabled {
             refreshDirectorToolbar()
-            folderSlots?.refreshContext()
-        }
-        viewerView.contextReportChanged = { [weak self] report in
-            guard let self else { return }
-            folderSlots?.refreshContextReadout(report)
-            applyContextStatus()
+            viewerToolbar.director.change = { [weak self] parameter, value in
+                guard let self else { return }
+                var next = viewerView.contextSettings
+                next.adjustDirector(parameter,value:value)
+                guard next != viewerView.contextSettings else { return }
+                pausePhotoShowForInput()
+                viewerView.configureContext(next)
+            }
+            viewerToolbar.director.profiles = { [weak self] in
+                ["Vision"] + (self?.effectiveConfig.detectorSetup.modes.map(\.name) ?? [])
+            }
+            viewerToolbar.director.selectProfile = { [weak self] name in
+                self?.setDetector(name == "Vision" ? nil : name)
+            }
+            viewerToolbar.director.edit = { [weak self] in self?.editDirectorFromToolbar() }
+            viewerToolbar.onContext = { [weak self] index in
+                guard let self else { return }
+                pausePhotoShowForInput()
+                viewerView.setPhotoContext(index)
+            }
+            viewerView.contextChanged = { [weak self] _ in
+                self?.refreshDirectorToolbar()
+                if let self { viewerToolbar.updateCollage(viewerView.montageOptions, available: montageAvailable) }
+                self?.singleCaption = nil
+                self?.syncTransport()
+                self?.applyContextStatus()
+                self?.folderSlots?.refreshContext()
+            }
+            viewerView.contextOptionsChanged = { [weak self] in
+                guard let self else { return }
+                refreshDirectorToolbar()
+                folderSlots?.refreshContext()
+            }
+            viewerView.contextReportChanged = { [weak self] report in
+                guard let self else { return }
+                folderSlots?.refreshContextReadout(report)
+                applyContextStatus()
+            }
         }
         viewerToolbar.onCollageChange = { [weak self] options in self?.applyMontageOptions(options) }
         viewerToolbar.updateCollage(viewerView.montageOptions, available: montageAvailable)
@@ -1466,7 +1472,7 @@ import UniformTypeIdentifiers
         activeViewerContent.setOverviewVisible(visible)
         if visible { stopExactSubjectAnalysis() }
         else if requestsSubjectPanAnalysis { askSubjects() }
-        strip.setControlsCovered(visible || fileHistoryCoveredByHome)
+        updateStripCoverage()
         viewerView.sessionDidChange()
     }
 
@@ -2191,7 +2197,7 @@ import UniformTypeIdentifiers
             updateLongImageStripClearance()
         }
         loadingIndicator.isViewerShown = !covered
-        strip.setControlsCovered(covered || isTabOverviewVisible)
+        updateStripCoverage()
         viewerView.setUpscaleCovered(covered)
     }
 
@@ -2230,10 +2236,11 @@ import UniformTypeIdentifiers
     }
 
     private var canMarkExample: Bool {
-        ordinaryStatus?.photo != nil && !isShowingHome && !isShowingComparison && !viewerView.isHiddenOrHasHiddenAncestor
+        MissionWorkspace.contextEditorEnabled && ordinaryStatus?.photo != nil && !isShowingHome && !isShowingComparison && !viewerView.isHiddenOrHasHiddenAncestor
     }
 
     @objc func inspectDirector(_ sender:Any?) {
+        guard MissionWorkspace.contextEditorEnabled else { return }
         let settings = viewerView.contextSettings
         let report = viewerView.contextReport
         guard let caption = settings.mode == 0 ? singleCaption : report?.caption else { return }
@@ -2247,13 +2254,15 @@ import UniformTypeIdentifiers
         menu.popUp(positioning:nil,at:NSPoint(x:viewerView.bounds.midX,y:viewerView.bounds.midY),in:viewerView)
     }
 
+    var directorProfileName:String { activeSetup?.name ?? effectiveConfig.selectedCameraProfile?.name ?? "Vision" }
+
     @objc func moreLikeThis(_ sender: Any?) {
         guard canMarkExample else { return }
         let panels = viewerView.examplePanels()
         guard !panels.isEmpty else { return }
         let mode = viewerView.contextSettings.mode
         let caption = mode == 0 ? singleCaption : viewerView.contextReport?.caption
-        let profile = activeSetup?.name ?? effectiveConfig.selectedCameraProfile?.name ?? "Vision"
+        let profile = directorProfileName
         let book = DirectorExample.Book(profile:profile,defaults:Settings.detectorPreferences)
         let sample = viewerView.montageReadout(at:CACurrentMediaTime())
         let example = DirectorExample(panels:panels,layout:caption?.layout ?? "Single",
@@ -2279,7 +2288,7 @@ import UniformTypeIdentifiers
             undo.target = self
             undo.representedObject = (book,last,reason)
         }
-        menu.addItem(withTitle:"Examples only · Profile unchanged",action:nil,keyEquivalent:"").isEnabled = false
+        menu.addItem(withTitle:"Preferences apply to the next directed edit",action:nil,keyEquivalent:"").isEnabled = false
         menu.popUp(positioning:nil,at:NSPoint(x:viewerView.bounds.midX,y:viewerView.bounds.midY),in:viewerView)
     }
 
@@ -2336,6 +2345,26 @@ import UniformTypeIdentifiers
     }
     private var ballMonitor: Any?
     private var autoPhoto: URL?
+    private var automaticBall = false
+    private(set) var autoPanHidesPanels = false
+
+    private func updateStripCoverage() {
+        strip.setControlsCovered(fileHistoryCoveredByHome || isTabOverviewVisible || autoPanHidesPanels)
+    }
+
+    // Derive a temporary layout from successful capture. Never toggle or
+    // persist the user's pins. A failed capture leaves the viewer untouched.
+    private func updateBallPanels() {
+        let hide = automaticBall && viewerView.trackballCaptured && !trackballVideo
+        guard !isClosed, !isTerminating, hide != autoPanHidesPanels else { return }
+        autoPanHidesPanels = hide
+        folderSlots?.setPanSuppressed(hide)
+        updateStripCoverage()
+        applyStripLayout()
+        refreshMissionTabs()
+        applyStatsLayout()
+        applyInfoPanel()
+    }
 
     private var canReceiveTrackball: Bool {
         !isClosed && NSApp.isActive && window?.isKeyWindow == true && window?.attachedSheet == nil &&
@@ -2363,12 +2392,13 @@ import UniformTypeIdentifiers
     #endif
 
     private func suspendTrackball(forget: Bool = false) {
-        if forget { requestedBall = nil }
+        if forget { requestedBall = nil; automaticBall = false }
         ballHeld = false
         embeddedPlayback?.endBallScrub()
         viewerView.cancelTrackballFrames()
         viewerView.trackballCaptured = false
         ball.stop()
+        updateBallPanels()
         if let ballMonitor { NSEvent.removeMonitor(ballMonitor); self.ballMonitor = nil }
     }
 
@@ -2394,8 +2424,10 @@ import UniformTypeIdentifiers
         if effectiveConfig.trackballPanAuto, autoPhoto != session.playlist?.current, let source = profile.motionSource {
             autoPhoto = session.playlist?.current
             requestedBall = source
+            automaticBall = true
         }
-        guard let source = requestedBall, !ball.isActive else { return }
+        if ball.isActive { updateBallPanels(); return }
+        guard let source = requestedBall else { return }
         viewerView.cancelTrackballFrames()
         ball.profile = profile
         ball.onOtherMouse = { [weak self] in self?.suspendTrackball(forget:true) }
@@ -2403,10 +2435,12 @@ import UniformTypeIdentifiers
             self?.trackballMotion(sample)
         }, onDisconnect:{ [weak self] in self?.suspendTrackball(forget:true) }) else {
             requestedBall = nil
+            automaticBall = false
             autoPhoto = nil
             return
         }
         viewerView.trackballCaptured = true
+        updateBallPanels()
         ballMonitor = NSEvent.addLocalMonitorForEvents(matching:[.keyDown,.scrollWheel]) { [weak self] event in
             if event.type == .scrollWheel {
                 guard let self, canReceiveTrackball, NativeWheel.isTimed(event.cgEvent) else { return event }
@@ -2452,6 +2486,7 @@ import UniformTypeIdentifiers
             guard parts.count == 2, canCaptureTrackball else { return }
             pausePhotoShowForInput()
             autoPhoto = session.playlist?.current
+            automaticBall = false
             requestedBall = String(parts[1])
             refreshTrackball()
             toast.show(ball.isActive ? "Trackball pan · Esc to leave" : "Trackball unavailable")
@@ -2476,9 +2511,8 @@ import UniformTypeIdentifiers
         case "playCamera":
             viewerView.stopTimeScrub()
             viewerView.toggleMontagePlayback()
-        case "previousTarget": performViewerAction(.previousTarget)
         case "autoUp", "autoDown", "vibranceUp", "vibranceDown", "toggleAutoColor", "toggleVibrance",
-             "toggleSmartZoom", "toggleFitActual", "nextTarget", "cycleStats", "toggleInfoPanel":
+             "toggleSmartZoom", "toggleFitActual", "cycleStats", "toggleInfoPanel":
             _ = controlSurfaceReply(request)
         default: break
         }
@@ -2487,7 +2521,7 @@ import UniformTypeIdentifiers
     func controlSurfaceReply(_ request: String) -> [String: String] {
         guard !isShowingHome, !isShowingComparison, session.playlist != nil else { return ["status": "No photo"] }
         let allowed: Set<KeyAction> = [.previous, .next, .toggleAutoColor, .toggleVibrance, .zoomIn, .zoomOut,
-            .toggleFitActual, .toggleSmartZoom, .cycleDetectorMode, .nextTarget, .toggleSpread, .toggleInfoPanel,
+            .toggleFitActual, .toggleSmartZoom, .cycleDetectorMode, .toggleSpread, .toggleInfoPanel,
             .toggleStrip, .cycleStats, .toggleFullScreen, .previousDetectorMode, .fitWidth, .fill,
             .toggleKeepZoom, .toggleSubjects, .toggleGrain, .toggleDeband]
         switch request {
@@ -2617,6 +2651,12 @@ import UniformTypeIdentifiers
         applyStatsLayout()
         window?.contentView?.layoutSubtreeIfNeeded()
     }
+    func benchBallCapture(automatic:Bool, captured:Bool) {
+        automaticBall = automatic
+        viewerView.trackballCaptured = captured
+        updateBallPanels()
+    }
+    var benchTabsVisible:Bool { windowTabs.strip?.isHidden == false }
     var benchViewerInset: CGFloat { (isFullScreen ? viewerAtScreenTop : viewerAtTop).constant }
     func benchReplayKeys(_ on: Bool) { (window as? ViewerWindow)?.replayKeyWindow = on }
     var benchTrackingNumbers: Bool { viewerToolbar.trackingNumbers }
@@ -6156,7 +6196,7 @@ import UniformTypeIdentifiers
         guard let container = window?.contentView else { return }
         folderSlots?.setActive(!isShowingHome && session.playlist?.current.isFileURL == true && window?.isMiniaturized == false && window?.occlusionState.contains(.visible) == true)
         let top = statsBar.isHidden ? viewerView.frame.maxY : min(viewerView.frame.maxY, statsBar.frame.minY)
-        let stripHeight = strip.isShown || strip.reservesSpace ? strip.bandHeight : 0
+        let stripHeight = !autoPanHidesPanels && (strip.isShown || strip.reservesSpace) ? strip.bandHeight : 0
         folderSlots?.layout(in: container.bounds, top: max(0, container.bounds.maxY - top),
                             bottom: stripHeight + playbackStripLayout.height)
     }
@@ -6201,7 +6241,7 @@ import UniformTypeIdentifiers
     @objc func toggleBottomSlot(_ sender: Any?) { folderSlots?.toggle(.bottom) }
 
     private var canReservePinnedStripSpace: Bool {
-        strip.isPinned && !strip.reservesSpace && !fileHistoryCoveredByHome && embeddedPlayback?.hasRemotePicture != true
+        !autoPanHidesPanels && strip.isPinned && !strip.reservesSpace && !fileHistoryCoveredByHome && embeddedPlayback?.hasRemotePicture != true
     }
 
     private var pendingPinnedStripInset: CGFloat {
@@ -6227,7 +6267,7 @@ import UniformTypeIdentifiers
 
     private func applyStripLayout() {
         readingAvoidsPinnedStrip = longImageNeedsStripSpace()
-        let reservesSpace = strip.reservesSpace || readingAvoidsPinnedStrip
+        let reservesSpace = !autoPanHidesPanels && (strip.reservesSpace || readingAvoidsPinnedStrip)
         let clearance = playbackStripLayout.stripClearance(reservesSpace: reservesSpace, bottomInset: slotInsets.bottom)
         stripAtBottom.constant = -clearance
         strip.setPlaybackClearance(clearance)
@@ -6307,11 +6347,11 @@ import UniformTypeIdentifiers
     /// full screen at the window's top edge (the system's toolbar slides over it there). The picture always fills what is
     /// left of the toolbar.
     private func applyStatsLayout() {
-        let visible = trackpadStatusOverride ?? toolbarVisibility.showsStatus(
+        let visible = !autoPanHidesPanels && (trackpadStatusOverride ?? toolbarVisibility.showsStatus(
             requested: isFullScreen ? fullScreenStatus : statsMode != .hidden,
             toolbarVisible: isFullScreen ? nil : window?.toolbar?.isVisible,
             toolbarArriving: isExitingFullScreen && windowedToolbarWanted,
-            allowsTogether: Settings.shared.config.statsBarWithToolbar)
+            allowsTogether: Settings.shared.config.statsBarWithToolbar))
         statsBar.isHidden = !visible
         guard !isClosed else { return }
         applyToolbarVisibility()
@@ -6395,8 +6435,8 @@ import UniformTypeIdentifiers
     /// Starts or stops this window's reads for the panel to match what the user wants (`isVisible`, any window's ⌘I).
     private func applyInfoPanel() {
         updatePinnedLabels()
-        infoPanel.isAvailable = !isClosed && !isShowingHome
-        let wanted = !isClosed && !isShowingHome && infoPanel.isVisible
+        infoPanel.isAvailable = !isClosed && !isShowingHome && !autoPanHidesPanels
+        let wanted = infoPanel.isAvailable && infoPanel.isVisible
         guard wanted != infoActive else { return }
         infoActive = wanted
         if wanted {
@@ -6884,12 +6924,6 @@ import UniformTypeIdentifiers
             setSmartZoomMode(.frame)
             return true
         }
-        if action == .nextTarget || action == .previousTarget {
-            if session.smartZoom.mode != .off {
-                viewerView.applySmartZoom(cycleGroup: true, groupDirection: action == .nextTarget ? 1 : -1)
-            }
-            return true
-        }
         if action == .cycleDetectorMode || action == .previousDetectorMode {
             setDetector(ZoomKeys.profileAfter(effectiveConfig, direction: action == .cycleDetectorMode ? 1 : -1), activate: false)
             return true
@@ -7273,7 +7307,8 @@ import UniformTypeIdentifiers
         let keys = Set(chain.flatMap(\.parts).map(\.rawValue)).union(viewerView.directionSubjects)
             .union(active.priorities.keys).union([SubjectKind.face.rawValue]).sorted()
         let editor = DirectorEditor(viewerView.contextSettings,keys:keys,chain:chain.map(\.rawValue),
-                                    review:viewerView.directionReview) { [weak self] settings in
+                                    review:viewerView.directionReview,
+            allowsInserts:viewerView.montageOptions.panels <= 1 && viewerView.montageOptions.addsCloseUps) { [weak self] settings in
             self?.viewerView.configureContext(settings)
         }
         window.beginSheet(editor.sheet) { [editor] _ in withExtendedLifetime(editor) {} }

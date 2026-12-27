@@ -434,7 +434,7 @@ public actor ImageCache<Loader: PyramidLoader> {
         // (a neighbour read already running would only pause for it). A read already in flight goes on (re-ranked); a
         // neighbour whose bytes are resident may still decode. The current photo (and its pair's other page,
         // `isCurrent`) always reads at once, and so does a visible session's.
-        let neighboursRead = focus?.dwelling == true && currentPreviewUp()
+        let neighboursRead = focus?.dwelling == true && currentDisplayInputReady()
         let lookahead = directionalJPEGs(files: files)
         // Submit the foreground read first. The lookahead shares the existing reader and neighbour decode slots.
         for item in plan {
@@ -503,13 +503,14 @@ public actor ImageCache<Loader: PyramidLoader> {
         return next
     }
 
-    /// The current photo, and its pair's other page, have their preview resident (or failed: nothing more is coming
-    /// for them): neighbours may read now.
-    private func currentPreviewUp() -> Bool {
-        [currentURL, companionURL].compactMap { $0 }.allSatisfy { url in
+    /// Panel playback requests only compressed data. Waiting for the hidden
+    /// viewer's preview would permanently block neighbour reads on shares.
+    private func currentDisplayInputReady() -> Bool {
+        let goal: CacheGoal = focus?.panelPlayback == true && companionURL == nil ? .bytes : .preview
+        return [currentURL, companionURL].compactMap { $0 }.allSatisfy { url in
             if PlaybackMedia.candidate(url) == .video { return true }
             guard let e = entries[url] else { return false }
-            return e.failure != nil || isSatisfied(url, e, .preview)
+            return e.failure != nil || isSatisfied(url, e, goal)
         }
     }
 

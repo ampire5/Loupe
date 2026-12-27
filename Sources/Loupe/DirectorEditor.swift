@@ -2,8 +2,13 @@ import AppKit
 
 @MainActor final class DirectorEditor:NSObject {
     let sheet = NSPanel(contentRect:NSRect(x:0,y:0,width:710,height:570),styleMask:[.titled],backing:.buffered,defer:false)
-    let section = NSSegmentedControl(labels:["Direction","Subjects","Techniques","Cinema"],trackingMode:.selectOne,target:nil,action:nil)
-    private let cinema = NSStackView()
+    let section = NSSegmentedControl(labels:["Overview","Subjects","Techniques","Review"],trackingMode:.selectOne,target:nil,action:nil)
+    let closeRate = NSSegmentedControl(labels:ContextSettings.CloseRate.allCases.map(\.rawValue),trackingMode:.selectOne,target:nil,action:nil)
+    let nativeRate = NSSegmentedControl(labels:ContextSettings.NativeRate.allCases.map(\.rawValue),trackingMode:.selectOne,target:nil,action:nil)
+    let mix = NSPopUpButton()
+    let accent = NSPopUpButton()
+    private let rateNote = NSTextField(labelWithString:"")
+    private let allowsInserts:Bool
     let motion = NSSegmentedControl(labels:ContextSettings.CameraMotion.allCases.map(\.rawValue),trackingMode:.selectOne,target:nil,action:nil)
     let pace = NSSegmentedControl(labels:ContextSettings.Hold.allCases.map(\.rawValue),trackingMode:.selectOne,target:nil,action:nil)
     private let reviewBox = NSStackView()
@@ -53,10 +58,11 @@ import AppKit
     private var baseline:Task<[SequenceLabPlan.Beat],Error>?
     private let apply:(ContextSettings)->Void
 
-    init(_ settings:ContextSettings, keys:[String], chain:[String], review:DirectorReview?, apply:@escaping(ContextSettings)->Void) {
+    init(_ settings:ContextSettings, keys:[String], chain:[String], review:DirectorReview?, allowsInserts:Bool = true, apply:@escaping(ContextSettings)->Void) {
         original = settings
         self.settings = settings
         self.review = review
+        self.allowsInserts = allowsInserts
         self.apply = apply
         var p = settings.activeDirection?.policy ?? DirectorPolicy()
         if p.combinations.isEmpty {
@@ -113,17 +119,45 @@ import AppKit
         previous.action = #selector(undoEdit)
         previous.isEnabled = prior != nil
         section.selectedSegment = 0
+        section.setEnabled(review != nil,forSegment:3)
         section.target = self
         section.action = #selector(selectSection)
         section.setAccessibilityLabel("Profile settings")
         row(section,NSView(),both)
-        for panel in [direction,subjects,techniques,cinema] {
+        for panel in [direction,subjects,techniques] {
             panel.orientation = .vertical
             panel.spacing = 10
             panel.alignment = .leading
             root.addArrangedSubview(panel)
         }
         group = direction
+        func heading(_ text:String) {
+            let line = NSBox()
+            line.boxType = .separator
+            let label = title(text)
+            label.textColor = .secondaryLabelColor
+            row(label,line)
+        }
+        func caption(_ name:String) -> NSTextField {
+            let label = title(name)
+            label.widthAnchor.constraint(equalToConstant:102).isActive = true
+            return label
+        }
+        heading("Shot selection")
+        priority.addItems(withTitles:ContextSettings.Direction.Profile.allCases.map(\.rawValue))
+        priority.item(at:0)?.title = "Default"
+        priority.lastItem?.toolTip = "Favor strong compositions, clear details and dramatic reveals."
+        priority.setAccessibilityLabel("Selection priority")
+        priority.target = self
+        priority.action = #selector(tune(_:))
+        mix.addItems(withTitles:ContextSettings.Mix.allCases.map(\.rawValue))
+        accent.addItems(withTitles:ContextSettings.Accent.allCases.map(\.rawValue))
+        for (menu,name) in [(mix,"Mix"),(accent,"Focus")] {
+            menu.setAccessibilityLabel(name)
+            menu.target = self
+            menu.action = #selector(playbackChanged(_:))
+        }
+        row(caption("Prioritize"),priority,NSView(),title("Mix"),mix,title("Focus"),accent)
         for (slider,name,value,help) in [(detail,"Detail",detailValue,"Explore more angles and close-ups."),
                                             (creativity,"Creativity",creativityValue,"Vary combinations, series and framing.")] {
             slider.setAccessibilityLabel(name)
@@ -132,26 +166,23 @@ import AppKit
             slider.action = #selector(tune(_:))
             slider.isContinuous = true
             let label = title(name)
-            label.widthAnchor.constraint(equalToConstant:78).isActive = true
+            label.widthAnchor.constraint(equalToConstant:102).isActive = true
             value.widthAnchor.constraint(equalToConstant:48).isActive = true
             value.alignment = .right
             value.font = .monospacedDigitSystemFont(ofSize:13,weight:.medium)
             row(label,slider,value)
         }
-        priority.addItems(withTitles:ContextSettings.Direction.Profile.allCases.map(\.rawValue))
-        priority.setAccessibilityLabel("Selection priority")
-        priority.target = self
-        priority.action = #selector(tune(_:))
-        row(title("Prioritize"),priority,NSView())
-        group = cinema
-        for (control,name) in [(motion,"Camera"),(pace,"Pace")] {
+        heading("Framing")
+        for (control,name) in [(closeRate,"Close-ups"),(nativeRate,"Extreme"),(motion,"Camera"),(pace,"Pace")] {
             control.target = self
             control.action = #selector(playbackChanged(_:))
             control.setAccessibilityLabel(name)
-            let label = title(name)
-            label.widthAnchor.constraint(equalToConstant:94).isActive = true
-            row(label,control,NSView())
         }
+        nativeRate.toolTip = "Frequency of inserts near 100% on clear subjects"
+        row(caption("Close-ups"),closeRate,NSView(),title("Extreme"),nativeRate)
+        rateNote.font = .systemFont(ofSize:12)
+        rateNote.textColor = .secondaryLabelColor
+        row(rateNote,NSView())
         qualityGuard.addItems(withTitles:DetailLimit.Level.allCases.map(\.rawValue))
         zoomCeiling.addItems(withTitles:DetailLimit.Ceiling.allCases.map(\.title))
         for (menu,name) in [(qualityGuard,"Zoom guard"),(zoomCeiling,"Pixel limit")] {
@@ -161,17 +192,13 @@ import AppKit
         }
         qualityGuard.toolTip = "Reduce automatic magnification when softness, grain, halos or compression are visible."
         zoomCeiling.toolTip = "100% aims for one display pixel per source pixel. The frame still fills its cell."
-        row(title("Zoom guard"),qualityGuard,NSView(),title("Pixel limit"),zoomCeiling)
-        let rules = [
-            ("Still","Keep the director’s composition throughout the shot."),
-            ("Focus","Ease into one subject selected by your priorities."),
-            ("Explore","Move to a second distinct subject when image quality permits.")
-        ]
-        for (name,help) in rules {
-            let label = title(name)
-            label.widthAnchor.constraint(equalToConstant:94).isActive = true
-            row(label,NSTextField(labelWithString:help),NSView())
-        }
+        row(caption("Zoom guard"),qualityGuard,NSView(),title("Pixel limit"),zoomCeiling)
+        heading("Automatic playback")
+        row(caption("Camera"),motion,NSView(),title("Pace"),pace)
+        let noteMotion = NSTextField(labelWithString:"Focus moves toward one subject. Explore can continue to a second subject.")
+        noteMotion.textColor = .secondaryLabelColor
+        noteMotion.font = .systemFont(ofSize:12)
+        row(noteMotion,NSView())
         group = subjects
         row(title("Subject"),topic,title("Priority"),weight,weightLabel)
         row(title("Placement"),timing,NSView(),title("Minimum topic gap"),gap)
@@ -249,8 +276,6 @@ import AppKit
         root.addArrangedSubview(hint)
         row(previous,button("Reset draft",#selector(reset)),NSView(),cancel,commit)
         refresh()
-        if let review { baseline = Task { try await review.render(settings) } }
-        schedule()
     }
 
     private var prior:DirectorPolicy? {
@@ -267,24 +292,25 @@ import AppKit
     }
     @objc func selectSection() {
         let page = section.selectedSegment
-        for (index,panel) in [direction,subjects,techniques,cinema].enumerated() {
+        for (index,panel) in [direction,subjects,techniques].enumerated() {
             panel.isHidden = page != index
             panel.setAccessibilityHidden(panel.isHidden)
         }
         let editing = page == 1 || page == 2
-        let height:CGFloat = page == 3 ? 380 : (page == 0 && review == nil ? 280 : 550)
+        let height:CGFloat = page == 0 ? 510 : 550
         if sheet.contentView?.bounds.height != height { sheet.setContentSize(NSSize(width:710,height:height)) }
         list.isHidden = !editing
-        reviewBox.isHidden = page != 0 || review == nil
+        reviewBox.isHidden = page != 3 || review == nil
+        schedule()
         both.isHidden = !editing && both.state != .on
         previous.isHidden = !editing
-        hint.stringValue = [
-            "Review the plan below. Camera motion and zoom limits are in Cinema.",
-            "Select a subject to adjust it. At 0% it can still appear in the original photo.",
-            "Select a technique to adjust its frequency. 100% is the profile default.",
-            "Press Play in Cinema. Manual scrolling and collages stay still. Applies to both modes."
-        ][page]
-        if page == 0 && review == nil { hint.stringValue = "Open a sequence to preview changes. Zoom limits are in Cinema." }
+        if page == 0 { updateDirectionHint() } else {
+            hint.stringValue = [
+                "Select a subject to adjust it. At 0% it can still appear in the original photo.",
+                "Select a technique to adjust its frequency. 100% is the profile default.",
+                "Compare the current plan with your draft before applying it."
+            ][page-1]
+        }
         if editing {
             weights.tableColumns[0].title = page == 1 ? "Subject" : "Technique"
             weights.tableColumns[3].isHidden = page != 1
@@ -295,6 +321,11 @@ import AppKit
     }
 
     @objc private func playbackChanged(_ sender:NSControl) {
+        if sender === closeRate { settings.closeRate = ContextSettings.CloseRate.allCases[closeRate.selectedSegment] }
+        if sender === nativeRate { settings.nativeRate = ContextSettings.NativeRate.allCases[nativeRate.selectedSegment] }
+        if sender === mix { settings.mix = ContextSettings.Mix.allCases[mix.indexOfSelectedItem] }
+        if sender === accent { settings.accent = ContextSettings.Accent.allCases[accent.indexOfSelectedItem] }
+        updateFraming()
         if sender === motion { settings.cameraMotion = ContextSettings.CameraMotion.allCases[motion.selectedSegment] }
         if sender === pace { settings.hold = ContextSettings.Hold.allCases[pace.selectedSegment] }
         schedule()
@@ -315,7 +346,32 @@ import AppKit
         updateValues()
         schedule()
     }
+    private func updateDirectionHint() {
+        if priority.titleOfSelectedItem == ContextSettings.Direction.Profile.wow.rawValue {
+            hint.stringValue = "Wow · Hold striking shots longer and favor strong framing over variety."
+        } else {
+            hint.stringValue = "Detail sets how many views each photo gets. Creativity varies framing and combinations."
+        }
+    }
+
+    private func updateFraming() {
+        let explores = settings.planningDetail.explores
+        mix.isEnabled = explores
+        accent.isEnabled = explores && settings.mix != .profile
+        nativeRate.isEnabled = accent.isEnabled && allowsInserts
+        if !allowsInserts {
+            rateNote.stringValue = "Extreme inserts require automatic panels with extra close-ups enabled."
+        } else if !explores {
+            rateNote.stringValue = "Increase Detail above 40% to enable Mix, Focus and extreme inserts."
+        } else if settings.mix == .profile {
+            rateNote.stringValue = "Choose Balanced or More variety to enable Focus and extreme inserts."
+        } else {
+            rateNote.stringValue = "Extreme inserts show fine detail near 100% when the source is clear enough."
+        }
+    }
     private func updateValues() {
+        updateFraming()
+        if section.selectedSegment == 0 { updateDirectionHint() }
         for (slider,label) in [(detail,detailValue),(creativity,creativityValue)] {
             label.stringValue = "\(slider.integerValue)%"
             slider.setAccessibilityValueDescription(label.stringValue)
@@ -323,11 +379,15 @@ import AppKit
     }
     private func refresh() {
         let options = settings.activeDirection ?? settings.inheritedDirection
+        closeRate.selectedSegment = ContextSettings.CloseRate.allCases.firstIndex(of:settings.closeRate) ?? 1
+        nativeRate.selectedSegment = ContextSettings.NativeRate.allCases.firstIndex(of:settings.nativeRate) ?? 2
+        mix.selectItem(withTitle:settings.mix.rawValue)
+        accent.selectItem(withTitle:settings.accent.rawValue)
         motion.selectedSegment = ContextSettings.CameraMotion.allCases.firstIndex(of:settings.cameraMotion ?? .explore) ?? 2
         pace.selectedSegment = ContextSettings.Hold.allCases.firstIndex(of:settings.hold) ?? 1
         detail.integerValue = options.depth
         creativity.integerValue = options.creativity
-        priority.selectItem(withTitle:options.profile.rawValue)
+        priority.selectItem(at:ContextSettings.Direction.Profile.allCases.firstIndex(of:options.profile) ?? 0)
         qualityGuard.selectItem(withTitle:(settings.artifactLimit ?? .normal).rawValue)
         zoomCeiling.selectItem(withTitle:(settings.zoomCeiling ?? .automatic).title)
         zoomCeiling.isEnabled = settings.artifactLimit != .off
@@ -372,6 +432,11 @@ import AppKit
     }
     private func schedule() {
         preview?.cancel()
+        guard section.selectedSegment == 3 else { return }
+        if baseline == nil, let review {
+            let original = original
+            baseline = Task { try await review.render(original) }
+        }
         guard let review, let baseline else {
             summary.stringValue = "Open a sequence to preview this profile."
             return

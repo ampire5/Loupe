@@ -46,37 +46,10 @@ enum ViewerMontageAction: Equatable {
     private var tuningPopover: NSPopover?
     private let tuningButton = NSButton()
     var onContext: ((Int) -> Void)?
-    let director = DirectorToolbar()
-    private let compactDirector = NSButton()
-    private var directorPopover:NSPopover?
-    private var compact = false
-
-    @objc private func showDirector() {
-        guard compact, compactDirector.window != nil else { return }
-        if directorPopover?.isShown == true { directorPopover?.performClose(nil); return }
-        let pop = NSPopover()
-        pop.behavior = .transient
-        pop.animates = false
-        let vc = NSViewController()
-        vc.view = NSView()
-        let row = director.row
-        row.removeFromSuperview()
-        vc.view.addSubview(row)
-        row.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([row.leadingAnchor.constraint(equalTo:vc.view.leadingAnchor,constant:12),
-                                     row.centerYAnchor.constraint(equalTo:vc.view.centerYAnchor)])
-        pop.contentViewController = vc
-        pop.contentSize = NSSize(width:row.fittingSize.width+28,height:row.fittingSize.height+28)
-        directorPopover = pop
-        pop.show(relativeTo:compactDirector.bounds,of:compactDirector,preferredEdge:.minY)
-    }
-
+    private(set) lazy var director = DirectorToolbar()
     func updateDirector(_ settings:ContextSettings,name:String) {
         updateContext(settings.mode)
         director.update(settings,name:name)
-        if let pop = directorPopover, pop.isShown {
-            pop.contentSize = NSSize(width:director.row.fittingSize.width+28,height:director.row.fittingSize.height+28)
-        }
     }
 
     @objc private func contextClicked(_ sender: NSToolbarItemGroup) {
@@ -186,6 +159,7 @@ enum ViewerMontageAction: Equatable {
             }
         }
         for item in Item.allCases where item != .neighbors || actions.neighbors != nil {
+            if (item == .context || item == .detail) && !MissionWorkspace.contextEditorEnabled { continue }
             let toolbarItem = make(item)
             toolbarItem.visibilityPriority = .init(item.priority)
             items[item.identifier] = toolbarItem
@@ -203,15 +177,7 @@ enum ViewerMontageAction: Equatable {
         guard let hostWindow, let item = items[Item.status.identifier] else { return }
         let narrow = hostWindow.frame.width < 1180
         let wide = hostWindow.frame.width >= 1360
-        director.layout(compact:narrow,wide:wide)
-        if narrow != compact, let controls = items[Item.detail.identifier] {
-            compact = narrow
-            directorPopover?.performClose(nil)
-            directorPopover = nil
-            director.row.removeFromSuperview()
-            director.row.translatesAutoresizingMaskIntoConstraints = true
-            controls.view = narrow ? compactDirector : director.row
-        }
+        if MissionWorkspace.contextEditorEnabled { director.layout(compact:narrow,wide:wide) }
         let reserve:CGFloat = !narrow && actions.montage != nil && MissionWorkspace.contextEditorEnabled ? (wide ? 1270 : 1200) : 822
         let width = min(statusView.preferredWidth, 680, max(140, hostWindow.frame.width - reserve))
         if item.minSize.width != width { item.minSize = NSSize(width: width, height: ViewerToolbarStatusView.height) }
@@ -263,15 +229,6 @@ enum ViewerMontageAction: Equatable {
             let control = NSToolbarItem(itemIdentifier:item.identifier)
             control.label = "Director"
             control.isBordered = false
-            compactDirector.image = image("slider.horizontal.3","Director")
-            compactDirector.title = "Director"
-            compactDirector.imagePosition = .imageLeading
-            compactDirector.bezelStyle = .toolbar
-            compactDirector.isBordered = false
-            compactDirector.target = self
-            compactDirector.action = #selector(showDirector)
-            compactDirector.toolTip = "Director · Detail, creativity and profile"
-            compactDirector.setAccessibilityLabel("Director")
             control.view = director.row
             return control
         case .collage:
@@ -500,8 +457,7 @@ enum ViewerMontageAction: Equatable {
         let smartMode = status.zoomDetails?.mode ?? .off
         let hasPhoto = status.photo != nil
         if !hasPhoto { collagePopover?.performClose(nil) }
-        director.enable(hasPhoto)
-        compactDirector.isEnabled = hasPhoto
+        if MissionWorkspace.contextEditorEnabled { director.enable(hasPhoto) }
         for item in [Item.zoom, .context, .zoomSet, .zoomModes, .smartModes, .cinemaModes, .keepZoom, .smartZoom, .neighbors, .layout, .transitions] {
             if let control = items[item.identifier], control.isEnabled != hasPhoto { control.isEnabled = hasPhoto }
         }
@@ -564,14 +520,13 @@ enum ViewerMontageAction: Equatable {
 
     var hasPhoto: Bool { statusView.hasPhoto }
     var trackingNumbers: Bool {
-        statusView.trackingNumbers || directorPopover?.isShown == true || tuningPopover?.isShown == true || collagePopover?.isShown == true
+        statusView.trackingNumbers || tuningPopover?.isShown == true || collagePopover?.isShown == true
     }
     var onNumbersClosed: (() -> Void)? {
         get { statusView.onNumbersClosed }
         set { statusView.onNumbersClosed = newValue }
     }
     func dismissNumbers() {
-        directorPopover?.performClose(nil)
         statusView.dismissPopover()
         tuningPopover?.performClose(nil)
         collagePopover?.performClose(nil)

@@ -1,6 +1,32 @@
 # Native direction
 
-## Director toolbar and manual travel
+## Director overview and compact toolbar
+
+Apple M4 Max, Debug, three neutral PNG fixtures. The isolated app has
+LoupeContextEditor enabled. Run the photo transition bench with
+`--director-toolbar`, then `--context-sidebar --direction-controls`.
+The editor button opens a sheet directly at 1440 and 850 pt. The visible
+toolbar item retained priority selection and profile at all three widths.
+At 850 pt the item measured 324 × 24 pt and the sliders moved to Overview.
+Slider tracks measured 108 × 24 pt at 1440 and 74 × 24 pt at 1200.
+The bench selected Wow and returned to the default at each width.
+
+| Main-thread CPU in ms | First | Second | Third |
+| --- | ---: | ---: | ---: |
+| Detail, 1440 pt | 0.40 | 0.25 | 0.26 |
+| Creativity, 1440 pt | 0.33 | 0.29 | 0.24 |
+| Detail, 1200 pt | 0.46 | 0.29 | 0.26 |
+| Creativity, 1200 pt | 0.37 | 0.26 | 0.28 |
+| Collage page | 13.52 | 3.90 | 3.79 |
+| Open editor from sidebar | 242.60 | 122.25 | 135.56 |
+| Return to Overview from Techniques | 3.89 | 4.81 | 3.84 |
+| Change camera | 0.019 | 0.026 | 0.016 |
+
+The sidebar times include dispatch and synchronous sidebar layout. Sheet
+presentation animation, subsequent sheet layout and background planning
+are excluded. Intel hardware and physical controller input remain unmeasured.
+
+## Earlier director toolbar and manual travel
 
 Apple M4 Max, arm64 Debug. Run the isolated photo transition bench with
 three local fixtures and a fresh preference suite for each run. With

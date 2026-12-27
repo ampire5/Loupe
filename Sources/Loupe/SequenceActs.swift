@@ -310,7 +310,16 @@ extension SequenceLabPlan.Event {
 extension SequenceLabPlan.Beat {
     var editNotes:[String] {
         var notes = [String]()
+        if let spotlight { notes.append("Wow · Featured shot · \(spotlight)/100") }
+        if let episode {
+            notes.append("Episode · \(episode.topic) · \(episode.role.rawValue) · \(episode.step)/\(episode.count)" +
+                         String(format:" · %.1f s",episode.seconds) + " · " + episode.rhythm.rawValue)
+            if let gap = episode.returnGap {
+                notes.append("Theme returns after " + String(gap) + (gap == 1 ? " intervening episode" : " intervening episodes"))
+            }
+        }
         if let phrase { notes.append(phrase.label) }
+        if let cameraCue { notes.append("Plan · " + cameraCue.rawValue) }
         if let intent { notes.append(intent.rawValue) }
         if let editorialNote { notes.append(editorialNote) }
         if let framingScore { notes.append(framingScore.summary) }

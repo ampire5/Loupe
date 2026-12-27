@@ -1,32 +1,10 @@
 import Foundation
+import LoupeDirector
 
-/// Explicit, local examples. Playback never reads these when ranking a page.
-struct DirectorExample: Codable, Equatable {
-    enum Reason: String, Codable, CaseIterable {
-        case composition = "Composition"
-        case framing = "Framing & scale"
-        case theme = "Theme"
-        case rhythm = "Rhythm"
-    }
-    struct Panel: Codable, Equatable {
-        let source: URL
-        let crop: CGRect
-        let slot: CGRect
-    }
-    let panels: [Panel]
-    let layout: String
-    let theme: String?
-    let stage: String?
-    let purpose: String?
-    let mode: Int
-    let seconds: Double?
-    var reasons: [Reason] = []
+typealias DirectorExample = LoupeDirector.DirectorExample
+typealias DirectorTaste = LoupeDirector.DirectorTaste
 
-    func matches(_ other: Self) -> Bool {
-        panels == other.panels && layout == other.layout && theme == other.theme &&
-            mode == other.mode && stage == other.stage && purpose == other.purpose && seconds == other.seconds
-    }
-
+extension DirectorExample {
     struct Book {
         let profile: String
         let defaults: UserDefaults
@@ -48,5 +26,11 @@ struct DirectorExample: Codable, Equatable {
             if let data = try? JSONEncoder().encode(list) { defaults.set(data,forKey:key) }
             return added
         }
+    }
+}
+
+extension DirectorTaste {
+    static func load(_ profile:String,mode:Int) -> Self {
+        Self(DirectorExample.Book(profile:profile,defaults:Settings.detectorStore()).examples,mode:mode)
     }
 }

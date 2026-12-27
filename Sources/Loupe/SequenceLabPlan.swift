@@ -39,7 +39,22 @@ struct SequenceLabPlan: Sendable {
             let top = max(0,min(1-h,band.midY-h/2))
             return CGRect(x:0,y:top,width:1,height:h)
         }
+        var regions = [Region]()
         var visual:DirectorFeatures?
+
+        mutating func sampleVisual(_ grid:DirectorGrid, boxes:SubjectBoxes?) {
+            var regions = subjects
+            for key in closeSubjects.keys where regions[key] == nil {
+                regions[key] = boxes?.detections.filter { $0.kind.rawValue == key && $0.score >= 0.65 }
+                    .max(by:{ $0.score < $1.score })?.rect
+            }
+            for i in self.regions.indices { regions["\u{0}"+String(i)] = self.regions[i].box }
+            var features = grid.sample(regions)
+            for i in self.regions.indices {
+                self.regions[i].vector = features.regions.removeValue(forKey:"\u{0}"+String(i)) ?? []
+            }
+            visual = features
+        }
         var accentConfidence:Double = 0
         var attention = [String:Double]()
         var closeSubjects = [String:Double]()
@@ -73,6 +88,7 @@ struct SequenceLabPlan: Sendable {
         var silhouette = [CGRect]()
         var outlines = [[CGRect]]()
         var poseContext = [CGRect]()
+        var gestures = [Gesture]()
         var quality:CropQuality?
         var reference:CropQuality.Sample?
 
@@ -339,6 +355,11 @@ struct SequenceLabPlan: Sendable {
         var skippedDetail:String?
         var originalFrames = Set<Int>()
         var directedFraming = false
+        var quietStep = false
+        var spotlight:Int?
+        var episode:Episode?
+        var cameraCue:CameraCue?
+        var cameraTopic:String?
 
         func wantsDetail(_ id:Int,cell:Int,mode:Int,position:Int,variation:Int,ids:[Int]) -> Bool {
             if detailSource == id || (inspection && cell > 0) || id < 0 { return true }
@@ -399,6 +420,9 @@ struct SequenceLabPlan: Sendable {
             shots[i].planningSamples = samples[shots[i].url] ?? []
         }
     }
+    var useShotSearch = true
+    var taste = DirectorTaste()
+    var plannedHold = ContextSettings.Hold.normal
     var direction:ContextSettings.Direction?
     var events = [Int:Event]() // Grid numbers survive changes to the local index.
     var viewport = CGSize(width:1600,height:900)
@@ -474,14 +498,7 @@ struct SequenceLabPlan: Sendable {
                 }
                 var shot = plannedShot(quality:quality[url],url:url,gridIndex:gridIndex,dimensions:dimensions[url],boxes:boxes[url],
                                          cues:cues[url] ?? [],rules:rules,maximum:maximum,intensity:intensity,viewport:viewport,framing:framing,instances:masks[url])
-                if let grid = grids[url] {
-                    var regions = shot.subjects
-                    for key in shot.closeSubjects.keys where regions[key] == nil {
-                        regions[key] = boxes[url]?.detections.filter { $0.kind.rawValue == key && $0.score >= 0.65 }
-                            .max(by:{ $0.score < $1.score })?.rect
-                    }
-                    shot.visual = grid.sample(regions)
-                }
+                if let grid = grids[url] { shot.sampleVisual(grid,boxes:boxes[url]) }
                 shot.setForeground(masks[url])
                 shot.setQuality(quality[url])
                 shots.append(shot)
@@ -676,11 +693,13 @@ struct SequenceLabPlan: Sendable {
                           action:cue?.label ?? signals.first(where:{ !$0.signalsAccent })?.label,
                           actionSubject:cue?.subject.rawValue ?? pair?.name,
                           actionMembers:cue.map { $0.subject.parts.count } ?? pair?.members.count,protectedBand:band,nativeSize:dimensions,
+                          regions:Region.collect(oriented,subjects:subjects,faces:faces),
                           accentConfidence:confidence,attention:attention,closeSubjects:closeSubjects,subjects:subjects,
                           featureKeys:framing.portraitCompanions.union(framing.featuredDetails).map(\.rawValue)
                               .filter { subjects[$0] != nil }.sorted(),protectedDetails:protectedDetails,
                           outlines:oriented?.outlines ?? [],
-                          poseContext:Shot.poseBands(oriented?.poses ?? [],aspect:aspect ?? 1))
+                          poseContext:Shot.poseBands(oriented?.poses ?? [],aspect:aspect ?? 1),
+                          gestures:(oriented?.poses ?? []).prefix(8).compactMap(Gesture.init))
     }
 
     func window(_ i: Int, size: Int, limit: Int) -> Beat {

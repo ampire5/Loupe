@@ -59,7 +59,10 @@ import LoupeCore
         }
 
         var gestures: ButtonGestures {
-            let kinds = Dictionary(uniqueKeysWithValues: MouseButton.allCases.map { ($0, map.kinds(of: $0)) })
+            var kinds = Dictionary(uniqueKeysWithValues: MouseButton.allCases.map { ($0, map.kinds(of: $0)) })
+            // History and PDF navigation are independent of the photo layout.
+            kinds[.back, default: []].insert(.tap)
+            kinds[.forward, default: []].insert(.tap)
             return ButtonGestures(kinds: kinds, longPress: Double(longPressMilliseconds) / 1000, moveStep: moveStep, tapOnRelease: [.back, .forward, .gesture])
         }
     }
@@ -289,16 +292,15 @@ import LoupeCore
                 }
                 continue
             }
-            if let reader = (NSApp.keyWindow?.windowController as? ViewerWindowController)?.pdfReader?.mouseReader,
+            let pdf = (NSApp.keyWindow?.windowController as? ViewerWindowController)?.pdfReader?.mouseReader
+            if let reader = pdf,
                fire.kind == .tap, fire.button == .back || fire.button == .forward,
                reader.followHistory(forward: fire.button == .forward) { continue }
-            guard let input = source.map.mouse(fire.button, fire.kind) else { continue }
+            guard let input = pdf == nil ? source.map.mouse(fire.button, fire.kind) : source.map.readerMouse(fire.button, fire.kind) else { continue }
             DebugLog.log("mouse input \(fire.button.rawValue) \(fire.kind) steps \(fire.steps) -> \(input)")
             let fresh = [.tap, .long, .withRight].contains(fire.kind)   // a press, not a held button's wheel / move
-            if let reader = (NSApp.keyWindow?.windowController as? ViewerWindowController)?.pdfReader?.mouseReader {
+            if let reader = pdf {
                 switch input {
-                case .action(.previousTarget): reader.perform(.previous)
-                case .action(.nextTarget): reader.perform(.next)
                 case .action(let action): reader.perform(action)
                 case .zoomStep: reader.zoomStep(fire.steps)
                 default: break

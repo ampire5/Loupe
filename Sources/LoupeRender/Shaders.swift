@@ -532,7 +532,7 @@ enum Shaders {
                                 texture2d_array<float, access::sample> grainTexture) {
         constexpr sampler sampleTile(coord::pixel, address::clamp_to_edge, filter::linear);
         float2 uv = panel.source.xy + (position - panel.rect.xy) * (panel.source.zw / panel.rect.zw);
-        if (panel.pad != 0) uv.x = 2.0 * panel.source.x + panel.source.z - uv.x;
+        if ((panel.pad & 0x80000000u) != 0u) uv.x = 2.0 * panel.source.x + panel.source.z - uv.x;
         if (lead && any(info.axes != 0.0)) {
             // Reflect only the far half-space, before orientation and tile selection.
             float2 side = sign(info.axes);
@@ -775,9 +775,10 @@ enum Shaders {
                 float4 original = montageSample(position, panels[i], info, false, photos[0], luts[i], previous[i], cubes[i], grainTexture);
                 c = mix(original, c, info.foldOpacity);
             }
-            uint debug = panels[i].pad;
+            uint debug = panels[i].pad & 0x7fffffffu;
             if (debug != 0) {
                 float2 p = (position-panels[i].rect.xy)/panels[i].rect.zw;
+                if ((panels[i].pad & 0x80000000u) != 0u) p.x = 1.0 - p.x;
                 uint boxes = (debug >> 3) & 31u;
                 float4 crop = boxes == 0 ? panels[i].source : regions[i*20];
                 float2 uv = crop.xy+p*crop.zw;

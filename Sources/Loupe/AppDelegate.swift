@@ -1244,8 +1244,10 @@ import UniformTypeIdentifiers
         view.addItem(.viewerKey("Save Photo Transitions as Default", .savePhotoTransition))
         view.addItem(withTitle: "Preview Cinematic Motion",
                      action: #selector(ViewerWindowController.previewCinematicMotion(_:)), keyEquivalent: "")
-        view.addItem(withTitle: "Director Inspector", action: #selector(ViewerWindowController.inspectDirector(_:)), keyEquivalent: "")
-        view.addItem(withTitle: "More Like This…", action: #selector(ViewerWindowController.moreLikeThis(_:)), keyEquivalent: "")
+        if MissionWorkspace.contextEditorEnabled {
+            view.addItem(withTitle: "Director Inspector", action: #selector(ViewerWindowController.inspectDirector(_:)), keyEquivalent: "")
+            view.addItem(withTitle: "More Like This…", action: #selector(ViewerWindowController.moreLikeThis(_:)), keyEquivalent: "")
+        }
         let photoShow = NSMenu(title: "Photo Slideshow")
         photoShow.addItem(withTitle: "Play", action: #selector(ViewerWindowController.playPhotoShow(_:)), keyEquivalent: "")
         photoShow.addItem(withTitle: "Pause", action: #selector(ViewerWindowController.pausePhotoShow(_:)), keyEquivalent: "")
@@ -1333,7 +1335,17 @@ import UniformTypeIdentifiers
         }
         guard menu === pluginMenu else { return }
         menu.removeAllItems()
-        for action in registry.current?.slotPluginActions() ?? [] {
+        let actions = registry.current?.slotPluginActions() ?? []
+        let plugin = MissionWorkspace.directorPlugin
+        if plugin.available {
+            let requested = plugin.requested(in: .standard)
+            let title = requested == plugin.enabled ? "Director" : "Director (Restart Required)"
+            let item = menu.addItem(withTitle: title, action: #selector(toggleDirectorPlugin(_:)), keyEquivalent: "")
+            item.state = requested ? .on : .off
+            item.target = self
+            if !actions.isEmpty { menu.addItem(.separator()) }
+        }
+        for action in actions {
             let item = menu.addItem(withTitle: action.label, action: #selector(runSlotPluginAction(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = action.id
@@ -1343,6 +1355,18 @@ import UniformTypeIdentifiers
             item.isEnabled = false
             menu.addItem(item)
         }
+    }
+
+    @objc private func toggleDirectorPlugin(_ sender: NSMenuItem) {
+        let plugin = MissionWorkspace.directorPlugin
+        let enable = !plugin.requested(in: .standard)
+        plugin.setRequested(enable, in: .standard)
+        guard enable != plugin.enabled else { return }
+        let alert = NSAlert()
+        alert.messageText = enable ? "Director will turn on next time you open Loupe." : "Director will turn off next time you open Loupe."
+        alert.informativeText = "Your viewing profiles and settings stay on this Mac."
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
     }
 
     @objc private func runSlotPluginAction(_ sender: NSMenuItem) {

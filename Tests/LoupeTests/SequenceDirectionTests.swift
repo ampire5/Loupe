@@ -344,6 +344,9 @@ extension SequenceDirectionTests {
         s.direction?.priorities["ball"] = 0
         let result = try await r.compare(old,s)
         #expect(!result.photos.isEmpty)
+        s.hold = .long
+        let longer = try await r.compare(old,s)
+        #expect(longer.photos != result.photos)
         #expect(r.plan.direction == options)
     }
     @Test func studyShowsEachLeadAndDistinctDetailEvenAfterCollages() {
@@ -401,5 +404,206 @@ extension SequenceDirectionTests {
         beat.panels = [0]
         plan.direction?.priorities = ["ball":0,"cat":0]
         #expect(path() == nil)
+    }
+}
+
+extension SequenceDirectionTests {
+    @Test func sharedActionCanStayCloseBeforeReturningToContext() throws {
+        var shots = fixture(5).shots
+        for i in shots.indices {
+            shots[i].actionSubject = "cat+ball"
+            shots[i].subjects = ["cat+ball":box]
+        }
+        let size = CGSize(width:1000,height:1000)
+        let plan = Plan(shots:shots,direction:options,screenPixels:size)
+        var draft = pages(5)
+        for i in draft.indices { draft[i].directedFraming = true }
+        let edit = plan.phrases(draft,story:true)
+        #expect(edit.map(\.cameraCue) == [.push,.sustain,.pull,.rest,.rest])
+        let full = CGRect(x:0,y:0,width:1,height:1)
+        func path(_ i:Int) -> Plan.CameraRoute? {
+            plan.cameraRoute(edit[i],from:full,pixels:size,image:CGSize(width:5000,height:5000),motion:.explore) { _ in nil }
+        }
+        let enter = try #require(path(0)), middle = try #require(path(1)), exit = try #require(path(2))
+        #expect(enter.crop(at:0.30) == full)
+        #expect(enter.crop(at:0.70) == middle.crop(at:0))
+        #expect(middle.crop(at:1) == exit.crop(at:0))
+        #expect(exit.crop(at:0.70) == full)
+        #expect(path(3) == nil)
+        #expect(plan.readingTime(edit[0],story:true) > plan.readingTime(edit[1],story:true))
+        draft[1].chapterRole = "Other"
+        draft[1].panels = [1,0]
+        let interrupted = plan.phrases(draft,story:true)
+        #expect(interrupted[0].cameraCue == .establish)
+        #expect(interrupted[0].episode?.role == .opening)
+        #expect(interrupted[1].panels == [1,0])
+    }
+
+    @Test func nestedViewsShareOneCameraAndNeverAddVisits() {
+        let size = CGSize(width:1000,height:1000)
+        let plan = Plan(shots:fixture(1).shots,direction:options,screenPixels:size)
+        var wide = pages(1)[0]
+        wide.directedFraming = true
+        var detail = wide
+        detail.inspection = true
+        detail.pageCrops[0] = CGRect(x:0.1,y:0.1,width:0.5,height:0.5)
+        for story in [true,false] {
+            let edit = plan.phrases([wide,detail,wide],story:story)
+            #expect(edit.map(\.cameraCue) == [.establish,.approach,.withdraw])
+            #expect(edit.allSatisfy { $0.phrase == nil })
+            #expect(plan.attentionLedger(edit,story:story)[0]?.crops.count == 2)
+        }
+        let route = Plan.CameraRoute(start:detail.pageCrops[0]!,focus:CGRect(x:0,y:0,width:1,height:1),finish:nil,joined:true)
+        #expect(route.crop(at:0) == route.start)
+        #expect(route.crop(at:0.2).width > route.start.width)
+        #expect(route.crop(at:0.45) == route.focus)
+        #expect(!Plan.scaleChange(box,box.offsetBy(dx:0.5,dy:0)))
+    }
+}
+
+extension SequenceDirectionTests {
+    @Test func cutOnRelatedDetailKeepsPhotoOrderAndRespectsSceneBoundaries() {
+        var shots = fixture(2).shots
+        for i in shots.indices { shots[i].subjects["ball"] = box }
+        let size = CGSize(width:1000,height:1000)
+        var plan = Plan(shots:shots,direction:options,screenPixels:size)
+        var draft = [Plan.Beat]()
+        for var page in pages(2) {
+            page.directedFraming = true
+            draft.append(page)
+            page.inspection = true
+            page.theme = "ball"
+            page.pageCrops[page.lead] = CGRect(x:0,y:0,width:0.6,height:0.6)
+            draft.append(page)
+        }
+        let edit = plan.phrases(draft,story:true)
+        #expect(edit.map(\.lead) == [0,0,1,1])
+        #expect(edit.map(\.inspection) == [false,true,true,false])
+        #expect(edit.map(\.cameraCue) == [.establish,.approach,.detail,.withdraw])
+        #expect(plan.sequenceScales(edit,story:true,screen:size) == edit)
+        plan.events = [1:.init(scene:0,role:"Open",score:1),2:.init(scene:1,role:"Open",score:1)]
+        #expect(plan.sequenceScales(draft,story:true,screen:size) == draft)
+    }
+}
+
+extension SequenceDirectionTests {
+    @Test func wowFeaturesOneStrongViewWithoutAddingAVisit() throws {
+        var shots = fixture(6).shots
+        let large = CGRect(x:0.16,y:0.2,width:0.68,height:0.6)
+        for i in shots.indices { shots[i].subjects = ["ball":i == 3 ? large : box] }
+        let screen = CGSize(width:1000,height:1000)
+        var plan = Plan(shots:shots,direction:options,screenPixels:screen)
+        let pages = shots.indices.map { Plan.Beat(lead:$0,panels:[$0],seconds:3,chapter:"Play",directedFraming:true) }
+        let original = plan.episodes(pages,story:true,screen:screen)
+        #expect(original.allSatisfy { $0.spotlight == nil })
+        plan.direction?.profile = .wow
+        let wow = plan.episodes(pages,story:true,screen:screen)
+        #expect(wow.map(\.panels) == original.map(\.panels))
+        #expect(wow.compactMap(\.spotlight).count == 1)
+        #expect(wow[3].spotlight != nil && wow[3].episode?.role == .peak)
+        #expect(wow[3].editNotes.contains { $0.contains("Wow") })
+        let total = wow.reduce(0.0) { $0+plan.readingTime($1,story:true) }
+        #expect(abs(total-(wow[3].episode?.seconds ?? 0)) < 0.001)
+        #expect((15...30).contains(total))
+        let small = Plan.Visit(source:3,slot:CGRect(x:0,y:0,width:200,height:200),
+                               crop:CGRect(x:0,y:0,width:1,height:1),topic:"ball")
+        #expect(plan.impact(pages[3],lead:small,topics:["ball"],screen:screen) == 0)
+        plan.direction?.priorities["ball"] = 0
+        #expect(plan.episodes(pages,story:true,screen:screen).allSatisfy { $0.spotlight == nil })
+    }
+
+    @Test func wowHoldsTheDetailInsideTheApprovedCameraPath() {
+        let full = CGRect(x:0,y:0,width:1,height:1)
+        let push = Plan.CameraRoute(start:full,focus:box,finish:nil,spotlight:true)
+        let pull = Plan.CameraRoute(start:box,focus:full,finish:nil,spotlight:true)
+        #expect(push.crop(at:0) == full && push.crop(at:0.55) == box)
+        #expect(pull.crop(at:0.45) == box && pull.crop(at:1) == full)
+    }
+
+    @Test func episodesFollowTheActionAndLeaveUnrelatedTailAlone() {
+        var shots = fixture(9).shots
+        for i in shots.indices {
+            shots[i].subjects = [i < 7 ? "ball" : "cat":box]
+        }
+        let size = CGSize(width:1000,height:1000)
+        var plan = Plan(shots:shots,direction:options,screenPixels:size)
+        plan.events = Dictionary(uniqueKeysWithValues:shots.map {
+            ($0.gridNumber,Plan.Event(scene:0,role:"Development",score:1,climax:$0.gridNumber == 4))
+        })
+        let draft = shots.indices.map { Plan.Beat(lead:$0,panels:[$0],seconds:3,chapter:"Play",directedFraming:true) }
+        let edit = plan.episodes(draft,story:true,screen:size)
+        #expect(edit.map(\.lead) == draft.map(\.lead))
+        #expect(edit[0].episode?.role == .opening)
+        #expect(edit[3].episode?.role == .peak)
+        #expect(edit[6].episode?.role == .release)
+        #expect(edit[7].episode == nil && edit[8].episode == nil)
+        #expect(edit.prefix(7).allSatisfy { $0.episode?.topic == "ball" })
+        let seconds = edit.prefix(7).reduce(0.0) { $0+plan.readingTime($1,story:true) }
+        #expect((15...30).contains(seconds))
+        #expect(abs(seconds-(edit[0].episode?.seconds ?? 0)) < 0.001)
+        plan.direction?.compare = true
+        #expect(plan.phrases(draft,story:true) == draft)
+    }
+
+    @Test func episodeNeverCrossesAChapterOrSplitsAJoinedMove() {
+        var shots = fixture(6).shots
+        for i in shots.indices { shots[i].subjects = ["ball":box] }
+        let plan = Plan(shots:shots,direction:options)
+        let draft = shots.indices.map { Plan.Beat(lead:$0,panels:[$0],seconds:5,chapter:$0 < 3 ? "A" : "B",directedFraming:true) }
+        #expect(plan.episodes(draft,story:true,screen:plan.viewport).allSatisfy { $0.episode == nil })
+    }
+
+    @Test func themeRequiresDevelopmentAndTempoProtectsThePeak() throws {
+        var shots = fixture(18).shots
+        for i in shots.indices {
+            shots[i].subjects = [(6..<12).contains(i) ? "cat" : "ball":i >= 12 ? box.offsetBy(dx:0.25,dy:0) : box]
+        }
+        let plan = Plan(shots:shots,direction:options)
+        let pages = shots.indices.map { Plan.Beat(lead:$0,panels:[$0],seconds:3.5,chapter:"Play",directedFraming:true) }
+        let edit = plan.episodes(pages,story:true,screen:plan.viewport)
+        let starts = edit.filter { $0.episode?.role == .opening }
+        #expect(starts.count == 3)
+        #expect(starts.last?.episode?.returnGap == 1)
+        #expect(starts.first?.episode?.rhythm != starts.dropFirst().first?.episode?.rhythm)
+        let first = try #require(edit.first?.episode)
+        #expect(first.horizon(direction:1,minimum:2) == 5)
+        #expect(first.horizon(direction:-1,minimum:2) == 2)
+        #expect(edit[5].episode?.horizon(direction:-1,minimum:2) == 5)
+        for j in stride(from:0,to:18,by:6) {
+            let group = edit[j..<(j+6)]
+            let time = group.reduce(0.0) { $0+plan.readingTime($1,story:true) }
+            #expect(abs(time-(edit[j].episode?.seconds ?? 0)) < 0.001)
+            #expect((15...30).contains(time))
+        }
+        for i in 12..<18 { shots[i].subjects = ["ball":box] }
+        let same = Plan(shots:shots,direction:options).episodes(pages,story:true,screen:plan.viewport)
+        #expect(same[12].episode?.returnGap == nil)
+    }
+
+    @Test func matchUsesVisiblePoseAndActualScreenPosition() throws {
+        var shots = fixture(2).shots
+        let nose = CGPoint(x:box.midX,y:box.midY)
+        let forward = try #require(Plan.Gesture([0:nose,1:CGPoint(x:nose.x,y:0.55),15:CGPoint(x:0.17,y:nose.y)]))
+        let reverse = try #require(Plan.Gesture([0:nose,15:CGPoint(x:0.33,y:nose.y)]))
+        for i in shots.indices { shots[i].subjects = ["ball":box]; shots[i].gestures = [forward] }
+        let size = CGSize(width:1000,height:1000)
+        func visit(_ source:Int,_ x:CGFloat) -> Plan.Visit {
+            .init(source:source,slot:CGRect(x:x,y:0,width:500,height:1000),crop:CGRect(x:0,y:0,width:1,height:1),topic:"ball")
+        }
+        let plan = Plan(shots:shots,direction:options)
+        #expect((plan.matchCut(visit(0,0),visit(1,0),screen:size)?.score ?? 0) > 121)
+        #expect(plan.matchCut(visit(0,0),visit(1,500),screen:size) == nil)
+        shots[1].gestures = [reverse]
+        #expect(Plan(shots:shots).matchCut(visit(0,0),visit(1,0),screen:size) == nil)
+    }
+
+    @Test func deferredStepsKeepNetDisplacementAcrossWindows() {
+        let forward = SequenceLab.resolveSteps(3,from:0,count:2)
+        #expect(forward.index == 1 && forward.remainder == 2)
+        let next = SequenceLab.resolveSteps(forward.remainder-1,from:0,count:3)
+        #expect(next.index == 1 && next.remainder == 0)
+        let back = SequenceLab.resolveSteps(-3,from:1,count:4)
+        #expect(back.index == 0 && back.remainder == -2)
+        #expect(SequenceLab.resolveSteps(0,from:1,count:4).index == 1)
     }
 }

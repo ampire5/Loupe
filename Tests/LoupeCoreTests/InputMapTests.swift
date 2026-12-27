@@ -62,8 +62,10 @@ import Testing
         #expect(m.mouse(.panel, .withRightWheel) == nil)
         #expect(m.mouse(.middle, .tap) == .action(.toggleFitActual))
         #expect(m.mouse(.middle, .withRight) == .action(.fitWidth))
-        #expect(m.mouse(.back, .tap) == .action(.previousTarget))
-        #expect(m.mouse(.forward, .tap) == .action(.nextTarget))
+        #expect(m.readerMouse(.back, .tap) == .action(.previous))
+        #expect(m.readerMouse(.forward, .tap) == .action(.next))
+        #expect(m.mouse(.back, .tap) == nil)
+        #expect(m.mouse(.forward, .tap) == nil)
         #expect(m.mouse(.back, .withRight) == .action(.previousDetectorMode))
         #expect(m.mouse(.forward, .withRight) == .action(.cycleDetectorMode))
         #expect(m.mouse(.right, .wheel) == .action(.nextFolder))
@@ -73,6 +75,13 @@ import Testing
         #expect(m.mouse(.right, .thumbWheel) == nil)
         #expect(m.mouse(.panel, .move) == nil)
         #expect(m.mouse(.back, .long) == nil)
+    }
+
+    @Test func readerSideTapsRespectExplicitBindings() {
+        let layout = map("MBTN_BACK ignore\nMBTN_FORWARD fit")
+        #expect(layout.readerMouse(.back, .tap) == nil)
+        #expect(layout.readerMouse(.forward, .tap) == .action(.fit))
+        #expect(layout.readerMouse(.forward, .long) == nil)
     }
 
     @Test func folderStepFollowsTheWheel() {

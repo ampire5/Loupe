@@ -60,7 +60,7 @@ struct ContextSettings: Equatable, Sendable, Codable {
     // A missing value selects the current director for existing profiles.
     struct Direction: Equatable, Sendable, Codable {
         enum Profile:String, CaseIterable, Codable, Sendable {
-            case inherited = "Profile", interaction = "Interaction", close = "Close views", variety = "Variety"
+            case inherited = "Profile", interaction = "Interaction", close = "Close views", variety = "Variety", wow = "Wow"
         }
         var enabled = false
         var compare = false

@@ -43,46 +43,45 @@ extension SequenceLabPlan.Phrase {
         }
         switch kind {
         case .roll:
-            let strip = rollingIndices(new)
-            let band = strip.reduce(CGRect.null) { $0.union(new[$1].rect) }
-            let vertical = band.height > new[strip[0]].rect.height*1.5
-            let ordered = strip.sorted { vertical ? new[$0].rect.minY < new[$1].rect.minY : new[$0].rect.minX < new[$1].rect.minX }
-            let oldRow = old.indices.filter { band.insetBy(dx:-0.5,dy:-0.5).contains(old[$0].rect) }
-                .sorted { vertical ? old[$0].rect.minY < old[$1].rect.minY : old[$0].rect.minX < old[$1].rect.minX }
-            var steps = ordered.count
-            if oldRow.count == ordered.count {
-                for shift in 1..<ordered.count {
-                    let pairs = zip(oldRow.dropFirst(shift),ordered)
-                    if pairs.allSatisfy({ i,j in
-                        before[i] == after[j] && abs(old[i].rect.width-new[j].rect.width) < 1 &&
-                        abs(old[i].rect.height-new[j].rect.height) < 1 && SequenceLabPlan.similar(old[i].source,new[j].source,threshold:0.9)
-                    }) { steps = shift; break }
-                }
-            }
+            let (ordered,band,vertical,steps) = rollGeometry(old,new)
+            let strip = ordered
             // First establish the fixed part of the collage. During the
             // actual roll every pixel outside the strip stays stationary.
             if film && fraction < 0.22 {
                 if n+new.count > 8 { return a }
                 return a + b.indices.filter { !strip.contains($0) }.compactMap { wipe(b[$0],ease(fraction/0.22)) }
             }
-            let d = (film ? (fraction-0.22)/0.78 : fraction)*Double(steps)
-            let distance = (floor(d)+ease(d-floor(d)))/Double(steps)
-            let travel = steps == ordered.count ? (vertical ? band.height : band.width) :
-                (vertical ? new[ordered[0]].rect.height : new[ordered[0]].rect.width)*CGFloat(steps)
+            // A whole-row replacement is several moves. Keep each intermediate
+            // arrangement absolutely still before the next cell enters.
+            let progress = film ? (fraction-0.22)/0.78 : fraction
+            let clock = progress * Double(steps*3-2)
+            let step = min(steps-1,Int(clock/3))
+            // Stop at real incoming boundaries, including asymmetric rows.
+            let first = ordered.count-steps
+            let entry = new[ordered[first]].rect
+            let travel = vertical ? band.maxY-entry.minY : band.maxX-entry.minX
+            let cell = new[ordered[first+step]].rect
+            let u = ease(clock-Double(3*step))
+            let distance = vertical ? cell.minY-entry.minY+u*cell.height : cell.minX-entry.minX+u*cell.width
             func slide(_ layer:Layer,_ by:CGFloat) -> Layer? {
                 let tile = layer.tile
-                let r = tile.rect.offsetBy(dx:vertical ? 0 : by,dy:vertical ? by : 0)
+                // Round both sides of a shared seam to the same subpixel.
+                // Opposite translations can otherwise disagree by one ULP.
+                let moved = tile.rect.offsetBy(dx:vertical ? 0 : by,dy:vertical ? by : 0)
+                func snap(_ value:CGFloat) -> CGFloat { (value*1024).rounded()/1024 }
+                let r = CGRect(x:snap(moved.minX),y:snap(moved.minY),
+                               width:snap(moved.maxX)-snap(moved.minX),height:snap(moved.maxY)-snap(moved.minY))
                 return clip(Layer(tile:MontageTile(rect:r,source:tile.source),index:layer.index),band)
             }
             var layers = a.compactMap { layer -> Layer? in
                 guard let part = clip(layer,band) else { return nil }
-                return slide(part,-distance*travel)
+                return slide(part,-distance)
             }
             for j in b.indices {
                 if !strip.contains(j) {
                     layers.append(b[j])
                 } else if steps == ordered.count || ordered.suffix(steps).contains(j) {
-                    if let l = slide(b[j],(1-distance)*travel) { layers.append(l) }
+                    if let l = slide(b[j],travel-distance) { layers.append(l) }
                 }
             }
             return layers
@@ -162,6 +161,31 @@ extension SequenceLabPlan.Phrase {
                 return wipe(layer,p)
             }
         }
+    }
+
+    func rollGeometry(_ old:[MontageTile],_ new:[MontageTile]) -> ([Int],CGRect,Bool,Int) {
+        let strip = rollingIndices(new)
+        let band = strip.reduce(CGRect.null) { $0.union(new[$1].rect) }
+        let vertical = band.height > new[strip[0]].rect.height*1.5
+        let ordered = strip.sorted { vertical ? new[$0].rect.minY < new[$1].rect.minY : new[$0].rect.minX < new[$1].rect.minX }
+        let oldRow = old.indices.filter { band.insetBy(dx:-0.5,dy:-0.5).contains(old[$0].rect) }
+            .sorted { vertical ? old[$0].rect.minY < old[$1].rect.minY : old[$0].rect.minX < old[$1].rect.minX }
+        var steps = ordered.count
+        if oldRow.count == ordered.count {
+            for shift in 1..<ordered.count {
+                let pairs = zip(oldRow.dropFirst(shift),ordered)
+                if pairs.allSatisfy({ i,j in
+                    before[i] == after[j] && abs(old[i].rect.width-new[j].rect.width) < 1 &&
+                    abs(old[i].rect.height-new[j].rect.height) < 1 && SequenceLabPlan.similar(old[i].source,new[j].source,threshold:0.9)
+                }) { steps = shift; break }
+            }
+        }
+        return (ordered,band,vertical,steps)
+    }
+
+    func rollDuration(steps:Int,transition:Double) -> Double {
+        let move = min(0.62,max(0.42,transition))
+        return move * Double(3*steps-2) / (film ? 0.78 : 1)
     }
 
     func rollingIndices(_ tiles:[MontageTile]) -> [Int] {

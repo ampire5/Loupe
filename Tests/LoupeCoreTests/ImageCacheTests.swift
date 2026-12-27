@@ -8,6 +8,21 @@ import Testing
 
 @Suite(.timeLimit(.minutes(1)))
 struct ImageCacheTests {
+    @Test func panelPlaybackReadsNeighboursAndResumesSingleDecode() async {
+        let rig = Rig()
+        let files = fileURLs(3)
+        var focus = CacheFocus(count: files.count, current: 0, direction: 1, dwelling: true,
+                               needsFull: false, screen: rigScreen)
+        focus.panelPlayback = true
+        await rig.cache.setFocus(files: files, focus: focus)
+        #expect(await eventually { await rig.state(files[1]) == .bytes })
+        #expect(await rig.settle())
+        #expect(await rig.state(files[0]) == .bytes)
+        await rig.focus(files, 0, dwelling: true)
+        #expect(await eventually { await rig.state(files[0]) == .full })
+        await rig.clear()
+    }
+
     @Test func expensivePreviewOnlyKeepsFullDecodeForReservedNeighbour() async {
         var limits = CacheLimits.at3G
         limits.full = 1

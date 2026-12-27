@@ -405,7 +405,7 @@ struct ViewerStatusChoices {
     }
 
     /// Menus deliberately take a fresh snapshot on open, never on a photo update or layout pass.
-    func makeMenu(for kind: String) -> NSMenu {
+    func makeMenu(for kind: String, directorEnabled: Bool = MissionWorkspace.contextEditorEnabled) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
         func add(_ title: String, _ action: ViewerStatusAction, selected: Bool = false) {
@@ -423,7 +423,7 @@ struct ViewerStatusChoices {
         default: break
         }
         menu.addItem(.separator())
-        if kind == "profile", hasPhoto {
+        if kind == "profile", hasPhoto, directorEnabled {
             add("Director Inspector", .inspectDirector)
             add("More Like This…", .moreLikeThis)
         }

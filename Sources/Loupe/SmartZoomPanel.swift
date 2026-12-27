@@ -330,7 +330,8 @@ import LoupeCore
         let keys = Set((snapshot?.kinds ?? []).map(\.rawValue)).union(viewer.directionSubjects)
             .union(options.priorities.keys).union([SubjectKind.face.rawValue]).sorted()
         let editor = DirectorEditor(viewer.contextSettings,keys:keys,
-            chain:snapshot?.profileChain.map(\.rawValue) ?? [],review:viewer.directionReview) { [weak self] settings in
+            chain:snapshot?.profileChain.map(\.rawValue) ?? [],review:viewer.directionReview,
+            allowsInserts:viewer.montageOptions.panels <= 1 && viewer.montageOptions.addsCloseUps) { [weak self] settings in
             self?.changeContext?(settings)
             self?.refreshContext()
         }
@@ -339,7 +340,11 @@ import LoupeCore
     }
     private let directorMenu = NSPopUpButton()
     private lazy var directorRow = row("Director",directorMenu)
-    private let moreEditing = NSButton(checkboxWithTitle:"Advanced composition",target:nil,action:nil)
+    private let composition = NSSegmentedControl(labels:["Framing","Layout","Quality"],trackingMode:.selectOne,target:nil,action:nil)
+    private let cameraMenu = NSPopUpButton()
+    private lazy var cameraRow = row("Camera",cameraMenu)
+    private let priorityMenu = NSPopUpButton()
+    private lazy var priorityRow = row("Prioritize",priorityMenu)
     private let mixMenu = NSPopUpButton()
     private let accentMenu = NSPopUpButton()
     private let coverageMenu = NSPopUpButton()
@@ -385,8 +390,14 @@ import LoupeCore
         imagination.isContinuous = false
         imagination.setContentHuggingPriority(.defaultLow,for:.horizontal)
         directorMenu.toolTip = "Editorial uses contact edges, oval comparisons and continuity across shots. Reference keeps the earlier composition rules. Directed and Compare use automatic panels. Compare keeps Editorial on screen and reports both step counts in shot details."
-        moreEditing.target = self
-        moreEditing.action = #selector(toggleEditingOptions)
+        composition.selectedSegment = 0
+        composition.setAccessibilityLabel("Composition settings")
+        composition.identifier = .init("context.composition")
+        cameraMenu.addItems(withTitles:ContextSettings.CameraMotion.allCases.map(\.rawValue))
+        priorityMenu.addItems(withTitles:ContextSettings.Direction.Profile.allCases.map(\.rawValue))
+        priorityMenu.item(at:0)?.title = "Default"
+        composition.target = self
+        composition.action = #selector(toggleEditingOptions)
         mixMenu.addItems(withTitles:ContextSettings.Mix.allCases.map(\.rawValue))
         accentMenu.addItems(withTitles:ContextSettings.Accent.allCases.map(\.rawValue))
         coverageMenu.addItems(withTitles:["Off"] + ContextSettings.Coverage.allCases.map { "\($0.rawValue)%" })
@@ -414,7 +425,7 @@ import LoupeCore
         level.alignment = .right
         level.widthAnchor.constraint(equalToConstant: 60).isActive = true
         depth.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        for (control, name) in [(contextMode as NSControl, "Context"), (widthMenu, "Window size"), (directorMenu, "Director"), (shapeMenu, "Two panels"),
+        for (control, name) in [(contextMode as NSControl, "Context"), (widthMenu, "Window size"), (directorMenu, "Director"), (cameraMenu,"Camera"), (priorityMenu,"Priority"), (shapeMenu, "Two panels"),
                                 (theme, "Themes"), (coverageMenu, "Screen fill"), (mixMenu, "Mix"), (accentMenu, "Focus"), (closeRateMenu, "Close-ups"), (nativeRateMenu, "Extreme"), (limitMenu, "Zoom guard"), (pixelLimit, "Pixel limit"), (holdMenu, "Hold"), (depth, "Detail"), (imagination,"Creativity"), (debugShots, "Show shot details")] {
             control.identifier = .init("context." + name.lowercased().replacingOccurrences(of: " ", with: "-"))
             control.setAccessibilityLabel(name)
@@ -425,12 +436,14 @@ import LoupeCore
         wide(widthRow, in: contextGroup)
         wide(themeRow, in: contextGroup)
         wide(directorRow,in:contextGroup)
+        wide(priorityRow,in:contextGroup)
         wide(depthRow,in:contextGroup)
         wide(creativityRow,in:contextGroup)
         editDirection.identifier = .init("context.policy")
         wide(editDirection,in:contextGroup)
-        wide(moreEditing,in:contextGroup)
+        wide(cameraRow,in:contextGroup)
         wide(holdRow,in:contextGroup)
+        wide(composition,in:contextGroup)
         wide(closeRateRow,in:contextGroup)
         wide(mixRow,in:contextGroup)
         wide(accentRow,in:contextGroup)
@@ -485,6 +498,7 @@ import LoupeCore
         }
         if settings.activeDirection != nil {
             var options = settings.direction ?? settings.inheritedDirection
+            if sender === priorityMenu { options.profile = ContextSettings.Direction.Profile.allCases[priorityMenu.indexOfSelectedItem] }
             if sender === depth { options.depth = depth.integerValue }
             if sender === imagination { options.creativity = imagination.integerValue }
             settings.direction = options
@@ -499,6 +513,7 @@ import LoupeCore
         if sender === pixelLimit { settings.zoomCeiling = DetailLimit.Ceiling.allCases[pixelLimit.indexOfSelectedItem] }
         if sender === limitMenu { settings.artifactLimit = DetailLimit.Level.allCases[limitMenu.indexOfSelectedItem] }
         if sender === nativeRateMenu { settings.nativeRate = ContextSettings.NativeRate.allCases[nativeRateMenu.indexOfSelectedItem] }
+        if sender === cameraMenu { settings.cameraMotion = ContextSettings.CameraMotion.allCases[cameraMenu.indexOfSelectedItem] }
         if sender === holdMenu { settings.hold = ContextSettings.Hold.allCases[holdMenu.indexOfSelectedItem] }
         if sender === shapeMenu { settings.shape = ContextSettings.Shape.allCases[shapeMenu.indexOfSelectedItem] }
         if sender === widthMenu { settings.width = widths[widthMenu.indexOfSelectedItem] }
@@ -531,14 +546,19 @@ import LoupeCore
             creativityValue.stringValue = "\(options.creativity)%"
             imagination.setAccessibilityValueDescription(creativityValue.stringValue)
         }
-        limitRow.isHidden = settings.isClassic
-        pixelLimitRow.isHidden = settings.isClassic || settings.artifactLimit == .off
-        pixelLimit.selectItem(withTitle:(settings.zoomCeiling ?? .automatic).title)
+        cameraRow.isHidden = active == nil
+        priorityRow.isHidden = active == nil
+        cameraMenu.selectItem(withTitle:(settings.cameraMotion ?? .explore).rawValue)
+        priorityMenu.selectItem(at:ContextSettings.Direction.Profile.allCases.firstIndex(of:active?.profile ?? .inherited) ?? 0)
         directorRow.isHidden = !settings.usesSequence
-        moreEditing.isHidden = !settings.usesSequence
-        for row in [holdRow,closeRateRow,coverageRow,mixRow,accentRow,nativeRateRow,shapeRow] {
-            row.isHidden = !settings.usesSequence || moreEditing.state != .on
-        }
+        holdRow.isHidden = !settings.usesSequence
+        composition.isHidden = !settings.usesSequence
+        let tab = composition.selectedSegment
+        for row in [closeRateRow,mixRow,accentRow,nativeRateRow] { row.isHidden = !settings.usesSequence || tab != 0 }
+        for row in [coverageRow,shapeRow] { row.isHidden = !settings.usesSequence || tab != 1 }
+        limitRow.isHidden = settings.isClassic || (settings.usesSequence && tab != 2)
+        pixelLimitRow.isHidden = limitRow.isHidden || settings.artifactLimit == .off
+        pixelLimit.selectItem(withTitle:(settings.zoomCeiling ?? .automatic).title)
         mixMenu.selectItem(withTitle:settings.mix.rawValue)
         accentMenu.selectItem(withTitle:settings.accent.rawValue)
         coverageMenu.isEnabled = viewer.montageOptions.panels <= 1
@@ -550,7 +570,7 @@ import LoupeCore
         mixMenu.isEnabled = settings.planningDetail.explores
         accentMenu.isEnabled = mixMenu.isEnabled && settings.mix != .profile
         let ratesEnabled = accentMenu.isEnabled && viewer.montageOptions.panels <= 1 && viewer.montageOptions.addsCloseUps
-        closeRateMenu.isEnabled = ratesEnabled
+        closeRateMenu.isEnabled = active != nil || ratesEnabled
         nativeRateMenu.isEnabled = ratesEnabled
         shapeMenu.selectItem(withTitle:settings.shape.rawValue)
         contextMode.item(at:3)?.title = settings.mode == 2 ? viewer.contextEditTitle : "Story"
@@ -634,7 +654,7 @@ import LoupeCore
     }
 
     private func buildCollage() {
-        buildContext()
+        if MissionWorkspace.contextEditorEnabled { buildContext() }
         collageControls.onChange = { [weak self] options in
             self?.snapshot?.montage = options
             self?.applyMontage?(options)

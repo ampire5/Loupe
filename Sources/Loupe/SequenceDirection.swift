@@ -126,7 +126,14 @@ extension SequenceLabPlan {
             guard priority > 0, attention > 0, attention.isFinite else { return nil }
             let bonus = (close ? (options.profile == .close ? 1.8 : 1.3) : 1)
                 * (action ? (options.profile == .interaction ? 1.65 : 1.2) : 1)
-            let weight = min(100,attention)*Double(priority)/100 * timing * policy.pairBonus(key,available:keys)
+            var impact = 1.0
+            if options.profile == .wow, !rect.isEmpty {
+                let readability = max(0,1-shot.legibilityLoss(rect)*3)
+                let emphasis = action && shot.jointSubject != nil ? 0.55 : close ? 0.30 : 0.12
+                impact = 0.65 + (0.35+emphasis)*readability
+            }
+            let preference = useShotSearch ? taste.themeMultiplier(key) : 1
+            let weight = preference * impact * min(100,attention)*Double(priority)/100 * timing * policy.pairBonus(key,available:keys)
             return Motif(key:key,score:Int((weight*bonus*100).rounded()),close:close,interaction:action && shot.jointSubject != nil)
         }.sorted { $0.score == $1.score ? $0.key < $1.key : $0.score > $1.score }
     }
@@ -199,7 +206,9 @@ extension SequenceLabPlan {
                         let w = policy.weight(page.directorStyle)
                         let previousUses = result.suffix(reach).filter { $0.directorStyle == page.directorStyle }.count
                         if w == 0 || (w < 100 && 100-w+previousUses*18 > 65) { continue }
-                        if let key = page.theme, policy.gap > 0, result.suffix(min(5,policy.gap)).contains(where:{ $0.theme == key }) { continue }
+                        let followsScene = page.panels == [id] && page.matched[id] == lead.jointSubject &&
+                            lead.jointSubject != nil && result.last?.panels == [id] && result.last?.inspection == false
+                        if !followsScene, let key = page.theme, policy.gap > 0, result.suffix(min(5,policy.gap)).contains(where:{ $0.theme == key }) { continue }
                     }
                 }
                 if optional {
@@ -292,6 +301,9 @@ extension SequenceLabPlan {
         }
         guard !Task.isCancelled else { return draft }
         if let screen = screenPixels, min(screen.width,screen.height) > 0 {
+            if useShotSearch && !options.compare && depth >= 40 {
+                result = searchShots(result,screen:screen,story:story,options:options)
+            }
             result = refineInserts(result,screen:screen,depth:depth,story:story)
         }
         result = spaceSolos(result,policy:policy)
@@ -365,6 +377,23 @@ extension SequenceLabPlan {
                 let right = i < pages.count ? pages[i] : nil
                 let before = pages[start..<i].suffix(2).reversed().prefix { $0.panels.count == 1 }.count
                 let after = pages[i...].prefix(2).prefix { $0.panels.count == 1 }.count
+                // A wide view and its first joint detail form one action.
+                // Topic spacing still applies to independent returns.
+                if topic.interaction, !revisit, details == 0, before == 1, after == 0,
+                   left.panels == [id], !left.inspection, left.cut == nil, left.matched[id] == nil {
+                    insert = i
+                    break
+                }
+                // Once the interaction is clear, an eligible participant can
+                // carry the next cut. Still require a genuinely new framing
+                // and leave the final decision to the per-subject Solo pass.
+                if depth >= 85, details == 1, !revisit, after == 0,
+                   left.panels == [id], let joint = shot.jointSubject, left.matched[id] == joint,
+                   joint.contains(CGPoint(x:target.midX,y:target.midY)),
+                   !Self.similar(joint,target,threshold:0.65), policy.soloRate(key) != .never {
+                    insert = i
+                    break
+                }
                 guard before + after < 2,
                       !pages[..<i].suffix(gap).contains(where:{ $0.theme == key }),
                       !pages[i...].prefix(gap).contains(where:{ $0.theme == key }) else { continue }
@@ -395,7 +424,9 @@ extension SequenceLabPlan {
                 }
                 let similarRun = repeats >= 2 && !topic.interaction &&
                     recent.contains { $0.theme == key && ($0.framingScore?.scale == score.scale || $0.inspection && $0.framingScore == nil) }
-                let threshold = similarRun ? (depth >= 85 ? 45 : 65) : 25
+                let striking = options.profile == .wow && score.composition >= 80 &&
+                    shot.cropLoss(target,crop:score.crop,pixels:screen) < 0.18
+                let threshold = similarRun && !striking ? (depth >= 85 ? 45 : 65) : 25
                 if score.novelty < threshold {
                     skipped = similarRun ? "Repeated subject at the same scale" : "Too little new detail"
                     continue
@@ -403,7 +434,8 @@ extension SequenceLabPlan {
                 // Build from context toward detail. A later independent
                 // subject may open a new scale progression of its own.
                 let context = shown.count <= 1 && score.scale == .extreme && !topic.interaction ? 32 : 0
-                let rank = 2*score.composition + score.novelty - context - (similarRun ? 45 : 0)
+                let rank = (options.profile == .wow ? 4 : 2)*score.composition + score.novelty
+                    - context - (similarRun && !striking ? 45 : 0)
                 if rank > (winner?.rank ?? Int.min) { winner = (crop,score,rank) }
             }
             guard let winner else {
@@ -441,6 +473,13 @@ extension SequenceLabPlan {
         let start:CGRect
         let focus:CGRect
         let finish:CGRect?
+        var joined = false
+        var spotlight = false
+        var minimum:Double {
+            if start == focus && finish == nil { return 0 }
+            if joined { return 3.6 }
+            return finish != nil ? 7.4 : 5.2
+        }
 
         func crop(at phase:Double) -> CGRect {
             func travel(_ a:CGRect,_ b:CGRect,_ t:Double) -> CGRect {
@@ -454,10 +493,16 @@ extension SequenceLabPlan {
                               width:a.width+(b.width-a.width)*u,height:a.height+(b.height-a.height)*u)
             }
             if let finish {
-                if phase <= 0.5 { return travel(start,focus,(phase-0.09)/0.37) }
-                return travel(focus,finish,(phase-0.55)/0.36)
+                if phase <= 0.5 { return travel(start,focus,(phase-0.21)/0.20) }
+                return travel(focus,finish,(phase-0.59)/0.20)
             }
-            return travel(start,focus,(phase-0.15)/0.70)
+            if spotlight {
+                // Arrive early on a push. Hold the close view before retreating.
+                let onset = focus.width > start.width ? 0.46 : joined ? 0 : 0.16
+                return travel(start,focus,(phase-onset)/0.38)
+            }
+            if joined { return travel(start,focus,phase/0.42) }
+            return travel(start,focus,(phase-0.34)/0.31)
         }
     }
 
@@ -468,7 +513,13 @@ extension SequenceLabPlan {
               !beat.replay, beat.nativeCell == nil, !start.isEmpty, pixels.width > 0, pixels.height > 0,
               image.width > 0, image.height > 0, let direction, shots.indices.contains(id) else { return nil }
         let shot = shots[id]
-        let candidates = detailTopics(motifs(id,options:direction),shot:shot,policy:direction.policy)
+        switch beat.cameraCue {
+        case .establish,.detail,.approach,.withdraw,.rest: return nil
+        default: break
+        }
+        let candidates = detailTopics(motifs(id,options:direction),shot:shot,policy:direction.policy).filter {
+            beat.cameraTopic == nil || $0.key == beat.cameraTopic
+        }
         let preferred = candidates.filter { shot.jointSubject == nil ? $0.key == beat.theme : $0.interaction }
         let ordered = preferred.isEmpty ? candidates : preferred + candidates.filter { $0.key != beat.theme }
         var first:CGRect?
@@ -493,8 +544,11 @@ extension SequenceLabPlan {
                 return CameraRoute(start:start,focus:first,finish:end)
             }
             first = end
-            if motion == .focus { break }
+            if motion == .focus || beat.cameraTopic != nil || motif.interaction { break }
         }
-        return first.map { CameraRoute(start:start,focus:$0,finish:nil) }
+        guard let first else { return nil }
+        if beat.cameraCue == .pull { return CameraRoute(start:first,focus:start,finish:nil,spotlight:beat.spotlight != nil) }
+        if beat.cameraCue == .sustain { return CameraRoute(start:first,focus:first,finish:nil) }
+        return CameraRoute(start:start,focus:first,finish:nil,spotlight:beat.spotlight != nil)
     }
 }

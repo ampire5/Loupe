@@ -1,5 +1,6 @@
 import AppKit
 import Filmstrip
+import HomeScreenKit
 import Testing
 import LoupeCore
 import LoupeRender
@@ -150,6 +151,45 @@ import LoupeRender
         #expect(labels.contains { $0.stringValue == "3840×2160" })
         #expect(labels.contains { $0.stringValue == "Decode 120 ms" })
         #expect(labels.contains { $0.stringValue == "Fit 40 % · Original" })
+    }
+
+    @Test func automaticPhotoCaptureTemporarilyHidesViewerPanels() throws {
+        _ = NSApplication.shared
+        let store = ThumbnailStore(directory:nil,reader:FileReader(threads:1),thumbSize:320,limitBytes:0)
+        let controller = ViewerWindowController(cache:ImageCache(loader:MetalPyramidLoader()),thumbnails:store,
+            thumbnailsReady:nil,positions:FolderPositions(database:nil),folderSettings:FolderSettings(database:nil),recent:nil)
+        defer { controller.window?.close() }
+        let folder = URL(fileURLWithPath:"/Photos",isDirectory:true)
+        let tabs = MissionTabSessions(folder:folder)
+        tabs.add(folder.appendingPathComponent("Other"))
+        controller.missionSessions = tabs
+        controller.refreshMissionTabs()
+        let root = try #require(controller.window?.contentView)
+        let bar = try #require(root.subviews.compactMap { $0 as? StatsBar }.first)
+        let hidden = bar.isHidden
+        let config = Settings.shared.config.slots
+        root.layoutSubtreeIfNeeded()
+        controller.showBenchFolderStrip(true)
+        defer { controller.showBenchFolderStrip(false) }
+        root.layoutSubtreeIfNeeded()
+        let viewer = try #require(root.subviews.compactMap { $0 as? ViewerView }.first)
+        let width = viewer.frame.width
+        controller.benchBallCapture(automatic:false,captured:true)
+        #expect(controller.benchTabsVisible)
+        controller.benchBallCapture(automatic:true,captured:false)
+        #expect(controller.benchTabsVisible)
+        controller.benchBallCapture(automatic:true,captured:true)
+        controller.refreshMissionTabs()
+        root.layoutSubtreeIfNeeded()
+        #expect(viewer.frame.width > width)
+        #expect(!controller.benchTabsVisible && bar.isHidden)
+        #expect(controller.window?.toolbar?.isVisible != true)
+        controller.benchBallCapture(automatic:false,captured:false)
+        #expect(controller.benchTabsVisible)
+        root.layoutSubtreeIfNeeded()
+        #expect(viewer.frame.width == width)
+        #expect(bar.isHidden == hidden)
+        #expect(Settings.shared.config.slots == config)
     }
 
     @Test func slotsAreInFrontOfFloatingFilmstripChrome() throws {

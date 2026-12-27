@@ -389,6 +389,44 @@ import Testing
 }
 
 extension ViewerToolbarWorkflowTests {
+    @Test func wowPrioritySurvivesEditorAndProfileRoundTrip() throws {
+        _ = NSApplication.shared
+        var settings = ContextSettings()
+        settings.mode = 2
+        settings.artifactLimit = .strict
+        var applied:ContextSettings?
+        let editor = DirectorEditor(settings,keys:[],chain:[],review:nil) { applied = $0 }
+        editor.priority.selectItem(withTitle:"Wow")
+        editor.priority.sendAction(editor.priority.action,to:editor.priority.target)
+        #expect(applied == nil)
+        editor.commitDraft()
+        let saved = try #require(applied)
+        let encoded = try JSONEncoder().encode(saved)
+        let restored = try JSONDecoder().decode(ContextSettings.self,from:encoded)
+        #expect(restored.activeDirection?.profile == .wow)
+        #expect(restored.artifactLimit == .strict)
+        #expect(settings.inheritedDirection.profile == .inherited)
+    }
+
+    @Test func directorOverviewRespectsDetailAndMixWithoutCommittingOnCancel() {
+        _ = NSApplication.shared
+        var settings = ContextSettings()
+        settings.mode = 2
+        settings.direction = .init(enabled:true,depth:40,profile:.wow)
+        var applied = false
+        let editor = DirectorEditor(settings,keys:["ball"],chain:[],review:nil) { _ in applied = true }
+        #expect(editor.priority.titleOfSelectedItem == "Wow")
+        #expect(!editor.mix.isEnabled && !editor.nativeRate.isEnabled)
+        editor.detail.integerValue = 41
+        editor.detail.sendAction(editor.detail.action,to:editor.detail.target)
+        #expect(editor.mix.isEnabled && editor.nativeRate.isEnabled)
+        editor.mix.selectItem(at:0)
+        editor.mix.sendAction(editor.mix.action,to:editor.mix.target)
+        #expect(!editor.accent.isEnabled && !editor.nativeRate.isEnabled)
+        editor.cancel()
+        #expect(!applied)
+    }
+
     @Test func directionDraftIsLocalAndRetainsIndependentWeights() throws {
         _ = NSApplication.shared
         var settings = ContextSettings()
@@ -399,8 +437,13 @@ extension ViewerToolbarWorkflowTests {
         settings.direction = options
         var applied:ContextSettings?
         let editor = DirectorEditor(settings,keys:["ball"],chain:[],review:nil) { applied = $0 }
-        editor.section.selectedSegment = 3
-        editor.selectSection()
+        #expect(editor.section.selectedSegment == 0)
+        #expect(!editor.motion.isHiddenOrHasHiddenAncestor)
+        #expect(!editor.section.isEnabled(forSegment:3))
+        editor.closeRate.selectedSegment = 2
+        editor.closeRate.sendAction(editor.closeRate.action,to:editor.closeRate.target)
+        editor.nativeRate.selectedSegment = 0
+        editor.nativeRate.sendAction(editor.nativeRate.action,to:editor.nativeRate.target)
         editor.motion.selectedSegment = 1
         editor.motion.sendAction(editor.motion.action,to:editor.motion.target)
         editor.pace.selectedSegment = 2
@@ -424,6 +467,7 @@ extension ViewerToolbarWorkflowTests {
         editor.commitDraft()
         var saved = try #require(applied)
         #expect(saved.cameraMotion == .focus && saved.hold == .long)
+        #expect(saved.closeRate == .more && saved.nativeRate == .off)
         #expect(saved.activeDirection?.depth == 94 && saved.activeDirection?.creativity == 23)
         #expect(saved.activeDirection?.profile == .close)
         #expect(saved.artifactLimit == .strict && saved.zoomCeiling == .modest)
@@ -453,6 +497,15 @@ extension ViewerToolbarWorkflowTests {
         settings.mode = 1
         toolbar.update(settings,name:"B")
         toolbar.change = { settings.adjustDirector($0,value:$1) }
+        toolbar.layout(compact:true,wide:false)
+        #expect(!toolbar.editor.isHiddenOrHasHiddenAncestor)
+        #expect(!toolbar.priority.isHiddenOrHasHiddenAncestor)
+        #expect(toolbar.detail.isHiddenOrHasHiddenAncestor)
+        toolbar.priority.selectItem(withTitle:"Wow")
+        toolbar.priority.sendAction(toolbar.priority.action,to:toolbar.priority.target)
+        #expect(settings.activeDirection?.profile == .wow)
+        toolbar.layout(compact:false,wide:true)
+        #expect(!toolbar.detail.isHiddenOrHasHiddenAncestor)
         toolbar.detail.integerValue = 46
         toolbar.detail.sendAction(toolbar.detail.action,to:toolbar.detail.target)
         toolbar.creativity.integerValue = 18

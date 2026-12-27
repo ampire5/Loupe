@@ -65,6 +65,7 @@ struct PhraseTests {
         history.record([film][...],reach:3,plan:plan,story:true)
         #expect(abs(history.exposure(0)-0.68) < 0.001)
         #expect(abs(history.exposure(1)-0.32/3) < 0.001)
+        #expect(abs(history.seconds(1)-4*0.32/3) < 0.001)
         let ledger = plan.attentionLedger([film,film,page],story:true)
         #expect(ledger[1]?.equivalentViews == 1)
         #expect(abs((ledger[2]?.equivalentViews ?? 0)-0.32/3) < 0.001)
@@ -109,5 +110,48 @@ struct PhraseTests {
         for kind in Phrase.Kind.allCases { policy.styles[kind.rawValue] = 0 }
         plan.direction?.editing = policy
         #expect(plan.phrases(pages,story:true) == pages)
+    }
+}
+
+extension PhraseTests {
+    @Test func aReplacementStopsAfterEveryCellInBothDirections() {
+        for film in [false,true] {
+            let hero = MontageTile(rect:CGRect(x:0,y:100,width:300,height:200),source:unit)
+            let tiles = (film ? [hero] : []) + row(3)
+            let prefix = film ? [9] : []
+            let edge = Phrase(kind:.roll,before:prefix+[0,1,2],after:prefix+[3,4,5],
+                              focus:0,stage:1,length:1,held:prefix.count,gap:0,film:film)
+            let steps = edge.rollGeometry(tiles,tiles).3
+            #expect(steps == 3)
+            let span = edge.rollDuration(steps:steps,transition:0.3)
+            #expect(span*(film ? 0.78 : 1)*2/7 >= 0.8)
+            func state(_ tick:Double) -> [Phrase.Layer] {
+                edge.layers(tiles,tiles,at:(film ? 0.22 : 0)+(film ? 0.78 : 1)*tick/7)
+            }
+            for tick in [1.1,4.1] {
+                let start = state(tick), end = state(tick+1.8)
+                #expect(start.map(\.tile) == end.map(\.tile))
+                #expect(start.map(\.index) == end.map(\.index))
+                #expect(start.count == tiles.count)
+                #expect(start.map(\.index) != state(tick+2.5).map(\.index))
+            }
+        }
+    }
+}
+
+extension PhraseTests {
+    @Test func rollingPauseSplitsTimeWithoutAddingVisits() {
+        let shots = (0...5).map { Plan.Shot(url:URL(fileURLWithPath:"/fixture/\($0).jpg"),tags:[],focus:nil,pace:1) }
+        let plan = Plan(shots:shots,direction:.init(enabled:true,depth:100),screenPixels:CGSize(width:3000,height:1000))
+        let first = Plan.Beat(lead:0,panels:[0,1,2],seconds:3,chapter:"A",layout:.strip)
+        let last = Plan.Beat(lead:3,panels:[3,4,5],seconds:3,chapter:"A",layout:.strip)
+        let edit = plan.phrases([first,last],story:true)
+        #expect(edit[1].phrase?.rollSteps == 3)
+        let ledger = plan.attentionLedger(edit,story:true)
+        #expect(ledger.values.allSatisfy { $0.steps == 1 && $0.crops.count == 1 })
+        let oldTime = (0...2).reduce(0.0) { $0+(ledger[$1]?.screenSeconds ?? 0) }
+        #expect(oldTime > 3)
+        let total = ledger.values.reduce(0.0) { $0+$1.screenSeconds }
+        #expect(abs(total-3-plan.readingTime(edit[1],story:true)) < 0.001)
     }
 }

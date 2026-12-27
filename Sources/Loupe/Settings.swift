@@ -32,11 +32,12 @@ extension Notification.Name {
         return .standard
     }()
     /// Benchmarks isolate remembered detector choices from the user's application preferences.
-    static let detectorPreferences: UserDefaults = {
+    static let detectorPreferences = detectorStore()
+    nonisolated static func detectorStore() -> UserDefaults {
         if let suite = ProcessInfo.processInfo.environment["LOUPE_DETECTOR_PREFERENCES_SUITE"],
            let preferences = UserDefaults(suiteName: suite) { return preferences }
         return .standard
-    }()
+    }
 
     private(set) var config = Config()
     /// The settings window's store, told which keys a reload changed; nil until the window is first opened.
@@ -670,7 +671,6 @@ extension Notification.Name {
                              keyEquivalent: "")
         menu.addItem(off)
         menu.addItem(.viewerKey("Save Size for This Mode", .saveDetectorSize))
-        menu.addItem(.viewerKey("Next Target", .nextTarget))
         for (title, selector, key, advance) in [
             ("Confirm Comfortable Detail View", #selector(ViewerWindowController.saveDetailCrop(_:)), "1", false),
             ("Confirm Overview Composition", #selector(ViewerWindowController.saveOverviewCrop(_:)), "2", false),

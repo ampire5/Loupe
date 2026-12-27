@@ -139,6 +139,51 @@ import QuartzCore
                 }
             } else { session.openSource(files,current:files[0]) }
             try await wait("playlist") { session.playlist?.current == files[0] }
+            if CommandLine.arguments.contains("--director-steps") {
+                view.montageOptions.panels = 0
+                let burst = CommandLine.arguments.contains("--director-burst")
+                for mode in burst ? [2] : [1,2] {
+                    if session.playlist?.index != 0 { session.go(by:-(session.playlist?.index ?? 0)) }
+                    var settings = ContextSettings(mode:mode,width:0,detail:.study)
+                    settings.direction = .init(enabled:true,depth:100,creativity:90)
+                    view.configureContext(settings,remember:false)
+                    guard let canvas = view.subviews.compactMap({ $0 as? SequenceLab }).first else {
+                        throw Failure(description:"no canvas")
+                    }
+                    canvas.pause()
+                    if burst {
+                        for delta in [1,1,1,-1,1] { canvas.step(delta) }
+                        try await wait("deferred steps") { canvas.auditReady && canvas.auditFrame != nil }
+                        try require(view.contextReport?.step == 4,"net three steps must reach step four")
+                        print("BURST",view.contextReport?.step ?? -1)
+                        for _ in 0..<3 { canvas.step(1) }
+                        try await wait("three steps while staging") { canvas.auditReady && canvas.auditFrame != nil }
+                        try require(view.contextReport?.step == 7,"rapid steps must reach step seven")
+                        print("STAGING",view.contextReport?.step ?? -1)
+                        continue
+                    }
+                    let pace = Int(ProcessInfo.processInfo.environment["LOUPE_STEP_MS"] ?? "") ?? 60
+                    let count = Int(ProcessInfo.processInfo.environment["LOUPE_STEP_COUNT"] ?? "") ?? 120
+                    for i in 0..<max(1,count) {
+                        let start = CACurrentMediaTime()
+                        if i > 0 { canvas.step(1) }
+                        do { try await wait("step ready") { canvas.auditReady && canvas.auditFrame != nil } }
+                        catch { throw Failure(description:canvas.auditStepState) }
+                        let report = view.contextReport
+                        print("MB",ProcessMemory.footprint() >> 20,MetalContext.shared.device.currentAllocatedSize >> 20)
+                        print("STEP",mode,i,session.playlist?.index ?? -1,report?.step ?? -1,
+                              Int((CACurrentMediaTime()-start)*1000),report?.numbers ?? [],
+                              canvas.auditFrame?.panels.map { tile in
+                                  [tile.rect,tile.source].flatMap { [$0.minX,$0.minY,$0.width,$0.height] }
+                                      .map { Int(($0*1000).rounded()) }
+                              } ?? [])
+                        fflush(nil)
+                        if canvas.auditAtEnd && (mode == 2 || session.playlist?.index == files.count-1) { break }
+                        try await Task.sleep(for:.milliseconds(max(0,pace)))
+                    }
+                }
+                return
+            }
             for i in [0,1,2,1,0] {
                 if let current = session.playlist?.index, current != i { session.go(by:i-current) }
                 let start = CACurrentMediaTime()
@@ -322,24 +367,35 @@ import QuartzCore
                 try await Task.sleep(for:.milliseconds(300))
                 guard let item = bar.items.first(where:{$0.itemIdentifier.rawValue == "viewer.detail"}),let root = item.view else { throw Failure(description:"no director toolbar") }
                 print("director width",w,root.frame,bar.visibleItems?.contains(item) == true)
-                if let button = root as? NSButton {
-                    button.performClick(nil)
-                    try await Task.sleep(for:.milliseconds(100))
-                    guard let pop = window.childWindows?.first(where:{ $0.isVisible }) else { throw Failure(description:"compact popover") }
-                    print("compact width",pop.frame.width)
-                    controller.closeBenchNumbers()
-                    continue
-                }
                 func find(_ root:NSView,_ key:String)->NSView? {
                     if root.identifier?.rawValue == "context.toolbar."+key { return root }
                     for v in root.subviews { if let hit = find(v,key) { return hit } }
                     return nil
                 }
+                guard let button = find(root,"editor") as? NSButton,
+                      let priority = find(root,"priority") as? NSPopUpButton else { throw Failure(description:"director shortcuts missing") }
+                try require(bar.visibleItems?.contains(item) == true && !button.isHiddenOrHasHiddenAncestor,"director hidden")
+                priority.selectItem(withTitle:"Wow")
+                priority.sendAction(priority.action,to:priority.target)
+                try require(view.contextSettings.activeDirection?.profile == .wow,"priority lost")
+                priority.selectItem(at:0)
+                priority.sendAction(priority.action,to:priority.target)
+                if w == 850 {
+                    if let rep = root.bitmapImageRepForCachingDisplay(in:root.bounds) {
+                        root.cacheDisplay(in:root.bounds,to:rep)
+                        try rep.representation(using:.png,properties:[:])?.write(to:URL(fileURLWithPath:".build/director-row-850.png"))
+                    }
+                    button.performClick(nil)
+                    try await wait("compact sheet") { window.attachedSheet != nil }
+                    if let sheet = window.attachedSheet { window.endSheet(sheet) }
+                    try await Task.sleep(for:.milliseconds(300))
+                    continue
+                }
                 guard let detail = find(root,"detail") as? NSSlider, let creativity = find(root,"creativity") as? NSSlider,
-                      let menu = find(root,"profile") as? NSPopUpButton,let pencil = find(root,"editor") as? NSButton else {
+                      let menu = find(root,"profile") as? NSPopUpButton else {
                     throw Failure(description:"incomplete toolbar")
                 }
-                print("director frames",detail.frame,creativity.frame,menu.frame,pencil.frame)
+                print("director frames",detail.frame,creativity.frame,menu.frame,button.frame)
                 try require(detail.frame.height >= 18 && creativity.frame.height >= 18 &&
                             bar.visibleItems?.contains(item) == true,"toolbar size and visibility")
                 if let rep = root.bitmapImageRepForCachingDisplay(in:root.bounds) {
@@ -357,7 +413,7 @@ import QuartzCore
                     try require(view.contextSettings.activeDirection?.depth == 80+round && view.contextSettings.activeDirection?.creativity == 90+round,"toolbar lost value")
                 }
                 if w == 1440 {
-                    pencil.performClick(nil)
+                    button.performClick(nil)
                     try await wait("profile sheet") { window.attachedSheet != nil }
                     if let sheet = window.attachedSheet { window.endSheet(sheet) }
                     try await Task.sleep(for:.milliseconds(300))
@@ -472,7 +528,7 @@ import QuartzCore
                     editor.strength.integerValue = 150
                     let adjust = measure(editor.strength)
                     try require(editor.strengthLabel.stringValue == "150%","style preview")
-                    editor.section.selectedSegment = 3
+                    editor.section.selectedSegment = 0
                     let cameraCost = measure(editor.section)
                     editor.sheet.contentView?.layoutSubtreeIfNeeded()
                     try require(!editor.motion.isHiddenOrHasHiddenAncestor && editor.motion.selectedSegment == 2,"camera controls")

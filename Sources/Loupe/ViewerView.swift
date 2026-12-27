@@ -415,7 +415,7 @@ import UniformTypeIdentifiers
 
     var usesMontage: Bool {
         guard !contextSettings.isClassic else { return false }
-        return (MissionWorkspace.contextEditorEnabled && contextSettings.mode == 0 && contextSettings.detail.explores
+        return (directorEnabled && contextSettings.mode == 0 && contextSettings.detail.explores
             && session.smartZoom.mode != .off) || montageOptions.panels != 1 || activeMontageOptions.flow || (cinemaEnabled && explicitMontage != nil)
     }
 
@@ -693,7 +693,7 @@ import UniformTypeIdentifiers
     // its texture arrives after the wheel event has returned.
     private var singleWheelOrigin:URL?
     private var wheelControlsSingle:Bool {
-        MissionWorkspace.contextEditorEnabled && contextSettings.mode == 0 &&
+        directorEnabled && contextSettings.mode == 0 &&
         session.smartZoom.mode != .off && usesMontage
     }
     private func beginSingleWheelStep(continuous: Bool = false) {
@@ -704,7 +704,7 @@ import UniformTypeIdentifiers
     }
 
     func singleCaption(_ sample: MontageReadout) -> DirectorCaption? {
-        guard contextSettings.mode == 0, session.entry?.url == session.playlist?.current,
+        guard directorEnabled, contextSettings.mode == 0, session.entry?.url == session.playlist?.current,
               sample.playing || sample.panels > 1 || sample.beat != nil || montage.singleFrames.count > 1 else { return nil }
         let event = singleEvent?.0
         let stage = event?.stage ?? sample.sequence?.capitalized ?? "Montage"
@@ -714,7 +714,7 @@ import UniformTypeIdentifiers
     }
 
     private func reportSingle() {
-        guard contextSettings.mode == 0 else { return }
+        guard directorEnabled, contextSettings.mode == 0 else { return }
         guard let list = session.playlist, montage.owner == list.current, !montage.singleFrames.isEmpty
         else { publishContext(nil); return }
         let guardReport = montage.guardReport
@@ -744,7 +744,7 @@ import UniformTypeIdentifiers
     }
 
     private func prepareMontage(eligible: Bool) {
-        defer { if MissionWorkspace.contextEditorEnabled { reportSingle() } }
+        defer { if directorEnabled { reportSingle() } }
         if !cinemaEnabled || explicitMontage != session.entry?.url { explicitMontage = nil }
         let view = session.transform
         guard usesMontage, eligible, let visit = session.cinematicVisit,
@@ -764,10 +764,10 @@ import UniformTypeIdentifiers
         let url = visit.url
         montage.configure(url: url, view: view, smart: session.smartZoom.mode != .off, options: activeMontageOptions,
                           camera: cinematicConfiguration,
-                          detail: MissionWorkspace.contextEditorEnabled && contextSettings.mode == 0 ? contextSettings.detail : nil,
+                          detail: directorEnabled && contextSettings.mode == 0 ? contextSettings.detail : nil,
                           coverage: contextSettings.mode == 0 ? contextSettings.coverage : nil,
                           guardLimit:detailLimit, quality: singleEvent?.1.quality, foreground:singleEvent?.1.instances,
-                          nativeLosses: contextSettings.mode == 0 && MissionWorkspace.contextEditorEnabled
+                          nativeLosses: contextSettings.mode == 0 && directorEnabled
                               ? session.playlist.map { eventIndex.singleQuality($0,cache:session.cache) } ?? [] : [],
                           boxes: { session.subjectBoxes(url) }, analyze: montageScene)
         if let origin = singleWheelOrigin, origin != url, session.playlist?.current == url {
@@ -852,7 +852,12 @@ import UniformTypeIdentifiers
     }
 
     /// `resampling`: the window's filters (loupe.conf with its folder's values on top).
-    init(session: ViewerSession, resampling: ResampleSettings) {
+    init(session: ViewerSession, resampling: ResampleSettings,
+         directorEnabled: Bool = MissionWorkspace.contextEditorEnabled) {
+        self.directorEnabled = directorEnabled
+        contextSettings = directorEnabled ? ContextSettings.load(from: Settings.effectPreferences) : ContextSettings()
+        pendingContextRestore = directorEnabled
+        lastContextMode = directorEnabled ? ContextSettings.preferredMode(in: Settings.effectPreferences) : 0
         self.session = session
         super.init(frame: .zero)
         session.smartZoomMagnification = montageOptions.tuning.zoom
@@ -976,8 +981,8 @@ import UniformTypeIdentifiers
     var contextChanged: ((Int) -> Void)?
     var contextOptionsChanged: (() -> Void)?
     var contextReportChanged: ((ContextReadout?) -> Void)?
-    private(set) var contextSettings = !MissionWorkspace.contextEditorEnabled
-        ? ContextSettings() : ContextSettings.load(from:Settings.effectPreferences)
+    private let directorEnabled: Bool
+    private(set) var contextSettings: ContextSettings
     private(set) var contextReport: ContextReadout?
     var contextMultipleSets: Bool { contextCanvas?.multipleSets == true }
     var contextEditTitle: String { contextMultipleSets ? "Compilation" : "Story" }
@@ -995,10 +1000,10 @@ import UniformTypeIdentifiers
     }
 
     var onContextPreference: (() -> Void)?
-    private var lastContextMode = ContextSettings.preferredMode(in: Settings.effectPreferences)
+    private var lastContextMode: Int
 
     func syncContextPreferences() {
-        guard MissionWorkspace.contextEditorEnabled else { return }
+        guard directorEnabled else { return }
         let defaults = Settings.effectPreferences
         var next = ContextSettings.load(from: defaults)
         next.stages = contextSettings.stages
@@ -1013,7 +1018,7 @@ import UniformTypeIdentifiers
     }
 
     func configureContext(_ settings: ContextSettings, remember: Bool = true) {
-        guard settings != contextSettings else { return }
+        guard directorEnabled, settings != contextSettings else { return }
         let switching = settings.mode != contextSettings.mode
         let geometryChanged = settings.direction != contextSettings.direction
             || settings.referenceDirector != contextSettings.referenceDirector
@@ -1027,7 +1032,7 @@ import UniformTypeIdentifiers
         let preferencesChanged = playbackChanged || guardChanged || geometryChanged || shapeChanged || replayChanged
         let timelineChanged = geometryChanged || replayChanged || settings.stages != contextSettings.stages
         contextSettings = settings
-        if remember && preferencesChanged && MissionWorkspace.contextEditorEnabled {
+        if remember && preferencesChanged {
             settings.save(to:Settings.effectPreferences)
             if !switching { onContextPreference?() }
         }
@@ -1075,7 +1080,7 @@ import UniformTypeIdentifiers
     }
 
     func invalidateEventMap() {
-        guard MissionWorkspace.contextEditorEnabled else { return }
+        guard directorEnabled else { return }
         eventIndex.reset()
         contextCanvas?.profileChanged()
     }
@@ -1284,14 +1289,15 @@ import UniformTypeIdentifiers
         renderLoop.update(pages:pages,transform:view,photoOwner:owner,replacing:transition,phrase:request)
     }
 
-    private var pendingContextRestore = MissionWorkspace.contextEditorEnabled
+    private var pendingContextRestore: Bool
 
     func setPhotoContext(_ index: Int, remember:Bool = true) {
+        guard directorEnabled else { return }
         // Closing the last photo or temporarily leaving for another media
         // type must not consume the preference for the next photo.
-        pendingContextRestore = MissionWorkspace.contextEditorEnabled && (session.playlist == nil ||
-            (!remember && session.playlist.map { !Playlist.imageExtensions.contains($0.current.pathExtension.lowercased()) } == true))
-        if remember, MissionWorkspace.contextEditorEnabled {
+        pendingContextRestore = session.playlist == nil ||
+            (!remember && session.playlist.map { !Playlist.imageExtensions.contains($0.current.pathExtension.lowercased()) } == true)
+        if remember {
             lastContextMode = index
             ContextSettings.rememberMode(index,in:Settings.effectPreferences)
             onContextPreference?()
@@ -1355,7 +1361,7 @@ import UniformTypeIdentifiers
                 contextCanvas?.pause()
             }
         }
-        if MissionWorkspace.contextEditorEnabled, !contextSettings.usesSequence {
+        if directorEnabled, !contextSettings.usesSequence {
             session.syncSingleColorSource()
             if let list = session.playlist, session.smartZoom.mode != .off,
                list.current.isFileURL, session.entry?.url == list.current, window?.isVisible == true {
@@ -4309,7 +4315,7 @@ import UniformTypeIdentifiers
         case .cycleStepPan, .saveStepPan, .cycleZoomAnchor, .saveZoomAnchor, .toggleZoomSet, .cycleSubjectTarget,
              .cycleDetectorMode, .saveDetectorSize:
             return onZoomKey?(action) ?? false
-        case .nextTarget, .previousTarget, .previousDetectorMode: return onZoomKey?(action) ?? false
+        case .previousDetectorMode: return onZoomKey?(action) ?? false
         case .screenShare:
             // The zoom on screen becomes a free one, whose share of the screen the folder now keeps.
             session.subjectZoom = false

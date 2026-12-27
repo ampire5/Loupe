@@ -82,6 +82,7 @@ import UniformTypeIdentifiers
     func setContextSources(_ indices: [Int], space:CGColorSpace?, images:[TiledImage] = []) {
         let listing = indices.isEmpty ? nil : playlist?.listingID
         guard indices != contextIndices || space != contextSpace || listing != contextListing else { return }
+        let changedMode = contextListing != listing
         contextListing = listing
         let urls = Set(indices.compactMap { i -> URL? in
             guard let list = playlist, list.files.indices.contains(i) else { return nil }
@@ -98,6 +99,7 @@ import UniformTypeIdentifiers
         contextIndices = indices
         contextURLs = urls
         contextSpace = space
+        if changedMode { sendFocus() }
         sendColorPlan()
         if playlist?.isSourceOrdered != true { sendThumbnailRequest() }
     }
@@ -1816,11 +1818,13 @@ import UniformTypeIdentifiers
         let needsFull = needsFull()
         lastNeedsFull = needsFull
         let pages = spread.focus(current: list.index)
-        let focus = CacheFocus(count: list.files.count, current: list.index, direction: direction, dwelling: dwelling,
+        var focus = CacheFocus(count: list.files.count, current: list.index, direction: direction, dwelling: dwelling,
                                needsFull: needsFull, screen: screenSize, previous: previousIndex,
                                scrubbing: isScrubbing, appliesOrientation: appliesOrientation, opened: opened,
                                companion: pages.companion, step: pages.step,
                                previousCompanion: spread.previousCompanion(of: previousIndex))
+        focus.panelPlayback = contextListing == list.listingID && !contextIndices.isEmpty &&
+            list.current.pathExtension.lowercased() == "jxl" && pages.companion == nil
         guard focus != sentFocus || list.files != sentFiles else { return }
         sentFocus = focus
         sentFiles = list.files
@@ -1829,7 +1833,7 @@ import UniformTypeIdentifiers
                      + (focus.previous.map { " prev \($0 + 1)" } ?? "") + (focus.scrubbing ? " scrubbing" : "")
                      + (focus.opened ? " opened" : "") + (focus.companion.map { " pair \($0 + 1)" } ?? ""))
         let files = list.files, cache = self.cache, id = cacheID
-        enqueue { await cache.setFocus(id, files: files, focus: focus) }
+        enqueue { [focus] in await cache.setFocus(id, files: files, focus: focus) }
     }
 
     /// Tells the thumbnail store this window's playlist, position, visible cells, key status and recency when any of

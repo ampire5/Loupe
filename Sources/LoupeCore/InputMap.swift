@@ -9,8 +9,6 @@ public struct InputMap: Sendable, Equatable {
         (.panel, .wheel, .add(key: "auto-color-strength", step: 0.05)),
         (.middle, .tap, .action(.toggleFitActual)),
         (.middle, .withRight, .action(.fitWidth)),
-        (.back, .tap, .action(.previousTarget)),
-        (.forward, .tap, .action(.nextTarget)),
         (.back, .withRight, .action(.previousDetectorMode)),
         (.forward, .withRight, .action(.cycleDetectorMode)),
         (.right, .wheel, .action(.nextFolder)),
@@ -26,6 +24,18 @@ public struct InputMap: Sendable, Equatable {
     public let keys: KeyMap
     /// Whether an unmodified Space still comes from the built-in layout.
     public let usesDefaultSpace: Bool
+    private let ignored: Set<MouseInput>
+
+    public func readerMouse(_ button: MouseButton, _ kind: PressKind) -> InputAction? {
+        if let binding = mouse(button, kind) { return binding }
+        guard kind == .tap, !ignored.contains(MouseInput(button: button, kind: kind)) else { return nil }
+        switch button {
+        case .back: return .action(.previous)
+        case .forward: return .action(.next)
+        default: return nil
+        }
+    }
+
     private let buttons: [MouseInput: InputAction]
 
     struct MouseInput: Hashable, Sendable {
@@ -58,6 +68,7 @@ public struct InputMap: Sendable, Equatable {
         }
         var buttons = Dictionary(uniqueKeysWithValues: Self.standardMouse.map { (MouseInput(button: $0.0, kind: $0.1), $0.2) })
         for (input, file) in merged.fileButtons { buttons[input] = file.input == .ignore ? nil : file.input }
+        ignored = Set(merged.fileButtons.filter { $0.value.input == .ignore }.keys)
         self.buttons = buttons
     }
 

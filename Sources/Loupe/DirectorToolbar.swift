@@ -16,7 +16,7 @@ import AppKit
 }
 
 @MainActor final class DirectorToolbar:NSObject, NSMenuDelegate {
-    enum Parameter { case detail, creativity }
+    enum Parameter { case detail, creativity, priority }
     var change:((Parameter,Int)->Void)?
     var profiles:(()->[String])?
     var selectProfile:((String)->Void)?
@@ -25,13 +25,15 @@ import AppKit
     let detail = DirectorSlider()
     let creativity = DirectorSlider()
     let profile = NSPopUpButton()
-    let pencil = NSButton()
+    let editor = NSButton()
+    let priority = NSPopUpButton()
+    private var compact = false
     private let depthLabel = NSTextField(labelWithString:"")
     private let creativeLabel = NSTextField(labelWithString:"")
     private let depthGroup = NSStackView()
     private let creativeGroup = NSStackView()
     private var sliderWidths = [NSLayoutConstraint]()
-    private var titleWidths = [NSLayoutConstraint]()
+
     private var activeName = ""
     private var directed = false
     private var hasPhoto = false
@@ -55,10 +57,9 @@ import AppKit
                 guard let self, let slider else { return }
                 changed(slider)
             }
-            let name = NSTextField(labelWithString:title)
-            name.font = .systemFont(ofSize:12,weight:.medium)
-            name.setContentCompressionResistancePriority(.required,for:.horizontal)
-            titleWidths.append(name.widthAnchor.constraint(equalToConstant:72))
+            let name = NSImageView()
+            name.image = NSImage(systemSymbolName:slider === detail ? "square.stack.3d.up" : "wand.and.stars",accessibilityDescription:title)
+            name.contentTintColor = .secondaryLabelColor
             label.font = .monospacedDigitSystemFont(ofSize:12,weight:.medium)
             label.alignment = .right
             label.setAccessibilityElement(false)
@@ -72,7 +73,6 @@ import AppKit
             let width = slider.widthAnchor.constraint(equalToConstant:112)
             sliderWidths.append(width)
             width.isActive = true
-            row.addArrangedSubview(group)
         }
         detail.toolTip = "Detail · Explore more views before moving on"
         creativity.toolTip = "Creativity · Vary combinations, series and framing"
@@ -87,36 +87,56 @@ import AppKit
         profile.action = #selector(choose)
         profile.widthAnchor.constraint(equalToConstant:116).isActive = true
         profile.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
-        pencil.image = NSImage(systemSymbolName:"pencil",accessibilityDescription:"Edit director profile")
-        pencil.imagePosition = .imageOnly
-        pencil.isBordered = false
-        pencil.widthAnchor.constraint(equalToConstant:26).isActive = true
-        pencil.heightAnchor.constraint(equalToConstant:24).isActive = true
-        pencil.identifier = .init("context.toolbar.editor")
-        pencil.setAccessibilityLabel("Edit director profile")
-        pencil.toolTip = "Edit director profile"
-        pencil.target = self
-        pencil.action = #selector(openEditor)
-        let names = NSStackView(views:[profile,pencil])
-        names.spacing = 3
-        row.addArrangedSubview(names)
+        priority.identifier = .init("context.toolbar.priority")
+        priority.addItems(withTitles:ContextSettings.Direction.Profile.allCases.map(\.rawValue))
+        priority.item(at:0)?.title = "Default"
+        priority.lastItem?.image = NSImage(systemSymbolName:"sparkles",accessibilityDescription:nil)
+        priority.setAccessibilityLabel("Director priority")
+        priority.toolTip = "Director priority · Wow favors striking shots over variety"
+        priority.target = self
+        priority.action = #selector(choosePriority)
+        priority.widthAnchor.constraint(equalToConstant:110).isActive = true
+        editor.image = NSImage(systemSymbolName:"slider.horizontal.3",accessibilityDescription:nil)
+        editor.title = "Director"
+        editor.imagePosition = .imageLeading
+        editor.bezelStyle = .toolbar
+        editor.isBordered = false
+        editor.widthAnchor.constraint(greaterThanOrEqualToConstant:86).isActive = true
+        editor.heightAnchor.constraint(equalToConstant:24).isActive = true
+        editor.identifier = .init("context.toolbar.editor")
+        editor.setAccessibilityLabel("Edit director profile")
+        editor.toolTip = "Director · Camera, pace, framing, subjects and techniques"
+        editor.target = self
+        editor.action = #selector(openEditor)
+        row.addArrangedSubview(editor)
+        row.addArrangedSubview(priority)
+        row.addArrangedSubview(depthGroup)
+        row.addArrangedSubview(creativeGroup)
+        row.addArrangedSubview(profile)
         update(settings,name:"Vision")
     }
 
     func layout(compact:Bool, wide:Bool) {
-        let width:CGFloat = compact ? 174 : wide ? 124 : 90
-        guard sliderWidths.first?.constant != width else { return }
-        row.orientation = compact ? .vertical : .horizontal
-        row.alignment = compact ? .leading : .centerY
-        row.spacing = compact ? 10 : 14
-        for constraint in sliderWidths { constraint.constant = width }
-        for constraint in titleWidths { constraint.isActive = compact }
+        self.compact = compact
+        row.spacing = wide ? 10 : 6
+        for constraint in sliderWidths { constraint.constant = wide ? 108 : 74 }
+        updateVisibility()
     }
+
+    private func updateVisibility() {
+        depthGroup.isHidden = settings.isClassic || (compact && directed)
+        creativeGroup.isHidden = compact || !directed
+        priority.isHidden = !directed
+        editor.isHidden = !directed
+    }
+
+    @objc private func choosePriority() { change?(.priority,priority.indexOfSelectedItem) }
 
     func enable(_ value:Bool) {
         hasPhoto = value
         profile.isEnabled = value
-        pencil.isEnabled = value
+        priority.isEnabled = value && directed
+        editor.isEnabled = value && directed
         detail.isEnabled = value && !settings.isClassic
         creativity.isEnabled = value && directed
     }
@@ -131,9 +151,8 @@ import AppKit
         settings = value
         let options = value.activeDirection
         directed = options != nil
-        depthGroup.isHidden = value.isClassic
-        creativeGroup.isHidden = !directed
-        pencil.isHidden = !directed
+        updateVisibility()
+        if let options { priority.selectItem(at:ContextSettings.Direction.Profile.allCases.firstIndex(of:options.profile) ?? 0) }
         if !detail.dragging {
             detail.allowsTickMarkValuesOnly = false
             detail.numberOfTickMarks = directed ? 0 : ContextSettings.Detail.allCases.count
@@ -183,6 +202,9 @@ extension ContextSettings {
             // so a Window change cannot overwrite the independent Story policy.
             var options = direction ?? inheritedDirection
             switch parameter {
+            case .priority:
+                guard Direction.Profile.allCases.indices.contains(value) else { return }
+                options.profile = Direction.Profile.allCases[value]
             case .detail: options.depth = min(100,max(0,value))
             case .creativity: options.creativity = min(100,max(0,value))
             }

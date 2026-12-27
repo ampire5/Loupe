@@ -26,6 +26,54 @@ extension ContextReplayTests {
                 print("RHYTHM",set,story ? "story" : "window",tag,starts.count,loud.count)
             }
         }
+        if trace {
+            let cues:[Plan.CameraCue] = [.establish,.detail,.approach,.withdraw,.push,.sustain,.pull,.rest]
+            let counts = cues.map { cue in pages.filter { $0.cameraCue == cue }.count }
+            var projected = 0
+            for page in pages where page.cameraTopic != nil && page.cameraCue != .rest {
+                let shot = plan.shots[page.lead]
+                guard let size = shot.nativeSize else { continue }
+                let fit = min(screen.width/size.width,screen.height/size.height)
+                let w = screen.width/(fit*size.width), h = screen.height/(fit*size.height)
+                let full = CGRect(x:(1-w)/2,y:(1-h)/2,width:w,height:h)
+                if let route = plan.cameraRoute(page,from:full,pixels:screen,image:size,motion:.explore,nativeLoss:{ _ in nil }) {
+                    projected += 1
+                    #expect(route.crop(at:1) == route.focus)
+                    if page.cameraCue == .pull { #expect(route.focus == full) }
+                }
+            }
+            print("CAMERA",set,story ? "story" : "window",depth,pages.count,counts,projected)
+        }
+        if plan.direction?.profile == .wow {
+            let stars = pages.filter { $0.spotlight != nil }
+            print("WOW",set,story ? "story" : "window",depth,pages.count,stars.count,
+                  stars.filter { $0.episode != nil }.count,stars.filter { $0.cameraCue == .approach }.count,
+                  Int((stars.reduce(0.0) { $0+($1.episode?.extra ?? 0.85) }*100).rounded()))
+            #expect(stars.allSatisfy { !$0.replay && ($0.episode == nil || $0.episode?.role == .peak) })
+        }
+        let openings = pages.indices.filter { pages[$0].episode?.step == 1 }
+        let episodes = openings.compactMap { pages[$0].episode }
+        let links = pages.compactMap { $0.phrase?.continuity }
+        print("CONTINUITY",set,story ? "story" : "window",depth,
+              episodes.filter { $0.returnGap != nil }.count,
+              episodes.filter { $0.rhythm == .calm }.count,
+              episodes.filter { $0.rhythm == .flowing }.count,
+              episodes.filter { $0.rhythm == .brisk }.count,
+              links.count,links.filter { $0 != "Screen position" }.count)
+        var coveredSteps = 0
+        for start in openings {
+            guard let episode = pages[start].episode else { continue }
+            let span = pages[start...].prefix(episode.count)
+            coveredSteps += span.count
+            #expect(span.last?.episode?.role == .release)
+            #expect(span.filter { $0.episode?.role == .peak }.count == 1)
+            #expect(span.allSatisfy { $0.episode?.topic == episode.topic })
+            #expect((15...30).contains(episode.seconds))
+            let seconds = span.reduce(0.0) { $0+plan.readingTime($1,story:story) }
+            #expect(abs(seconds-episode.seconds) < 0.001)
+        }
+        print("EPISODES",set,story ? "story" : "window",depth,openings.count,coveredSteps,pages.count,
+              openings.map { Int((100*pages[$0].episode!.seconds).rounded()) })
         let ledger = plan.attentionLedger(pages,story:story)
         let total = ledger.values.reduce(0.0) { $0+$1.screenSeconds }
         let nominal = pages.reduce(0.0) { $0+plan.readingTime($1,story:story) }
@@ -59,9 +107,7 @@ extension ContextReplayTests {
                 print("PHRASE",set,story ? "story" : "window",depth,step+1,phrase.kind.rawValue.replacingOccurrences(of:" ",with:"_"),phrase.stage,phrase.length,phrase.held,phrase.gap,page.layout.rawValue)
             }
             var geometry = [String]()
-            let slots = page.spread?.slots(screen) ?? page.layout.slots(page.panels,size:screen) ??
-                SequenceLab.slots(count:page.panels.count,size:screen,share:page.leadShare,
-                                  fraction:1,nested:false,columns:page.columns)
+            let slots = plan.planningSlots(page,screen:screen,story:story)
             #expect(slots.count == page.panels.count)
             for (j,key) in page.panels.enumerated() where slots.indices.contains(j) {
                 let id = Plan.source(key), shot = plan.shots[id], slot = slots[j]
@@ -117,6 +163,9 @@ extension ContextReplayTests {
                 // Only fixed diagnostic labels, no private detector vocabulary.
                 let reason = [page.framingScore?.summary,page.skippedDetail.map { "Skipped · "+$0 }]
                     .compactMap { $0 }.joined(separator:" / ")
+                print("SHOT",set,story ? "story" : "window",depth,step+1,
+                      Int(1000*plan.readingTime(page,story:story)),page.quietStep ? 1 : 0,
+                      page.spotlight ?? 0,page.episode?.role.rawValue ?? "-",page.layout.rawValue)
                 print("VIEW",set,story ? "story" : "window",depth,page.lead+1,step+1,
                       page.directorStyle.rawValue,geometry.joined(separator:"|"),reason.isEmpty ? "Draft" : reason)
             }

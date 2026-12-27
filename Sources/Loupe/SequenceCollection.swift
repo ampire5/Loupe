@@ -40,13 +40,13 @@ extension SequenceLabPlan {
         let contrast:Bool
     }
 
-    // Presence still protects adjacent repeats. Fatigue instead spends one
-    // unit per page across all sources, in proportion to visible cell area.
+    // Keep area credit and elapsed exposure in separate units.
     struct CollectionHistory {
         var pages = [Set<Int>]()
         var topics = [String?]()
         var leads = [Int]()
         private var shares = [[Int:Double]]()
+        private var durations = [Double]()
         mutating func record(_ group:ArraySlice<Beat>, reach:Int, plan:SequenceLabPlan, story:Bool) {
             if let id = group.first?.lead { leads.append(id) }
             for page in group {
@@ -57,11 +57,13 @@ extension SequenceLabPlan {
                     usage[SequenceLabPlan.source(key),default:0] += weight
                 }
                 shares.append(usage)
+                durations.append(plan.readingTime(page,story:story,hold:plan.plannedHold))
                 pages.append(page.sourceSet)
                 topics.append(page.theme)
             }
             if leads.count > reach { leads.removeFirst(leads.count-reach) }
             if pages.count > reach {
+                durations.removeFirst(pages.count-reach)
                 shares.removeFirst(pages.count-reach)
                 topics.removeFirst(pages.count-reach)
                 pages.removeFirst(pages.count-reach)
@@ -72,6 +74,9 @@ extension SequenceLabPlan {
                 if depth < 85 || i == pages.count-1 || !topics.indices.contains(i) || topics[i] == topic { return false }
             }
             return true
+        }
+        func seconds(_ id:Int) -> Double {
+            zip(shares,durations).reduce(0) { $0+($1.0[id] ?? 0)*$1.1 }
         }
         func exposure(_ id:Int) -> Double { shares.reduce(0) { $0 + ($1[id] ?? 0) } }
     }
@@ -135,7 +140,7 @@ extension SequenceLabPlan {
             for j in partners {
                 guard let match = evidence(j).first(where:{ $0.key == topic.key }) else { continue }
                 let contrast = match.close != topic.close || match.interaction != topic.interaction
-                let frequency = history.exposure(j)
+                let frequency = useShotSearch ? history.seconds(j)/3 : history.exposure(j)
                 var visual = 0
                 if let a = lead.visual, let b = shots[j].visual {
                     let pair = a.similarity(b,theme:topic.key)
@@ -152,7 +157,7 @@ extension SequenceLabPlan {
             }
             peers.sort { $0.merit == $1.merit ? $0.id > $1.id : $0.merit > $1.merit }
             let uses = history.topics.filter { $0 == topic.key }.count
-            let fatigue = uses * (options.profile == .variety ? 160 : 65)
+            let fatigue = uses * (options.profile == .variety ? 160 : options.profile == .wow ? 20 : 65)
             for count in [2,1] where peers.count >= count {
                 // If the strongest grouping has already appeared, try the
                 // next partner without granting another vote to the lead.
@@ -162,7 +167,8 @@ extension SequenceLabPlan {
                     let sources = Set(ids)
                     guard history.allows(sources,topic:topic.key,depth:depth), !group.contains(where:{ $0.sourceSet == sources }) else { continue }
                     let strength = min(650,topic.score) + chosen.reduce(0) { $0+$1.merit }/count
-                    let cost = (depth >= 95 ? 75 : 100)*max(0,group.count-1) + Int((65*history.exposure(id)).rounded())
+                    let attention = useShotSearch ? history.seconds(id)/3 : history.exposure(id)
+                    let cost = (depth >= 95 ? 75 : 100)*max(0,group.count-1) + Int((65*attention).rounded())
                     let style:DirectorPolicy.Style = count == 2 ? .angles : (chosen.contains(where:{ $0.contrast }) ? .dialogue : .rhyme)
                     var preference = policy.weight(style)
                     // A pair can have several functions. Reward a compatible
@@ -179,7 +185,10 @@ extension SequenceLabPlan {
                     }
                     guard preference > 0 else { continue }
                     let triple = count == 2 ? 3*creative-185 + (policy.triples ? 165 : 0) : 0
-                    let score = strength - fatigue - cost + triple + 3*(preference-100)
+                    // A weaker third panel should not shrink two strong ones.
+                    let layoutBonus = options.profile == .wow && !policy.triples ? min(0,triple) : triple
+                    let learned = useShotSearch ? taste.panelBonus(count+1) : 0
+                    let score = strength - fatigue - cost + layoutBonus + 3*(preference-100) + learned
                     if score >= 925-4*creative-3*depth, score > (winner?.score ?? 0) {
                         winner = CollectionChoice(score:score,key:topic.key,ids:ids,contrast:chosen.contains(where:{ $0.contrast }))
                     }

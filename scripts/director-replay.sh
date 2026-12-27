@@ -11,7 +11,7 @@ export LOUPE_SOLO_AUDIT=1
 run_matrix() {
     swift test --jobs 4 --no-parallel --triple "$DEPS_TRIPLE" "$@" \
         --filter ContextReplayTests.compositions |
-        awk '/^(SOLO|SOLO_MOTION|RUN|RHYTHM|DEPTH|REPEATS|ADJACENT|PHRASE|ATTENTION|VIEW) / {print} /✘|error:/ {print > "/dev/stderr"}'
+        awk '/^(SOLO|SOLO_MOTION|RUN|WOW|EPISODES|CONTINUITY|CAMERA|RHYTHM|DEPTH|REPEATS|ADJACENT|PHRASE|ATTENTION|VIEW|SHOT|SEARCH|FEATURES|PLAN_TIME) / {print} /✘|error:/ {print > "/dev/stderr"}'
 }
 export LOUPE_DEPTH_AUDIT=1 LOUPE_TRACE_VIEWS=1
 run_matrix

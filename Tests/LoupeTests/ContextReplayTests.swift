@@ -36,6 +36,14 @@ import LoupeRender
         let motion = try PhraseMotionBench.make(env)
         defer { motion?.close() }
         #endif
+        // Read the same stamp-checked descriptors as the live planner. A
+        // missing entry may be inferred from the local preview in memory.
+        let features = env["LOUPE_FEATURE_REPLAY"] == "1"
+        if features {
+            try db.run("ATTACH DATABASE ? AS visual",[.text("file:"+path+".director-v1?mode=ro")])
+        }
+        let previews = try env["LOUPE_FILL_PREVIEWS"].map { try SQLiteConnection(path:$0,pragmas:[],readOnly:true) }
+        let analyzer = ForegroundAnalyzer()
         for (n,folder) in folders.enumerated() {
             var rows = [(Int64,String,CGSize,SubjectBoxes?)]()
             try db.query("""
@@ -83,6 +91,22 @@ import LoupeRender
             var singleActions = Set<Int>()
             var shots = [SequenceLabPlan.Shot]()
             for (i,row) in rows.enumerated() {
+                var vector:Data?
+                if features {
+                    try db.query("""
+                        SELECT payload FROM visual.vectors v JOIN files f ON v.id=f.id
+                        WHERE f.id=? AND v.catalog=(SELECT value FROM meta WHERE key='catalog_id')
+                        AND v.size=f.size AND v.mtime=f.mtime AND length(payload)=?
+                        """,[.int(row.0),.int(Int64(DirectorGrid.length))]) { vector = $0.blob(0) }
+                }
+                if let previews, instances[i] == nil || vector == nil {
+                    var jpeg:Data?
+                    try previews.query("SELECT jpeg FROM thumbs WHERE file_id=?",[.int(row.0)]) { jpeg = $0.blob(0) }
+                    if let jpeg {
+                        if instances[i] == nil, let mask = await analyzer.analyze(jpeg) { instances[i] = ForegroundMap(mask) }
+                        if features && vector == nil { vector = try? await DirectorEncoder.shared.encode(jpeg) }
+                    }
+                }
                 var cues = [CameraAction]()
                 try db.query("SELECT provider,label,score FROM library_scores WHERE file_id=? AND score>=0.5 ORDER BY score DESC,label,provider",[.int(row.0)]) { r in
                     if let action = actions.first(where:{ $0.provider == r.text(0) && $0.label == r.text(1) }) {
@@ -101,6 +125,8 @@ import LoupeRender
                    cues.contains(where:{ $0.subject.rawValue == action && !$0.subject.isCombination }) {
                     singleActions.insert(i)
                 }
+                if env["LOUPE_LEGACY_EDIT"] == "1" { shots[i].regions.removeAll() }
+                if let vector { shots[i].sampleVisual(DirectorGrid(bytes:vector),boxes:boxes[row.0]) }
                 shots[i].setForeground(instances[i])
             }
             print("CONTOURS",n+1,shots.count,shots.filter { !$0.outlines.isEmpty }.count,
@@ -121,6 +147,8 @@ import LoupeRender
             }
             print("QUALITY",n+1,maps.count,changed,improved,strong)
             var plan = SequenceLabPlan(shots:shots)
+            plan.useShotSearch = env["LOUPE_LEGACY_EDIT"] != "1"
+            print("FEATURES",n,shots.filter { $0.visual != nil }.count,instances.count)
             plan.screenPixels = size
             plan.viewport = CGSize(width:size.width/2,height:size.height/2)
             plan.emphasis = camera.emphasis
@@ -167,8 +195,10 @@ import LoupeRender
                     settings.mode = story ? 2 : 1
                     guard let options = settings.activeDirection else { continue }
                     if env["LOUPE_DEPTH_AUDIT"] != nil {
-                        for depth in [40,70,85,100] {
+                        for depth in env["LOUPE_STUDY_ONLY"] == "1" ? [100] : [40,70,85,100] {
+                            let start = ContinuousClock.now
                             var choice = options
+                            if env["LOUPE_WOW_AUDIT"] != nil { choice.profile = .wow }
                             choice.depth = depth
                             plan.direction = choice
                             let edit:[SequenceLabPlan.Beat]
@@ -178,6 +208,7 @@ import LoupeRender
                                 let script = try await plan.windowScript(anchors:0..<shots.count,width:width,limit:limit,detail:choice.detail)
                                 edit = script.keys.sorted().flatMap { script[$0] ?? [] }
                             }
+                            print("PLAN_TIME",n,story,depth,start.duration(to:.now))
                             if let motion {
                                 if depth == 100 {
                                     try await motion.run(plan,edit,set:n,story:story,names:rows.map { $0.1 })
@@ -191,6 +222,7 @@ import LoupeRender
                     let keys = Set(shots.flatMap { Array($0.subjects.keys) + Array($0.closeSubjects.keys) })
                     for rate in DirectorPolicy.Solo.allCases {
                         var choice = options
+                        if env["LOUPE_WOW_AUDIT"] != nil { choice.profile = .wow }
                         var policy = options.policy
                         policy.solo = Dictionary(uniqueKeysWithValues:keys.map { ($0,rate) })
                         choice.editing = policy

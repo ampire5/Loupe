@@ -336,7 +336,7 @@ import LoupeRender
         }
         for round in 1...5 {
             measured("mode-\(round)") { controller.viewerView.debugPerform(.toggleSmartZoom) }
-            measured("group-\(round)") { controller.viewerView.debugPerform(.nextTarget) }
+            measured("group-\(round)") { controller.viewerView.applySmartZoom(cycleGroup: true) }
             measured("margin-\(round)") {
                 margin.doubleValue = round.isMultiple(of: 2) ? 8 : 10
                 margin.sendAction(margin.action, to: margin.target)

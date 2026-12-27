@@ -379,7 +379,7 @@ public final class TileRenderer {
                 rect: SIMD4(Float(rect.minX), Float(rect.minY), Float(rect.width), Float(rect.height)),
                 source: SIMD4(Float(crop.minX), Float(crop.minY), Float(crop.width), Float(crop.height)),
                 extent: frame.orientedExtent, levelSize: SIMD2(Float(levelSize.width), Float(levelSize.height)),
-                orient: frame.orient, shift: frame.shift, columns: UInt32(frame.columns), pad: panel.mirrorImage ? 1 : 0,
+                orient: frame.orient, shift: frame.shift, columns: UInt32(frame.columns), pad: panel.mirrorImage ? 0x80000000 : 0,
                 backdrop: transparencyParams(frame), grain: grain)
             uniforms.append(data)
             frames.append(frame)
@@ -434,7 +434,8 @@ public final class TileRenderer {
             var words = 0
             for (i,map) in previewMasks.enumerated() {
                 guard let map else { continue }
-                uniforms[i].pad = UInt32(words << 8 | map.count)
+                // Bit 31 belongs to image reflection, independent of preview metadata.
+                uniforms[i].pad |= UInt32(words << 8 | map.count)
                 words += map.bits.count/4
             }
             encoder.setFragmentBuffer(buffer,offset:0,index:5)

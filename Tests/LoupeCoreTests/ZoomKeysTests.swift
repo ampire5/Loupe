@@ -99,7 +99,7 @@ import Testing
     #expect(ZoomKeys.toggledTarget(c) == "face,person,object,saliency")
     #expect(ZoomKeys.toast(target: "object,saliency") == "Zoom to: an object · tab")
     #expect(Config.zoomFolderKeys.contains("subject-target"))
-    #expect(KeyMap.standard.action(keyCode: 5, character: "g", modifiers: .option, isRepeat: false) == .cycleSubjectTarget)
+    #expect(KeyMap.standard.action(keyCode: 5, character: "g", modifiers: .option, isRepeat: false) == nil)
 }
 
 // The zoom keys and the zoom menu choose for the tab (owner, 2026-10-28): the tab's values over the folder's, until the

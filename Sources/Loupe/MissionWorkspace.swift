@@ -1,14 +1,24 @@
 import AppKit
 import LoupeCore
+import LoupeDirector
 
 /// All application windows use logical sessions. Lab and probe builds may use a separate state profile.
 enum MissionWorkspace {
     static let usesReleaseProfile = Bundle.main.object(forInfoDictionaryKey: "LoupeNavigationRC") as? Bool
         ?? (Bundle.main.object(forInfoDictionaryKey: "LoupeZoomLab") as? Bool != true)
-    // The editor can be disabled at packaging time without switching the
-    // session store, preferences domain or image catalog to the lab.
-    static let contextEditorEnabled = !usesReleaseProfile ||
-        Bundle.main.object(forInfoDictionaryKey: "LoupeContextEditor") as? Bool == true
+    static let directorPlugin = DirectorPlugin(
+        available: !usesReleaseProfile || Bundle.main.object(forInfoDictionaryKey: "LoupeContextEditor") as? Bool == true,
+        preferences: .standard)
+    static let contextEditorEnabled: Bool = {
+        #if DEBUG
+        // Isolated replay tools exercise the plugin without saving an opt-in.
+        if CommandLine.arguments.contains("--photo-transition-bench"),
+           CommandLine.arguments.contains("--context-audit") || CommandLine.arguments.contains("--context-fullscreen") {
+            return true
+        }
+        #endif
+        return directorPlugin.enabled
+    }()
     static let directory: URL = {
         #if DEBUG
         if let directory = SettingsReloadBench.stateDirectory { return directory }

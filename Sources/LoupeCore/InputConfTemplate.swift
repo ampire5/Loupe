@@ -73,13 +73,10 @@ public enum InputConfTemplate {
     # 3 fill                                        # ordinary Fill, Manual zoom
     # KP3 fill                                      # ordinary Fill, Manual zoom
     # g toggle-zoom-set                             # Manual / SmartZoom (ordinary numeric presets stay fixed)
-    # Alt+g cycle-subject-target                    # zoom to a face / a person / an object / where the eye goes
     # m cycle-detector-mode                         # next SmartZoom profile
     # Shift+m previous-detector-mode                 # previous SmartZoom profile
     # Alt+s toggle-smart-zoom                       # Manual / SmartZoom; preserves view and profile
     # Alt+Shift+m save-detector-size                          # the size on screen as the mode's size (detector.conf)
-    # Alt+n next-target                                 # next detected group
-    # Alt+Shift+n previous-target                        # previous detected group
     # b toggle-toolbar-pin                           # pinned toolbar (stats hidden) / auto-hide, also in full screen
     # G toggle-subjects                             # show what Vision found: the subjects, the frame, its centre
     # Alt+Shift+g toggle-step-zoom                  # apply Auto (legacy mouse/key alias)
@@ -177,13 +174,11 @@ public enum InputConfTemplate {
 
     # ── Mouse ─────────────────────────────────────────────────────────────────────────────────────────
     # MX_GESTURE toggle-smart-zoom                  # Manual / SmartZoom, retaining the selected profile
-    # MBTN_BACK previous-target                     # previous detected group (File View: directory history)
     #   MBTN_BACK confirm-detail                      # confirm a comfortable inspection view
     #   MBTN_FORWARD confirm-overview                 # confirm overview composition
     #   MBTN_MID show-framing-feedback              # corrections for the object under the pointer
     # Other optional actions: confirm-detail-and-next, confirm-overview-and-next,
     # undo-framing-feedback, compare-framing, toggle-framing-intent.
-    # MBTN_FORWARD next-target                      # next detected group (File View: directory history)
     # MBTN_RIGHT+MBTN_BACK previous-detector-mode    # previous SmartZoom profile
     # MBTN_RIGHT+MBTN_FORWARD cycle-detector-mode    # next SmartZoom profile
     # Right-drag up/down zooms; using a right-button chord suspends zoom until release.

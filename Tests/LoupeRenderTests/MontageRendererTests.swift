@@ -39,6 +39,29 @@ import Testing
         #expect(independent[seam + 20*4] == 255)
     }
 
+    @Test func detectionsPreserveImageOrientation() async throws {
+        let image = try await TiledImage.make(from:TestImages.synthetic(100,50) { x,_ in
+            x < 50 ? (0,0,255,255) : (255,0,0,255)
+        })
+        let unit = CGRect(x:0,y:0,width:1,height:1)
+        for mirrored in [false,true] {
+            var panel = MontageTile(rect:CGRect(x:0,y:0,width:100,height:50),source:unit)
+            panel.mirrorImage = mirrored
+            for variant in 0...3 {
+                panel.diagnosticCrop = variant & 1 == 1 ? unit : nil
+                panel.diagnosticTarget = CGRect(x:0.2,y:0.2,width:0.1,height:0.6)
+                panel.subjectPreview = variant & 2 == 2 ? ForegroundMap(Data(repeating:0,count:3200)) : nil
+                let bytes = try await render(image,panels:[panel],softness:0,panelImages:[image])
+                #expect(bytes[(25*100+10)*4] == (mirrored ? 255 : 0))
+                #expect(bytes[(25*100+90)*4] == (mirrored ? 0 : 255))
+                if variant & 1 == 1 {
+                    let x = mirrored ? 80 : 20
+                    #expect(bytes[(25*100+x)*4+1] > 230)
+                }
+            }
+        }
+    }
+
     @Test func phraseUsesTopmostCropWithoutGhosting() async throws {
         let image = try await TiledImage.make(from:TestImages.synthetic(120,60) { x,_ in
             x < 60 ? (0,0,255,255) : (255,0,0,255)

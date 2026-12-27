@@ -15,12 +15,21 @@ struct DirectorReview:Sendable {
         var photos:[String]
         var counts:[String]
     }
-    @concurrent func render(_ settings:ContextSettings) async throws -> [SequenceLabPlan.Beat] {
+    private func draft(_ settings:ContextSettings) -> SequenceLabPlan {
         var p = plan
         p.zoomGuard.level = settings.artifactLimit ?? .normal
         p.zoomGuard.ceiling = settings.zoomCeiling ?? .automatic
         p.direction = settings.activeDirection
         p.direction?.compare = false
+        p.plannedHold = settings.hold
+        p.mix = settings.mix
+        p.accent = settings.accent
+        p.closeRate = settings.closeRate
+        p.nativeRate = settings.nativeRate
+        return p
+    }
+    @concurrent func render(_ settings:ContextSettings) async throws -> [SequenceLabPlan.Beat] {
+        let p = draft(settings)
         if let anchors {
             let script = try await p.windowScript(anchors:anchors,width:settings.width,limit:limit,
                                                   detail:settings.planningDetail,coldAnchors:cold)
@@ -39,7 +48,7 @@ struct DirectorReview:Sendable {
                 return ids + " " + p.layout.rawValue + (p.mirrorSides ? " ↔" : "") + (p.phrase.map { " · "+$0.kind.rawValue } ?? "")
             }.joined(separator:"   /   ")
         }
-        let ledger = plan.attentionLedger(new,story:anchors == nil)
+        let ledger = draft(settings).attentionLedger(new,story:anchors == nil,hold:settings.hold)
         var changes = [String](), photos = [String]()
         var motionOnly = 0
         var uses = [Int:[Int]](), solos = [Int:Int](), partners = [Int:Set<Set<Int>>]()

@@ -29,7 +29,7 @@ private let actionsWithoutDefaultKeys: Set<KeyAction> = [.toggleUpscaleOriginal,
                                                        .back, .reopenTab, .closeWindow,
                                                        .nextUnseen, .previousUnseen, .firstUnseen,
                                                        .nextReadingScreen, .previousReadingScreen, .skipReadingFile, .skipReadingFileBack,
-                                                       .screenShare, .manualZoom, .fillSubject,
+                                                       .cycleSubjectTarget, .screenShare, .manualZoom, .fillSubject,
                                                        .confirmDetail, .confirmOverview, .confirmDetailAndNext, .confirmOverviewAndNext,
                                                        .undoFramingFeedback, .showFramingFeedback, .compareFraming, .toggleFramingIntent]   // Explicit commands available to the toolbar and input.conf.
 
@@ -118,7 +118,7 @@ private let usCharacters: [UInt16: (plain: String?, shifted: String?)] = [
         .cycleZoomStops: "U", .saveZoomStops: "⇧U", .toggleNeuralUpscale: "⌥U", .saveNeuralUpscale: "⌥⇧U",
         .toggleKeepZoom: "L", .saveKeepZoom: "⇧L", .toggleZoomCarry: "K", .saveZoomCarry: "⇧K", .cyclePanIndicators: "P", .savePanIndicators: "⇧P",
         .toggleSpread: "D", .saveSpread: "⇧D", .shiftSpread: "⌥D",
-        .toggleZoomSet: "G", .cycleSubjectTarget: "⌥G", .cycleDetectorMode: "M", .saveDetectorSize: "⌥⇧M", .previousDetectorMode: "⇧M", .previousTarget: "⌥⇧N", .toggleToolbarPin: "B", .nextTarget: "⌥N", .toggleSubjects: "⇧G", .rememberZoom: "⌥L", .toggleStepZoom: "⌥⇧G", .toggleSmartZoom: "⌥S",
+        .toggleZoomSet: "G", .cycleDetectorMode: "M", .saveDetectorSize: "⌥⇧M", .previousDetectorMode: "⇧M", .toggleToolbarPin: "B", .toggleSubjects: "⇧G", .rememberZoom: "⌥L", .toggleStepZoom: "⌥⇧G", .toggleSmartZoom: "⌥S",
         .zoomSubject: "⇧Z", .cycleStepPan: "⌥K", .saveStepPan: "⌥⇧K", .cycleZoomAnchor: "⌥Z", .saveZoomAnchor: "⌥⇧Z",
     ]
     for a in KeyAction.allCases {
@@ -323,7 +323,7 @@ private let usCharacters: [UInt16: (plain: String?, shifted: String?)] = [
         .toggleZoomCarry: ("k", []), .saveZoomCarry: ("k", .shift),
         .cyclePanIndicators: ("p", []), .savePanIndicators: ("p", .shift),
         .toggleSpread: ("d", []), .saveSpread: ("d", .shift), .shiftSpread: ("d", .option),
-        .toggleZoomSet: ("g", []), .cycleSubjectTarget: ("g", .option), .cycleDetectorMode: ("m", []), .saveDetectorSize: ("m", [.option, .shift]), .nextTarget: ("n", .option), .toggleSubjects: ("g", .shift), .rememberZoom: ("l", .option), .toggleStepZoom: ("g", [.option, .shift]), .toggleSmartZoom: ("s", .option),
+        .toggleZoomSet: ("g", []), .cycleDetectorMode: ("m", []), .saveDetectorSize: ("m", [.option, .shift]), .toggleSubjects: ("g", .shift), .rememberZoom: ("l", .option), .toggleStepZoom: ("g", [.option, .shift]), .toggleSmartZoom: ("s", .option),
         .zoomSubject: ("z", .shift), .cycleStepPan: ("k", .option), .saveStepPan: ("k", [.option, .shift]),
         .cycleZoomAnchor: ("z", .option), .saveZoomAnchor: ("z", [.option, .shift]),
     ]

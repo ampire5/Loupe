@@ -7,18 +7,43 @@ extension SequenceLabPlan {
     // and scrubbing never enter the edit. The reading floor protects dense pages.
     func readingTime(_ beat:Beat, story:Bool, hold:ContextSettings.Hold = .normal,
                      pause:Double = 0, entry:Double = 0) -> Double {
+        let accentTime = (beat.episode?.extra ?? (beat.spotlight == nil ? 0 : 0.85))*hold.factor
         let base = story ? beat.seconds : beat.dwell * min(2,max(0.5,shots[beat.lead].pace))
         let close = beat.inspection || beat.matched[~beat.lead] != nil
-        let seconds = holdFactor * beat.emphasisHold * base + (close && prefersDetail ? pause : 0)
+        var seconds = holdFactor * beat.emphasisHold * base + (close && prefersDetail ? pause : 0)
+        if let episode = beat.episode, episode.role == .development, episode.buildUp || episode.rhythm == .brisk {
+            seconds = min(seconds,max(2.2,seconds*(episode.buildUp ? 0.75 : 0.82)))
+        }
+        if let cue = beat.cameraCue {
+            let shot = shots[beat.lead]
+            let dense = shot.jointSubject != nil || shot.faces.count >= 2 || shot.subjects.count >= 3
+            let event = events[shot.gridNumber]
+            let peak = event?.accent == true || event?.climax == true
+            let floor:Double
+            switch cue {
+            case .establish: floor = dense ? 3.6 : 2.8
+            case .rest: floor = dense ? 3.2 : 2.6
+            case .detail,.sustain: floor = peak ? 3.1 : 2.3
+            case .approach,.withdraw: floor = peak ? 4.2 : 3.6
+            case .push,.pull: floor = dense ? 5.8 : 5.2
+            }
+            seconds = max(seconds,floor+entry)
+        }
+        if let edge = beat.phrase, edge.kind == .roll {
+            // Budget the intermediate holds as well as a settled final page.
+            if edge.rollSteps > 1 {
+                seconds = max(seconds,edge.rollDuration(steps:edge.rollSteps,transition:entry) + 1.6)
+            }
+        }
         if beat.isCollection || beat.settled {
             let reading = beat.settled ? 2.3 : 3.0 + 0.35*Double(max(0,beat.panels.count-3))
-            return max(seconds*hold.factor, reading*max(1,hold.factor)+entry)
+            return accentTime + max(seconds*hold.factor, reading*max(1,hold.factor)+entry)
         }
         let floor:Double
         if beat.nativeCell != nil || beat.phraseRole == .echo { floor = 2.8 }
         else if beat.sceneRole == .accent || beat.phraseRole != nil { floor = 2.5 }
         else { floor = beat.sceneRole == .release ? 2.1 : 0 }
-        return max(floor == 0 ? 0.1 : floor+entry,seconds*hold.factor)
+        return accentTime + max(floor == 0 ? 0.1 : floor+entry,seconds*hold.factor)
     }
 
     struct Exposure {
@@ -31,7 +56,7 @@ extension SequenceLabPlan {
     func themeKey(_ target:CGRect,shot:Shot) -> String? {
         if shot.interaction == target, let action = shot.actionSubject { return action }
         if shot.faces.contains(target) { return SubjectKind.face.rawValue }
-        return shot.subjects.keys.sorted().first(where:{ shot.subjects[$0] == target })
+        return shot.subjects.keys.sorted().first(where:{ shot.subjects[$0] == target }) ?? shot.regions.first(where:{ $0.box == target })?.kind
     }
 
     func exposure(_ beat:Beat,story:Bool) -> Exposure {
