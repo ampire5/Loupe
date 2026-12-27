@@ -10,8 +10,15 @@ struct TrackballRingSteps {
 
     mutating func accepts(_ sign: Int, reportsPerStep: Int, at time: TimeInterval) -> Bool {
         guard sign != 0, time.isFinite else { return false }
-        if let last, time < last || time - last >= 1 { steps.reset() }
-        last = time
+        // A replay of the same native event must not advance a partial step.
+        // Distinct reports can be much closer together than a display frame.
+        if time > 0 {
+            if let last {
+                guard time > last else { return false }
+                if time - last >= 1 { steps.reset() }
+            }
+            last = time
+        }
         return steps.accepts(delta: Double(sign), reportsPerStep: reportsPerStep)
     }
 }

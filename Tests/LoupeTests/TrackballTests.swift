@@ -96,6 +96,24 @@ import MouseContract
         #expect(steps == [false,true,false,false,false,false,true])
     }
 
+    @Test func untimestampedReportsHaveNoReplayIdentity() {
+        var ring = TrackballRingSteps()
+        let steps = (0..<4).map { _ in ring.accepts(1, reportsPerStep: 2, at: 0) }
+        #expect(steps == [false, true, false, true])
+    }
+
+    @Test func replayCannotCompleteOrRestartARingStep() {
+        for stride in 1...8 {
+            var ring = TrackballRingSteps()
+            for i in 1...32 {
+                let time = Double(i) / 1000
+                #expect(ring.accepts(1, reportsPerStep: stride, at: time) == (i % stride == 0))
+                #expect(ring.accepts(1, reportsPerStep: stride, at: time) == false)
+                #expect(ring.accepts(-1, reportsPerStep: stride, at: time - 0.0005) == false)
+            }
+        }
+    }
+
     @Test func ringCountsRawReportsEvenWithinOneFrame() {
         for stride in 1...8 {
             var ring = TrackballRingSteps()

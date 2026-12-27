@@ -760,12 +760,17 @@ import QuartzCore
                     let event = CGEvent(scrollWheelEvent2Source:nil, units:.line, wheelCount:1,
                                         wheel1:forward ? -1 : 1, wheel2:0, wheel3:0)!
                     event.flags = []
+                    // Constructed CGEvents start at zero until posted to the system.
+                    event.timestamp = DispatchTime.now().uptimeNanoseconds
                     event.setIntegerValueField(.eventSourceUserData, value: NativeWheel.marker(reportsPerStep:1))
                     let scroll = NSEvent(cgEvent:event)!
                     if video && session.playlist?.current == files[1] {
                         window.sendEvent(scroll)
                     } else {
                         view.scrollWheel(with:scroll)
+                        if !ringZoom && CommandLine.arguments.contains("--replay-ring") {
+                            view.scrollWheel(with:scroll)
+                        }
                     }
                 } else {
                     controller.pointingCommand(forward ? "zoomIn" : "zoomOut")
