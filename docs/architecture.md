@@ -1304,11 +1304,16 @@ when configuring a visit. Late analysis leaves displayed pages alone.
 When a descriptor is absent the planner can still use geometry and native size.
 See ContextReplayTests for the optional local ranking audit.
 
-NativeDetail in LoupeRender inspects a resident level-zero image only when
-its dimensions match the oriented source. It waits for frame traffic to
+NativeDetail in LoupeRender checks the dimensions of the resident image
+against the oriented source. Single requires the original. Window and Story
+also accept a matching aspect at half resolution or finer for softness only.
+Reduced readings stay local to the sequence and carry their scale in the
+Collage report. Only original measurements enter ViewerEventIndex.
+NativeDetail waits for frame traffic to
 subside and issues a single small asynchronous blit on the upload queue.
 It never initiates file reads, pyramid upgrades or synchronous GPU waits.
-One probe is admitted across windows. The caller keeps only region scores.
+One probe is admitted across windows. The caller keeps each region's
+focus, cleanliness, independent confidence estimates and patch counts.
 ViewerEventIndex checks neighbors then the current source for Single. SequenceLab checks the
 displayed and upcoming cached sources for Window and Story. A reset or
 close cancels the corresponding work. The first visit to an inspection
@@ -1316,18 +1321,48 @@ freezes even a missing measurement. DetailHistory identifies a stop by
 grid number and script position, storing evidence by source URL because
 the window can rebase its indices. A later
 score has no render callback. NativeDetail discounts incoherent variation,
-paired edge overshoot and repeated block boundaries. A missing native
-sample falls back to local preview legibility and then to the source pixel
-budget alone. DetailLimit applies the profile’s Zoom guard
+paired edge overshoot, repeated block boundaries and signs of enlargement.
+It checks adjacent gradient correlation, linear ramps and periodic changes in
+edge strength along both axes. Below the ordinary edge threshold it compares
+luminance differences over one, four and eight pixels to separate broad
+transitions from flat fields. The blit covers thirteen 32 × 32 patches per
+subject, up to eight subjects (832 KiB including row padding). The CPU
+examines five first and stops if four agree on strong, clean detail.
+At least three informative samples are required. The second strongest
+focus estimate preserves sharp detail among smoother areas. Disagreement
+reduces confidence. A separate upper quantile estimates repeated artifacts,
+including chroma residuals. A reduced sample carries zero confidence for
+cleanliness. See NativeDetailTests and the
+[resampling measurements](bench/native-detail.md). A missing native sample
+falls back to local preview legibility, including an absolute edge deficit
+in regions with sufficient contrast, and then to the source pixel budget alone. DetailLimit applies the profile’s Zoom guard
 to local evidence at the projected backing scale, using a cached estimate of
 display pixel pitch. ContextSettings.zoomCeiling optionally tightens the
 adaptive limit. Both the Collage panel and DirectorEditor expose this
 choice. A monitor change reprojects the frozen evidence. Native patches use the corrected crop before dispatch.
-Single applies the same limit after accepting the composition. Native
-scores never rank or substitute targets. An explicit guard edit may adopt
+SequenceLabPlan.prepareQuality snapshots available original samples for
+crop ranking on the planning worker. Single snapshots them when ordering
+candidate targets. DetailLimit.forecast projects the subject footprint
+using backing pixels and physical pitch. The quality curve used to rank
+crops is inverted at 55, 70 or 85 for Gentle, Normal or Strict.
+The manual ceiling can tighten this result. Late samples never reorder
+an existing edit. An explicit guard edit may adopt
 newly available evidence and reproject the same stop. ContextReadout
-reports requested and shown pixel percentages to the Collage panel. Explicit zoom, registered spreads and panel
+reports requested and shown pixel percentages, the active ceiling and evidence
+source per automatic cell in the Collage panel. A moving route labels the
+opening composition. The tooltip gives patch counts, confidence, physical size, projected
+quality and the relative priority of the limits.
+Single publishes this report even for one page with diagnostics hidden.
+Explicit zoom, registered spreads and panel
 framing retain priority. Off keeps ordinary thumbnail quality rules.
+
+A selection within the current Story listing seeks to the selected lead
+or keeps that URL through indexing. A change of listing preserves the displayed
+lead only when the selection itself did not change. A hidden canvas defers
+refinement until the next visible session update. The 1920-pixel navigation
+pass can use a JPEG XL DC preview near that size. Final refinement keeps
+the requested resolution. See ViewerMouseWorkflowTests and the
+[large-image measurements](bench/native-detail.md).
 
 SequenceLab prepares the next composition at its estimated pixel demand
 using the same aggregate budget as refinement. New sources take precedence
@@ -1596,6 +1631,83 @@ both modes. It compares crop overlap, honours subject and technique exclusions, 
 source resolution before adding detail. DirectorEditor separates subject priorities from
 editing techniques and opens DirectorReview on per-photo coverage.
 
+SequenceFraming projects each proposed insert through the planning zoom guard
+at the intended cell size. Its composition score protects the target and
+nearby faces, accounts for margins and empty space, and permits nested
+details. Novelty measures change from the most similar previous view.
+SequenceNative applies the same assessment to extreme shots. Beat.editNotes
+surfaces the scale, scores and a skipped alternative when available.
+
+SequenceCollection remembers accepted partners and topics. From depth 85
+a group can return after a gap for another topic. completeViews can allow
+two individual details at 85 and three at 95 with More, subject to quality,
+coverage and policy. Before spaceSolos, refineInserts checks the last five
+accepted pages within the chapter and folder, tries alternate framing and
+preserves a stable comparison anchor when another panel changes. This
+pass uses existing metadata and never requests a decode. See the
+[coverage replay](bench/director-coverage.md) and DirectorStabilityTests.
+
+SequencePhrases annotates edges of the accepted edit after finalStops.
+SequencePlanning.windowScript runs this pass after the final cross-block
+join. Blocks keep independent phrase membership and share motion memory
+over the scheduled range. Each phrase stores the expected incoming and
+outgoing panel keys, stage, focus and reason. A roll or build can reserve
+several consecutive edges. A cooldown leaves ordinary stops between phrases.
+A chapter or folder boundary clears the topic and technique history. The planner uses the existing
+technique weights, depth and creativity, never creates pages or changes the
+Solo pass, and leaves the reference edit and highlights alone. DirectorReview
+separates changes to transitions from changes to content. Its attentionLedger
+counts distinct projected crops, holds, returns after absence and nominal
+area-weighted seconds. Beat.screenFractions normalizes nominal slot areas
+after subtracting insets. It feeds CollectionHistory when choosing partners,
+theme exposure and the review ledger. A distinct crop contributes its peak
+share to full-screen equivalents. Holds add seconds without raising that
+peak unless the crop grows. Intermediate animation frames do not enter the ledger.
+Promotion requires spatial overlap with the enlarged crop. Closely spaced
+whole-row sweeps and cascades incur a larger style penalty than film rolls
+or single-cell shifts. MotionMemory also charges a shared, decaying cost
+across styles. A full-row sweep costs more than movement confined to film.
+Reserved edges stay together. Recovery continues across chapter boundaries
+within the planned sequence and resets at a new folder.
+
+SequenceLab supplies PhraseRequest for a discrete edge. ViewerView validates
+the preceding URLs and the motion preference. RenderLoop installs PhraseFlight
+atomically with the new pages, using its presentation clock and the preceding
+resident submission. At 6K the render thread holds the prior composition
+until the flight has a presentation receipt or four preparation ticks have
+elapsed. It then starts the motion clock without shifting the colour clock.
+The flight samples source-preserving rectangles and
+per-panel colour entries in either direction. Montage mask 60 selects the
+frontmost moving rectangle in the existing Metal pass. A per-tile bit
+preserves the background outside a single photo during overscan. The fixed leads in
+a film can be shared. Each rendered sample uses at most eight tiles. No
+additional catalog request, timer or full-screen transition surface is needed.
+An incompatible geometry falls back to the ordinary transition. Cancellation,
+manual travel, a replacement page and the final frame release the old pages.
+See PhraseTests, MontageRendererTests and the [coverage replay](bench/director-coverage.md).
+
+DirectorPolicy.solo stores optional per-subject overrides in each mode's
+existing policy. Fewer is the default. Shot.jointSubject requires a localized
+region with at least two members on this source. A one-object action still
+carries event timing and subject priority. No folder or neighborhood vote
+establishes a pair. SequenceDirection.motifs supplies theme weights independent
+of Solo. detailTopics ranks optional detail stops and camera destinations
+within a photo. Prefer the joint region or grounded action, then readable
+portraits and independent subjects, then supporting details. Skip automatic
+extra magnification for an already tight subject. Keep profile order within
+each rank and use the existing crop, resolution and overlap checks.
+
+After assembly, spaceSolos checks matched regions and implicit inspection
+lenses against the source in each cell, including cells borrowed from other
+photos. Normal leaves solo inserts alone. Fewer and Rare suppress weak or
+redundant solos and require two and five lead visits respectively between
+starts of the same solo topic in a draft. Never excludes recognized solo
+targets on a photo with a joint subject. Required visits and mixed pages
+keep their other cells and use original framing for the blocked subject.
+Unclassified regions are preserved. ContextReplayTests with LOUPE_SOLO_AUDIT
+compares all rates in Story and Sequence, tracks one-object cues separately,
+and checks that sets without pairs are unchanged across Solo settings.
+
 The Collage page hosts the context editor. ContextSettings persists mix,
 accent, hold and both shot frequencies. Changing mix, focus or frequency
 rebuilds the plan through the existing cancellable path. In Window and
@@ -1651,7 +1763,14 @@ also bypass the cold refinement delay. Fallback decoding applies orientation
 and converts to the common color space. Cached thumbnail proxies can go
 straight to refinement. Missing proxies get a 1920-pixel navigation preview.
 
-SequenceLab.refine combines the resolution needs of repeated crops by source.
+SequenceLab.beginStaging holds the last drawable and defers the new dwell
+clock until all required sources are available. SequenceLab.refine combines
+the resolution needs of repeated crops by source. While staging, only retained
+levels count toward ordinary cell readiness. A borrowed weak backing can be
+evicted between the readiness check and encoding. Completion of the final
+foreground job or native patch calls finishStaging to revalidate the current
+composition. The next cut replaces that intent. A failed decode pauses
+playback instead of presenting a partial layout.
 Matching jobs survive partial cuts. Obsolete jobs are cancelled and may not
 publish after ImageIO returns. Sharp images remain available for reversal
 within the existing pixel budget. Reindexing cancels jobs and remaps both

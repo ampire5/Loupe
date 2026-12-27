@@ -92,6 +92,39 @@ import QuartzCore
         guard let window = controller.window else { throw Failure(description: "viewer window") }
         let view = controller.viewerView, session = controller.session
         defer { window.close() }
+        if CommandLine.arguments.contains("--context-fullscreen") {
+            window.makeKeyAndOrderFront(nil)
+            app.activate(ignoringOtherApps:true)
+            session.setActivity(active:true,visible:true,lastActive:1)
+            session.openSource(files,current:files[0])
+            try await wait("initial image") { session.entry?.pyramid?.finestResidentLevel != nil }
+            window.toggleFullScreen(nil)
+            try await wait("6K fullscreen") {
+                window.styleMask.contains(.fullScreen) && window.frame == window.screen?.frame &&
+                session.transform.viewSize == CGSize(width:6144,height:3456)
+            }
+            view.photoTransitionReduceMotionForBench = false
+            view.photoTransitionConfiguration = .init(style:.dissolve,durationMS:450)
+            view.montageOptions.panels = 0
+            for mode in [1,2] {
+                var settings = ContextSettings(mode:mode,width:0,detail:.study)
+                settings.direction = .init(enabled:true,depth:100,creativity:90)
+                view.configureContext(settings,remember:false)
+                guard let canvas = view.subviews.compactMap({ $0 as? SequenceLab }).first else {
+                    throw Failure(description:"context not installed")
+                }
+                canvas.pause()
+                for i in 0..<min(5,files.count) {
+                    if i > 0 { canvas.step(1,manual:true) }
+                    try await wait("context ready") { canvas.auditReady && canvas.auditFrame != nil }
+                    try require(canvas.auditPending == 0,"early submission")
+                    print("READY",mode,i,canvas.auditFrame?.panels.count ?? 0,session.transform.viewSize)
+                    fflush(nil)
+                    try await Task.sleep(for:.milliseconds(1550))
+                }
+            }
+            return
+        }
         if audit {
             // Offscreen replay measures readiness for submission. Presentation
             // and wheel latency are measured separately in a visible window.

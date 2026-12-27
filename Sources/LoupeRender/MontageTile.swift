@@ -10,6 +10,7 @@ public struct MontageTile: Equatable, Sendable {
     public let source: CGRect
     package var boundary:Data?
     package var mirrorImage = false
+    package var keepBackground = false
     package var subjectPreview:ForegroundMap?
     package var diagnosticCrop:CGRect?
     package var diagnosticBoxes:[CGRect] = []
@@ -53,6 +54,7 @@ struct MontageUniforms {
     var axes: SIMD2<Float>
     var foldOpacity: Float
     var layout: Int32
+    var backgroundPanels: UInt32 = 0
 }
 
 struct MontagePanelUniforms {

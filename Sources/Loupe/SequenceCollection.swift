@@ -40,37 +40,88 @@ extension SequenceLabPlan {
         let contrast:Bool
     }
 
-    // Union across roles, one exposure per source and page. The rolling
-    // history is bounded by the same horizon as the episode search.
+    // Presence still protects adjacent repeats. Fatigue instead spends one
+    // unit per page across all sources, in proportion to visible cell area.
     struct CollectionHistory {
         var pages = [Set<Int>]()
         var topics = [String?]()
         var leads = [Int]()
-        mutating func record(_ group:ArraySlice<Beat>, reach:Int) {
+        private var shares = [[Int:Double]]()
+        mutating func record(_ group:ArraySlice<Beat>, reach:Int, plan:SequenceLabPlan, story:Bool) {
             if let id = group.first?.lead { leads.append(id) }
             for page in group {
+                let slots = plan.planningSlots(page,screen:plan.screenPixels ?? plan.viewport,story:story)
+                let weights = page.screenFractions(slots)
+                var usage = [Int:Double]()
+                for (key,weight) in zip(page.panels,weights) {
+                    usage[SequenceLabPlan.source(key),default:0] += weight
+                }
+                shares.append(usage)
                 pages.append(page.sourceSet)
                 topics.append(page.theme)
             }
             if leads.count > reach { leads.removeFirst(leads.count-reach) }
             if pages.count > reach {
+                shares.removeFirst(pages.count-reach)
                 topics.removeFirst(pages.count-reach)
                 pages.removeFirst(pages.count-reach)
             }
         }
-        func exposure(_ id:Int) -> Int { pages.reduce(0) { $0 + ($1.contains(id) ? 1 : 0) } }
+        func allows(_ sources:Set<Int>,topic:String,depth:Int) -> Bool {
+            for (i,page) in pages.enumerated() where page == sources {
+                if depth < 85 || i == pages.count-1 || !topics.indices.contains(i) || topics[i] == topic { return false }
+            }
+            return true
+        }
+        func exposure(_ id:Int) -> Double { shares.reduce(0) { $0 + ($1[id] ?? 0) } }
+    }
+
+    // Compare the assembled layout as well as the proposed topic. Film
+    // and triptych treatments can introduce sources not in the proposal.
+    func freshPartners(_ page:inout Beat,after pages:[Beat],reach:Int,story:Bool = false) -> Bool {
+        guard let screen = screenPixels else { return true }
+        let peers = visits(page,screen:screen,story:story).filter { $0.source != page.lead }
+        let previous = pages.suffix(reach)
+        var past = [Visit]()
+        for old in previous where !old.sourceSet.isDisjoint(with:page.sourceSet.subtracting([page.lead])) {
+            past += visits(old,screen:screen,story:story)
+        }
+        for view in peers {
+            if pages.last?.sourceSet.contains(view.source) == true { return false }
+            let prior = past.filter { $0.source == view.source }
+            let repeated = prior.contains(where:{ view.repeats($0) })
+            let depth = direction?.depth ?? 0
+            guard repeated || (depth >= 85 && !prior.isEmpty && page.layout == .standard) else { continue }
+            guard let target = page.matched[view.source], !page.layout.customSpread,
+                  page.spread == nil, !page.originalFrames.contains(view.source) else {
+                if repeated { return false }
+                continue
+            }
+            let shot = shots[view.source]
+            let ceiling = depth >= 95 ? zoom : min(zoom,2)
+            let crop = shot.collectionCrop(target,size:view.slot.size,ceiling:ceiling)
+            let score = framing(shot,target:target,crop:crop,pixels:view.slot.size,shown:prior.map(\.crop))
+            if score.reason == nil, score.novelty >= 35, score.composition >= 60,
+               shot.cropLoss(target,crop:crop,pixels:view.slot.size) < 0.32 {
+                page.pageCrops[view.source] = crop
+                page.detailCeilings[view.source] = ceiling
+                page.framingScore = score
+                page.editorialNote = "Return · New framing for comparison"
+            } else if repeated { return false }
+        }
+        return true
     }
 
     func collectionChoice(_ group:ArraySlice<Beat>, lower:Int, story:Bool,
                           history:CollectionHistory, options:ContextSettings.Direction,
-                          evidence:(Int)->[Motif]) -> CollectionChoice? {
+                          excluding:Set<Int> = [], evidence:(Int)->[Motif]) -> CollectionChoice? {
         guard let id = group.first?.lead, lower < id else { return nil }
         let lead = shots[id], folder = lead.url.deletingLastPathComponent()
         let themes = evidence(id)
         let policy = options.policy
         let partners = (lower..<id).reversed().filter { j in
             let other = shots[j]
-            if story && !history.leads.contains(j) { return false }
+            if excluding.contains(j) || (story && !history.leads.contains(j)) { return false }
             if let a = lead.action, let b = other.action, a != b { return false }
             return lead.gridNumber-other.gridNumber == id-j && other.url.deletingLastPathComponent() == folder
         }
@@ -95,7 +146,8 @@ extension SequenceLabPlan {
                     visual = Int(145*local + 65*pair.scene - 85)
                     if pair.scene > 0.95 && !contrast { visual -= 140 }
                 }
-                let merit = visual + min(650,match.score) + (contrast ? 80 : 0) - 70*frequency - 10*(id-j)
+                let exposureCost = Int(((depth >= 85 && contrast ? 30.0 : 70.0)*frequency).rounded())
+                let merit = visual + min(650,match.score) + (contrast ? 80 : 0) - exposureCost - 10*(id-j)
                 if merit > 0 { peers.append((j,merit,contrast)) }
             }
             peers.sort { $0.merit == $1.merit ? $0.id > $1.id : $0.merit > $1.merit }
@@ -108,9 +160,9 @@ extension SequenceLabPlan {
                     let chosen = peers[offset..<(offset+count)]
                     let ids = [id] + chosen.map(\.id).sorted()
                     let sources = Set(ids)
-                    guard !history.pages.contains(sources), !group.contains(where:{ $0.sourceSet == sources }) else { continue }
+                    guard history.allows(sources,topic:topic.key,depth:depth), !group.contains(where:{ $0.sourceSet == sources }) else { continue }
                     let strength = min(650,topic.score) + chosen.reduce(0) { $0+$1.merit }/count
-                    let cost = 100*max(0,group.count-1) + 65*history.exposure(id)
+                    let cost = (depth >= 95 ? 75 : 100)*max(0,group.count-1) + Int((65*history.exposure(id)).rounded())
                     let style:DirectorPolicy.Style = count == 2 ? .angles : (chosen.contains(where:{ $0.contrast }) ? .dialogue : .rhyme)
                     var preference = policy.weight(style)
                     // A pair can have several functions. Reward a compatible

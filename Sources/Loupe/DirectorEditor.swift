@@ -23,6 +23,7 @@ import AppKit
     private let techniques = NSStackView()
     private let earlier = NSButton(title:"Previous page",target:nil,action:nil)
     private let later = NSButton(title:"Next page",target:nil,action:nil)
+    let solo = NSPopUpButton()
     let topic = NSPopUpButton()
     let weight = NSSlider(value:100,minValue:0,maxValue:200,target:nil,action:nil)
     let weightLabel = NSTextField(labelWithString:"100%")
@@ -92,9 +93,12 @@ import AppKit
         func button(_ title:String,_ action:Selector) -> NSButton {
             NSButton(title:title,target:self,action:action)
         }
+        solo.addItems(withTitles:DirectorPolicy.Solo.allCases.map(\.rawValue))
+        solo.setAccessibilityLabel("Solo close-ups in photos with interactions")
+        solo.toolTip = "Only affects this subject on its own when this photo shows an interaction. Fewer is the default. Normal removes the spacing limit."
         topic.addItems(withTitles:keys)
         timing.addItems(withTitles:DirectorPolicy.Timing.allCases.map(\.rawValue))
-        style.addItems(withTitles:DirectorPolicy.Style.allCases.map(\.rawValue))
+        style.addItems(withTitles:DirectorPolicy.Style.allCases.map(\.rawValue) + SequenceLabPlan.Phrase.Kind.allCases.map(\.rawValue))
         gap.addItems(withTitles:["Off","1 step","2 steps","3 steps","4 steps","5 steps"])
         for (control,name) in [(topic,"Subject"),(timing,"Placement"),(style,"Editing technique"),(gap,"Minimum topic gap")] {
             control.setAccessibilityLabel(name)
@@ -171,6 +175,7 @@ import AppKit
         group = subjects
         row(title("Subject"),topic,title("Priority"),weight,weightLabel)
         row(title("Placement"),timing,NSView(),title("Minimum topic gap"),gap)
+        row(title("Solo close-ups"),solo,NSTextField(labelWithString:"When this photo shows an interaction"),NSView())
         row(pairs,face,NSView())
         group = techniques
         row(title("Technique"),style,title("Frequency"),strength,strengthLabel)
@@ -183,11 +188,11 @@ import AppKit
         divider.boxType = .separator
         root.addArrangedSubview(divider)
         divider.widthAnchor.constraint(equalTo:root.widthAnchor).isActive = true
-        for v in [topic,timing,style,gap,weight,strength,pairs,face,triples,mirror] as [NSControl] {
+        for v in [topic,solo,timing,style,gap,weight,strength,pairs,face,triples,mirror] as [NSControl] {
             v.target = self
             v.action = #selector(update(_:))
         }
-        for (name,width) in [("Name",340),("Weight",115),("Placement",165)] {
+        for (name,width) in [("Name",240),("Weight",100),("Placement",150),("Solo",115)] {
             let column = NSTableColumn(identifier:.init(name))
             column.title = name
             column.width = CGFloat(width)
@@ -282,6 +287,7 @@ import AppKit
         if page == 0 && review == nil { hint.stringValue = "Open a sequence to preview changes. Zoom limits are in Cinema." }
         if editing {
             weights.tableColumns[0].title = page == 1 ? "Subject" : "Technique"
+            weights.tableColumns[3].isHidden = page != 1
             weights.tableColumns[2].isHidden = page != 1
             weights.setAccessibilityLabel(page == 1 ? "Subject priorities" : "Technique frequencies")
             syncList()
@@ -332,6 +338,7 @@ import AppKit
         strength.integerValue = policy.styles[style.titleOfSelectedItem ?? ""] ?? 100
         weightLabel.stringValue = "\(weight.integerValue)%"
         strengthLabel.stringValue = "\(strength.integerValue)%"
+        solo.selectItem(withTitle:policy.soloRate(key).rawValue)
         timing.selectItem(withTitle:(policy.order[key] ?? .any).rawValue)
         gap.selectItem(at:max(0,min(5,policy.gap)))
         for (button,on) in [(pairs,policy.pairs),(face,policy.pairedFace),(triples,policy.triples),(mirror,policy.wings)] {
@@ -340,6 +347,12 @@ import AppKit
     }
     @objc func update(_ sender:NSControl) {
         if sender === topic || sender === style { refresh(); return }
+        if sender === solo, let key = topic.titleOfSelectedItem,
+           let title = solo.titleOfSelectedItem, let value = DirectorPolicy.Solo(rawValue:title) {
+            var rates = policy.solo ?? [:]
+            rates[key] = value == .fewer ? nil : value
+            policy.solo = rates.isEmpty ? nil : rates
+        }
         if sender === weight || sender === timing, let key = topic.titleOfSelectedItem {
             policy.weights[key] = weight.integerValue == 100 ? nil : weight.integerValue
             policy.order[key] = DirectorPolicy.Timing.allCases[timing.indexOfSelectedItem]
@@ -353,7 +366,7 @@ import AppKit
         weightLabel.stringValue = "\(weight.integerValue)%"
         strengthLabel.stringValue = "\(strength.integerValue)%"
         if weights.selectedRow >= 0 {
-            weights.reloadData(forRowIndexes:IndexSet(integer:weights.selectedRow),columnIndexes:IndexSet(1...2))
+            weights.reloadData(forRowIndexes:IndexSet(integer:weights.selectedRow),columnIndexes:IndexSet(1...3))
         }
         schedule()
     }
@@ -431,6 +444,7 @@ extension DirectorEditor:NSTableViewDataSource,NSTableViewDelegate {
             label.stringValue = "\(value)%"
             label.font = .monospacedDigitSystemFont(ofSize:13,weight:value == 100 ? .regular : .semibold)
             label.textColor = value == 100 ? .secondaryLabelColor : .controlAccentColor
+        case "Solo": label.stringValue = policy.soloRate(key).rawValue
         case "Placement": label.stringValue = (policy.order[key] ?? .any).rawValue
         default: label.stringValue = key
         }

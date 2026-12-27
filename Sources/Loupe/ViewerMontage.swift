@@ -681,12 +681,13 @@ final class MontageFlight: ViewerMotion {
     private var viewingDetail: ContextSettings.Detail?
     private var viewingMask: ForegroundMap?
     private var viewingQuality: CropQuality?
-    private var nativeLosses = [(CGRect,Double)]()
+    private var nativeLosses = [(CGRect,NativeDetail.Reading)]()
     private(set) var singleFrames = [MontageFrame]()
     private(set) var singlePosition = 0
     private struct GuardCell {
         let page:Int, cell:Int, planned:CGRect, target:CGRect
         var loss:Double?
+        var reading:NativeDetail.Reading?
     }
     private var guardCells = [GuardCell]()
     var guardReport:DetailLimit.Report {
@@ -696,12 +697,12 @@ final class MontageFlight: ViewerMotion {
         for item in guardCells where item.page == singlePosition && frame.panels.indices.contains(item.cell) {
             let tile = frame.panels[item.cell]
             report.record(cell:item.cell,planned:item.planned,shown:tile.source,image:transform.imageSize,
-                          pixels:tile.rect.size,loss:item.loss)
+                          pixels:tile.rect.size,loss:item.loss,reading:item.reading,limit:viewingLimit,target:item.target)
         }
         return report
     }
 
-    func updateGuard(_ limit:DetailLimit, latest:[(CGRect,Double)] = []) {
+    func updateGuard(_ limit:DetailLimit, latest:[(CGRect,NativeDetail.Reading)] = []) {
         viewingLimit = limit
         guard let transform, !playing, !pending, singleFrames.indices.contains(singlePosition) else { return }
         let automatic = frame?.panels == singleFrames[singlePosition].panels
@@ -709,11 +710,12 @@ final class MontageFlight: ViewerMotion {
         for j in guardCells.indices {
             let target = guardCells[j].target
             if let value = latest.first(where:{ SequenceLabPlan.similar($0.0,target,threshold:0.76) }) {
-                guardCells[j].loss = value.1
+                guardCells[j].loss = value.1.loss
+                guardCells[j].reading = value.1
             }
             let item = guardCells[j]
             let tile = singleFrames[item.page].panels[item.cell]
-            let crop = limit.adjusted(item.planned,image:transform.imageSize,pixels:tile.rect.size,loss:item.loss ?? 0)
+            let crop = limit.adjusted(item.planned,image:transform.imageSize,pixels:tile.rect.size,loss:item.loss ?? 0,target:item.target,reading:item.reading)
             singleFrames[item.page].panels[item.cell] = MontageTile(rect:tile.rect,source:crop)
         }
         if automatic {
@@ -762,7 +764,7 @@ final class MontageFlight: ViewerMotion {
     }
 
     func configure(url: URL, view: ViewTransform, smart: Bool, options: MontageOptions,
-                   camera: CinematicController.Configuration, detail: ContextSettings.Detail? = nil, coverage: ContextSettings.Coverage? = nil, guardLimit:DetailLimit = .init(), quality: CropQuality? = nil, foreground:ForegroundMap? = nil, nativeLosses:[(CGRect,Double)] = [], boxes: () -> SubjectBoxes?,
+                   camera: CinematicController.Configuration, detail: ContextSettings.Detail? = nil, coverage: ContextSettings.Coverage? = nil, guardLimit:DetailLimit = .init(), quality: CropQuality? = nil, foreground:ForegroundMap? = nil, nativeLosses:[(CGRect,NativeDetail.Reading)] = [], boxes: () -> SubjectBoxes?,
                    analyze: (SubjectBoxes) -> MontageEdit.Scene) {
         let changed = owner != url || transform?.imageSize != view.imageSize || self.smart != smart
             || self.options.pose != options.pose || self.options.context != options.context
@@ -910,8 +912,8 @@ final class MontageFlight: ViewerMotion {
            automatic || (options.panels == 1 && viewingDetail.explores) {
             singleFrames = SequenceLabPlan.singleFrames(url:owner,view:view,scene:scene,boxes:analysis,
                 options:options,detail:viewingDetail,coverage:viewingCoverage,guardLimit:viewingLimit,offset:takeOffset,quality:viewingQuality,foreground:viewingMask,nativeLosses:nativeLosses) {
-                    page,cell,crop,target,loss in
-                    guardCells.append(GuardCell(page:page,cell:cell,planned:crop,target:target,loss:loss))
+                    page,cell,crop,target,loss,reading in
+                    guardCells.append(GuardCell(page:page,cell:cell,planned:crop,target:target,loss:loss,reading:reading))
                 }
         }
         var still: MontageFrame

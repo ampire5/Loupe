@@ -18,6 +18,120 @@ struct SequenceDirectionTests {
         (0..<n).map { Plan.Beat(lead:$0,panels:[$0],seconds:1,chapter:"Play",overview:true) }
     }
 
+    @Test func soloLimitsAreLocalToTheSubjectAndInteractionRun() throws {
+        var shots = fixture(7).shots
+        let group = CGRect(x:0.05,y:0.1,width:0.8,height:0.65)
+        for i in shots.indices {
+            shots[i].subjects = ["ball":box,"cat":CGRect(x:0.6,y:0.1,width:0.2,height:0.3)]
+            if i < 4 {
+                shots[i].actionSubject = "cat+ball"
+                shots[i].subjects["cat+ball"] = group
+            }
+        }
+        let plan = Plan(shots:shots)
+        var rules = options
+        let policy = DirectorPolicy(solo:["ball":.never,"cat":.normal])
+        rules.editing = policy
+        let themes = plan.motifs(1,options:rules)
+        #expect(themes == plan.motifs(1,options:options))
+        let topics = plan.detailTopics(themes,shot:shots[1],policy:policy)
+        #expect(!topics.contains { $0.key == "ball" })
+        #expect(topics.contains { $0.key == "cat+ball" })
+        #expect(topics.contains { $0.key == "cat" })
+        #expect(plan.motifs(6,options:rules).contains { $0.key == "ball" })
+        let draft = pages(4).flatMap { page -> [Plan.Beat] in
+            var detail = page
+            detail.matched[page.lead] = box
+            detail.inspection = true
+            return [page,detail]
+        }
+        #expect(plan.spaceSolos(draft,policy:policy).count == 4)
+        #expect(plan.spaceSolos(draft,policy:.init()).count == 6)
+        #expect(plan.spaceSolos(draft,policy:.init(solo:["ball":.rare])).count == 5)
+        #expect(plan.spaceSolos(draft,policy:.init(solo:["ball":.normal])) == draft)
+        let legacy = try JSONEncoder().encode(DirectorPolicy())
+        #expect(try JSONDecoder().decode(DirectorPolicy.self,from:legacy).soloRate("ball") == .fewer)
+        #expect(try JSONDecoder().decode(DirectorPolicy.self,from:JSONEncoder().encode(policy)) == policy)
+    }
+
+    @Test func soloRestrictionPreservesTheOtherCellAndInteractionPriority() throws {
+        var shots = fixture(3).shots
+        let pair = CGRect(x:0.05,y:0.1,width:0.8,height:0.65)
+        for i in shots.indices {
+            shots[i].actionSubject = "cat+ball"
+            shots[i].subjects = ["ball":box,"cat+ball":pair]
+            shots[i].attention = ["cat+ball":6]
+        }
+        let plan = Plan(shots:shots)
+        var page = Plan.Beat(lead:1,panels:[1,~1],seconds:3,chapter:"Play")
+        page.inspection = true
+        page.matched = [1:pair,~1:box]
+        page.pageCrops = page.matched
+        page.nativeCell = 1
+        page.detailCeilings = [1:1.5,~1:2]
+        page.cut = .arrival("Play")
+        var priorities = options
+        priorities.priorities = ["cat+ball":180,"ball":150]
+        let baseline = plan.motifs(1,options:priorities).first { $0.interaction }
+        #expect(baseline != nil)
+        for rate in DirectorPolicy.Solo.allCases {
+            let policy = DirectorPolicy(solo:["ball":rate],weights:priorities.priorities)
+            priorities.editing = policy
+            #expect(plan.motifs(1,options:priorities).first { $0.interaction } == baseline)
+            let revised = try #require(plan.spaceSolos([page],policy:policy).first)
+            #expect(revised.cut == page.cut)
+            #expect(revised.panels == page.panels)
+            #expect(revised.matched[1] == pair)
+            #expect(revised.pageCrops[1] == pair)
+            #expect(revised.detailCeilings[1] == 1.5)
+            #expect(revised.originalFrames.contains(~1) == (rate == .never))
+            #expect((revised.nativeCell == nil) == (rate == .never))
+        }
+    }
+
+    @Test func currentPhotoDecidesEvenBetweenTwoOppositeScenes() throws {
+        var shots = fixture(5).shots
+        let pair = CGRect(x:0.04,y:0.1,width:0.62,height:0.55)
+        for i in shots.indices {
+            shots[i].subjects = ["ball":box,"cat+ball":pair]
+            shots[i].actionSubject = "cat+ball"
+            shots[i].actionMembers = 2
+        }
+        shots[2].actionSubject = "ball"
+        shots[2].actionMembers = 1
+        shots[2].subjects = ["ball":box]
+        var page = pages(5)[2]
+        page.inspection = true
+        page.matched = [2:box]
+        let policy = DirectorPolicy(solo:["ball":.never])
+        let plan = Plan(shots:shots)
+        #expect(plan.spaceSolos([page],policy:policy) == [page])
+        #expect(!plan.motifs(2,options:options).contains { $0.interaction })
+        #expect(plan.detailRole(shots[2],key:"ball",target:box) == .subject)
+        let onePair = Plan(shots:[shots[2],shots[2],shots[0],shots[2],shots[2]])
+        #expect(onePair.spaceSolos([page],policy:policy).first?.originalFrames == [2])
+        #expect(onePair.detailRole(shots[0],key:"cat+ball",target:pair) == .joint)
+    }
+
+    @Test func detailChoiceKeepsThePairAndAvoidsZoomingIntoAnExistingCloseUp() {
+        var shot = fixture(1).shots[0]
+        let pair = CGRect(x:0.04,y:0.1,width:0.62,height:0.55)
+        let face = CGRect(x:0.45,y:0.12,width:0.12,height:0.13)
+        let wide = CGRect(x:0.15,y:0.1,width:0.7,height:0.65)
+        shot.faces = [face]
+        shot.subjects = ["ball":box,"cat+ball":pair,"face":face,"dog":wide]
+        shot.actionSubject = "cat+ball"
+        shot.attention = ["ball":10,"cat+ball":3,"face":2,"dog":20]
+        let plan = Plan(shots:[shot])
+        let themes = plan.motifs(0,options:options)
+        let details = plan.detailTopics(themes,shot:shot,policy:.init())
+        #expect(details.map(\.key) == ["cat+ball","face","ball"])
+        #expect(plan.detailTopics(themes,shot:shot,policy:.init(solo:["face":.never])).map(\.key) == ["cat+ball","ball"])
+        shot.standalone = true
+        shot.actionSubject = nil
+        #expect(plan.detailTopics(themes,shot:shot,policy:.init()).isEmpty)
+    }
+
     @Test func largeDetectionIsEvidenceWithoutBecomingACrop() throws {
         let kind = try #require(SubjectKind(rawValue:"ball"))
         var rules = ZoomRules(config:Config())
@@ -159,8 +273,8 @@ extension SequenceDirectionTests {
         let p = fixture(5)
         var history = Plan.CollectionHistory()
         let draft = pages(5)
-        history.record(draft[0..<1],reach:3)
-        history.record(Array(repeating:draft[1],count:12)[...],reach:3)
+        history.record(draft[0..<1],reach:3,plan:p,story:true)
+        history.record(Array(repeating:draft[1],count:12)[...],reach:3,plan:p,story:true)
         #expect(history.leads == [0,1])
         #expect(history.pages.count == 3)
         let choice = try #require(p.collectionChoice(draft[2..<3],lower:0,story:true,

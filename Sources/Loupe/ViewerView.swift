@@ -715,10 +715,12 @@ import UniformTypeIdentifiers
 
     private func reportSingle() {
         guard contextSettings.mode == 0 else { return }
-        guard let list = session.playlist, montage.owner == list.current, !montage.singleFrames.isEmpty,
-              contextDebug || montage.singleFrames.count > 1 else { publishContext(nil); return }
+        guard let list = session.playlist, montage.owner == list.current, !montage.singleFrames.isEmpty
+        else { publishContext(nil); return }
+        let guardReport = montage.guardReport
+        guard contextDebug || montage.singleFrames.count > 1 || !guardReport.isEmpty else { publishContext(nil); return }
         var report = ContextReadout(numbers:[list.index+1], step:montage.singlePosition+1,total:montage.singleFrames.count)
-        report.zoomGuard = montage.guardReport
+        report.zoomGuard = guardReport
         if contextDebug, let frame = montage.frame {
             report.panels = frame.panels.enumerated().map { index,tile in
                 let r = tile.source
@@ -1206,12 +1208,13 @@ import UniformTypeIdentifiers
     var auditCorrectedURLs:[URL] { contextColors.compactMap { $0.cube == nil ? nil : $0.url } }
     #endif
     private var contextColors = [ShownColor<ColorLUT>]()
+    func endContextPhrase() { renderLoop.endPhrase() }
     func interruptContextTransition() {
         renderLoop.endContextTransition()
     }
 
     func presentContext(_ canvas: SequenceLab, frame: MontageFrame, images: [TiledImage], urls:[URL],
-                        owner: URL, direction: Int, animated: Bool) {
+                        owner: URL, direction: Int, animated: Bool, phrase:PhraseRequest? = nil) {
         guard canvas === contextCanvas, !didTearDown, let image = images.first,
               images.count == frame.panels.count else { return }
         if contextPanelCount != images.count || !canvas.playing {
@@ -1271,17 +1274,24 @@ import UniformTypeIdentifiers
                 style:config.style,durationMS:config.durationMS,timestamp:CACurrentMediaTime(),
                 source:.wheel,from:previous,to:owner,flow:config.flow,fromSubmission:true)
         }
+        let request = phrase.flatMap { p in
+            transition != nil && submittedPanels?.0 == p.previous && frame.layoutMask == 0 &&
+                !subjectOverlayView.isOn && RenderLoop.allowsPhotoTransitions ? p : nil
+        }
         submittedPanels = (urls,frame.panels)
         contextOwner = owner
         shownTransform = nil
-        renderLoop.update(pages:pages,transform:view,photoOwner:owner,replacing:transition)
+        renderLoop.update(pages:pages,transform:view,photoOwner:owner,replacing:transition,phrase:request)
     }
 
     private var pendingContextRestore = MissionWorkspace.contextEditorEnabled
 
     func setPhotoContext(_ index: Int, remember:Bool = true) {
-        pendingContextRestore = false
-        if remember, MissionWorkspace.contextEditorEnabled, session.playlist != nil {
+        // Closing the last photo or temporarily leaving for another media
+        // type must not consume the preference for the next photo.
+        pendingContextRestore = MissionWorkspace.contextEditorEnabled && (session.playlist == nil ||
+            (!remember && session.playlist.map { !Playlist.imageExtensions.contains($0.current.pathExtension.lowercased()) } == true))
+        if remember, MissionWorkspace.contextEditorEnabled {
             lastContextMode = index
             ContextSettings.rememberMode(index,in:Settings.effectPreferences)
             onContextPreference?()
@@ -1301,7 +1311,7 @@ import UniformTypeIdentifiers
         if let lead { session.selectContextLead(lead) }
         renderLoop.cancelPhotoTransition(generation:contextGeneration)
         shownTransform = nil
-        contextSettings.mode = session.playlist == nil ? 0 : index
+        contextSettings.mode = session.playlist == nil && index != ContextSettings.classic ? 0 : index
         refreshPhotoTransitionCapture()
         publishContext(nil)
         if contextSettings.isClassic {
@@ -2223,6 +2233,7 @@ import UniformTypeIdentifiers
     @objc private func photoAccessibilityChanged() {
         contextCanvas?.syncPlayback()
         if reducePhotoMotion {
+            interruptContextTransition()
             cancelPhotoTransition()
             if cameraPlaying {
                 cancelCinematicRoute()

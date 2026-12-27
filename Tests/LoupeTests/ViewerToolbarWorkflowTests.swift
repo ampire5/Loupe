@@ -416,6 +416,9 @@ extension ViewerToolbarWorkflowTests {
         editor.section.selectedSegment = 1
         editor.selectSection()
         #expect(editor.weight.integerValue == 60)
+        #expect(editor.solo.titleOfSelectedItem == "Fewer")
+        editor.solo.selectItem(withTitle:"Never")
+        editor.update(editor.solo)
         editor.weight.integerValue = 155
         editor.update(editor.weight)
         editor.commitDraft()
@@ -424,8 +427,10 @@ extension ViewerToolbarWorkflowTests {
         #expect(saved.activeDirection?.depth == 94 && saved.activeDirection?.creativity == 23)
         #expect(saved.activeDirection?.profile == .close)
         #expect(saved.artifactLimit == .strict && saved.zoomCeiling == .modest)
+        #expect(saved.activeDirection?.policy.soloRate("ball") == .never)
         #expect(saved.activeDirection?.priorities["ball"] == 155)
         saved.mode = 2
+        #expect(saved.activeDirection?.policy.soloRate("ball") == .fewer)
         #expect(saved.activeDirection?.priorities["ball"] == 120)
     }
 

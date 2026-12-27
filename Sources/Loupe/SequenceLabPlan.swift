@@ -18,8 +18,18 @@ struct SequenceLabPlan: Sendable {
         var reserve = [CGRect]()
         var action: String?
         var actionSubject: String?
+        // A grounded event may describe just one object. The director
+        // distinguishes it from a shared region without changing event timing.
+        var actionMembers:Int?
+        var jointSubject:CGRect? {
+            guard let actionSubject, let region = subjects[actionSubject], !region.isEmpty else { return nil }
+            let count = actionMembers ?? actionSubject.split(separator:"+").count
+            return count >= 2 ? region : nil
+        }
         var protectedBand: CGRect?
         var nativeSize: CGSize?
+        var planningLimit:DetailLimit?
+        var planningSamples = [(CGRect,NativeDetail.Reading)]()
 
         func widthCrop(in screen:CGSize) -> CGRect? {
             let h = aspect*screen.height/screen.width
@@ -92,7 +102,16 @@ struct SequenceLabPlan: Sendable {
             if let nativeSize, nativeSize.width > 0, nativeSize.height > 0 {
                 let available = min(nativeSize.width*crop.width/max(1,pixels.width),
                                     nativeSize.height*crop.height/max(1,pixels.height))
-                loss += 0.65*max(0,1-available)
+                if let limit = planningLimit, limit.level != .off, available > 0 {
+                    let sample = planningSamples.first { SequenceLabPlan.similar($0.0,target,threshold:0.76) }?.1
+                    let risk = zoomLoss(target,native:sample?.loss) ?? 0
+                    let forecast = limit.forecast(image:nativeSize,pixels:pixels,target:target,loss:risk,reading:sample)
+                    let deficit = max(0,forecast.threshold-forecast.score(1/available))/forecast.threshold
+                    let widening = max(0,1-available*forecast.scale)
+                    loss += max(deficit,0.65*widening)
+                } else {
+                    loss += 0.65*max(0,1-available)
+                }
             }
             let overlap = target.intersection(visible)
             let clipped = overlap.isEmpty ? 1 : 1-overlap.width*overlap.height/(target.width*target.height)
@@ -309,12 +328,15 @@ struct SequenceLabPlan: Sendable {
         // The decoder may need a wider patch. Never feed this back into editing.
         var projectedNativeCrop:CGRect?
         var phraseRole:PhraseRole?
+        var phrase:Phrase?
         var spread: CardSpread?
         var lensBox: CGRect?
         var emphasisHold = 1.0
         var windowReason:String?
         var intent:Intent?
         var editorialNote:String?
+        var framingScore:Framing?
+        var skippedDetail:String?
         var originalFrames = Set<Int>()
         var directedFraming = false
 
@@ -366,7 +388,17 @@ struct SequenceLabPlan: Sendable {
         var accent: Bool { phase == .peak || (phase == nil && role == "Accent") }
         var closing: Bool { role == "Close" || role == "Final close" }
     }
-    let shots: [Shot]
+    private(set) var shots: [Shot]
+
+    // Snapshot evidence on the planning worker. Late probes may refine a
+    // future frame, but cannot reorder an edit already being viewed.
+    mutating func prepareQuality(_ limit:DetailLimit, samples:DetailHistory.Evidence) {
+        zoomGuard = limit
+        for i in shots.indices {
+            shots[i].planningLimit = limit
+            shots[i].planningSamples = samples[shots[i].url] ?? []
+        }
+    }
     var direction:ContextSettings.Direction?
     var events = [Int:Event]() // Grid numbers survive changes to the local index.
     var viewport = CGSize(width:1600,height:900)
@@ -642,7 +674,8 @@ struct SequenceLabPlan: Sendable {
         return Shot(url: url, tags: tags, focus: focus, pace: (cue?.dwell ?? 1)/(cue?.speed ?? 1), alternatives: alternatives, gridNumber:gridIndex+1,
                           faces:faces, portraitBounds:faces.map { Shot.portrait($0,poses:boxes?.poses ?? []) }, standalone:standalone, aspect:aspect ?? 1,reserve:reserve,
                           action:cue?.label ?? signals.first(where:{ !$0.signalsAccent })?.label,
-                          actionSubject:cue?.subject.rawValue ?? pair?.name,protectedBand:band,nativeSize:dimensions,
+                          actionSubject:cue?.subject.rawValue ?? pair?.name,
+                          actionMembers:cue.map { $0.subject.parts.count } ?? pair?.members.count,protectedBand:band,nativeSize:dimensions,
                           accentConfidence:confidence,attention:attention,closeSubjects:closeSubjects,subjects:subjects,
                           featureKeys:framing.portraitCompanions.union(framing.featuredDetails).map(\.rawValue)
                               .filter { subjects[$0] != nil }.sorted(),protectedDetails:protectedDetails,
@@ -1356,7 +1389,7 @@ struct SequenceLabPlan: Sendable {
             vary(&result,memory:&memory)
             editDetails(&result,mode:.story,detail:detail)
             finishPages(&result, map:anthology ? [:] : map, story:true, detail:detail)
-            if direction != nil { result = finalStops(directed(result,window:nil)) }
+            if direction != nil { result = phrases(finalStops(directed(result,window:nil)),story:true) }
         }
         return result
     }

@@ -348,7 +348,7 @@ import LoupeCore
     private let limitMenu = NSPopUpButton()
     private let pixelLimit = NSPopUpButton()
     private lazy var pixelLimitRow = row("Pixel limit",pixelLimit)
-    private let guardInfo = NSTextField(labelWithString:"")
+    private let guardInfo = NSTextField(wrappingLabelWithString:"")
     private lazy var limitRow = row("Zoom guard",limitMenu)
     private let nativeRateMenu = NSPopUpButton()
     private let holdMenu = NSPopUpButton()
@@ -395,7 +395,7 @@ import LoupeCore
         limitMenu.addItems(withTitles:DetailLimit.Level.allCases.map(\.rawValue))
         pixelLimit.addItems(withTitles:DetailLimit.Ceiling.allCases.map(\.title))
         pixelLimit.toolTip = "100% aims for one display pixel per source pixel. Automatic framing still fills the panel."
-        limitMenu.toolTip = "Pull back automatic details when softness, grain or block edges would show at this display size. Off disables this extra limit. Manual zoom is unchanged."
+        limitMenu.toolTip = "Target quality on this display · Gentle 55, Normal 70, Strict 85. Focus and cleanliness are measured in the selected subject. Hover over the readout for sizes and confidence. Off leaves automatic framing unchanged."
         nativeRateMenu.addItems(withTitles:ContextSettings.NativeRate.allCases.map(\.rawValue))
         holdMenu.addItems(withTitles:ContextSettings.Hold.allCases.map(\.rawValue))
         mixMenu.toolTip = "Balance screen area and viewing time across themes in Detailed and Study. Profile only keeps the original edit."
@@ -439,7 +439,7 @@ import LoupeCore
         wide(pixelLimitRow,in:contextGroup)
         guardInfo.font = .monospacedDigitSystemFont(ofSize:11,weight:.regular)
         guardInfo.textColor = .secondaryLabelColor
-        guardInfo.lineBreakMode = .byTruncatingTail
+        guardInfo.maximumNumberOfLines = 0
         guardInfo.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
         wide(guardInfo,in:contextGroup)
         wide(coverageRow,in:contextGroup)
@@ -617,11 +617,14 @@ import LoupeCore
     func refreshContextReadout(_ report: ContextReadout?) {
         guard section.selectedSegment == 3 else { return }
         guardInfo.isHidden = limitRow.isHidden
-        let status = limitMenu.titleOfSelectedItem == DetailLimit.Level.off.rawValue
-            ? "Off · Director’s zoom" : report?.zoomGuard.text ?? "No automatic detail"
-        if guardInfo.stringValue != status {
-            guardInfo.stringValue = status
-            guardInfo.toolTip = status + "\nRequested → shown, as a percentage of original pixels."
+        let off = limitMenu.titleOfSelectedItem == DetailLimit.Level.off.rawValue
+        let guardReport = report?.zoomGuard ?? DetailLimit.Report()
+        let status = off ? "Off · Director’s zoom" : guardReport.text
+        let details = off ? "Automatic zoom limits are off." : guardReport.details
+        if guardInfo.stringValue != status { guardInfo.stringValue = status }
+        if guardInfo.toolTip != details {
+            guardInfo.toolTip = details
+            guardInfo.setAccessibilityHelp(details)
         }
         let rows = report?.panels ?? []
         shotInfo.isHidden = debugShots.state != .on || rows.isEmpty

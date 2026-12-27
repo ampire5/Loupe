@@ -482,6 +482,7 @@ enum Shaders {
         float2 axes;
         float foldOpacity;
         int layout;
+        uint backgroundPanels;
     };
     struct MontagePanelUniforms {
         float4 rect;
@@ -651,9 +652,34 @@ enum Shaders {
                 }
             }
         }
+        // During a phrase a moving crop can overlap the outgoing page.
+        // Select the top rectangle once and sample only that photograph.
+        uint front = 0;
+        if (info.layout == 60) {
+            for (uint j = 0; j < info.count; ++j) {
+                float4 r = panels[j].rect;
+                if (all(position >= r.xy) && all(position < r.xy+r.zw)) front = j;
+            }
+            if ((info.backgroundPanels & (1u << front)) != 0u) {
+                float4 r = panels[front].rect;
+                float4 s = panels[front].source;
+                float2 uv = s.xy + (position-r.xy)*s.zw/r.zw;
+                if (any(uv < 0.0) || any(uv >= 1.0)) return background;
+            }
+            // Flight rectangles have hard ownership. Skip the general
+            // mask and weighted accumulation loop for ordinary playback.
+            if (panels[front].pad == 0 && info.foldOpacity == 1.0) {
+                float4 c = montageSample(position, panels[front], info, front == 0, photos[front],
+                                         luts[front], previous[front], cubes[front], grainTexture);
+                return encodeOutput(float4(c.rgb, 1.0), inverse);
+            }
+        }
         for (uint i = 0; i < info.count; i++) {
+            if (info.layout == 60 && i != front) continue;
             float w;
-            if ((abs(info.layout) == 1 || abs(info.layout) == 3) && info.count == 2) {
+            if (info.layout == 60) {
+                w = 1.0;
+            } else if ((abs(info.layout) == 1 || abs(info.layout) == 3) && info.count == 2) {
                 // The two panels overlap by 16% of the canvas. The seam
                 // stays inside that overlap, including its feather.
                 float2 uv = position / info.viewSize;

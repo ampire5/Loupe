@@ -10,6 +10,21 @@ struct DirectorPolicy: Codable, Equatable, Sendable {
         case puzzle = "Mosaic", rhyme = "Rhyme", rise = "Build-up", angles = "Angles"
         case variation = "Variation", bridge = "Bridge", contrast = "Contrast", reprise = "Reprise"
     }
+    enum Solo:String, Codable, CaseIterable, Sendable {
+        case normal = "Normal", fewer = "Fewer", rare = "Rare", never = "Never"
+        var spacing:Int {
+            switch self {
+            case .normal: 0
+            case .fewer: 2
+            case .rare: 5
+            case .never: .max
+            }
+        }
+    }
+    // Optional for profiles written before per-subject solo controls.
+    var solo:[String:Solo]?
+    func soloRate(_ key:String) -> Solo { solo?[key] ?? .fewer }
+
     var weights = [String:Int]()
     var order = [String:Timing]()
     var styles = [String:Int]()

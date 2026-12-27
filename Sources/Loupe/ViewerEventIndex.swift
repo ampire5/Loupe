@@ -29,18 +29,18 @@ import LoupeRender
     var listingID: UUID? { key?.listing }
     private(set) var builds = 0
 
-    var native = [URL:[(CGRect,Double)]]()
-    private var singleFrozen = [URL:[(CGRect,Double)]]()
+    var native = [URL:[(CGRect,NativeDetail.Reading)]]()
+    private var singleFrozen = [URL:[(CGRect,NativeDetail.Reading)]]()
     private var nextProbe:Task<Void,Never>?
     private var lastProbe:URL?
 
     // Only an explicit guard edit may adopt a later measurement for this stop.
-    func refreshSingleQuality(_ url:URL) -> [(CGRect,Double)] {
+    func refreshSingleQuality(_ url:URL) -> [(CGRect,NativeDetail.Reading)] {
         if let latest = native[url] { singleFrozen[url] = latest }
         return singleFrozen[url] ?? []
     }
 
-    func singleQuality(_ list:Playlist,cache:ImageCache<MetalPyramidLoader>) -> [(CGRect,Double)] {
+    func singleQuality(_ list:Playlist,cache:ImageCache<MetalPyramidLoader>) -> [(CGRect,NativeDetail.Reading)] {
         guard list.listingID == listingID, let snapshot else { return [] }
         let url = list.current
         if singleFrozen[url] == nil { singleFrozen[url] = native[url] ?? [] }

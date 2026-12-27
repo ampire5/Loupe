@@ -38,18 +38,10 @@ extension SequenceLabPlan {
         var result = Exposure()
         let ids = beat.panels
         guard !ids.isEmpty, viewport.width > 0, viewport.height > 0 else { return result }
-        let cells:[CGRect]
-        if let custom = beat.layout.slots(ids,size:viewport) { cells = custom }
-        else if story && !beat.inspection && beat.cut == nil && (2...3).contains(ids.count) {
-            cells = SequenceLab.storySlots(aspects:ids.map { shots[Self.source($0)].aspect },
-                                           size:viewport,share:beat.leadShare)
-        } else {
-            cells = SequenceLab.slots(count:ids.count,size:viewport,share:beat.leadShare,
-                                      fraction:1,nested:story && !beat.inspection,columns:beat.columns)
-        }
+        let cells = planningSlots(beat,screen:viewport,story:story)
+        let shares = beat.screenFractions(cells)
+        guard shares.count == ids.count else { return result }
         let time = readingTime(beat,story:story)
-        let area = cells.reduce(0.0) { $0 + $1.width*$1.height }
-        guard area > 0 else { return result }
         for (j,key) in ids.enumerated() {
             let source = Self.source(key), shot = shots[source]
             let target = beat.matched[key] ?? (j > 0 && beat.inspection ?
@@ -63,9 +55,8 @@ extension SequenceLabPlan {
             } else { continue }
             // Only part of a wide establishing frame belongs to the event.
             let weight = target == nil ? 0.35 : 1.0
-            let cell = cells[j]
             result.byPanel[key] = subject
-            result.seconds[subject,default:0] += time*weight*cell.width*cell.height/area
+            result.seconds[subject,default:0] += time*weight*shares[j]
         }
         return result
     }
@@ -216,5 +207,23 @@ extension SequenceLabPlan {
                 if story { record(prior,-1) }
             }
         }
+    }
+}
+
+extension SequenceLabPlan.Beat {
+    // Nominal layout, before playback overrides. In an inset only the
+    // exposed portion of the background belongs to the main photograph.
+    func screenFractions(_ slots:[CGRect]) -> [Double] {
+        var areas = slots.map { $0.isEmpty ? 0.0 : Double($0.width*$0.height) }
+        if layout.overlay && areas.count > 1 {
+            if layout == .lens { areas[1] *= .pi/4 }
+            for j in 1..<areas.count {
+                let common = slots[0].intersection(slots[j])
+                guard !common.isEmpty else { continue }
+                areas[0] = max(0,areas[0]-min(areas[j],common.width*common.height))
+            }
+        }
+        let sum = areas.reduce(0,+)
+        return sum > 0 ? areas.map { $0/sum } : areas
     }
 }

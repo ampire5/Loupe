@@ -849,7 +849,7 @@ extension MontagePlaybackTests {
         let player = MontagePlayback()
         let screen = ViewTransform(imageSize:CGSize(width:6000,height:4000),viewSize:CGSize(width:3072,height:1728))
         player.configure(url:url,view:screen,smart:true,options:.init(panels:0),camera:.init(),detail:.study,
-                         guardLimit:.init(level:.off),nativeLosses:scene.targets.map { ($0,1.0) },
+                         guardLimit:.init(level:.off),nativeLosses:scene.targets.map { ($0,.init(loss:1,signal:.resampled,patches:4)) },
                          boxes:{ boxes },analyze:{ _ in scene })
         #expect(player.stepSingle(1))
         let planned = try #require(player.frame)
@@ -859,6 +859,8 @@ extension MontagePlaybackTests {
         #expect(player.singleFrames.count == count)
         #expect(player.frame?.panels.map(\.rect) == planned.panels.map(\.rect))
         #expect(player.guardReport.text.contains("→"))
+        #expect(player.guardReport.text.contains("Possible upscale"))
+        #expect(player.guardReport.details.contains("4/5"))
         player.updateGuard(.init(level:.off))
         #expect(player.frame?.panels == planned.panels)
     }
@@ -904,7 +906,7 @@ extension MontagePlaybackTests {
             let frames = SequenceLabPlan.singleFrames(url:url,view:screen,scene:scene,boxes:boxes,
                                                        options:.init(panels:0),detail:detail)
             let guarded = SequenceLabPlan.singleFrames(url:url,view:screen,scene:scene,boxes:boxes,
-                options:.init(panels:0),detail:detail,guardLimit:.init(level:.strict),nativeLosses:[(face,1)])
+                options:.init(panels:0),detail:detail,guardLimit:.init(level:.strict),nativeLosses:[(face,.init(loss:1,signal:.soft,patches:3))])
             #expect(guarded.map { $0.panels.map(\.rect) } == frames.map { $0.panels.map(\.rect) })
             for (before,after) in zip(frames,guarded) {
                 for (planned,shown) in zip(before.panels,after.panels) {

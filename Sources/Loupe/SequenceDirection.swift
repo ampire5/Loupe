@@ -1,5 +1,6 @@
 import Foundation
 import LoupeCore
+import LoupeRender
 
 extension SequenceLabPlan {
     struct Motif: Equatable {
@@ -7,6 +8,102 @@ extension SequenceLabPlan {
         var score:Int
         var close:Bool
         var interaction:Bool
+    }
+
+    // Only the current source can establish a relationship. A cue on
+    // one object, even throughout a long sequence, is still a solo.
+    enum DetailRole:Equatable {
+        case original, joint, portrait, subject, detail
+    }
+
+    func detailRole(_ shot:Shot,key:String,target:CGRect) -> DetailRole {
+        if target == shot.jointSubject { return .joint }
+        if shot.standalone || max(target.width,target.height) >= 0.65 {
+            return .original
+        }
+        if shot.faces.contains(target) || key == Self.portraitKey { return .portrait }
+        if shot.actionSubject == nil || key == shot.actionSubject { return .subject }
+        return .detail
+    }
+
+    // Only optional close views use these preferences. Do not reweight
+    // the themes that drive collections, opening shots or transitions.
+    func detailTopics(_ topics:[Motif],shot:Shot,policy:DirectorPolicy) -> [Motif] {
+        let ranked = topics.compactMap { topic -> (Motif,Int)? in
+            guard let box = shot.subjects[topic.key], !box.isEmpty else { return nil }
+            let role = detailRole(shot,key:topic.key,target:box)
+            guard role != .original, shot.legibilityLoss(box) < 0.3 else { return nil }
+            if role == .joint || topic.key == shot.actionSubject { return (topic,0) }
+            if shot.jointSubject != nil && policy.soloRate(topic.key) == .never { return nil }
+            return (topic,role == .portrait || role == .subject ? 1 : 2)
+        }
+        // Preserve explicit priorities and stable order within each role.
+        return ranked.sorted { $0.1 < $1.1 }.map { $0.0 }
+    }
+
+    // Inspect the actual lens, including unlabelled inserts inherited
+    // from the editorial draft. Never discard a source's only visit.
+    func spaceSolos(_ pages:[Beat],policy:DirectorPolicy) -> [Beat] {
+        var last = [String:Int]()
+        var result = [Beat]()
+        var previousFolder:URL?
+        var visit = 0
+        for page in pages {
+            let folder = shots[page.lead].url.deletingLastPathComponent()
+            if previousFolder != folder { last.removeAll(); previousFolder = folder }
+            let first = result.last?.lead != page.lead
+            if first { visit += 1 }
+            var keys = Set<String>()
+            var blocked = Set<Int>()
+            var keepOtherDetails = false
+            for (j,id) in page.panels.enumerated() where !page.originalFrames.contains(id) {
+                let index = Self.source(id), shot = shots[index]
+                let pick = page.choices[index] ?? 0
+                let implied = page.inspection && j > 0 && shot.lenses.indices.contains(pick)
+                guard let box = page.matched[id] ?? (implied ? shot.lenses[pick] : nil) else { continue }
+                guard let joint = shot.jointSubject, box != joint, let key = themeKey(box,shot:shot),
+                      policy.soloRate(key) != .normal else {
+                    keepOtherDetails = true
+                    continue
+                }
+                let rate = policy.soloRate(key)
+                let role = detailRole(shot,key:key,target:box)
+                let weak = shot.legibilityLoss(box) >= 0.3
+                let redundant = role == .original || Self.similar(box,joint,threshold:0.72)
+                if rate == .never || weak || redundant || last[key].map({ visit-$0 < rate.spacing }) == true {
+                    blocked.insert(id)
+                } else {
+                    keys.insert(key)
+                    keepOtherDetails = true
+                }
+            }
+            for key in keys { last[key] = visit }
+            guard !blocked.isEmpty else { result.append(page); continue }
+            if !keepOtherDetails && !first && page.cut == nil && !page.settled && page.destination == nil { continue }
+            // Preserve other panels and navigation metadata. A native patch
+            // cannot be reused once its cell switches to an overview.
+            var revised = page
+            revised.originalFrames.formUnion(blocked)
+            for id in blocked {
+                revised.matched[id] = nil
+                revised.pageCrops[id] = nil
+                revised.detailCeilings[id] = nil
+                if revised.detailSource == id { revised.detailSource = nil }
+            }
+            if let cell = page.nativeCell, page.panels.indices.contains(cell), blocked.contains(page.panels[cell]) {
+                revised.nativeCell = nil
+                revised.projectedNativeCrop = nil
+            }
+            revised.framingScore = nil
+            revised.skippedDetail = "Solo limit in a shared scene"
+            if blocked.contains(page.lead) {
+                revised.cameraTarget = nil
+                revised.destination = nil
+            }
+            revised.editorialNote = "Full view · solo close-up limit"
+            result.append(revised)
+        }
+        return result
     }
 
     // One vote per photograph. A second detection only replaces the winner.
@@ -30,7 +127,7 @@ extension SequenceLabPlan {
             let bonus = (close ? (options.profile == .close ? 1.8 : 1.3) : 1)
                 * (action ? (options.profile == .interaction ? 1.65 : 1.2) : 1)
             let weight = min(100,attention)*Double(priority)/100 * timing * policy.pairBonus(key,available:keys)
-            return Motif(key:key,score:Int((weight*bonus*100).rounded()),close:close,interaction:action)
+            return Motif(key:key,score:Int((weight*bonus*100).rounded()),close:close,interaction:action && shot.jointSubject != nil)
         }.sorted { $0.score == $1.score ? $0.key < $1.key : $0.score > $1.score }
     }
 
@@ -41,7 +138,8 @@ extension SequenceLabPlan {
         let policy = options.policy
         let depth = max(0,min(100,options.depth)), creative = max(0,min(100,options.creativity))
         let reach = max(1,min(ContextSettings.widths.max() ?? 11,window == 0 ? 11 : window ?? 11))
-        let anthology = window == nil && spansFolders
+        let story = window == nil
+        let anthology = story && spansFolders
         var result = [Beat]()
         var history = CollectionHistory()
         var cache = [Int:[Motif]]()
@@ -60,7 +158,7 @@ extension SequenceLabPlan {
             let group = draft[first..<end]
             let start = result.count
             defer {
-                history.record(group,reach:reach)
+                history.record(result[start...],reach:reach,plan:self,story:story)
                 if policy.gap > 0 {
                     history.topics = result.suffix(reach).map(\.theme)
                 }
@@ -73,7 +171,7 @@ extension SequenceLabPlan {
             cache = cache.filter { $0.key >= lower && $0.key <= id }
             let topics = evidence(id)
             let best = topics.first
-            let hero = best.map { ($0.close || $0.interaction) && $0.score >= 100 } ?? false
+            let hero = best.map { ($0.close || $0.key == lead.actionSubject) && $0.score >= 100 } ?? false
             let full = group.contains { $0.panels == [id] && !$0.inspection }
             let establish = hero && best?.close == true && !full && depth >= 25 &&
                 (best?.score ?? 0) + depth*4 >= 405
@@ -114,7 +212,17 @@ extension SequenceLabPlan {
                         let target = page.matched[~id] ?? page.matched[id] ??
                             (lead.lenses.indices.contains(index) ? lead.lenses[index] : nil)
                         if let target {
-                            if seen.contains(where:{ Self.similar($0,target,threshold:0.72) }) { continue }
+                            if seen.contains(where:{ Self.similar($0,target,threshold:0.72) }) {
+                                guard depth >= 75, result.count > start+1, let screen = screenPixels else { continue }
+                                let proposed = visits(page,screen:screen,story:story).filter { $0.source == id }
+                                let earlier = result[start...].suffix(reach).flatMap { visits($0,screen:screen,story:story) }
+                                guard proposed.contains(where:{ view in
+                                    !earlier.contains(where:{ view.repeats($0) || Self.similar(view.crop,$0.crop,threshold:0.82) })
+                                }) else {
+                                    result[start].skippedDetail = "Same position and framing"
+                                    continue
+                                }
+                            }
                             seen.append(target)
                         }
                         let key = target.flatMap { themeKey($0,shot:lead) } ?? page.theme
@@ -145,14 +253,18 @@ extension SequenceLabPlan {
             // interior crop. Keep each candidate within the same local episode.
             if depth >= 30, creative > 0, radius > 1, !topics.isEmpty,
                !anthology, lower < id, end < draft.count || window != nil {
-                if let choice = collectionChoice(group,lower:lower,story:window == nil,history:history,
-                                                 options:options,evidence:evidence) {
+                var excluded = result.last?.sourceSet ?? []
+                for attempt in 0..<(depth >= 75 ? 3 : 2) {
+                    guard let choice = collectionChoice(group,lower:lower,story:window == nil,history:history,
+                        options:options,excluding:excluded,evidence:evidence) else { break }
                     let canQuote = window != nil || (lower..<id).allSatisfy { history.leads.contains($0) }
                     var page = collectionPage(choice,after:original,prior:result.last,creative:creative,lower:lower,
-                                              allowFilm:canQuote && policy.weight(.theme) > 0 && depth + (policy.weight(.theme)-100)/5 >= 60 && !result.suffix(3).contains { $0.layout.isFilm },
+                                              allowFilm:attempt == 0 && canQuote && policy.weight(.theme) > 0 && depth + (policy.weight(.theme)-100)/5 >= 60 && !result.suffix(3).contains { $0.layout.isFilm },
                                               evidence:evidence)
                     page.mirrorSides = policy.wings && creative >= 80 && page.panels.count == 3
-                    if policy.weight(page.directorStyle) > 0 && !history.pages.contains(page.sourceSet), !group.contains(where:{ $0.sourceSet == page.sourceSet }) {
+                    let allowed = history.allows(page.sourceSet,topic:choice.key,depth:depth)
+                    if policy.weight(page.directorStyle) > 0 && allowed, !group.contains(where:{ $0.sourceSet == page.sourceSet }),
+                       freshPartners(&page,after:result,reach:reach,story:story) {
                         if let replaceable, depth < 75 { result.remove(at:replaceable) }
                         if let last = result.last, last.lead == id, last.panels == [id],
                            last.nativeCell == nil, last.destination == nil, last.cut == nil,
@@ -168,14 +280,21 @@ extension SequenceLabPlan {
                             }
                         }
                         result.append(page)
+                        break
                     }
+                    excluded.formUnion(choice.ids.dropFirst())
+                    result[start].skippedDetail = "Comparison · repeated layout or excluded technique"
                 }
             }
             if depth >= 60, let screen = screenPixels, min(screen.width,screen.height) > 0 {
-                completeViews(&result,from:start,original:original,topics:topics,options:options,screen:screen)
+                completeViews(&result,from:start,original:original,topics:topics,options:options,screen:screen,story:story)
             }
         }
         guard !Task.isCancelled else { return draft }
+        if let screen = screenPixels, min(screen.width,screen.height) > 0 {
+            result = refineInserts(result,screen:screen,depth:depth,story:story)
+        }
+        result = spaceSolos(result,policy:policy)
         if !options.compare {
             for i in result.indices { result[i].directedFraming = true }
             return result
@@ -191,13 +310,15 @@ extension SequenceLabPlan {
     // A tile in a collection is evidence of a relationship, not a full-size
     // showing. Check the finished local edit, after substitutions and insets.
     private func completeViews(_ pages:inout [Beat],from start:Int,original:Beat,topics:[Motif],
-                               options:ContextSettings.Direction,screen:CGSize) {
+                               options:ContextSettings.Direction,screen:CGSize,story:Bool) {
         let id = original.lead, shot = shots[id], policy = options.policy
         let unit = CGRect(x:0,y:0,width:1,height:1)
         let solos = pages[start...].filter { $0.panels.count == 1 && $0.sourceSet.contains(id) }
-        var shown = solos.map { page in
-            page.pageCrops[page.panels[0]] ?? page.destination ?? unit
-        }
+        var shown = solos.compactMap { visits($0,screen:screen,story:story).first?.crop }
+        let recent = pages[..<start].suffix(8)
+        let previous = recent.compactMap { $0.inspection || $0.framingScore != nil ? $0.theme : nil }
+        let otherViews = pages[start...].filter { $0.panels.count > 1 }.flatMap { visits($0,screen:screen,story:story) }
+            .filter { $0.source == id }
         var focused = solos.compactMap { $0.matched[$0.panels[0]] }
         let depth = min(100,options.depth)
         let needsOriginal = !shown.contains { Self.similar($0,unit,threshold:0.72) } &&
@@ -213,17 +334,25 @@ extension SequenceLabPlan {
         }
         let weight = policy.weight(.variation)
         guard weight > 0, zoom > 1, closeRate != .fewer else { return }
-        // Spend the first opportunity on the best distinct framing. A second
-        // requires its own strong evidence and a different part of the picture.
+        // More depth buys opportunities, never a quota. A return must
+        // survive the projected crop and placement tests below.
         var details = shown.filter { !Self.similar($0,unit,threshold:0.72) }.count
-        let limit = depth >= 90 && closeRate == .more ? 2 : 1
-        for topic in topics {
+        let limit = depth >= 95 && closeRate == .more ? 3 : depth >= 85 ? 2 : 1
+        let candidates = detailTopics(topics,shot:shot,policy:policy)
+        if candidates.isEmpty && !topics.isEmpty { pages[start].skippedDetail = "Already close or low legibility" }
+        for topic in candidates {
             guard details < limit, !Task.isCancelled else { break }
             let key = topic.key
             guard let target = shot.subjects[key], !target.isEmpty, shot.legibilityLoss(target) < 0.3,
-                  !focused.contains(where:{ Self.similar($0,target,threshold:0.72) }),
-                  depth + min(20,topic.score/50) + (weight-100)/5 >= 80 + details*20,
-                  details == 0 || topic.score >= 200 || topic.interaction else { continue }
+                  depth + min(20,topic.score/50) + (weight-100)/5 >= 80 + details*12,
+                  details == 0 || topic.score >= 200 || topic.interaction || depth >= 95 else { continue }
+            let revisit = focused.contains { Self.similar($0,target,threshold:0.72) }
+            if revisit && (depth < 85 || !pages[start...].contains(where:{
+                $0.panels.count > 1 && ($0.theme == key || $0.companion == key)
+            })) {
+                pages[start].skippedDetail = "Same subject without a new comparison"
+                continue
+            }
             // Prefer a cut from a related group. Leave the arrival and the final
             // hold in place, and avoid a run of three single-source views.
             let stop = pages[start...].firstIndex { $0.settled || $0.destination != nil } ?? pages.endIndex
@@ -239,25 +368,58 @@ extension SequenceLabPlan {
                 guard before + after < 2,
                       !pages[..<i].suffix(gap).contains(where:{ $0.theme == key }),
                       !pages[i...].prefix(gap).contains(where:{ $0.theme == key }) else { continue }
+                if details > 0 && (left.inspection || right?.inspection == true) { continue }
+                if revisit && (left.panels.count == 1 || right?.panels.count == 1) { continue }
                 let rank = (left.theme == key || right?.theme == key ? 2 : 0) - before - after
                 if rank >= best { insert = i; best = rank }
             }
-            guard let insert else { continue }
-            for ceiling in [zoom,min(zoom,2),min(zoom,1.5)] {
+            guard let insert else {
+                pages[start].skippedDetail = "No separated return before the hold"
+                continue
+            }
+            let repeats = previous.suffix(4).filter { $0 == key }.count
+            var winner:(crop:CGRect,score:Framing,rank:Int)?
+            var skipped = "Resolution or visibility"
+            for ceiling in [zoom, min(zoom,2), min(zoom,1.5)] {
                 let crop = shot.collectionCrop(target,size:screen,ceiling:ceiling)
                 guard shot.cropLoss(target,crop:crop,pixels:screen) < 0.35 else { continue }
-                guard !Self.similar(crop,unit,threshold:0.72),
-                      !shown.contains(where:{ Self.similar($0,crop,threshold:0.65) }) else { break }
-                var view = Beat(lead:id,panels:[id],seconds:original.seconds,chapter:original.chapter,
-                                inspection:true,matched:[id:target],reach:original.reach,
-                                pageCrops:[id:crop],theme:key,phraseRole:.variation)
-                view.editorialNote = "Subject detail"
-                pages.insert(view,at:insert)
-                shown.append(crop)
-                focused.append(target)
-                details += 1
-                break
+                let score = framing(shot,target:target,crop:crop,pixels:screen,shown:shown)
+                if let reason = score.reason { skipped = reason; continue }
+                // A detail already seen in a small panel can earn the full
+                // screen, provided it actually reveals more of the subject.
+                let priorScale = otherViews.filter { Self.similar($0.crop,score.crop,threshold:0.75) }
+                    .map { $0.slot.width/$0.crop.width }.max() ?? 0
+                if screen.width/score.crop.width <= priorScale*1.25 {
+                    skipped = "Already shown at this scale"
+                    continue
+                }
+                let similarRun = repeats >= 2 && !topic.interaction &&
+                    recent.contains { $0.theme == key && ($0.framingScore?.scale == score.scale || $0.inspection && $0.framingScore == nil) }
+                let threshold = similarRun ? (depth >= 85 ? 45 : 65) : 25
+                if score.novelty < threshold {
+                    skipped = similarRun ? "Repeated subject at the same scale" : "Too little new detail"
+                    continue
+                }
+                // Build from context toward detail. A later independent
+                // subject may open a new scale progression of its own.
+                let context = shown.count <= 1 && score.scale == .extreme && !topic.interaction ? 32 : 0
+                let rank = 2*score.composition + score.novelty - context - (similarRun ? 45 : 0)
+                if rank > (winner?.rank ?? Int.min) { winner = (crop,score,rank) }
             }
+            guard let winner else {
+                pages[start].skippedDetail = skipped
+                continue
+            }
+            var view = Beat(lead:id,panels:[id],seconds:original.seconds,chapter:original.chapter,
+                            inspection:true,matched:[id:target],reach:original.reach,
+                            pageCrops:[id:winner.crop],theme:key,phraseRole:revisit ? .echo : .variation)
+            view.editorialNote = topic.interaction ? "Keep participants together" :
+                (revisit ? "Return at a new scale" : "Reveal a distinct detail")
+            view.framingScore = winner.score
+            pages.insert(view,at:insert)
+            shown.append(winner.score.crop)
+            focused.append(target)
+            details += 1
         }
     }
 
@@ -300,14 +462,14 @@ extension SequenceLabPlan {
     }
 
     func cameraRoute(_ beat:Beat, from start:CGRect, pixels:CGSize, image:CGSize,
-                     motion:ContextSettings.CameraMotion, nativeLoss:(CGRect)->Double?) -> CameraRoute? {
+                     motion:ContextSettings.CameraMotion, nativeLoss:(CGRect)->NativeDetail.Reading?) -> CameraRoute? {
         let id = beat.lead
         guard motion != .still, beat.directedFraming, beat.panels == [id], beat.layout == .standard,
               !beat.replay, beat.nativeCell == nil, !start.isEmpty, pixels.width > 0, pixels.height > 0,
               image.width > 0, image.height > 0, let direction, shots.indices.contains(id) else { return nil }
         let shot = shots[id]
-        let candidates = motifs(id,options:direction)
-        let preferred = candidates.filter { $0.key == beat.theme }
+        let candidates = detailTopics(motifs(id,options:direction),shot:shot,policy:direction.policy)
+        let preferred = candidates.filter { shot.jointSubject == nil ? $0.key == beat.theme : $0.interaction }
         let ordered = preferred.isEmpty ? candidates : preferred + candidates.filter { $0.key != beat.theme }
         var first:CGRect?
         let cap = min(zoom,beat.detailCeilings[id] ?? zoom,motion == .explore ? 2.45 : 1.8)
@@ -316,8 +478,9 @@ extension SequenceLabPlan {
                   !box.isEmpty else { continue }
             let target = motif.interaction ? shot.interaction ?? box : box
             let proposal = shot.detailCrop(target,in:pixels,zoom:cap,imageAspect:image.width/image.height)
-            let loss = shot.zoomLoss(target,native:nativeLoss(target)) ?? 0
-            let end = zoomGuard.adjusted(proposal,image:image,pixels:pixels,loss:loss)
+            let sample = nativeLoss(target)
+            let loss = shot.zoomLoss(target,native:sample?.loss) ?? 0
+            let end = zoomGuard.adjusted(proposal,image:image,pixels:pixels,loss:loss,target:target,reading:sample)
             guard end.insetBy(dx:-0.001,dy:-0.001).contains(target),
                   shot.cropLoss(target,crop:end,pixels:pixels) < 0.38 else { continue }
             let origin = first ?? start

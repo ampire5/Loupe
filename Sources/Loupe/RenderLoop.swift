@@ -356,6 +356,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         let visible: Bool
         let sharp: Bool
         let montagePanels: Int
+        var stationaryLeadIn = false
     }
 
     typealias PhotoBenchPresentation = @Sendable (PhotoBenchFrame, PhotoTransitionPresentation.Outcome) -> Void
@@ -493,6 +494,10 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
     private var drawnColorRunning = false
     private var drawnPhotoTransitionRunning = false
     private var drawnMotionRunning = false
+    // Render-thread only. Keep the settled page through the wake tick.
+    private weak var primedPhrase:PhraseFlight?
+    private var phraseEpoch:Double?
+    private var phraseWarmup = 0
     private var photoTransitions: PhotoTransitionRenderer?
     private var idlePolicy = IdlePolicy()
     private var returnClock: CADisplayLink?
@@ -530,13 +535,26 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
     /// frame whose drawable still has the old size is skipped rather than drawn misregistered. Cheap and non-blocking: a
     /// lock-protected store plus, when the link is paused, one block queued on the render thread's run loop to resume it.
     func update(pages: RenderPages, transform: ViewTransform, photoOwner: URL? = nil,
-                replacing transition: PhotoTransitionIntent? = nil, photoPresentation: PhotoPresentationRequest? = nil) {
+                replacing transition: PhotoTransitionIntent? = nil, photoPresentation: PhotoPresentationRequest? = nil,
+                phrase:PhraseRequest? = nil) {
         if pages.montage != nil { prepareMontageIfNeeded() }
         let now = CACurrentMediaTime()
         // Only the retained run-loop handle leaves the lock. CFRunLoopPerformBlock/WakeUp support cross-thread
         // control; rendering remains on its own thread. Use checked locking when CFRunLoop gains Sendable in the SDK.
         let wake: CFRunLoop? = state.withLockUnchecked { s in
             guard !s.stopped else { return nil }
+            var replacement = transition
+            if let phrase, let photoOwner, s.transform.viewSize == transform.viewSize,
+               let flight = PhraseFlight(owner:photoOwner,from:transform,phrase:phrase.phrase,
+                    previous:s.pages,next:pages,start:now,duration:phrase.duration,reverse:phrase.reverse) {
+                s.viewerMotion = flight
+                replacement = nil
+                s.transition = nil
+                s.transitionEpoch &+= 1
+            } else if s.viewerMotion is PhraseFlight && (transition != nil ||
+                        pages.montage?.panels != s.pages.montage?.panels || pages.montage?.layoutMask != 0) {
+                s.viewerMotion = nil
+            }
             s.pages = pages
             if s.transform.viewSize != transform.viewSize { s.transitionEpoch &+= 1 }
             if let flight = s.viewerMotion,
@@ -545,8 +563,8 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
             }
             if s.viewerMotion == nil { s.inputPhase.recordInput(at: now) }
             s.transform = transform
-            if let transition {
-                s.transition = transition
+            if let replacement {
+                s.transition = replacement
                 s.transitionRetries = 0
             } else if s.photoOwner != photoOwner {
                 s.transition = nil
@@ -635,9 +653,18 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
 
     // Discard both pending intent and an already submitted dissolve. A new
     // montage step may have the same URL as the old one.
+    func endPhrase() {
+        changeIfNeeded { s in
+            guard s.viewerMotion is PhraseFlight else { return false }
+            s.viewerMotion = nil
+            return true
+        }
+    }
+
     func endContextTransition() {
         changeIfNeeded { s in
             guard s.pages.montage != nil else { return false }
+            if s.viewerMotion is PhraseFlight { s.viewerMotion = nil }
             s.transition = nil
             s.transitionRetries = 0
             s.transitionEpoch &+= 1
@@ -1105,7 +1132,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
                 DebugLog.log("resized during latch: drawing pre-latch gen \(early.generation), not gen \(snapshot.generation)")
             }
             draw(choice == .early && !early.browser62 && !snapshot.browser62 && early.grid61 == nil ? early : snapshot, drawable: drawable, timing: timing,
-                 photoTime: update.targetPresentationTimestamp, allowTransition: choice == .latched)
+                 photoTime:presentationTime,allowTransition:choice == .latched,displayPeriod:period)
         case .skip:
             break   // stay awake: a change within the grace period is drawn by the next callback
         case .pause:
@@ -1205,14 +1232,33 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
 
     private func draw(_ supplied: Snapshot, drawable: CAMetalDrawable,
                       timing: (callback: CFTimeInterval, drawable: CFTimeInterval)?, photoTime: CFTimeInterval,
-                      allowTransition: Bool, directPeriod: Double? = nil) {
-        let motionTime = photoTime.isFinite && photoTime > 0 ? photoTime : CACurrentMediaTime()
+                      allowTransition: Bool, directPeriod: Double? = nil, displayPeriod:Double? = nil) {
+        var motionTime = photoTime.isFinite && photoTime > 0 ? photoTime : CACurrentMediaTime()
         let viewerMotion: (any ViewerMotion)?
         if !supplied.browser62, supplied.opening == nil, supplied.transition == nil,
            let flight = supplied.viewerMotion, flight.owner == supplied.photoOwner {
             viewerMotion = flight
         } else { viewerMotion = nil }
         if viewerMotion == nil { drawnMotionRunning = false }
+        // At 6K the first presented drawable after wake often spans two
+        // refreshes. Wait for a real receipt, bounded to four ticks if the
+        // system discards the opening drawable. Only rebase the phrase clock.
+        if let phrase = viewerMotion as? PhraseFlight, let period = displayPeriod,
+           supplied.transform.viewSize.width * supplied.transform.viewSize.height >= 6144 * 3456 {
+            if primedPhrase !== phrase {
+                primedPhrase = phrase
+                phraseWarmup = 4
+                phraseEpoch = nil
+            }
+            if phraseWarmup > 0, phrase.presentation.latest == nil {
+                phraseWarmup -= 1
+                motionTime = phrase.start
+            } else {
+                let origin = phraseEpoch ?? motionTime - period
+                phraseEpoch = origin
+                motionTime = phrase.start + (motionTime-origin)
+            }
+        }
         let motionSample = viewerMotion?.sample(at: motionTime)
         let snapshot: Snapshot
         if let motionSample {
@@ -1220,6 +1266,13 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
             sampled.transform = motionSample.transform
             if let montage = viewerMotion as? MontageFlight {
                 sampled.pages.montage = montage.frame(at: motionTime)
+            } else if let phrase = viewerMotion as? PhraseFlight {
+                sampled.pages = phrase.pages(supplied.pages,at:motionTime)
+                if motionSample.finished {
+                    state.withLock { s in
+                        if s.viewerMotion === phrase { s.viewerMotion = nil }
+                    }
+                }
             }
             snapshot = sampled
         } else { snapshot = supplied }
@@ -1526,7 +1579,8 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         if let observe = snapshot.photoBench {
             let frame = PhotoBenchFrame(owner: snapshot.photoOwner, encodedAt: drawTime, size: viewSize, captured: captured,
                 fraction: motion?.fraction, shift: motion?.shift ?? 0, visible: painted,
-                sharp: painted && pictures.detail, montagePanels: snapshot.pages.montage?.panels.count ?? 0)
+                sharp: painted && pictures.detail, montagePanels: snapshot.pages.montage?.panels.count ?? 0,
+                stationaryLeadIn: (viewerMotion as? PhraseFlight)?.start == motionTime)
             _ = PhotoTransitionPresentation(commands: commands, drawable: drawable) { observe(frame, $0) }
         }
         if allowTransition, motion == nil, transform == snapshot.transform,

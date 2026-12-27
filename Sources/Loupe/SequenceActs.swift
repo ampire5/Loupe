@@ -310,8 +310,11 @@ extension SequenceLabPlan.Event {
 extension SequenceLabPlan.Beat {
     var editNotes:[String] {
         var notes = [String]()
+        if let phrase { notes.append(phrase.label) }
         if let intent { notes.append(intent.rawValue) }
         if let editorialNote { notes.append(editorialNote) }
+        if let framingScore { notes.append(framingScore.summary) }
+        if let skippedDetail { notes.append("Skipped · " + skippedDetail) }
         if let windowReason { notes.append(windowReason) }
         if widthApproach && destination != nil { notes.append("Overview → fit width") }
         if let spread { notes.append(spread.reason) }

@@ -47,6 +47,52 @@ struct DirectorStabilityTests {
         }
     }
 
+    @Test func protectedEdgeAndNewInformationAreIndependent() {
+        let plan = fixture(2)
+        var shot = plan.shots[1]
+        shot.aspect = 1
+        shot.nativeSize = CGSize(width:6000,height:6000)
+        shot.subjects = [:]
+        let cell = CGSize(width:1500,height:1500)
+        let focus = CGRect(x:0.30,y:0.3,width:0.2,height:0.2)
+        let close = CGRect(x:0.2,y:0.2,width:0.4,height:0.4)
+        let first = plan.framing(shot,target:focus,crop:close,pixels:cell,shown:[])
+        #expect(first.reason == nil)
+        #expect(first.scale == .close)
+        let repeated = plan.framing(shot,target:focus,crop:close,pixels:cell,shown:[close])
+        #expect(repeated.novelty == 0)
+        #expect(repeated.reason != nil)
+        shot.faces = [CGRect(x:0.55,y:0.25,width:0.1,height:0.15)]
+        let clipped = plan.framing(shot,target:focus,crop:close,pixels:cell,shown:[])
+        #expect(clipped.composition < first.composition)
+        #expect(clipped.reason != nil)
+        #expect(clipped.novelty == first.novelty)
+        var page = Plan.Beat(lead:1,panels:[1],seconds:1,chapter:"")
+        page.framingScore = first
+        page.skippedDetail = repeated.reason
+        #expect(page.editNotes.contains(first.summary))
+        #expect(page.editNotes.contains { $0.contains("Skipped") })
+    }
+
+    @Test func separatedThematicReturnsNeedAnotherView() {
+        let plan = fixture(4)
+        var page = Plan.Beat(lead:3,panels:[3,1],seconds:1,chapter:"")
+        page.originalFrames = [3,1]
+        var prior = Plan.Beat(lead:2,panels:[2,1],seconds:1,chapter:"",originalFrames:[2,1])
+        let rest = Plan.Beat(lead:3,panels:[3],seconds:1,chapter:"")
+        #expect(!plan.freshPartners(&page,after:[prior],reach:5))
+        #expect(!plan.freshPartners(&page,after:[prior,rest],reach:5))
+        prior.originalFrames = [2]
+        prior.pageCrops[1] = CGRect(x:0.1,y:0.1,width:0.35,height:0.35)
+        #expect(plan.freshPartners(&page,after:[prior,rest],reach:5))
+        var history = Plan.CollectionHistory()
+        page.theme = "ball"
+        history.record([page,rest][...],reach:5,plan:plan,story:true)
+        #expect(!history.allows([3,1],topic:"ball",depth:100))
+        #expect(!history.allows([3,1],topic:"kite",depth:40))
+        #expect(history.allows([3,1],topic:"kite",depth:100))
+    }
+
     @Test func stableAcrossMetadataOrderAndMissingDetections() throws {
         for count in [1,2,4,5,6,11] {
             var a = fixture(count), b = fixture(count,reverse:true)
@@ -132,6 +178,21 @@ extension DirectorStabilityTests {
         script = [4:[solo,exit],5:[entry]]
         plan.joinWindows(&script,boundariesOnly:true)
         #expect(script[4]?.count == 2)
+    }
+    @Test func repeatedLayoutNeedsAVisibleChangeEvenWhenItsThemeChanges() {
+        let plan = fixture(3)
+        let screen = CGSize(width:1800,height:1000)
+        var a = Plan.Beat(lead:0,panels:[0,1],seconds:1,chapter:"",theme:"ball")
+        a.pageCrops[1] = CGRect(x:0.2,y:0.1,width:0.4,height:0.5)
+        var b = a
+        b.theme = "cat"
+        b.pageCrops[1] = a.pageCrops[1]!.offsetBy(dx:0.005,dy:0)
+        var c = b
+        c.panels = [0,2]
+        c.pageCrops = [2:b.pageCrops[1]!]
+        let pages = plan.refineInserts([a,b,c],screen:screen,depth:100,story:false)
+        #expect(pages.map(\.panels) == [[0,1],[0,2]])
+        #expect(pages.first?.skippedDetail == "Repeated layout and framing")
     }
     @Test func distinctTargetsCollapseOnlyWhenProjectedViewsCoincide() {
         var shots = fixture(2).shots

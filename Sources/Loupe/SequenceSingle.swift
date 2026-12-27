@@ -7,8 +7,8 @@ import LoupeRender
 extension SequenceLabPlan {
     static func singleFrames(url: URL, view: ViewTransform, scene: MontageEdit.Scene,
                              boxes: SubjectBoxes?, options: MontageOptions,
-                             detail: ContextSettings.Detail, coverage:ContextSettings.Coverage? = nil, guardLimit:DetailLimit = .init(), offset: Int = 0, quality:CropQuality? = nil, foreground:ForegroundMap? = nil, nativeLosses:[(CGRect,Double)] = [],
-                             record:(Int,Int,CGRect,CGRect,Double?) -> Void = { _,_,_,_,_ in }) -> [MontageFrame] {
+                             detail: ContextSettings.Detail, coverage:ContextSettings.Coverage? = nil, guardLimit:DetailLimit = .init(), offset: Int = 0, quality:CropQuality? = nil, foreground:ForegroundMap? = nil, nativeLosses:[(CGRect,NativeDetail.Reading)] = [],
+                             record:(Int,Int,CGRect,CGRect,Double?,NativeDetail.Reading?) -> Void = { _,_,_,_,_,_ in }) -> [MontageFrame] {
         let screen = view.viewSize, image = view.imageSize
         let aspect = image.width/image.height
         let unit = CGRect(x:0,y:0,width:1,height:1)
@@ -56,7 +56,9 @@ extension SequenceLabPlan {
             !$0.isEmpty && max($0.width,$0.height) < 0.7 && !scene.isIsolatedHand($0)
         }
         guard !targets.isEmpty else { return [whole] }
-        if quality != nil {
+        if quality != nil || !nativeLosses.isEmpty {
+            shot.planningLimit = guardLimit
+            shot.planningSamples = nativeLosses
             shot.setQuality(quality,candidates:targets)
             let cell = CGSize(width:screen.width*0.5,height:screen.height)
             targets = shot.ranked(targets,in:cell,zoom:3.8*options.tuning.zoom,pixels:cell).map { targets[$0] }
@@ -179,9 +181,9 @@ extension SequenceLabPlan {
                 for (j,target) in selected.enumerated() {
                     let i = tiles.count-count+j, tile = tiles[i]
                     let sample = nativeLosses.first { similar($0.0,target,threshold:0.76) }?.1
-                    let loss = shot.zoomLoss(target,native:sample)
-                    record(pages.count,i,tile.source,target,loss)
-                    let crop = guardLimit.adjusted(tile.source,image:image,pixels:tile.rect.size,loss:loss ?? 0)
+                    let loss = shot.zoomLoss(target,native:sample?.loss)
+                    record(pages.count,i,tile.source,target,loss,sample)
+                    let crop = guardLimit.adjusted(tile.source,image:image,pixels:tile.rect.size,loss:loss ?? 0,target:target,reading:sample)
                     output.panels[i] = MontageTile(rect:tile.rect,source:crop)
                 }
                 pages.append(output)

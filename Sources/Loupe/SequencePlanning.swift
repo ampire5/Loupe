@@ -44,7 +44,14 @@ extension SequenceLabPlan {
             await Task.yield()
         }
         try Task.checkCancellation()
-        if limit == 0 { joinWindows(&script,boundariesOnly:true) }
+        if limit == 0 {
+            joinWindows(&script,boundariesOnly:true)
+            // Only the final join knows which edge survived a seam trim.
+            if direction != nil {
+                let ordered = script.keys.sorted().flatMap { script[$0] ?? [] }
+                script = Dictionary(grouping:phrases(ordered,story:false),by: \.lead)
+            }
+        }
         try Task.checkCancellation()
         return script
     }

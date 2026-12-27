@@ -477,6 +477,9 @@ public final class TileRenderer {
                                    mirror: margins,
                                    axes: panels.count > 1 ? fold.axes(in: panels[0].source) : .zero,
                                    foldOpacity: min(1,max(0,foldOpacity)), layout: resolved)
+        if resolved == 60 {
+            for j in panels.indices where panels[j].keepBackground { info.backgroundPanels |= 1 << j }
+        }
         encoder.setFragmentBytes(&info, length: MemoryLayout<MontageUniforms>.stride, index: 0)
         uniforms.withUnsafeBytes { bytes in
             encoder.setFragmentBytes(bytes.baseAddress!, length: bytes.count, index: 1)

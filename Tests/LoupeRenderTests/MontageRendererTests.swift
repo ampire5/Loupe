@@ -39,6 +39,20 @@ import Testing
         #expect(independent[seam + 20*4] == 255)
     }
 
+    @Test func phraseUsesTopmostCropWithoutGhosting() async throws {
+        let image = try await TiledImage.make(from:TestImages.synthetic(120,60) { x,_ in
+            x < 60 ? (0,0,255,255) : (255,0,0,255)
+        })
+        let base = MontageTile(rect:CGRect(x:0,y:0,width:100,height:50),source:CGRect(x:0,y:0,width:0.4,height:0.4))
+        let top = MontageTile(rect:CGRect(x:30,y:0,width:40,height:50),source:CGRect(x:0.6,y:0,width:0.3,height:0.75))
+        let bytes = try await render(image,panels:[base,top],softness:10,panelImages:[image,image],layout:60)
+        for x in [10,29,30,50,69,70,90] {
+            let index = (25*100+x)*4
+            #expect(bytes[index] == ((30..<70).contains(x) ? 255 : 0))
+            #expect(bytes[index+2] == ((30..<70).contains(x) ? 0 : 255))
+        }
+    }
+
     @Test func fivePanelsCoverTheDrawableAndUseTheSameImage() async throws {
         let image = try await TiledImage.make(from: TestImages.synthetic(200, 100) {x, _ in
             (UInt8(x), 60, 120, 255)

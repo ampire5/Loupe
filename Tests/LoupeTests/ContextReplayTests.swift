@@ -32,6 +32,10 @@ import LoupeRender
         let camera = ViewerWindowController.cinematicConfiguration(config)
         let rules = ZoomRules(config:config,editingProfile:true)
         let size = CGSize(width:6144,height:3456)
+        #if DEBUG
+        let motion = try PhraseMotionBench.make(env)
+        defer { motion?.close() }
+        #endif
         for (n,folder) in folders.enumerated() {
             var rows = [(Int64,String,CGSize,SubjectBoxes?)]()
             try db.query("""
@@ -76,6 +80,7 @@ import LoupeRender
                 #expect(!times.isEmpty)
                 if env["LOUPE_REPLAY_MASKS_ONLY"] == "1" { continue }
             }
+            var singleActions = Set<Int>()
             var shots = [SequenceLabPlan.Shot]()
             for (i,row) in rows.enumerated() {
                 var cues = [CameraAction]()
@@ -92,6 +97,10 @@ import LoupeRender
                 shots.append(SequenceLabPlan.plannedShot(quality:maps[row.0],url:url,gridIndex:i,
                     dimensions:row.2,boxes:boxes[row.0],cues:cues,rules:rules,maximum:camera.maximumFitScale,
                     intensity:camera.intensity,viewport:size,framing:DetectorFraming(setup),instances:instances[i]))
+                if env["LOUPE_SOLO_AUDIT"] != nil, let action = shots[i].actionSubject,
+                   cues.contains(where:{ $0.subject.rawValue == action && !$0.subject.isCombination }) {
+                    singleActions.insert(i)
+                }
                 shots[i].setForeground(instances[i])
             }
             print("CONTOURS",n+1,shots.count,shots.filter { !$0.outlines.isEmpty }.count,
@@ -148,6 +157,102 @@ import LoupeRender
             print("ACTS",n+1,Set(plan.events.values.compactMap { $0.act?.number }).count,
                   [3,5,7,11].map { w in widths.filter { $0 == w }.count })
             #if DEBUG
+            if env["LOUPE_SOLO_AUDIT"] != nil, let active {
+                plan.editorial = active.context.referenceDirector != true
+                plan.prepareQuality(DetailLimit(level:active.context.artifactLimit ?? .normal,pitch:env["LOUPE_REPLAY_PITCH"].flatMap(Double.init) ?? DetailLimit().pitch,
+                                                ceiling:active.context.zoomCeiling ?? .automatic),samples:[:])
+                print("RUN",n,shots.indices.filter { shots[$0].jointSubject != nil }.count,singleActions.count)
+                for story in [true,false] {
+                    var settings = active.context
+                    settings.mode = story ? 2 : 1
+                    guard let options = settings.activeDirection else { continue }
+                    if env["LOUPE_DEPTH_AUDIT"] != nil {
+                        for depth in [40,70,85,100] {
+                            var choice = options
+                            choice.depth = depth
+                            plan.direction = choice
+                            let edit:[SequenceLabPlan.Beat]
+                            if story {
+                                edit = plan.timeline(stages:[],limit:limit,detail:choice.detail,replayWidth:nil)
+                            } else {
+                                let script = try await plan.windowScript(anchors:0..<shots.count,width:width,limit:limit,detail:choice.detail)
+                                edit = script.keys.sorted().flatMap { script[$0] ?? [] }
+                            }
+                            if let motion {
+                                if depth == 100 {
+                                    try await motion.run(plan,edit,set:n,story:story,names:rows.map { $0.1 })
+                                }
+                            } else { auditCoverage(plan,pages:edit,set:n,story:story,depth:depth) }
+                        }
+                        continue
+                    }
+                    var reference = [SequenceLabPlan.Beat]()
+                    var referencePairs = Set<Int>()
+                    let keys = Set(shots.flatMap { Array($0.subjects.keys) + Array($0.closeSubjects.keys) })
+                    for rate in DirectorPolicy.Solo.allCases {
+                        var choice = options
+                        var policy = options.policy
+                        policy.solo = Dictionary(uniqueKeysWithValues:keys.map { ($0,rate) })
+                        choice.editing = policy
+                        plan.direction = choice
+                        let pages:[SequenceLabPlan.Beat]
+                        if story {
+                            pages = plan.timeline(stages:[],limit:limit,detail:choice.detail,replayWidth:nil)
+                        } else {
+                            let script = try await plan.windowScript(anchors:0..<shots.count,width:width,limit:limit,detail:choice.detail)
+                            pages = script.keys.sorted().flatMap { script[$0] ?? [] }
+                        }
+                        if rate == .normal { reference = pages }
+                        let prior = Dictionary(grouping:reference,by:\.lead)
+                        let current = Dictionary(grouping:pages,by:\.lead)
+                        func content(_ beats:[SequenceLabPlan.Beat]?) -> [SequenceLabPlan.Beat]? {
+                            beats?.map { beat in var copy = beat; copy.phrase = nil; return copy }
+                        }
+                        let changed = shots.indices.filter { content(prior[$0]) != content(current[$0]) }
+                        let motionOnly = shots.indices.filter { prior[$0] != current[$0] && !changed.contains($0) }
+                        print("SOLO_MOTION",n,story ? "story" : "window",rate.rawValue,motionOnly.count)
+                        let outside = changed.filter { shots[$0].jointSubject == nil }
+                        var solos = 0, groups = 0, unknown = 0
+                        var paired = Set<Int>()
+                        var singleCues = 0, outsideSolos = 0
+                        for page in pages {
+                            for (j,id) in page.panels.enumerated() where !page.originalFrames.contains(id) {
+                                let i = SequenceLabPlan.source(id), shot = shots[i]
+                                let lens = page.choices[i] ?? 0
+                                let implicit = j > 0 && page.inspection && shot.lenses.indices.contains(lens)
+                                guard let target = page.matched[id] ?? (implicit ? shot.lenses[lens] : nil) else { continue }
+                                if target == shot.interaction && singleActions.contains(i) { singleCues += 1 }
+                                else if target == shot.interaction { groups += 1; paired.insert(i) }
+                                else if plan.themeKey(target,shot:shot) != nil {
+                                    solos += 1
+                                    if shots[i].jointSubject == nil { outsideSolos += 1 }
+                                }
+                                else { unknown += 1 }
+                            }
+                        }
+                        let cuts = pages.filter { $0.cut != nil }.count
+                        let moves = pages.filter { $0.destination != nil }.count
+                        let inserts = pages.filter { $0.nativeCell != nil }.count
+                        let collections = pages.filter { $0.isCollection }.count
+                        let overview = pages.filter { $0.panels == [$0.lead] && $0.originalFrames.contains($0.lead) }.count
+                        let duration = pages.reduce(0.0) { $0 + plan.readingTime($1,story:story) }
+                        if rate == .normal { referencePairs = paired }
+                        print("SOLO",n,story ? "story" : "window",rate.rawValue,shots.count,current.count,
+                              pages.count,solos,groups,unknown,paired.count,cuts,moves,inserts,collections,overview,
+                              changed.count,outside.count,Int(duration.rounded()),singleCues,outsideSolos,
+                              referencePairs.subtracting(paired).count,paired.subtracting(referencePairs).count)
+                        if rate == .never && limit == 0 && plan.mix != .profile &&
+                           plan.allowsCloseUps && !choice.compare {
+                            #expect(solos == outsideSolos)
+                        }
+                        if rate != .normal {
+                            #expect(Set(prior.keys).isSubset(of:Set(current.keys)))
+                            if !shots.contains(where:{ $0.jointSubject != nil }) { #expect(pages == reference) }
+                        }
+                    }
+                }
+                continue
+            }
             if env["LOUPE_REPLAY_MEDIA"] != nil, let first = Int(env["LOUPE_REPLAY_ANCHOR"] ?? "") {
                 try #require(first > 0 && first <= shots.count)
                 let i = first-1

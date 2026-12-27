@@ -1,5 +1,5 @@
 import Foundation
-import LoupeCore
+@testable import LoupeCore
 import LoupeRender
 import Testing
 @testable import Loupe
@@ -9,6 +9,15 @@ struct SequenceLabTests {
         .init(shots: tags.enumerated().map { i, tags in
             .init(url: URL(fileURLWithPath: "/\(i).jpg"), tags: tags, focus: nil, pace: 1)
         })
+    }
+
+    @Test func cellReadinessUsesBackingPixelsAndTheTightestCrop() {
+        let rect = CGRect(x:0,y:0,width:2048,height:3456)
+        let crop = CGRect(x:0,y:0,width:0.5,height:1)
+        let end = CGRect(x:0,y:0,width:0.4,height:0.6)
+        #expect(SequenceLab.cellDemand(rect:rect,crop:crop,end:crop,native:nil) == 4096)
+        #expect(SequenceLab.cellDemand(rect:rect,crop:crop,end:end,native:nil) == 5760)
+        #expect(SequenceLab.cellDemand(rect:rect,crop:crop,end:end,native:CGSize(width:1800,height:1200)) == 1800)
     }
 
     @Test func storyPrefetchCoversProtectedFillWithoutForcingAnOversizedCrop() {
@@ -773,15 +782,84 @@ extension SequenceLabTests {
             var page = original
             let cell = CGRect(x:0,y:0,width:1500,height:1500)
             history.prepare(&page,step:step,shots:[shot],slots:[cell,cell],limit:.init())
-            return history.loss(grid:4,step:step,url:shot.url,target:box) ?? 0
+            return history.reading(grid:4,step:step,url:shot.url,target:box)?.loss ?? 0
         }
         let first = visit(1)
-        history.samples[shot.url] = [(box,0.9)]
+        history.samples[shot.url] = [(box,.init(loss:0.9,signal:.soft,patches:4))]
         let second = visit(2)
         #expect(first == 0 && second == 0.9)
         #expect(visit(1) == first)
         history.samples.removeAll()
         #expect(visit(2) == second)
+    }
+
+    @Test func uniformSoftnessLimitsCloseUpsUntilNativeDetailIsKnown() {
+        let crop = CGRect(x:0.4,y:0.4,width:0.2,height:0.2)
+        var shot = plan([[]]).shots[0]
+        func shown(_ edge:UInt8, native:Double? = nil) -> CGRect {
+            let bytes = Data(Array(repeating:[UInt8(120),20,edge],count:144).flatMap { $0 })
+            shot.setQuality(CropQuality(data:bytes))
+            let loss = shot.zoomLoss(crop,native:native) ?? 0
+            return DetailLimit().adjusted(crop,image:CGSize(width:6000,height:6000),
+                                          pixels:CGSize(width:1800,height:1800),loss:loss)
+        }
+        #expect(shown(70) == crop)
+        #expect(shown(18).width > 0.3)
+        #expect(shown(18,native:0) == crop)
+        #expect(shown(70,native:0.86).width > 0.3)
+    }
+
+    @Test func guardReportsSeparatePreviewFromPixelBudgetAndSparseOriginal() {
+        let image = CGSize(width:4000,height:4000), pixels = CGSize(width:1800,height:1800)
+        let crop = CGRect(x:0.35,y:0.35,width:0.3,height:0.3)
+        let limit = DetailLimit(ceiling:.native)
+        var report = DetailLimit.Report()
+        #expect(report.isEmpty)
+        for (i,loss) in [nil,0.05,0.28].enumerated() {
+            let shown = limit.adjusted(crop,image:image,pixels:pixels,loss:loss ?? 0)
+            report.record(cell:i,planned:crop,shown:shown,image:image,pixels:pixels,loss:loss,
+                          reading:i == 2 ? .init(loss:0.28,signal:.sparse,patches:2) : nil,limit:limit)
+        }
+        #expect(report.text.contains("Cell 1 · 150% → 100%"))
+        #expect(report.text.contains("Resolution only"))
+        #expect(report.text.contains("Preview"))
+        #expect(report.text.contains("Original · Too little texture"))
+        #expect(report.text.contains("Pixel limit 100%"))
+        #expect(report.details.contains("2/5"))
+        #expect(!report.details.contains("28/100"))
+    }
+
+    @Test func qualityForecastAndRankingUseTheProjectedSubject() {
+        let limit = DetailLimit()
+        let image = CGSize(width:6000,height:6000), cell = CGSize(width:2200,height:2200)
+        let box = CGRect(x:0.45,y:0.45,width:0.1,height:0.1)
+        let tiny = CGRect(x:0.49,y:0.49,width:0.02,height:0.02)
+        let sharp = NativeDetail.Reading(loss:0,signal:.clear,patches:5)
+        let grain = NativeDetail.Reading(loss:0.8,signal:.noise,patches:5)
+        let blur = NativeDetail.Reading(loss:0.8,signal:.soft,patches:5)
+        func prediction(_ sample:NativeDetail.Reading?,_ target:CGRect) -> DetailLimit.Forecast {
+            limit.forecast(image:image,pixels:cell,target:target,loss:0,reading:sample)
+        }
+        let good = prediction(sharp,box)
+        #expect(good.safe > 2.5)
+        #expect(abs(good.score(good.safe)-70) < 0.001)
+        #expect(good.score(1.5) > good.score(2))
+        #expect(prediction(grain,box).safe < prediction(nil,box).safe)
+        #expect(prediction(blur,box).safe < prediction(blur,tiny).safe)
+        var shot = plan([[]]).shots[0]
+        shot.nativeSize = image
+        let crop = CGRect(x:0.4,y:0.4,width:0.2,height:0.2)
+        var director = SequenceLabPlan(shots:[shot])
+        director.prepareQuality(limit,samples:[shot.url:[(box,grain)]])
+        let cost = director.shots[0].cropLoss(box,crop:crop,pixels:cell)
+        director.prepareQuality(limit,samples:[shot.url:[(box,sharp)]])
+        #expect(cost > director.shots[0].cropLoss(box,crop:crop,pixels:cell)+0.35)
+        var report = DetailLimit.Report()
+        report.record(cell:0,planned:crop,shown:crop,image:image,pixels:cell,
+                      loss:0,reading:sharp,limit:limit,target:box)
+        #expect(report.text.contains("Focus 100 · Clean 100"))
+        #expect(report.details.contains("Subject 600×600"))
+        #expect(report.details.contains("Confidence"))
     }
 
     @Test func artifactVisibilityUsesSourceCellAndMonitor() {
@@ -819,7 +897,7 @@ extension SequenceLabTests {
         page.pageCrops[~0] = crop
         let cell = CGRect(x:0,y:0,width:2000,height:2000)
         var history = SequenceLabPlan.DetailHistory()
-        history.samples[shot.url] = [(target,0.9)]
+        history.samples[shot.url] = [(target,.init(loss:0.9,signal:.soft,patches:4))]
         history.prepare(&page,step:1,shots:[shot],slots:[cell,cell],limit:.init())
         let adjusted = page.projectedNativeCrop
         #expect(page.pageCrops[~0] == crop)

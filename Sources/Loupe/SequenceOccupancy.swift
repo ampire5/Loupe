@@ -276,8 +276,9 @@ extension SequenceLabPlan {
                       !shot.standalone, !page.originalFrames.contains(key) else { return nil }
                 let ceiling = page.detailCeilings[key] ?? Beat.lensZoom(zoom,study:direction?.detail == .study,cell:j)
                 let crop = page.pageCrops[key] ?? shot.detailCrop(target,in:size,zoom:ceiling)
+                let sample = shot.planningSamples.first { Self.similar($0.0,target,threshold:0.76) }?.1
                 crops.append(zoomGuard.adjusted(crop,image:shot.nativeSize ?? .zero,pixels:size,
-                                                loss:shot.zoomLoss(target,native:nil) ?? 0))
+                                                loss:shot.zoomLoss(target,native:sample?.loss) ?? 0,target:target,reading:sample))
             }
             return crops
         }

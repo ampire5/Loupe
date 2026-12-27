@@ -25,7 +25,7 @@ extension SequenceLabPlan {
                           (shots[beats[end].lead].gridNumber-1)%WindowSchedule.blockSize >= 3 { break }
                 end += 1
             }
-            var best:(index:Int,slot:Int,target:CGRect,crop:CGRect,cap:CGFloat,score:Double)?
+            var best:(index:Int,slot:Int,target:CGRect,crop:CGRect,cap:CGFloat,score:Double,framing:Framing)?
             for k in start..<end {
                 let b = beats[k]
                 guard b.layout == .standard, b.cut == nil, !b.replay, !b.settled,
@@ -70,8 +70,12 @@ extension SequenceLabPlan {
                         let actual = cell.width/(size.width*crop.width)
                         guard actual >= 0.95, crop.contains(margin), max(crop.width,crop.height) <= 1,
                               area >= 0.10, shot.cropLoss(target,crop:crop,pixels:cell) < 0.24 else { continue }
-                        if let prior = b.pageCrops[id] ?? old.map({ shot.detailCrop($0,in:cell,zoom:b.detailCeilings[id] ?? zoom) }),
-                           Self.similar(prior,crop,threshold:0.65) { continue }
+                        let prior = b.pageCrops[id] ?? old.map { shot.detailCrop($0,in:cell,zoom:b.detailCeilings[id] ?? zoom) }
+                        let assessment = framing(shot,target:target,crop:crop,pixels:cell,shown:[prior].compactMap { $0 })
+                        guard assessment.reason == nil, assessment.novelty >= 35 else {
+                            beats[k].skippedDetail = "Extreme · " + (assessment.reason ?? "Insufficient gain")
+                            continue
+                        }
                         if id < 0 {
                             let hero = b.pageCrops[b.lead] ?? CGRect(x:0,y:0,width:1,height:1)
                             guard cell.width/crop.width >= cells[0].width/hero.width*1.65 else { continue }
@@ -90,13 +94,16 @@ extension SequenceLabPlan {
                         }
                         let score = bias*weight*affinity(key,shot:shot)*(1-shot.legibilityLoss(target)) *
                             sqrt(min(0.45,area)) * (b.panels.count == 2 ? 1.1 : 1)
-                        if score > (best?.score ?? 0) { best = (k,j,target,crop,actual/fit,score) }
+                        let merit = score * Double(assessment.composition+assessment.novelty)/200
+                        if merit > (best?.score ?? 0) { best = (k,j,target,crop,actual/fit,merit,assessment) }
                     }
                 }
             }
             if let best {
                 let id = beats[best.index].panels[best.slot]
                 beats[best.index].nativeCell = best.slot
+                beats[best.index].framingScore = best.framing
+                beats[best.index].skippedDetail = nil
                 beats[best.index].matched[id] = best.target
                 beats[best.index].pageCrops[id] = best.crop
                 beats[best.index].detailCeilings[id] = best.cap
