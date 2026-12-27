@@ -2,29 +2,15 @@ import AppKit
 import MouseContract
 import LoupeCore
 
-/// Count every physical report, including the first after a pause or reversal.
-/// Forget incomplete travel after a full second of inactivity.
-struct TrackballRingSteps {
-    private var last: TimeInterval?
-    private var steps = RelativeStepAccumulator()
-
-    mutating func accepts(_ sign: Int, reportsPerStep: Int, at time: TimeInterval) -> Bool {
-        guard sign != 0, time.isFinite else { return false }
-        // A replay of the same native event must not advance a partial step.
-        // Distinct reports can be much closer together than a display frame.
-        if time > 0 {
-            if let last {
-                guard time > last else { return false }
-                if time - last >= 1 { steps.reset() }
-            }
-            last = time
-        }
-        return steps.accepts(delta: Double(sign), reportsPerStep: reportsPerStep)
-    }
-}
-
 /// Resolve stops on the original reports. Only the displayed scale is interpolated.
 struct TrackballZoom {
+    // MouseContract 0.6 exposes the native marker but not its partial-step flag.
+    static func completesStep(_ event: NSEvent) -> Bool {
+        guard let cg = event.cgEvent, NativeWheel.isTimed(cg) else { return false }
+        let tag = cg.getIntegerValueField(.eventSourceUserData)
+        return tag == NativeWheel.legacyMarker || tag & 0x100 == 0
+    }
+
     /// Read the sign only. AppKit can round a slow 0.1-line report to zero.
     static func ringDirection(_ event: NSEvent) -> Int? {
         guard let cg = event.cgEvent, NativeWheel.isTimed(cg) else { return nil }

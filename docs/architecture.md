@@ -2626,9 +2626,11 @@ and photos. Pointer hit testing uses the same inverse transform. Single cells
 retain their individual framing. Each new composition starts at fit.
 
 The Mouse & Trackpad page sets `trackball-pan-speed` (0.6 physical pixels per
-count), `trackball-roller-step` (two reports per photo during a turn) and `trackball-zoom-speed` (3.6 doublings per 52 reports).
+count) and `trackball-zoom-speed` (3.6 doublings per 52 reports).
 
-Each ring step requires the full configured number of same-direction reports.
+MouseService counts reports using Pulses per step for each control in the app profile.
+The legacy `trackball-roller-step` key is read for compatibility and has no effect.
+The ring retains every native report for zoom. Only complete steps browse the queue.
 A reversal, a one-second gap or a stride change discards incomplete travel.
 Single-photo ring steps update the playlist directly,
 without waiting for the previous render or queueing work for later frames.
@@ -2639,7 +2641,7 @@ For adjacent step intervals within a factor of 1.5, use the mean and compensate
 for half the last gap's deviation. Larger speed changes follow the new rate
 immediately. This only changes transition duration. The actual timestamps
 still drive burst detection. Run `--photo-transition-bench --ring-cadence`
-with three local photos and three reports per step to compare arrow keys,
+with three local photos to compare arrow keys,
 regular ring reports and alternating 295/385 ms gaps. The first and midpoint
 times are relative to 340 ms slots. A midpoint of -1 means the next step
 interrupted the effect before its halfway frame.

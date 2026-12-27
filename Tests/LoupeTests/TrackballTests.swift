@@ -89,59 +89,16 @@ import MouseContract
         #expect(frame.canvasView(size:view.viewSize) == nil)
     }
 
-    @Test func ringRequiresCompleteStepsAfterReversalAndIdle() {
-        var ring = TrackballRingSteps()
-        let events: [(Int, Double)] = [(1,1), (1,1.02), (1,1.04), (-1,1.05), (1,1.06), (1,2.5), (1,2.51)]
-        let steps = events.map { ring.accepts($0.0, reportsPerStep: 2, at: $0.1) }
-        #expect(steps == [false,true,false,false,false,false,true])
-    }
-
-    @Test func untimestampedReportsHaveNoReplayIdentity() {
-        var ring = TrackballRingSteps()
-        let steps = (0..<4).map { _ in ring.accepts(1, reportsPerStep: 2, at: 0) }
-        #expect(steps == [false, true, false, true])
-    }
-
-    @Test func replayCannotCompleteOrRestartARingStep() {
-        for stride in 1...8 {
-            var ring = TrackballRingSteps()
-            for i in 1...32 {
-                let time = Double(i) / 1000
-                #expect(ring.accepts(1, reportsPerStep: stride, at: time) == (i % stride == 0))
-                #expect(ring.accepts(1, reportsPerStep: stride, at: time) == false)
-                #expect(ring.accepts(-1, reportsPerStep: stride, at: time - 0.0005) == false)
-            }
+    @Test func ringZoomSeesPartialReportsButNavigationOnlySeesSteps() throws {
+        let marker = NativeWheel.marker(reportsPerStep: 3)
+        for tag in [NativeWheel.legacyMarker, marker, marker | 0x100] {
+            let cg = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1,
+                                          wheel1: -1, wheel2: 0, wheel3: 0))
+            cg.setIntegerValueField(.eventSourceUserData, value: tag)
+            let event = try #require(NSEvent(cgEvent: cg))
+            #expect(TrackballZoom.ringDirection(event) == 1)
+            #expect(TrackballZoom.completesStep(event) == (tag != (marker | 0x100)))
         }
-    }
-
-    @Test func ringCountsRawReportsEvenWithinOneFrame() {
-        for stride in 1...8 {
-            var ring = TrackballRingSteps()
-            for i in 0..<64 {
-                let accepted = ring.accepts(1, reportsPerStep: stride, at: 1 + Double(i) / 1000)
-                #expect(accepted == ((i + 1) % stride == 0))
-            }
-        }
-    }
-
-    @Test func fiveReportsAreRequiredAfterEveryTurn() {
-        var ring = TrackballRingSteps()
-        var time = 0.0
-        func send(_ sign: Int, _ count: Int) -> Int {
-            var total = 0
-            for _ in 0..<count {
-                time += 0.35
-                if ring.accepts(sign, reportsPerStep:5, at:time) { total += 1 }
-            }
-            return total
-        }
-        #expect(send(1,4) == 0)
-        #expect(send(-1,4) == 0)
-        #expect(send(1,4) == 0)
-        time += 2
-        #expect(send(1,4) == 0)
-        #expect(send(1,1) == 1)
-        #expect(send(1,10) == 2)
     }
 
     @Test func horizontalBallScrubUsesFrameRateAndSignedFractions() {
@@ -163,7 +120,6 @@ import MouseContract
         let config = Config()
         #expect(!config.trackballRingZoom)
         #expect(config.trackballPanSpeed == 0.6)
-        #expect(config.trackballRollerStep == 2)
         #expect(config.trackballZoomSpeed == 3.6)
     }
 }

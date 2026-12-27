@@ -688,8 +688,7 @@ import QuartzCore
             return
         }
         if CommandLine.arguments.contains("--ring-cadence") {
-            let stride = controller.effectiveConfig.trackballRollerStep
-            try require(!controller.effectiveConfig.trackballRingZoom && stride >= 2, "use ring browsing with at least two reports")
+            try require(!controller.effectiveConfig.trackballRingZoom, "use ring browsing")
             for device in ["keys", "ring", "uneven"] {
                 try await open(files)
                 view.photoTransitionReduceMotionForBench = false
@@ -717,10 +716,11 @@ import QuartzCore
                     if device == "keys" {
                         _ = try key(direction)
                     } else {
-                        for _ in 0..<stride {
+                        do {
                             let event = CGEvent(scrollWheelEvent2Source:nil, units:.line, wheelCount:1,
                                                 wheel1:Int32(direction), wheel2:0, wheel3:0)!
                             event.flags = []
+                            event.timestamp = DispatchTime.now().uptimeNanoseconds
                             event.setIntegerValueField(.eventSourceUserData, value:NativeWheel.marker(reportsPerStep:1))
                             view.scrollWheel(with:NSEvent(cgEvent:event)!)
                         }
@@ -755,14 +755,14 @@ import QuartzCore
             }
 
             let ringZoom = controller.effectiveConfig.trackballRingZoom
-            func report(ring: Bool, forward: Bool) {
+            func report(ring: Bool, forward: Bool, complete: Bool = true) {
                 if ring {
                     let event = CGEvent(scrollWheelEvent2Source:nil, units:.line, wheelCount:1,
                                         wheel1:forward ? -1 : 1, wheel2:0, wheel3:0)!
                     event.flags = []
                     // Constructed CGEvents start at zero until posted to the system.
                     event.timestamp = DispatchTime.now().uptimeNanoseconds
-                    event.setIntegerValueField(.eventSourceUserData, value: NativeWheel.marker(reportsPerStep:1))
+                    event.setIntegerValueField(.eventSourceUserData, value: NativeWheel.marker(reportsPerStep:3) | (complete ? 0 : 0x100))
                     let scroll = NSEvent(cgEvent:event)!
                     if video && session.playlist?.current == files[1] {
                         window.sendEvent(scroll)
@@ -777,9 +777,7 @@ import QuartzCore
                 }
             }
             func browse(forward: Bool) {
-                for _ in 0..<controller.effectiveConfig.trackballRollerStep {
-                    report(ring: !ringZoom, forward: ringZoom ? forward : !forward)
-                }
+                report(ring: !ringZoom, forward: ringZoom ? forward : !forward)
             }
             try await ensureForeground()
             if video {
@@ -857,8 +855,8 @@ import QuartzCore
             try await ensureForeground()
             if !ringZoom {
                 // No display refresh or decoder callback can run between these reports.
-                for _ in 1..<controller.effectiveConfig.trackballRollerStep {
-                    report(ring:true, forward:false)
+                for _ in 0..<2 {
+                    report(ring:true, forward:false, complete:false)
                     try require(session.playlist?.current == files[0], "partial ring step moved")
                 }
                 report(ring:true, forward:false)

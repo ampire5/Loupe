@@ -561,8 +561,8 @@ import UniformTypeIdentifiers
         windowedToolbarReveal.onVisibilityChange = { [weak self] in self?.applyStatsLayout() }
         windowedToolbarReveal.trackingNumbers = { [weak self] in self?.viewerToolbar.trackingNumbers ?? false }
         viewerToolbar.onNumbersClosed = { [weak self] in self?.windowedToolbarReveal.interactionEnded() }
-        viewerView.onTrackballRing = { [weak self] direction, time in
-            self?.trackballInput(ring: true, direction: direction, at: time)
+        viewerView.onTrackballRing = { [weak self] direction, time, complete in
+            self?.trackballInput(ring: true, direction: direction, at: time, complete: complete)
         }
         viewerView.onToggleToolbarPin = { [weak self] in self?.toggleToolbarPin() }
         viewerView.onShowToolbar = { [weak self] in self?.setViewerToolbar($0, pinInFullScreen: true) }
@@ -2313,23 +2313,25 @@ import UniformTypeIdentifiers
     private let ball = PointingMotionCapture()
     private var requestedBall: String?
     private var ballHeld = false
-    private var photoSteps = RelativeStepAccumulator()
-    private var ringSteps = TrackballRingSteps()
+    private var lastRingStep: TimeInterval?
 
-    private func trackballInput(ring: Bool, direction: Int, at time: TimeInterval) {
+    private func trackballInput(ring: Bool, direction: Int, at time: TimeInterval, complete: Bool = true) {
         guard canReceiveTrackball else { return }
+        let zoom = ring == effectiveConfig.trackballRingZoom && !(ring && ball.isActive && trackballVideo)
+        if !zoom {
+            guard complete else { return }
+            // AppKit may deliver the same completed event twice.
+            if ring && time > 0 {
+                guard time != lastRingStep else { return }
+                lastRingStep = time
+            }
+        }
         pausePhotoShowForInput()
-        let stride = effectiveConfig.trackballRollerStep
-        if ring == effectiveConfig.trackballRingZoom && !(ring && ball.isActive && trackballVideo) {
-            ringSteps = .init()
+        if zoom {
             viewerView.trackballTurn(direction, at: time)
-        } else if ring {
-            guard ringSteps.accepts(direction, reportsPerStep: stride, at: time) else { return }
+        } else {
             viewerView.cancelTrackballFrames()
-            viewerView.ringStep(down: direction < 0, at: time)
-        } else if photoSteps.accepts(delta: Double(direction), reportsPerStep: stride) {
-            viewerView.cancelTrackballFrames()
-            viewerView.wheelStep(down: direction > 0, at: time)
+            viewerView.ringStep(down: ring ? direction < 0 : direction > 0, at: time)
         }
     }
     private var ballMonitor: Any?
@@ -2361,8 +2363,6 @@ import UniformTypeIdentifiers
     #endif
 
     private func suspendTrackball(forget: Bool = false) {
-        photoSteps.reset()
-        ringSteps = .init()
         if forget { requestedBall = nil }
         ballHeld = false
         embeddedPlayback?.endBallScrub()
@@ -5352,14 +5352,11 @@ import UniformTypeIdentifiers
         let photoShowDwellChanged = config.photoShowDwellSeconds != effectiveConfig.photoShowDwellSeconds
         let requestedPanAnalysis = requestsSubjectPanAnalysis
         let autoChanged = effectiveConfig.trackballPanAuto != config.trackballPanAuto
-        if effectiveConfig.trackballRollerStep != config.trackballRollerStep ||
-            effectiveConfig.trackballRingZoom != config.trackballRingZoom ||
+        if effectiveConfig.trackballRingZoom != config.trackballRingZoom ||
             effectiveConfig.zoomStopMode != config.zoomStopMode ||
             effectiveConfig.zoomStops != config.zoomStops ||
             effectiveConfig.zoomStopBreakaway != config.zoomStopBreakaway ||
             effectiveConfig.thumbZoomStops != config.thumbZoomStops {
-            photoSteps.reset()
-            ringSteps = .init()
             viewerView.cancelTrackballFrames()
         }
         effectiveConfig = config
@@ -5832,11 +5829,11 @@ import UniformTypeIdentifiers
         case .scrollWheel:
             // A tagged ring over the poster or transport still belongs to
             // playlist navigation. Leave modified scrubbing to the player.
-            if trackballVideo, !effectiveConfig.trackballRingZoom, canReceiveTrackball,
+            if trackballVideo, ball.isActive || !effectiveConfig.trackballRingZoom, canReceiveTrackball,
                event.modifierFlags.isDisjoint(with: [.control, .option, .command, .shift]),
                let direction = TrackballZoom.ringDirection(event) {
                 playback.cancelRightClick()
-                trackballInput(ring: true, direction: direction, at: event.timestamp)
+                trackballInput(ring: true, direction: direction, at: event.timestamp, complete: TrackballZoom.completesStep(event))
                 return true
             }
             return playback.playbackScroll(event, viewer: viewerView)
