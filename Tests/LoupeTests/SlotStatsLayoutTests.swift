@@ -378,6 +378,40 @@ import LoupeRender
         #expect(!strip.view.isHidden)
     }
 
+    @Test func fileBrowserKeepsViewerSlotsHiddenAcrossLayoutAndSessionUpdates() async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let photo = root.appendingPathComponent("photo.png")
+        let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 16, pixelsHigh: 16,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        try #require(bitmap.representation(using: .png, properties: [:])).write(to: photo)
+        let thumbnails = ThumbnailStore(directory: nil, reader: FileReader(threads: 1), thumbSize: 320, limitBytes: 0)
+        let controller = ViewerWindowController(cache: ImageCache(loader: MetalPyramidLoader()), thumbnails: thumbnails,
+            thumbnailsReady: nil, positions: FolderPositions(database: nil), folderSettings: FolderSettings(database: nil), recent: nil)
+        defer { controller.window?.close() }
+        let window = try #require(controller.window)
+        let rootView = try #require(window.contentView)
+        let area = try #require(rootView.subviews.compactMap { $0 as? SlotOverlayArea }.first)
+        controller.open(photo)
+        for _ in 0..<200 where controller.session.playlist?.current != photo {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(controller.session.playlist?.current == photo)
+        for _ in 0..<3 {
+            controller.showHome(tab: .folders)
+            rootView.needsLayout = true; rootView.layoutSubtreeIfNeeded()
+            NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
+            #expect(controller.isShowingHome && area.isHidden)
+            controller.toggleRightSlot(nil)
+            #expect(area.isHidden)
+            #expect(area.hitTest(CGPoint(x: area.frame.maxX - 1, y: area.frame.midY)) == nil)
+            controller.hideHome()
+        }
+    }
+
     @Test func slotsStayBelowVisibleStatsAndReclaimTheTopWhenHidden() throws {
         _ = NSApplication.shared
         let defaults = UserDefaults.standard
