@@ -410,12 +410,14 @@ private final class Canvas55: NSView {
     override func mouseExited(with event: NSEvent) { leaveCard() }
 
     private func leaveCard() {
+        if page?.folderScrub != nil { page?.folderScrub = nil; invalidateFrame() }
         guard hover.id != nil else { return }
         hover.leave(at: CACurrentMediaTime())
         invalidateFrame()
     }
 
     @objc private func clearHover() {
+        if page?.folderScrub != nil { page?.folderScrub = nil; invalidateFrame() }
         guard hover.id != nil || hover.departing != nil else { return }
         hover = SquareHover()
         invalidateFrame()
@@ -428,9 +430,19 @@ private final class Canvas55: NSView {
         let point = convert(event.locationInWindow, from: nil)
         guard let (index, id, box) = shown.first(where: { $0.2.contains(point) }),
               valid62(id), box.width > 0, box.height > 0 else { leaveCard(); return }
-        let crop = square && index >= folders && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if index < folders, box.width >= 192, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let fraction = min(1, max(0, (point.x - box.minX) / box.width))
+            if page?.folderScrub?.id != id || abs((page?.folderScrub?.fraction ?? 0) - fraction) > 0.01 {
+                page?.folderScrub = (id, fraction)
+                invalidateFrame()
+            }
+        } else if page?.folderScrub != nil { page?.folderScrub = nil; invalidateFrame() }
+        let crop = square && index >= folders && VideoCardScale(box.size).allowsSkim && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let mode = crop ? presentation?.squareHover ?? .expand : .off
-        guard mode != .off || presentation?.hoverMetadata == true else { leaveCard(); return }
+        guard mode != .off || presentation?.hoverMetadata == true else {
+            if index >= folders { leaveCard() } else if hover.id != nil { hover.leave(at: CACurrentMediaTime()); invalidateFrame() }
+            return
+        }
         guard hover.move(to: id, mode: mode, now: CACurrentMediaTime()) else { return }
         invalidateFrame()
         guard mode != .off else { return }
@@ -660,7 +672,10 @@ private final class Canvas55: NSView {
         } else if reshaping && !shown.isEmpty && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             motion=Motion56(route:.layout(Dictionary(shown.map{($0.1,$0.2)},uniquingKeysWith:{a,_ in a})))
         }
+        let pointer = window.map { convert($0.mouseLocationOutsideOfEventStream, from: nil) }
+        let pinned = pointer.flatMap { p in shown.first(where: { $0.2.contains(p) }) }
         let oldTop = topOffset, oldFirst = visible.first
+        page.folderScrub = nil
         let before = oldFirst.map { rect($0).minY-oldTop } ?? 0
         let initial = !mounted || changed
         paused=true
@@ -703,6 +718,10 @@ private final class Canvas55: NSView {
         }
         if start != total { groups.removeAll() }
         if !groups.isEmpty { extent = max(bounds.height, origin - 32 + pad) }
+        if reshaping, !initial, let pinned, pinned.0 >= first, pinned.0 < total, let pointer {
+            let focus = GridFocus(frame: pinned.2, pointerY: pointer.y, scrollY: 0)
+            y = focus.offset(for: rect(pinned.0))
+        }
         doc.frame = CGRect(x: 0, y: 0, width: bounds.width, height: extent)
         heading.stringValue = page.heading55 ?? ((total-folders==1 ? "Photo  " : "Photos  ")+String(total-folders))
         heading.isHidden = total <= folders || !groups.isEmpty
@@ -717,11 +736,11 @@ private final class Canvas55: NSView {
     private func rect(_ i:Int) -> CGRect {
         if let group = groups.last(where: { $0.start <= i }) {
             let offset = i - group.start
-            return CGRect(x: pad + Double(offset % photos.cols) * (photos.w + (square ? FolderGridLayout.squareGap : FolderGridLayout.gap)),
+            return CGRect(x: pad + Double(offset % photos.cols) * (photos.w + (keyboardLayout?.photoGap ?? FolderGridLayout.gap)),
                           y: group.y + Double(offset / photos.cols) * photos.row, width: photos.w, height: photos.h)
         }
         let folder=i<folders, l=folder ? dirs : photos, n=folder ? i : i-folders
-        return CGRect(x:pad+Double(n%l.cols)*(l.w + (!folder && square ? FolderGridLayout.squareGap : FolderGridLayout.gap)),y:top+(folder ? 0:photoY)+Double(n/l.cols)*l.row,width:l.w,height:l.h)
+        return CGRect(x:pad+Double(n%l.cols)*(l.w + ((folder ? keyboardLayout?.folderGap : keyboardLayout?.photoGap) ?? FolderGridLayout.gap)),y:top+(folder ? 0:photoY)+Double(n/l.cols)*l.row,width:l.w,height:l.h)
     }
     private func indices(_ lo:Double,_ hi:Double) -> [Int] {
         var result:[Int]=[]
@@ -886,10 +905,15 @@ private final class Canvas55: NSView {
         let soon=Set(warm)
         let extra=warm+indices(y-h,y+h*2).filter{!prior.contains($0) && !soon.contains($0)}
         let demand=now+extra.prefix(limit-now.count)
-        if demand != lastWindow || visible != now {
-            lastWindow=Array(demand)
-            visible=now
-            page.demand55(lastWindow,now.count,photos.w,dirs.w,dirs.w/max(1,dirs.h))
+        if !page.benchControlsDemand && (demand != lastWindow || visible != now) {
+            guard page.demand55(demand, now.count, photos.w, dirs.w, dirs.w/max(1,dirs.h)) else {
+                // A queued listing reset can reject this request. Never record it
+                // as fulfilled or wait for the next scroll to repeat it.
+                retry61(demand.count)
+                return
+            }
+            lastWindow = demand
+            visible = now
         }
         if let i=now.first {page.anchor55(i,y,rect(i).minY-y)}
         if overviewDepth > 0 || chapter.active || path != nil || motion != nil { hover = SquareHover() }
@@ -911,23 +935,27 @@ private final class Canvas55: NSView {
             let cardID = hoverID != nil || hover.departing != nil ? page.id55(i, allowUndemanded: flight != nil) : nil
             let pointed = hoverID != nil && cardID == hoverID
             let contextual = hoverOnly && pointed
-            guard var cell = page.cell55(i,box,showName:captions,meta:metadata || contextual,cover:i<folders || square,overlayName:photoOverlay, allowUndemanded: flight != nil) else { return nil }
-            cell.photoStyle = !cell.folder
+            let scale = VideoCardScale(box.size)
+            let overlay = i < folders ? folderOverlay : photoOverlay
+            let showName = captions && (!automatic || scale.showsName)
+            let showFacts = metadata && (!automatic || scale.showsMetadata)
+            guard var cell = page.cell55(i,box,showName:showName || contextual,meta:showFacts || contextual,cover:square,overlayName:overlay, allowUndemanded: flight != nil) else { return nil }
+            cell.photoStyle = true
             if cell.selected, let cue = selectionCue, page.id55(i) == cue.id {
                 cell.selectionMotionStart = cue.start
             }
-            if hoverOnly && automatic && square && !cell.folder && !pointed && !cell.selected {
+            if hoverOnly && automatic && square && !pointed && !cell.selected {
                 cell.title = ""
                 cell.caption = .zero
             }
-            if contextual {
+            if contextual || (showFacts && overlay) {
                 // Never add a row to the layout on pointer movement.
-                cell.inlineDetail = cell.detail
+                cell.inlineDetail = cell.detail.isEmpty ? cell.folderCount.map { String($0) } ?? "" : cell.detail
                 cell.detail = ""
                 cell.detailRect = .zero
                 cell.folderCount = nil
             }
-            if captions && !cell.title.isEmpty && (cell.folder ? folderOverlay : photoOverlay) {
+            if !cell.title.isEmpty && ((contextual && !showName) || (showName && overlay)) {
                 cell.caption.origin.y = box.maxY - 21
                 cell.detailRect.origin.y = box.maxY + 6
             }

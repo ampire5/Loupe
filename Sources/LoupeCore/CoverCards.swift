@@ -33,7 +33,7 @@ public struct CoverCards {
     public private(set) var pending: [String] = []
     public private(set) var visiblePending = 0
 
-    private var kept: [String: (image: CGImage, bytes: Int, use: UInt64)] = [:]
+    private var kept: [String: (image: CGImage, samples: [CGImage], bytes: Int, use: UInt64)] = [:]
     private var uses: UInt64 = 0
     /// Cards given a cover since the last `reset`.
     private var covered: Set<String> = []
@@ -61,18 +61,22 @@ public struct CoverCards {
         return ask
     }
 
+    /// A cached mosaic and its source photos share one eviction boundary.
+    public func samples(for id: String) -> [CGImage] { kept[id]?.samples ?? [] }
+
     /// The cover of `id` was made and given to its card.
-    public mutating func delivered(_ id: String, _ image: CGImage) {
+    public mutating func delivered(_ id: String, _ image: CGImage, samples: [CGImage] = []) {
         covered.insert(id)
         if let index = pending.firstIndex(of: id) {
             pending.remove(at: index)
             if index < visiblePending { visiblePending -= 1 }
         }
         remove(id)
-        let size = image.bytesPerRow * image.height
+        let photos = Array(samples.prefix(4))
+        let size = photos.reduce(image.bytesPerRow * image.height) { $0 + $1.bytesPerRow * $1.height }
         guard size <= limitBytes else { return }
         uses += 1
-        kept[id] = (image, size, uses)
+        kept[id] = (image, photos, size, uses)
         bytes += size
         while bytes > limitBytes, let oldest = kept.min(by: { $0.value.use < $1.value.use })?.key { remove(oldest) }
     }

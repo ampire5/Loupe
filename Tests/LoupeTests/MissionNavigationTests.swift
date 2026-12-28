@@ -1,28 +1,6 @@
 import AppKit
-import EverythingCore
 import Testing
 @testable import Loupe
-
-struct IndexedFolderTests {
-    @Test func resolvesOnlyMappedFoldersOnConnectedShares() {
-        let mapped = PathMapping(windowsRoot: "X:", shareURL: "smb://example.test/photos", mountPath: "/old")
-        let nested = PathMapping(windowsRoot: "X:\\Other", shareURL: "smb://example.test/other", mountPath: "/old2")
-        let folder = SearchResult(type: "folder", name: "Winter", path: "X:\\Trips")
-        let source = [folder, folder, SearchResult(type: "file", name: "a.jpg", path: "X:\\Trips"),
-                      SearchResult(type: "folder", name: "New", path: "X:\\Other"),
-                      SearchResult(type: "folder", name: "..", path: "X:\\Trips"),
-                      SearchResult(type: "folder", name: "Wrong", path: "Z:\\Trips")]
-        let urls = IndexedFolderSearch.resolve(source, mappings: [mapped, nested],
-                                               shares: [("/Volumes/Connected", "smb://example.test/photos")])
-        #expect(urls.map(\.path) == ["/Volumes/Connected/Trips/Winter"])
-        #expect(IndexedFolderSearch.resolve(source, mappings: [mapped], shares: []).isEmpty)
-    }
-
-    @Test func whitespaceDoesNotStartASearch() async throws {
-        let results = try await IndexedFolderSearch.folders(matching: "   ")
-        #expect(results.isEmpty)
-    }
-}
 
 @MainActor struct CompactTabPreviewTests {
     @Test func keepsOnlyTheCurrentPicture() async throws {

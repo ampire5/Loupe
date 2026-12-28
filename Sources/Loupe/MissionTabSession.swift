@@ -10,6 +10,7 @@ import LoupeCore
         var folder: URL
         var history: BrowserHistory
         var saved: SessionSnapshot.Browser?
+        var grid: GridTabAppearance?
         var pinned = false
         var viewer: URL?
         var view: String?
@@ -77,6 +78,7 @@ import LoupeCore
             var source: String?
             var places: Bool?
             var surfaceTitle: String?
+            var grid: GridTabAppearance? = nil
         }
 
         var version = 1
@@ -121,7 +123,7 @@ import LoupeCore
             if case .source(let key) = tab.surface { source = key } else { source = nil }
             return Snapshot.Entry(id: tab.id, folder: tab.folder, saved: saved,
                                   scroll: tab.history.scroll(for: location), pinned: tab.pinned,
-                                  viewer: tab.viewer, view: tab.view, gallery: tab.gallery, zoomMemory: tab.zoomMemory, start: tab.start, source: source, places: tab.surface == .places, surfaceTitle: tab.surfaceTitle)
+                                  viewer: tab.viewer, view: tab.view, gallery: tab.gallery, zoomMemory: tab.zoomMemory, start: tab.start, source: source, places: tab.surface == .places, surfaceTitle: tab.surfaceTitle, grid: tab.grid)
         }, selected: selected, nextID: nextID, viewerToolbarPin: viewerToolbarPin)
     }
 
@@ -220,6 +222,7 @@ import LoupeCore
         tabs = snapshot.tabs.map { entry in
             var tab = Tab(id: entry.id, folder: entry.folder)
             tab.saved = entry.saved
+            tab.grid = entry.grid
             tab.pinned = entry.pinned
             tab.viewer = entry.viewer
             tab.view = entry.view

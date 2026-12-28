@@ -1,4 +1,5 @@
 import AppKit
+import HomeEverything
 import HomeScreenKit
 import LoupeCore
 import LoupeInspector
@@ -65,6 +66,15 @@ import LoupeInspector
         }
     }
     let header = MissionNavigationBar()
+    let gridTools = HomeGridTools()
+    func syncGridTools() {
+        let folders: Bool
+        if case .folder = location { folders = true } else { folders = false }
+        let shape: GridStyle = page.gridAppearance?(location).style.rawValue == "square" ? .square : .aspect
+        gridTools.show(active: gridMount.local || gridMount.collectionHeader, folders: folders,
+                       kind: collection.filter.kind, order: collection.sortChoice.current, keys: sortKeys,
+                       style: shape, mode: folderMode, size: cardSize, inspector: inspectorVisible)
+    }
     private(set) var fileToolbar: NSToolbar?
     let tabMount = MissionTabMount()
     var focusLibrary: (() -> Void)?
@@ -108,6 +118,23 @@ import LoupeInspector
               preservesOrder: location == .source(HomeFavorites.sourceID))
     }
     private var previousPlace: BrowserLocation?
+    var density = GridDensity(rawValue: UserDefaults.standard.string(forKey: "folderGridDensity") ?? "") ?? .regular
+    var folderMode = MediaPresentation(rawValue: UserDefaults.standard.string(forKey: "folderGridMode") ?? "") ?? .cover
+    var minimalGrid = UserDefaults.standard.bool(forKey: "folderMinimalGrid") {
+        didSet { UserDefaults.standard.set(minimalGrid, forKey: "folderMinimalGrid") }
+    }
+    var gridAppearance: GridTabAppearance {
+        GridTabAppearance(size: cardSize, density: density, mode: folderMode, order: tabSort ?? collection.sortChoice.current)
+    }
+
+    func restoreGrid(_ state: GridTabAppearance?) {
+        tabSort = state.flatMap { BrowserSort(text: $0.order) }
+        density = state?.density ?? GridDensity(rawValue: UserDefaults.standard.string(forKey: "folderGridDensity") ?? "") ?? .regular
+        folderMode = state?.mode ?? MediaPresentation(rawValue: UserDefaults.standard.string(forKey: "folderGridMode") ?? "") ?? .cover
+        let size = min(960, max(60, state?.size ?? CGFloat(Settings.shared.config.browserCardSize)))
+        if cardSize != size { cardSize = size }
+    }
+    private var tabSort: BrowserSort?
     var cardSize: CGFloat { didSet { event?(.appearance) } }
     private(set) var inspectorVisible = false
     var isFavorite: Bool { if case .folder(let url) = location { return places.isPinned(url) }; return false }
@@ -206,6 +233,21 @@ import LoupeInspector
         self.event = event
         gridMount.configureWidth(sidebarWidth)
         let view = gridMount
+        header.gridTools = gridTools
+        gridTools.sort = { [weak self] in self?.performFolderCommand(.sort($0)) }
+        gridTools.filter = { [weak self] in self?.headerCommand(.kind($0)) }
+        gridTools.inspect = { [weak self] in self?.toggleInspector() }
+        gridTools.shape = { [weak self] style in
+            guard let self else { return }
+            page.onGridChange?(.style(style == .square ? .square : .aspect), location)
+            syncGridTools()
+        }
+        gridTools.choose = { [weak self] mode in
+            guard let self else { return }
+            folderMode = mode
+            UserDefaults.standard.set(mode.rawValue, forKey: "folderGridMode")
+            page.updateAppearance()
+        }
         fileToolbar = header.makeWindowToolbar()
         header.menu = MissionToolbarMenu.shared.make()
         for child in [tabMount as NSView, view] {
@@ -335,7 +377,8 @@ import LoupeInspector
             onChange?()
             return
         }
-        let sort = source.sort(for: place)
+        let sort: BrowserSort
+        if case .folder = place, let tabSort { sort = tabSort } else { sort = source.sort(for: place) }
         let info = BrowserCollection.Options(groupsByDate: place == .source(HomeCollections.recent) && sort.key == .date,
                                              preservesOrder: place == .source(HomeFavorites.sourceID))
         browserTab.open(place, from: source, recursive: target.includesSubfolders,
@@ -422,6 +465,7 @@ import LoupeInspector
         let name = (showsTool || photosInfo != nil || current == .source(CollectionSource.libraryID)) ? locationTitle : current == MissionStartPage.location ? "Start" : NativeFolderPresentation.gridSurface(current)?.capitalized ?? "Places"
         path.append((name, current))
         header.kind = collection.filter.kind
+        syncGridTools()
         header.recursive = target.includesSubfolders
         header.update(history: collection.history, sidebarVisible: isSidebarVisible,
                       crumbs: Array(path.reversed()), filter: collection.filter.text)
@@ -484,6 +528,7 @@ import LoupeInspector
             page.labOwner?.zoomTransit.cancelReturn()
             _ = collection.chooseSort(key)
             browserTab.rearrange(info: options) { [weak self] in self?.publish() }
+            if case .folder = location { tabSort = collection.sortChoice.current }
             source.setSort(collection.sortChoice.current, for: location)
         case .history(let back): move(back ? .back : .forward)
         case .up:
@@ -563,7 +608,7 @@ extension DirectFolderHost {
         }
         panel.searchEnabled = true
         panel.searchSortEnabled = true
-        panel.sortedGlobalSearch = page.sidebarLookup
+        panel.indexedFolders = IndexedFolderSearch.folders
         panel.onPresentSources = { [weak self] in self?.showSources(in: $0, at: $1) }
         var chosenRoot: SidebarTree.Root?
         panel.onChooseRoot = { chosenRoot = $0 }

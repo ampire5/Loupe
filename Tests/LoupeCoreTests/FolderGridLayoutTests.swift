@@ -12,9 +12,22 @@ final class FolderGridLayoutTests: XCTestCase {
         XCTAssertEqual(layout.photos.width, 181)
         XCTAssertEqual(layout.photos.media, 181 / 1.5, accuracy: 0.001)
         XCTAssertEqual(layout.photos.row, 181 / 1.5 + 40, accuracy: 0.001)
-        XCTAssertEqual(layout.folders.row, layout.photos.row + 17, accuracy: 0.001)
+        XCTAssertEqual(layout.folders.row, layout.photos.row, accuracy: 0.001)
         XCTAssertEqual(layout.photoY, 2 * layout.folders.row + 32, accuracy: 0.001)
-        XCTAssertEqual(layout.extent, 899)
+        XCTAssertEqual(layout.extent, 865)
+    }
+
+    func testOverlayUsesSameSpaceForFoldersAndPhotos() {
+        for square in [false, true] {
+            for metadata in [false, true] {
+                let grid = FolderGridLayout(viewportSize: CGSize(width: 1100, height: 500),
+                    totalCount: 20, folderCount: 10, folded: false,
+                    preferences: .init(square: square, captionPlacement: .photo, metadata: metadata))
+                XCTAssertEqual(grid.folders, grid.photos)
+                XCTAssertTrue(grid.folders.overlay)
+                XCTAssertEqual(grid.folderGap, grid.photoGap)
+            }
+        }
     }
 
     func testNativeFolderCoverAspectDoesNotFollowPhotoSquareMode() {

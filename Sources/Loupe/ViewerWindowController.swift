@@ -4,6 +4,7 @@ import EverythingSearchUI
 import PDFKit
 import SlotModel
 import HomeChrome
+import HomeEverything
 import HomeScreenKit
 import InfoPanelKit
 import LoupeInspector
@@ -2124,7 +2125,7 @@ import UniformTypeIdentifiers
 
     @objc private func updateFileToolbarMode() {
         guard isShowingHome, directFolder?.fileToolbar != nil else { return }
-        let mode: NSToolbar.DisplayMode = MissionToolbarStyle.current == .compact ? .iconOnly : .iconAndLabel
+        let mode: NSToolbar.DisplayMode = directFolder?.header.gridTools != nil || MissionToolbarStyle.current == .compact ? .iconOnly : .iconAndLabel
         if windowToolbarController.toolbar.displayMode != mode { windowToolbarController.toolbar.displayMode = mode }
     }
 
@@ -2811,6 +2812,7 @@ import UniformTypeIdentifiers
             if tab.start, let page = host.gridMount.startPage { tab.startState = page.state }
             tab.surface = nil
             tab.surfaceTitle = nil
+            tab.grid = host.gridAppearance
             tab.history = host.browserTab.collection.history
             if case .folder(let url) = host.location {
                 tab.folder = url
@@ -2865,6 +2867,7 @@ import UniformTypeIdentifiers
         browserTab.cards.resetPlace()
         directFolder?.target.includesSubfolders = false
         if NeighborOverview.enabled { viewerView.neighbors.cancel() }
+        directFolder?.restoreGrid(tab.grid)
         directFolder?.page.beginLogicalTab(anchor: tab.saved?.anchor)
 
         restoreBrowserAt = tab.start || tab.surface != nil ? nil : (tab.folder, tab.saved)
@@ -3039,6 +3042,8 @@ import UniformTypeIdentifiers
         host.onDrop = { [weak self] in self?.openDroppedBrowserURL($0) }
         installLabels(in: host.inspector)
         directFolder = host
+        host.gridTools.resize = { [weak self] change in self?.resizeBrowserCards(change) }
+        host.restoreGrid(missionSessions?.current.grid)
         folderPresentation = host.page
         host.page.labOwner = self
         missionHeader = host.header
@@ -3654,7 +3659,7 @@ import UniformTypeIdentifiers
             self.toggleHomeSidebar(nil)
         }
         view.sidebarSearchEnabled = true
-        view.sidebarGlobalSearch = { try await IndexedFolderSearch.folders(matching: $0) }
+        view.sidebarIndexedFolders = IndexedFolderSearch.folders
         view.onOpenSidebarFolderInNewTab = { [weak self] folder in
             guard let self else { return }
             self.registry?.browseInNewTab(folder, beside: self)
@@ -3743,8 +3748,8 @@ import UniformTypeIdentifiers
     /// without a toast: the slider shows it).
     private func resizeBrowserCards(_ resize: HomeResize) {
         let next: CGFloat?
-        if let host = directFolder { next = resize.size(from: host.cardSize, range: 60...480) }
-        else if let view = homeView?.browser { next = view.cardSize(after: resize, range: 60...480) }
+        if let host = directFolder { next = resize.size(from: host.cardSize, range: 60...960) }
+        else if let view = homeView?.browser { next = view.cardSize(after: resize, range: 60...960) }
         else { return }
         let size = next.map { Int($0.rounded()) } ?? Config().browserCardSize
         if let host = directFolder { host.cardSize = CGFloat(size) }

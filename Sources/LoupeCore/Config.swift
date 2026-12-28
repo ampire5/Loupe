@@ -615,7 +615,7 @@ public struct Config: Equatable, Sendable {
     /// `home-sidebar-reroot`: the current folder this many levels under its place or deeper starts the sidebar tree
     /// again further down, under one row of the folders left out; 0 (the default) never, else 3...20.
     public var homeSidebarReroot = 0
-    /// `browser-card-size`: the wanted photo slot width in the file browser (Home's Folders tab) in points, 60...480.
+    /// `browser-card-size`: the wanted photo slot width in the file browser (Home's Folders tab) in points, 60...960.
     public var browserCardSize = 177
     /// `grid-style`: each photo shown whole (the default), or cropped to fill its square tile.
     public var gridStyle = GridStyle.aspect
@@ -1501,7 +1501,7 @@ public struct Config: Equatable, Sendable {
         case "home-sidebar-reroot":
             if let v = Int(value), v == 0 || (3...20).contains(v) { homeSidebarReroot = v } else { return .badValue }
         case "browser-card-size":
-            if let v = Int(value), (60...480).contains(v) { browserCardSize = v } else { return .badValue }
+            if let v = Int(value), (60...960).contains(v) { browserCardSize = v } else { return .badValue }
         case "grid-style":
             if let v = GridStyle(rawValue: value.lowercased()) { gridStyle = v } else { return .badValue }
         case "tab-captions":

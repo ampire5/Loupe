@@ -1833,7 +1833,8 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
     #expect(Config.parse("browser-card-size=480").0.browserCardSize == 480)
     var c = Config()
     #expect(c.set("browser-card-size", "59") == .badValue)
-    #expect(c.set("browser-card-size", "481") == .badValue)
+    #expect(Config.parse("browser-card-size=960").0.browserCardSize == 960)
+    #expect(c.set("browser-card-size", "961") == .badValue)
 }
 
 @Test func gridDefaults() {

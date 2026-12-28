@@ -189,10 +189,11 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
    restoration and excludes it from editing commands. See `NewTabRoutingTests` and the kit's
    `MixedFolderWindowTests`.
    Sidebar search uses the loaded tree under visible rows. Only an explicit Shift-/ search calls
-   `IndexedFolderSearch`, using EverythingSearchUI's saved connection and EverythingCore's folder query.
-   One result page is mapped against the current mount table via `ThumbnailStore.mountedShares()`.
-   No result probes or mounts a share. The kit owns task cancellation and commits a folder only on open.
-   See `IndexedFolderTests` and the kit's `SidebarFolderSearchTests`.
+   HomeScreenKit's `HomeEverything.IndexedFolderSearch` in both the native shell and HomeView.
+   Everything sorts folders by name, path, modification date or indexed byte size before paging.
+   The kit maps one page against a mount snapshot, displays the indexed sizes beside parent paths
+   and cancels superseded searches. No result probes or mounts a share. See the kit's
+   `IndexedFolderTests` and `SidebarFolderSearchTests`.
 4. Viewer info selection → `ViewerMetadataLoader` → stat → thumbnail catalog metadata or `PhotoMetadataCache` →
    panel refresh. Size can publish before metadata. A replaced/stopped request cannot publish, even after returning
    to the same URL.
@@ -2665,8 +2666,8 @@ into its viewport when presenting the destination. NavigationPinch commits one
 level per completed gesture. Pinching on the local grid goes up or opens the
 card under the initial pointer if the generation and hit map are still valid.
 For local folders DirectFolderHost mounts FolderShell67. Its AppKit viewport, header
-and status bar own the available space. FolderChrome67 previews slider changes locally
-and commits through the existing host actions. DirectFolderHost retains one HomeScreenKit
+and status bar own the available space. The shared zoom control feeds ViewerWindowController.resizeBrowserCards,
+which defers saving until a slider drag rests. DirectFolderHost retains one HomeScreenKit
 HomeSidebar in FolderShell67 and applies SidebarNavigation presentations to it.
 SidebarEdge68 handles resizing, edge tracking and overlay animation. Hiding the
 browser suspends the panel’s search and stops pointer monitoring. The tab strip resize target is centered on its grip.
@@ -2696,8 +2697,7 @@ retains the file source. MissionNavigationBar owns navigation actions, grouped
 history, and the flexible breadcrumb and filter item. The tab mount follows the
 window content layout guide. Only the compatibility host embeds a separate row.
 NativeFolderWindowBench checks item visibility, tab geometry and the path after return.
-History belongs to MissionNavigationBar. The folder title opens that same bar’s
-sibling menu on demand. Sorting and thumbnail shape use single-selection AppKit
+MissionNavigationBar routes the lower history buttons and sibling menu. Sorting and thumbnail shape use single-selection AppKit
 segments. Sizing uses one slider. The native collection grid and status use the same shell as folders.
 For local photos FolderGridLayout resolves automatic labels onto square tiles
 and below fitted images. NativeFolderPresentation reads BrowserCardState facts, reuses
@@ -2765,6 +2765,7 @@ live under HomeScreenKit's GridMetalTests.
 
 General → Home exposes `tab-captions` and `zen-mode`. Zen temporarily suppresses grid text,
 tab strip and overview captions, and recent cover labels. Tab and grid preferences stay intact.
+LoupeTabHost passes folder paths to MissionTabStrip for distinguishing identical folder names without disk access.
 MissionTabStrip.showsCaptions controls the label layers and their veil, preserving accessible names.
 The app continues to own settings, tab identity, media demand and viewer handoff.
 
@@ -2894,3 +2895,27 @@ Run the debug viewer with `--photo-transition-bench --wheel-transitions`
 and three local JPEG fixtures. Add `--raw-flow` to check Optical Flow Raw.
 The bench requires a foreground window and counts presented intermediate
 frames in both directions in Single, Window and Story.
+
+
+### Folder previews and grid state
+
+MissionTabSessions stores GridTabAppearance per logical tab. ViewerWindowController captures
+and restores it on DirectFolderHost because logical tabs reuse the same host. FolderChrome67
+changes mode, density and minimal details. Native55 owns transient pointer position.
+NativeFolderPresentation uses FolderArtwork's matching in-memory samples for cover, poster,
+sheet and strip cells. GridMetal composites the selected samples in one bounded upload per cover variant.
+CoverCards retains up to four samples with the mosaic and charges both against its LRU byte
+limit. FolderBrowserSource republishes cached samples on return. The visible demand window holds
+references until a card leaves. Pointer motion never starts folder enumeration or thumbnail decoding.
+
+
+DirectFolderHost supplies HomeGridTools to MissionNavigationBar. FolderChrome67 mounts
+the shared glass control groups below the tabs, alongside sibling navigation and favorites.
+NativeFolderWindowBench exercises the actual preview buttons in the mounted glass group.
+The window keeps global actions and breadcrumbs. FolderBrowserSource provides the
+visible pending cover count for the status bar. Native55 records a demand only after
+the bridge accepts it and measures readiness against the requested variant.
+Fit and Square apply to both folder and photo slots. Native55 forwards the shape to
+NativeFolderPresentation, which lays out source images in unit coordinates. Fit strips
+distribute width by aspect. GridMetal fits or clips each sample in its destination within the cover.
+The folder bench can exercise both controls with mixed photo aspects using LOUPE_GRID_SHOT.

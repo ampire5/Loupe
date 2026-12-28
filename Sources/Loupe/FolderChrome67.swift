@@ -1,8 +1,9 @@
 import AppKit
+import HomeScreenModel
 
 /// Controls and status for the native local-folder surface.
 @MainActor
-final class FolderChrome67: NSObject {
+final class FolderChrome67: NSObject, NSMenuDelegate {
     static func isHeader(_ view: NSView) -> Bool { (view as? Bar)?.doubleClick != nil }
 
     private final class Bar: NSVisualEffectView {
@@ -68,6 +69,8 @@ final class FolderChrome67: NSObject {
     private let siblings = NSButton(image: NSImage(systemSymbolName: "chevron.down", accessibilityDescription: "Sibling folders") ?? NSImage(), target: nil, action: nil)
     private let favorite = NSButton(title: "☆", target: nil, action: nil)
     private let inspector = NSButton(title: "Inspector", target: nil, action: nil)
+    weak var gridHost: DirectFolderHost? { didSet { top.needsLayout = true } }
+    var gridChanged: (() -> Void)?
     private let metadata = NSButton(title: "", target: nil, action: nil)
     private let captions = NSButton(title: "", target: nil, action: nil)
     private let fold = NSButton(title: "Folders", target: nil, action: nil)
@@ -77,7 +80,7 @@ final class FolderChrome67: NSObject {
                                            target: nil, action: nil)
     private let sort = NSSegmentedControl(labels: ["Name", "Date", "Size"], trackingMode: .selectOne,
                                           target: nil, action: nil)
-    private let photoSize = SizeSlider(value: 177, minValue: 60, maxValue: 480, target: nil, action: nil)
+    private let photoSize = SizeSlider(value: 177, minValue: 60, maxValue: 960, target: nil, action: nil)
     private let line = NSView()
     private let folderLine = NSView()
     private let footerLine = NSView()
@@ -324,7 +327,10 @@ final class FolderChrome67: NSObject {
 
     private func updateStatus() {
         let selected = stats["selectedCount"] as? Int ?? 0
-        let text = selected > 0 ? "\(selected) of \(total) selected" : "\(total) " + (total == 1 ? "item" : "items")
+        var text = selected > 0 ? "\(selected) of \(total) selected" : "\(total) " + (total == 1 ? "item" : "items")
+        if let pending = stats["pendingCovers"] as? Int, pending > 0 {
+            text += "  ·  Loading \(pending) " + (pending == 1 ? "cover" : "covers")
+        }
         if selection.stringValue != text {
             selection.stringValue = text
             selection.toolTip = text
@@ -395,6 +401,73 @@ final class FolderChrome67: NSObject {
         }
     }
 
+    @objc private func setNames(_ sender: NSMenuItem) {
+        guard let names = sender.representedObject as? String else { return }
+        emit("gridOption", ["field": "names", "value": names])
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard let host = gridHost else { return }
+        menu.removeAllItems()
+        menu.addItem(.sectionHeader(title: "File Names"))
+        for (key, label) in [("auto", "Automatic"), ("below", "Below Picture"), ("photo", "On Picture"), ("off", "Hide Names")] {
+            let item = menu.addItem(withTitle: label, action: #selector(setNames(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = key
+            item.state = (captions.state == .on ? enabledNames : "off") == key ? .on : .off
+        }
+        menu.addItem(withTitle: "Text Size", action: nil, keyEquivalent: "").submenu = GridTextMenu.shared.make()
+        menu.addItem(.separator())
+        func add(_ label: String, value: Any, selected: Bool) {
+            let item = menu.addItem(withTitle: label, action: #selector(changePresentation(_:)), keyEquivalent: "")
+            item.target = self
+            item.state = selected ? .on : .off
+            item.representedObject = value
+        }
+        menu.addItem(.sectionHeader(title: "Folder Previews"))
+        for mode in [MediaPresentation.posters, .cover, .sheets, .strips] {
+            add(mode.rawValue, value: mode, selected: mode == host.folderMode)
+        }
+        menu.addItem(.separator())
+        menu.addItem(.sectionHeader(title: "Grid Density"))
+        for d in GridDensity.allCases { add(d.rawValue, value: d, selected: host.density == d) }
+        menu.addItem(.separator())
+        add("Details on Hover Only", value: !host.minimalGrid, selected: host.minimalGrid)
+        menu.addItem(.sectionHeader(title: "Metadata"))
+        for mode in GridMetadataMode.allCases {
+            let item = menu.addItem(withTitle: mode.title, action: #selector(selectMetadata(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = mode.rawValue
+            item.state = mode == GridMetadataMode.read() ? .on : .off
+        }
+        menu.addItem(.separator())
+        menu.addItem(.sectionHeader(title: "Square Photos on Hover"))
+        let selected = SquareHoverMode.read()
+        for mode in SquareHoverMode.allCases {
+            let item = menu.addItem(withTitle: mode.title, action: #selector(selectSquareHover(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = mode.rawValue
+            item.state = mode == selected ? .on : .off
+        }
+    }
+
+    @objc private func changePresentation(_ item: NSMenuItem) {
+        guard let host = gridHost else { return }
+        switch item.representedObject {
+        case let density as GridDensity:
+            host.density = density
+            UserDefaults.standard.set(density.rawValue, forKey: "folderGridDensity")
+        case let mode as MediaPresentation:
+            host.folderMode = mode
+            UserDefaults.standard.set(mode.rawValue, forKey: "folderGridMode")
+        case let minimal as Bool: host.minimalGrid = minimal
+        default: return
+        }
+        top.needsLayout = true
+        host.syncGridTools()
+        gridChanged?()
+    }
+
     private func refreshMetadataButton() {
         let mode = GridMetadataMode.read()
         let symbol = mode == .hover ? "cursorarrow.rays" : mode == .always ? "info.circle.fill" : "info.circle"
@@ -440,86 +513,115 @@ final class FolderChrome67: NSObject {
         let right = width - pad
         let available = max(0, right - pad)
         let rowHeight: CGFloat = 30
+        let native = gridHost?.fileToolbar != nil
+        for control in [style as NSView, photoSize, metadata, captions] { control.isHidden = native }
         let controlGap: CGFloat = 8
         let smallGap: CGFloat = 3
 
         for button in [siblings, favorite, inspector] { button.isHidden = collection }
         counts.isHidden = counts.stringValue.isEmpty
-        sort.isHidden = sortKeys.isEmpty
+        sort.isHidden = native || sortKeys.isEmpty
         phase.isHidden = phase.stringValue.isEmpty
         let countWidth = counts.isHidden ? 0 : ceil(counts.intrinsicContentSize.width) + 8
 
-        // Keep the real controls mounted. Reflow by groups so the active gesture or
-        // key view never has to move to a different control when the window resizes.
-        let sortWidth = CGFloat(sortKeys.count) * 62
-        let styleWidth: CGFloat = 114
-        let sliderWidth = min(132, max(76, width * 0.11))
-        let toggles = [(metadata, CGFloat(30)), (captions, CGFloat(30))]
-            + (collection ? [] : [(inspector, CGFloat(30))])
-        var groups: [[(NSView, CGFloat)]] = []
-        if !sort.isHidden { groups.append([(sort, sortWidth)]) }
-        groups.append([(style, styleWidth)])
-        groups.append(toggles.map { ($0.0 as NSView, $0.1) })
-        groups.append([(photoSize, sliderWidth)])
-
-        func groupWidth(_ group: [(NSView, CGFloat)]) -> CGFloat {
-            group.reduce(0) { $0 + $1.1 } + CGFloat(max(0, group.count - 1)) * smallGap
-        }
-        let controlsWidth = groups.reduce(0) { $0 + groupWidth($1) }
-            + CGFloat(max(0, groups.count - 1)) * controlGap
-        let iconSize: CGFloat = 44
-        let iconBlock = iconSize + 10
-        let actionWidth = min(28, floor(available / 4))
-        let folderActions: CGFloat = collection ? 0 : 2 * actionWidth + 6
-        let identityMinimum = iconBlock + max(112, countWidth) + folderActions
-        let paired = available >= identityMinimum + controlsWidth + 14
-        let mainHeight: CGFloat = paired ? 88 : 74
-        let identityRight = paired ? right - controlsWidth - 14 : right
-
-        // Folder identity is a fixed-height two-line block. The name can truncate
-        // independently, leaving room for the count and folder navigation.
-        let identityRoom = max(0, identityRight - pad)
-        icon.isHidden = identityRoom < iconBlock + folderActions + max(72, countWidth)
-        let titleLeft = pad + (icon.isHidden ? 0 : iconBlock)
-        let titleEnd = max(titleLeft, identityRight - folderActions)
-        let titleWidth = max(0, titleEnd - titleLeft)
-        if !icon.isHidden {
-            icon.frame = NSRect(x: pad, y: (mainHeight - iconSize) / 2, width: iconSize, height: iconSize)
-        }
-        title.frame = NSRect(x: titleLeft, y: (mainHeight - 52) / 2 + chapterOffset,
-                             width: titleWidth, height: 34)
-        counts.frame = NSRect(x: titleLeft, y: title.frame.maxY + 1,
-                              width: min(titleWidth, countWidth), height: 17)
-
-        if !collection {
-            let favoriteX = min(max(titleLeft, titleLeft + ceil(title.intrinsicContentSize.width) + 6),
-                                titleEnd + 2)
-            let actionX = max(pad, min(favoriteX, identityRight - folderActions))
-            siblings.frame = NSRect(x: actionX, y: title.frame.minY + 2, width: actionWidth, height: rowHeight)
-            favorite.frame = siblings.frame.offsetBy(dx: actionWidth + 3, dy: 0)
-            title.frame.size.width = max(0, min(titleWidth, actionX - titleLeft - 2))
-        }
-
-        var x = paired ? right - controlsWidth : pad
-        var y = paired ? (mainHeight - rowHeight) / 2 : mainHeight
-        for group in groups {
-            let desired = groupWidth(group)
-            if x > pad && x + desired > right {
-                x = pad
-                y += rowHeight + 6
+        title.isHidden = native
+        var y: CGFloat
+        if native, let tools = gridHost?.gridTools {
+            icon.isHidden = true
+            inspector.isHidden = true
+            let end = tools.arrange(in: top, from: pad, to: right, top: 0)
+            var x = end.x
+            y = end.y
+            func place(_ view: NSView, width: CGFloat, height: CGFloat, gap: CGFloat = 8) {
+                if view.superview !== top { top.addSubview(view) }
+                if x > pad && x + width > right {
+                    x = pad
+                    y += 44
+                }
+                view.frame = NSRect(x: x, y: y + floor((36-height)/2), width: width, height: height)
+                x += width + gap
             }
-            for (view, ideal) in group {
-                let w = min(ideal, available)
-                if x > pad && x + w > right {
+            if !collection {
+                if x + 72 > right { x = pad; y += 44 }
+                place(siblings, width: 34, height: 34, gap: 4)
+                place(favorite, width: 34, height: 34)
+            }
+            counts.isHidden = countWidth == 0 || x + countWidth > right
+            if !counts.isHidden { place(counts, width: countWidth, height: 17) }
+            y += 52
+        } else {
+            // Keep the real controls mounted. Reflow by groups so the active gesture or
+            // key view never has to move to a different control when the window resizes.
+            let sortWidth = CGFloat(sortKeys.count) * 62
+            let styleWidth: CGFloat = 114
+            let sliderWidth = min(132, max(76, width * 0.11))
+            let toggles = [(metadata, CGFloat(30)), (captions, CGFloat(30))]
+                + (collection ? [] : [(inspector, CGFloat(30))])
+            var groups: [[(NSView, CGFloat)]] = []
+            if !sort.isHidden { groups.append([(sort, sortWidth)]) }
+            groups.append([(style, styleWidth)])
+            groups.append(toggles.map { ($0.0 as NSView, $0.1) })
+            groups.append([(photoSize, sliderWidth)])
+
+            func groupWidth(_ group: [(NSView, CGFloat)]) -> CGFloat {
+                group.reduce(0) { $0 + $1.1 } + CGFloat(max(0, group.count - 1)) * smallGap
+            }
+            let controlsWidth = groups.reduce(0) { $0 + groupWidth($1) }
+                + CGFloat(max(0, groups.count - 1)) * controlGap
+            let iconSize: CGFloat = 44
+            let iconBlock = iconSize + 10
+            let actionWidth = min(28, floor(available / 4))
+            let folderActions: CGFloat = collection ? 0 : 2 * actionWidth + 6
+            let identityMinimum = iconBlock + max(112, countWidth) + folderActions
+            let paired = available >= identityMinimum + controlsWidth + 14
+            let mainHeight: CGFloat = paired ? 88 : 74
+            let identityRight = paired ? right - controlsWidth - 14 : right
+
+            // Folder identity is a fixed-height two-line block. The name can truncate
+            // independently, leaving room for the count and folder navigation.
+            let identityRoom = max(0, identityRight - pad)
+            icon.isHidden = identityRoom < iconBlock + folderActions + max(72, countWidth)
+            let titleLeft = pad + (icon.isHidden ? 0 : iconBlock)
+            let titleEnd = max(titleLeft, identityRight - folderActions)
+            let titleWidth = max(0, titleEnd - titleLeft)
+            if !icon.isHidden {
+                icon.frame = NSRect(x: pad, y: (mainHeight - iconSize) / 2, width: iconSize, height: iconSize)
+            }
+            title.frame = NSRect(x: titleLeft, y: (mainHeight - 52) / 2 + chapterOffset,
+                                 width: titleWidth, height: 34)
+            counts.frame = NSRect(x: titleLeft, y: title.frame.maxY + 1,
+                                  width: min(titleWidth, countWidth), height: 17)
+
+            if !collection {
+                let favoriteX = min(max(titleLeft, titleLeft + ceil(title.intrinsicContentSize.width) + 6),
+                                    titleEnd + 2)
+                let actionX = max(pad, min(favoriteX, identityRight - folderActions))
+                siblings.frame = NSRect(x: actionX, y: title.frame.minY + 2, width: actionWidth, height: rowHeight)
+                favorite.frame = siblings.frame.offsetBy(dx: actionWidth + 3, dy: 0)
+                title.frame.size.width = max(0, min(titleWidth, actionX - titleLeft - 2))
+            }
+
+            var x = paired ? right - controlsWidth : pad
+            y = paired ? (mainHeight - rowHeight) / 2 : mainHeight
+            for group in groups {
+                let desired = groupWidth(group)
+                if x > pad && x + desired > right {
                     x = pad
                     y += rowHeight + 6
                 }
-                view.frame = NSRect(x: x, y: y, width: w, height: rowHeight)
-                x += w + smallGap
+                for (view, ideal) in group {
+                    let w = min(ideal, available)
+                    if x > pad && x + w > right {
+                        x = pad
+                        y += rowHeight + 6
+                    }
+                    view.frame = NSRect(x: x, y: y, width: w, height: rowHeight)
+                    x += w + smallGap
+                }
+                x += controlGap - smallGap
             }
-            x += controlGap - smallGap
+            y = paired ? mainHeight : y + rowHeight + 10
         }
-        y = paired ? mainHeight : y + rowHeight + 10
 
         if !phase.isHidden {
             phase.frame = NSRect(x: pad, y: y + 2, width: available, height: 17)

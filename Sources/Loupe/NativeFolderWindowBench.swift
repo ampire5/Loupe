@@ -53,7 +53,9 @@ import os
                 let count = report["n"] as? Int ?? 0
                 let last = first + count - 1
                 let visible = grid.confirmedVisibleFolderCovers
-                let settled = (report["lag"] as? Double ?? 1) < 1
+                // The display link can still be in flight past the requested wall time.
+                // Capture the range only after the renderer delivers its final offset.
+                let settled = !grid.autonomousScrollForBench && (report["lag"] as? Double ?? 1) < 1
                 if .now >= stop && grid.frames > before && settled && first >= 0 && count > 0 && visible.visible > 0 {
                     if fraction == 0 && first != 0 || fraction == 1 && last != total - 1 {
                         try await Task.sleep(for: .milliseconds(25))
@@ -69,10 +71,15 @@ import os
                         print("Folder covers \(label) \(visible.ready)/\(visible.visible) after stop \(stop.duration(to: .now))")
                         fflush(nil)
                     }
-                    let resident = (first...last).allSatisfy { index in
-                        page.cell55(index, .zero, showName: false, meta: false, cover: true)?.hasImage == true
-                    }
+                    let box = CGRect(x: 0, y: 0, width: 220, height: 150)
+                    let cells = (first...last).compactMap { page.cell55($0, box, showName: false, meta: false, cover: true) }
+                    let resident = cells.count == count && cells.allSatisfy { $0.hasImage }
                     if visible.ready == visible.visible && resident && first == targetFirst && last == targetLast {
+                        let samples = cells.map { $0.components.count }
+                        print("Folder samples", samples)
+                        if CommandLine.arguments.contains("Strips") && !samples.allSatisfy({ $0 > 0 }) {
+                            throw Failure.check(#line, "Missing strip components")
+                        }
                         print("Folder covers PASS \(label) indices \(first)...\(last) first frame \(firstVisibleAt!) all visible after stop \(stop.duration(to: .now))")
                         fflush(nil)
                         complete = true
@@ -82,7 +89,7 @@ import os
                 try await Task.sleep(for: .milliseconds(25))
             }
             guard complete else {
-                throw Failure.check(#line, "Folder covers stopped at \(label): \(grid.confirmedVisibleFolderCovers), report \(grid.report)")
+                throw Failure.check(#line, "Folder covers stopped at \(label) target \(targetFirst)...\(targetLast): \(grid.confirmedVisibleFolderCovers), report \(grid.report)")
             }
         }
     }
@@ -91,6 +98,8 @@ import os
     // of window occlusion. This does not assert drawable presentation.
     private static func checkCoverTextures(_ page: NativeFolderPresentation, total: Int, legacy: Bool) async throws {
         let atlas = Atlas55()
+        // Prevent the actual viewport from replacing the synthetic 16-card demand.
+        page.benchControlsDemand = true
         page.benchEncodeCovers = legacy
         let size = CGSize(width: 744, height: 467)
         let cols = 4, visible = 16
@@ -100,7 +109,12 @@ import os
             let warm = (0..<visible).map { step == 1 ? start + visible + $0 : start - 1 - $0 }
                 .filter { $0 >= 0 && $0 < total }
             let begin = ContinuousClock.now
-            page.demand55(now + warm, legacy ? now.count + warm.count : now.count, 165, 165, 1.5)
+            // Names may arrive one run-loop turn before the listing reset.
+            // Once accepted, send no more demand until all 16 textures arrive.
+            while !page.demand55(now + warm, legacy ? now.count + warm.count : now.count, 165, 165, 1.5) {
+                guard ContinuousClock.now < begin + .seconds(2) else { throw Failure.check(#line, "Demand rejected") }
+                try await Task.sleep(for: .milliseconds(16))
+            }
             var ready = 0
             while ContinuousClock.now < begin + .seconds(12) {
                 var cells: [Cell55] = []
@@ -110,7 +124,12 @@ import os
                 }
                 let frame = await atlas.prepare(size: size, scale: 2, cells: cells, text: false)
                 ready = frame?.readyCount ?? 0
-                if ready == visible { break }
+                if ready == visible {
+                    if !legacy && (CommandLine.arguments.contains("Strips") || CommandLine.arguments.contains("Sheets")) {
+                        guard cells.allSatisfy({ !$0.components.isEmpty && frame?.borrow($0.key) != nil }) else { throw Failure.check(#line, "Missing composed cover") }
+                    }
+                    break
+                }
                 try await Task.sleep(for: .milliseconds(16))
             }
             print("Cover textures", name, ready, "/", visible, begin.duration(to: .now), "encoded", page.images.encoded)
@@ -347,11 +366,23 @@ import os
             CGImageDestinationAddImage(output, image, nil)
             guard CGImageDestinationFinalize(output) else { throw Failure.check(#line, "JPEG") }
             if coverBench {
+                var fixtures = [data as Data]
+                if ProcessInfo.processInfo.environment["LOUPE_GRID_SHOT"] != nil {
+                    for width in [600, 1067] {
+                        let output = NSMutableData()
+                        guard let cropped = image.cropping(to: CGRect(x: 0, y: 0, width: width, height: 1067)),
+                              let destination = CGImageDestinationCreateWithData(output, "public.jpeg" as CFString, 1, nil)
+                        else { throw Failure.check(#line, "Mixed aspect fixture") }
+                        CGImageDestinationAddImage(destination, cropped, nil)
+                        guard CGImageDestinationFinalize(destination) else { throw Failure.check(#line, "JPEG") }
+                        fixtures.append(output as Data)
+                    }
+                }
                 for index in 0..<folderCount {
                     let child = folder.appendingPathComponent(String(format: "Folder %03d", index), isDirectory: true)
                     try FileManager.default.createDirectory(at: child, withIntermediateDirectories: true)
                     for photo in 0..<3 {
-                        try (data as Data).write(to: child.appendingPathComponent("photo\(photo).jpg"))
+                        try fixtures[photo % fixtures.count].write(to: child.appendingPathComponent("photo\(photo).jpg"))
                     }
                 }
             } else {
@@ -451,7 +482,8 @@ import os
             try await wait("toolbar layout") { host.header.window === window && host.header.bounds.width > 0 }
             window.contentView?.layoutSubtreeIfNeeded()
             let toolbar = try require(window.toolbar)
-            try check(toolbar.visibleItems?.count == toolbar.items.count, "Unexpected toolbar overflow at 1040 points")
+            try check(!toolbar.items.contains { $0.itemIdentifier.rawValue.hasPrefix("home.") ||
+                $0.itemIdentifier.rawValue == "file.navigation.history" }, "Duplicate grid controls")
             try check(window.toolbar?.isVisible == true && host.header.window === window,
                       "File navigation must be mounted in the window toolbar")
             try check(window.toolbar?.items.contains(where: { $0 is NSToolbarItemGroup }) == true,
@@ -472,6 +504,45 @@ import os
             try await wait("folder presentation") { page.native55?.confirmed62 != nil }
             let grid = try require(page.native55)
             try check(page.count55 == folderCount, "Native folder-only fixture")
+            if let destination = ProcessInfo.processInfo.environment["LOUPE_GRID_SHOT"] {
+                try await Task.sleep(for: .milliseconds(600))
+                let originalSize = window.frame.size
+                window.setContentSize(NSSize(width: 1520, height: 830))
+                try await Task.sleep(for: .milliseconds(400))
+                let groups = host.gridTools.groups
+                for control in ["file.navigation.history", "home.filter", "home.sort", "home.aspect", "home.previews", "home.details", "home.zoom"] {
+                    try check(groups.contains { $0.identifier?.rawValue == control && $0.window === window && !$0.isHiddenOrHasHiddenAncestor }, "Missing shared control " + control)
+                }
+                let previews = try require(groups.first { $0.identifier?.rawValue == "home.previews" } as? NSGlassEffectView)
+                let buttons = try require(previews.contentView?.subviews.compactMap { $0 as? NSButton })
+                let selected = try require(buttons.firstIndex { $0.isBordered })
+                try check(buttons.count == 4, "Missing folder modes")
+                let details = host.gridTools.details
+                details.delegate?.menuNeedsUpdate?(details)
+                try check(details.item(withTitle: "Text Size") != nil, "Missing card details")
+                for i in [0, 1, 2, 3, selected] {
+                    buttons[i].performClick(nil)
+                    try check(host.folderMode == [MediaPresentation.posters, .cover, .sheets, .strips][i], "Preview mode")
+                }
+                let initial = try require(page.gridAppearance?(host.location)).style
+                let shape = try require(groups.first { $0.identifier?.rawValue == "home.aspect" } as? NSButton)
+                for index in [0, 1] {
+                    if page.gridAppearance?(host.location).style != (index == 0 ? .aspect : .square) {
+                        try check(NSApp.sendAction(try require(shape.action), to: shape.target, from: shape), "Shape action")
+                    }
+                    try await Task.sleep(for: .milliseconds(950))
+                    try check(page.gridAppearance?(host.location).style == (index == 0 ? .aspect : .square), "Folder shape control")
+                    let capture = Process()
+                    capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                    capture.arguments = ["-x", "-o", "-l", String(window.windowNumber), destination + String(index) + ".png"]
+                    try capture.run()
+                    try await wait("capture") { !capture.isRunning }
+                }
+                page.onGridChange?(.style(initial), host.location)
+                window.setFrame(NSRect(origin: window.frame.origin, size: originalSize), display: true)
+                try await Task.sleep(for: .milliseconds(500))
+                try check(shape.window === window && !shape.isHiddenOrHasHiddenAncestor, "Shape should be directly available")
+            }
             try await checkFolderCovers(grid, page: page, total: folderCount)
             return
         }

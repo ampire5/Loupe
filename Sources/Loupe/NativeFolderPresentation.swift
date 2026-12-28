@@ -1,5 +1,4 @@
 import AppKit
-import EverythingCore
 import LoupeCore
 import HomeScreenKit
 import HomeScreenModel
@@ -169,8 +168,12 @@ import HomeScreenModel
         guard let shell else { return }
         let grid = currentSurface != nil
         shell.configure(local: grid, pinned: sidebarVisible)
+        home?.syncGridTools()
         guard grid else { focusOnMount = false; return }
         shell.changed = { [weak self] in self?.presentFolderGrid() }
+        shell.chrome?.gridHost = home
+        home?.gridTools.details.delegate = shell.chrome
+        shell.chrome?.gridChanged = { [weak self] in self?.presentFolderGrid() }
         shell.chrome?.showSiblings = { [weak self] sender in
             self?.labOwner?.directFolder?.header.showCurrentSiblings(from: sender)
         }
@@ -195,16 +198,20 @@ import HomeScreenModel
         let collectionCards = currentSurface != "folder"
         let zen = Settings.shared.config.zenMode
         let saved = Self.preferences.integer(forKey: "FolderThumbnailWidth")
-        let preferences = FolderGridLayout.Preferences(
+        var preferences = FolderGridLayout.Preferences(
             photoTarget: liveTargets?.photo ?? home.cardSize.rounded(),
             folderTarget: liveTargets?.folder ?? CGFloat((110...310).contains(saved) ? saved : 195),
             linked: true,
             folderStyle: .init(rawValue: style?.folderStyle.rawValue ?? "") ?? .posters,
-            square: style?.style.rawValue == "square", independentFolderCoverAspect: true,
+            square: style?.style.rawValue == "square", independentFolderCoverAspect: false,
             captionPlacement: zen ? .off : collectionCards ? .below : (.init(rawValue: style?.names.rawValue ?? "") ?? .below),
             metadata: !zen && (style?.metadata ?? false), namesBelowFrom: GridMetrics().namesBelowFrom)
+        preferences.density = home.density
+        preferences.presentation = home.folderMode
+        if home.minimalGrid { preferences.metadata = false; preferences.captionPlacement = .off }
+        let metadataMode = GridMetadataMode.read()
         let input = FolderGridPresentation(bounds: shell.viewport.bounds, preferences: preferences, generation: generation,
-            count: total55, folders: count55, folded: first55 > 0, referenceWidth: shell.bounds.width, hoverMetadata: !zen && GridMetadataMode.read() == .hover,
+            count: total55, folders: count55, folded: first55 > 0, referenceWidth: shell.bounds.width, hoverMetadata: !zen && metadataMode != .hidden && (home.minimalGrid || metadataMode == .hover),
             squareHover: SquareHoverMode.read(), zen: zen)
         guard owner.scene55.present(self, input, shell.viewport) else { return false }
         if focusOnMount, let window = shell.window {
@@ -297,9 +304,11 @@ import HomeScreenModel
     // Borrow the existing cover raster until it leaves the demand window.
     // Never re-encode a native mosaic just to decode it again in Atlas55.
     var benchEncodeCovers = false
+    var benchControlsDemand = false
     private var expandedIDs: [Int:String]?
     private var expandedRanks: [String:Int]?
-    private var nativeCovers: [String: (image: CGImage, key: String)] = [:]
+    private var nativeCovers: [String: (image: CGImage, key: String, samples: [CGImage])] = [:]
+    var folderScrub: (id: String, fraction: CGFloat)?
     private var coverRevision: UInt64 = 0
     private var coverBytes: Int {
         nativeCovers.values.reduce(0) { $0 + $1.image.bytesPerRow * $1.image.height }
@@ -348,7 +357,7 @@ import HomeScreenModel
             return
         }
         guard msg["surface"] as? String == "grid", msg["place"] as? Int == placeToken, lastGrid == collection.location,
-              (60...480).contains(value) else { return }
+              (60...960).contains(value) else { return }
         if case .folder = collection.location, let linked = msg["linked"] as? Bool {
             Self.preferences.set(!linked, forKey: "SeparateFolderScale")
             if let folder = msg["folder"] as? Int, (110...310).contains(folder) {
@@ -364,19 +373,6 @@ import HomeScreenModel
     }
     private var placeToken = 0
     private var sideQueued = false
-    var indexedSearch: @MainActor (String, SearchSort) async throws -> [URL] = {
-        try await IndexedFolderSearch.folders(matching: $0, sort: $1)
-    }
-    lazy var sidebarLookup: SidebarSearch.IndexedLookup = { [weak self] query, field, ascending in
-        let key: String
-        switch field {
-        case .name: key = "name"
-        case .path: key = "path"
-        case .dateModified: key = "date_modified"
-        }
-        guard let lookup = self?.indexedSearch else { return [] }
-        return try await lookup(query, SearchSort(field: key, ascending: ascending))
-    }
     var onSidebarVisibility: ((Bool) -> Void)?
     private(set) var sidebarVisible = true {
         didSet { if oldValue != sidebarVisible { configureShell(); onSidebarVisibility?(sidebarVisible) } }
@@ -581,7 +577,8 @@ import HomeScreenModel
                     coverRevision &+= 1
                     let folder = tab.cards.entry(id, in: collection)?.url
                     let shared = folder.flatMap { FolderArtwork.shared.textureKey(image, for: $0) }
-                    nativeCovers[id] = (image, shared ?? "cover-\(coverRevision)")
+                    let samples = folder.map { FolderArtwork.shared.samples($0, matching: image) } ?? []
+                    nativeCovers[id] = (image, shared ?? "cover-\(coverRevision)", samples)
                 } else { nativeCovers.removeValue(forKey: id) }
                 native55?.invalidateFrame()
             } else { images.image(image, at: i) }
@@ -830,6 +827,7 @@ import HomeScreenModel
             "ascending": collection.sortChoice.current.ascending]
         state["options"] = gridAppearance?(collection.location).message
         shell?.chrome?.appearance(state)
+        browser.syncGridTools()
     }
 
     var metrics: [String: Any] {
@@ -1062,7 +1060,7 @@ extension NativeFolderPresentation {
             ? GridCardText.make(entry: entry, isCollection: collectionCard, includeDetail: meta && (folder || !inline))
             : (detail: "", state: entry.badge ?? "")
         var cell = Cell55(key:textureKey,jpeg:resident?.data,rect:box,caption:showName ? caption:.zero,
-                      title:showName ? entry.name:"",selected:marks.selected,folder:folder,cover:cover || folder,
+                      title:showName ? entry.name:"",selected:marks.selected,folder:folder,cover:cover,
                       detail:info.detail,
                       detailRect:meta || (folder && showName) ? detail:.zero,
                       unseen:marks.unseen,last:marks.lastOpened,paired:marks.paired,
@@ -1079,10 +1077,55 @@ extension NativeFolderPresentation {
             cell.rect = FolderArtwork.fitted(image, in: box)
         }
         cell.mosaic = mosaic?.image
+        if folder { cell.fallbackID = id }
+        if folder, let samples = mosaic?.samples, box.width >= 104, let home {
+            let count = samples.count
+            if count > 0 {
+                let hover = folderScrub.flatMap { $0.id == id ? min(count - 1, Int($0.fraction * CGFloat(count))) : nil }
+                let mode = home.folderMode
+                let indexes: [Int]
+                if let hover { indexes = [hover] }
+                else if mode == .posters { indexes = [0] }
+                else if mode == .strips { indexes = MediaPresentation.samples(count: MediaPresentation.stripCount(width: box.width), available: count) }
+                else if mode == .sheets || (mode == .cover && !cover) { indexes = Array(samples.indices) }
+                else { indexes = [] }
+                if !indexes.isEmpty {
+                    cell.key += "-\(mode.rawValue)-\(cover)-\(indexes)"
+                }
+                let adaptive = mode == .cover && indexes.count > 1
+                    ? AdaptiveFolderCover.cells(aspects: samples.map { CGFloat($0.width) / CGFloat($0.height) },
+                                                in: CGRect(origin: .zero, size: box.size)) : []
+                // Fit the whole strip as one row. Equal widths would leave a staircase
+                // of letterboxes when a portrait sits between two landscape photos.
+                let stripWidths: [CGFloat] = mode == .strips && !cover && indexes.count > 1
+                    ? indexes.map { CGFloat(samples[$0].width) / CGFloat(samples[$0].height) } : []
+                let totalWidth = stripWidths.reduce(0, +)
+                var left: CGFloat = 0
+                for (slot, index) in indexes.enumerated() {
+                    let cols = mode == .sheets && indexes.count > 2 ? 2 : indexes.count
+                    let rows = (indexes.count + cols - 1) / cols
+                    var rect = CGRect(x: CGFloat(slot % cols) / CGFloat(cols), y: CGFloat(slot / cols) / CGFloat(rows),
+                                      width: CGFloat(slot == 2 && indexes.count == 3 && cols == 2 ? 2 : 1) / CGFloat(cols),
+                                      height: 1 / CGFloat(rows))
+                    if totalWidth > 0 {
+                        let width = stripWidths[slot] / totalWidth
+                        rect = CGRect(x: left, y: 0, width: width, height: 1)
+                        left += width
+                    } else if adaptive.indices.contains(slot) {
+                        let part = adaptive[slot]
+                        rect = CGRect(x: part.minX / box.width, y: part.minY / box.height,
+                                      width: part.width / box.width, height: part.height / box.height)
+                    }
+                    cell.components.append(Cell55(key: textureKey + "-sample-" + String(index), jpeg: nil, rect: rect,
+                        caption: .zero, title: "", selected: false, folder: false, cover: cover, plain: true, mosaic: samples[index]))
+                }
+            }
+        }
         return cell
     }
     func sceneStatus(_ atPhotos:Bool) {
         shell?.chrome?.status(["gen":generation,"atPhotos":atPhotos,"cached":images.count,
+                            "pendingCovers":count55 > 0 ? folders?.visibleCoversPending ?? 0 : 0,
                             "jpegKB":images.bytes/1024,"selectedCount":collection.visibleSelectionCount])
     }
     func up55() { home?.performFolderCommand(.up) }
@@ -1092,13 +1135,13 @@ extension NativeFolderPresentation {
               top.isFinite, delta.isFinite else { return }
         tab.rememberViewport(BrowserAnchor(id: id, offset: delta, index: i), offset: top)
     }
-    func demand55(_ indices:[Int],_ visible:Int,_ width:Double,_ cover:Double,_ aspect:CGFloat) {
-        guard running,!resetQueued,let home else {return}
+    @discardableResult func demand55(_ indices:[Int],_ visible:Int,_ width:Double,_ cover:Double,_ aspect:CGFloat) -> Bool {
+        guard running,!resetQueued,let home else {return false}
         folders?.setPilotCoverAspect(aspect)
         seq55+=1
         let extended = indices.count > BrowserImageStore.maxItems
         let entries = collection.entries
-        guard indices.allSatisfy({ entries.indices.contains($0) }) else { return }
+        guard indices.allSatisfy({ entries.indices.contains($0) }) else { return false }
         if extended {
             expandedIDs = Dictionary(uniqueKeysWithValues: indices.map { ($0, entries[$0].id) })
             expandedRanks = Dictionary(indices.map { (entries[$0].id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -1109,13 +1152,14 @@ extension NativeFolderPresentation {
         let slots = extended ? Array(indices.filter { $0 >= folderCount }.prefix(BrowserImageStore.maxItems)) : indices
         let visibleSlots = extended ? indices.prefix(visible).filter { $0 >= folderCount }.count : visible
         guard gridBridge.demand(generation:generation,sequence:seq55,indices:slots,visible:min(visibleSlots,slots.count),
-                               width:ceil(width),coverWidth:ceil(cover),requestImages:!extended && home.requestsImages) else { return }
+                               width:ceil(width),coverWidth:ceil(cover),requestImages:!extended && home.requestsImages) else { return false }
         if extended && home.requestsImages {
             tab.requestImages(indices.map { entries[$0].id }, visible: visible, width: ceil(width), coverWidth: ceil(cover))
         }
         if !nativeCovers.isEmpty {
             nativeCovers = nativeCovers.filter { byID[$0.key] != nil }
         }
+        return true
     }
     func isAvailable(_ index: Int) -> Bool {
         collection.entries.indices.contains(index) && !tab.cards.isUnavailable(collection.entries[index])

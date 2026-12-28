@@ -54,10 +54,10 @@ import Testing
         let last = try #require(button(in: strip, tip: "Folder 9")?.superview)
         #expect(first.frame.minX < last.frame.minX)
         let add = try #require(button(in: strip, tip: "New Tab"))
-        #expect(add.superview === last.superview)
-        #expect(add.frame.minX == last.frame.maxX + 8)
+        #expect(add.superview === strip)
+        #expect(add.frame.minX >= view.frame.maxX)
         #expect(view.documentVisibleRect.contains(last.frame))
-        #expect(view.documentVisibleRect.contains(add.frame))
+        #expect(strip.bounds.contains(add.frame))
         #expect(!view.documentVisibleRect.intersects(first.frame))
         #expect(strip.intrinsicContentSize.height == MissionTabStrip.height)
     }
@@ -89,7 +89,7 @@ import Testing
         #expect(view.documentVisibleRect.contains(last.frame))
     }
 
-    @Test func addButtonFollowsLastCardWhenTheRowFits() throws {
+    @Test func addButtonStaysFixedWhenTheRowFits() throws {
         _ = NSApplication.shared
         let strip = MissionTabStrip()
         strip.frame.size = NSSize(width: 840, height: 118)
@@ -98,13 +98,15 @@ import Testing
 
         let add = try #require(button(in: strip, tip: "New Tab"))
         let first = try #require(button(in: strip, tip: "Winter")?.superview)
-        #expect(add.frame.minX == first.frame.maxX + 8)
+        let fixed = add.frame
+        #expect(fixed.minX >= strip.convert(first.bounds, from: first).maxX)
 
         strip.apply([tab(10, title: "Winter", selected: true), tab(20, title: "Studio")])
         strip.layoutSubtreeIfNeeded()
         let last = try #require(button(in: strip, tip: "Studio")?.superview)
         #expect(add === button(in: strip, tip: "New Tab"))
-        #expect(add.frame.minX == last.frame.maxX + 8)
+        #expect(add.frame == fixed)
+        #expect(fixed.minX >= strip.convert(last.bounds, from: last).maxX)
     }
 
     @Test func pinnedNameAndPreviewScaleTogether() throws {
@@ -144,7 +146,7 @@ import Testing
         strip.layoutSubtreeIfNeeded()
         let edge = try #require(strip.hitTest(NSPoint(x: 420, y: 3)))
         #expect(strip.hitTest(NSPoint(x: 200, y: 3)) === edge)
-        #expect(strip.hitTest(NSPoint(x: 800, y: 3)) === edge)
+        #expect(strip.hitTest(NSPoint(x: 800, y: 3)) !== edge)
         #expect(strip.hitTest(NSPoint(x: 420, y: 9)) !== edge)
         #expect(edge.accessibilityLabel() == "Tab Preview Size")
         var changes: [CGFloat] = []

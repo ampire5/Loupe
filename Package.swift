@@ -10,8 +10,8 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/ampire5/EverythingMac.git", from: "0.1.0"),
-        // Wheel scrolling over mission tabs requires HomeScreenKit 0.23.
-        .package(url: "https://github.com/ampire5/HomeScreenKit.git", exact: "0.23.0"),
+        // Shared grid tools and indexed folder search require HomeScreenKit 0.24.
+        .package(url: "https://github.com/ampire5/HomeScreenKit.git", exact: "0.24.0"),
         .package(url: "https://github.com/ampire5/InfoPanelKit.git", from: "0.2.0"),
         .package(url: "https://github.com/ampire5/SettingsKit.git", from: "0.9.0"),
         .package(url: "https://github.com/ampire5/StashKit.git", from: "0.3.0"),
@@ -48,7 +48,7 @@ let package = Package(
                                                         .product(name: "StashKit", package: "StashKit"),
                                                         .product(name: "StashKitUI", package: "StashKit"),
                                                         .product(name: "MouseClient", package: "MouseService"),
-                                                        .product(name: "EverythingCore", package: "EverythingMac"),
+                                                        .product(name: "HomeEverything", package: "HomeScreenKit"),
                                                         .product(name: "EverythingSearchUI", package: "EverythingMac")]),
         .executableTarget(name: "LoupeBench", dependencies: ["LoupeCore", "LoupeRender", "LoupeInspector", .product(name: "HomeScreenKit", package: "HomeScreenKit"), "CTurboJPEG", "CHeif", "CJXL",
                                                              .product(name: "FilmstripModel", package: "HomeScreenKit"),
@@ -63,7 +63,6 @@ let package = Package(
         .testTarget(name: "LoupeInspectorTests", dependencies: ["LoupeInspector", "LoupeCore", .product(name: "HomeScreenModel", package: "HomeScreenKit")]),
         .testTarget(name: "LoupeTests", dependencies: ["LoupeDirector", "Loupe", "LoupeCore", "LoupeRender",
                                                      .product(name: "MouseClient", package: "MouseService"),
-                                                     .product(name: "EverythingCore", package: "EverythingMac"),
                                                      .product(name: "HomeScreenKit", package: "HomeScreenKit"),
                                                      .product(name: "SettingsKit", package: "SettingsKit")]),
     ],

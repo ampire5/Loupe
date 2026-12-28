@@ -104,7 +104,7 @@ extension SettingsPanel {
                             + "0 never, else 3–20. Default 0."),
                 .number("browser-card-size", "Thumbnail size", unit: "pt", step: 20, symbol: "square.grid.3x3.square",
                         description: "Target thumbnail width in File View. The grid fits the available width. "
-                            + "⌘= / ⌘− change thumbnail size. 60–480 pt, default 177."),
+                            + "⌘= / ⌘− change thumbnail size. 60–960 pt, default 177."),
                 .choice("grid-style", "Photo thumbnail shape", [
                     (word: "square", title: "Square"), (word: "aspect", title: "Aspect"),
                 ], symbol: "photo.on.rectangle",

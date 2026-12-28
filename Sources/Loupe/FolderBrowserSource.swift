@@ -163,6 +163,9 @@ extension Notification.Name {
     /// stop waiting (`HomeBrowserView.stopWaiting`), told again whenever they are asked for (laid out anew, Home shown
     /// again). A card whose cover waits on a share is not among them: it keeps waiting. Until the folder changes.
     private var noCover: Set<String> = []
+    var visibleCoversPending: Int {
+        cards.pending.prefix(cards.visiblePending).count { !noCover.contains($0) }
+    }
     /// The view's last ask as it came (before `thumbs-ahead = off` trims it), asked again when the setting changes.
     private var lastWant: (ids: [String], visible: Int, width: CGFloat)?
 
@@ -1056,7 +1059,13 @@ extension Notification.Name {
         let ask = cards.ask(cardIDs, visible: cardIDs.filter(inView.contains).count)
         lastAsked = cardIDs
         lastInView = Set(cardIDs.filter(inView.contains))
-        for (id, image) in ask.cached { sourceTarget?.setImage(image, for: id) }
+        for (id, image) in ask.cached {
+            let samples = cards.samples(for: id)
+            if !samples.isEmpty, let folder = shown[id]?.url {
+                FolderArtwork.shared.publish(image, for: folder, components: samples)
+            }
+            sourceTarget?.setImage(image, for: id)
+        }
         let given = cardIDs.filter(noCover.contains)
         if !given.isEmpty { sourceTarget?.stopWaiting(for: given) }
         // A card laid out again has lost its facts in the view too.
@@ -1294,7 +1303,7 @@ extension Notification.Name {
                   self.coverSize?.scale == scale, self.coverSize?.aspect == aspect else { return true }
             if let mosaic {
                 if adaptive { FolderArtwork.shared.publish(mosaic, for: entry.url, components: components) }
-                self.cards.delivered(id, mosaic)
+                self.cards.delivered(id, mosaic, samples: adaptive ? components : [])
                 self.sourceTarget?.setImage(mosaic, for: id)
             } else if noCover {
                 if adaptive { FolderArtwork.shared.publish(nil, for: entry.url) }

@@ -7,6 +7,20 @@ import Testing
 @MainActor struct MissionTabSessionTests {
     private let folder = URL(fileURLWithPath: "/Photos", isDirectory: true)
 
+    @Test func folderAppearanceSurvivesSessionCoding() throws {
+        let sessions = MissionTabSessions(folder: folder)
+        let appearance = GridTabAppearance(size: 280, density: .compact, mode: .strips, order: .standard)
+        sessions.current.grid = appearance
+        sessions.pin(sessions.selected)
+        _ = sessions.add(folder.appendingPathComponent("Second"))
+        let data = try JSONEncoder().encode(sessions.snapshot())
+        let snapshot = try JSONDecoder().decode(MissionTabSessions.Snapshot.self, from: data)
+        let restored = MissionTabSessions(folder: folder)
+        #expect(restored.restore(snapshot))
+        #expect(restored.tabs.first?.grid == appearance)
+        #expect(restored.current.grid == nil)
+    }
+
     @Test func appendingSavedWindowsKeepsExistingTabsAndRemapsSelection() throws {
         let receiver = MissionTabSessions(folder: folder)
         let original = receiver.selected

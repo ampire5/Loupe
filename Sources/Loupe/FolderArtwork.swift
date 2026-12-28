@@ -43,6 +43,11 @@ import HomeScreenKit
         return CGRect(x: box.midX - width / 2, y: box.midY - height / 2, width: width, height: height)
     }
 
+    func samples(_ folder: URL, matching image: CGImage) -> [CGImage] {
+        guard let record = images.object(forKey: folder.path as NSString), record.image === image else { return [] }
+        return record.components
+    }
+
     func image(_ folder: URL) -> CGImage? { images.object(forKey: folder.path as NSString)?.image }
 
     func textureKey(_ image: CGImage, for folder: URL) -> String? {

@@ -55,11 +55,15 @@ typealias MissionTabMount = HomeScreenKit.MissionTabMount
                 photo = live ? owner.missionPhotoContext(for: url) : .init()
             } else { photo = nil }
             let subtitle = tab.viewer != nil && photo == nil ? tab.folder.lastPathComponent : ""
+            let folderPath: String?
+            if folder { folderPath = tab.folder.path }
+            else if let file = tab.stripPhoto, file.isFileURL { folderPath = file.deletingLastPathComponent().path }
+            else { folderPath = nil }
             let current = live ? owner.missionDisplayImage(for: tab.stripPhoto) : nil
             return MissionTabStrip.Tab(id: tab.id, title: tab.stripTitle, subtitle: subtitle,
                 symbol: tab.gallery != nil ? "photo.on.rectangle" : (tab.viewer == nil ? "folder" : "photo"),
                 picture: artwork ?? current ?? tab.preview,
-                isSelected: live, isPinned: tab.pinned, photoContext: photo)
+                isSelected: live, isPinned: tab.pinned, photoContext: photo, folderPath: folderPath)
         }
         updateArtwork(stale, size: size)
         return tabs
