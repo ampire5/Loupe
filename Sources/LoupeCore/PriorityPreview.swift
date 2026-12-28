@@ -25,17 +25,28 @@ extension ThumbnailStore {
         let index = request.current
         let candidates = [0,1,-1,2,-2].compactMap { offset -> (URL,Int)? in
             let i = index+offset
-            guard request.files.indices.contains(i) else { return nil }
+            guard request.files.indices.contains(i),
+                  !request.isHome || !request.visibleOnly || request.visible.contains(i) else { return nil }
             return (request.files[i],i)
         }
         queueFocus(candidates)
     }
 
+    // A delayed forecast must not replace either queue after another
+    // viewer takes ownership. Validate once and publish in one actor turn.
+    package func prioritizeContext(window: Int, masks: [URL], previews: [URL]) {
+        guard !Task.isCancelled, passive.last?.window == window,
+              let request = windows[window]?.request, request.isKey, !request.isHome else { return }
+        prioritizeMasks(masks)
+        prioritizeContextPreviews(previews)
+    }
+
     // Context navigation does not advance the grid cursor. Ask the independent
     // provider about the actual visible sources, including already masked ones.
     // Never use this order for a sequence or a temporal provider.
-    package func prioritizeContextPreviews(_ urls:[URL]) {
+    func prioritizeContextPreviews(_ urls:[URL]) {
         guard passive.enabled, passive.fast != nil, !Task.isCancelled,
+              let owner = passive.last?.window, windows[owner]?.request.isHome == false,
               let lead = urls.first, ids[lead] != nil else { return }
         var seen = Set<URL>()
         let candidates = urls.enumerated().compactMap { index,url -> (URL,Int)? in
@@ -52,7 +63,7 @@ extension ThumbnailStore {
         let old = passive.focus
         passive.focus = []
         guard let lead = candidates.first?.0, let db = database() else {
-            passive.worker?.cancel()
+            if !old.isEmpty { passive.worker?.cancel() }
             return
         }
         let dir = lead.deletingLastPathComponent()
@@ -70,7 +81,7 @@ extension ThumbnailStore {
             }
         }
         guard old != passive.focus else { return }
-        if !passive.running.contains(where: { passive.focus.contains($0) }) {
+        if !passive.measuringPriority && !passive.running.contains(where: { passive.focus.contains($0) }) {
             passive.worker?.cancel()
         }
         if old.first?.url != passive.focus.first?.url { passive.focusDeadline = .now + .milliseconds(200) }

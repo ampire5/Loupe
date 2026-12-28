@@ -528,3 +528,92 @@ extension ViewerToolbarWorkflowTests {
         #expect(settings.direction?.depth == 46)
     }
 }
+
+extension ViewerToolbarWorkflowTests {
+    @Test func directorSubjectOpeningCPU() throws {
+        guard ProcessInfo.processInfo.environment["LOUPE_EDITOR_CPU"] == "1" else { return }
+        _ = NSApplication.shared
+        var settings = ContextSettings()
+        settings.mode = 2
+        let keys = (0..<2000).map { "Subject \($0)" }
+        func cpu() -> Double { Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID))/1e6 }
+        for round in 1...4 {
+            try autoreleasepool {
+                let start = cpu()
+                let editor = DirectorEditor(settings,keys:keys,chain:[],review:nil) { _ in }
+                let content = try #require(editor.sheet.contentView)
+                content.layoutSubtreeIfNeeded()
+                let opened = cpu()
+                editor.section.selectedSegment = 1
+                editor.selectSection()
+                content.layoutSubtreeIfNeeded()
+                let subjects = cpu()
+                editor.section.selectedSegment = 0
+                editor.selectSection()
+                content.layoutSubtreeIfNeeded()
+                let back = cpu()
+                editor.section.selectedSegment = 1
+                editor.selectSection()
+                content.layoutSubtreeIfNeeded()
+                let returned = cpu()
+                print("DIRECTOR_CPU round=\(round) items=\(editor.topic.numberOfItems) open=\(opened-start) subjects=\(subjects-opened) return=\(returned-back)")
+                #expect(editor.weights.numberOfRows == keys.count)
+                editor.cancel()
+            }
+        }
+    }
+}
+
+extension ViewerToolbarWorkflowTests {
+    @Test func editorRowsSelectBeforeAndAfterMenuExpansion() {
+        _ = NSApplication.shared
+        var settings = ContextSettings()
+        settings.mode = 2
+        var calls = 0
+        func subjects() -> [String] {
+            calls += 1
+            return ["ball","cat","dog"]
+        }
+        let editor = DirectorEditor(settings,keys:subjects(),chain:[],review:nil) { _ in }
+        defer { editor.cancel() }
+        #expect(calls == 0)
+        editor.section.selectedSegment = 1
+        editor.selectSection()
+        #expect(calls == 1)
+        #expect(editor.weights.numberOfRows == 3)
+        #expect(editor.topic.numberOfItems == 1)
+        editor.weights.selectRowIndexes(IndexSet(integer:2),byExtendingSelection:false)
+        #expect(editor.topic.titleOfSelectedItem == "dog")
+        editor.weight.integerValue = 153
+        editor.update(editor.weight)
+        editor.section.selectedSegment = 2
+        editor.selectSection()
+        #expect(editor.style.numberOfItems == 1)
+        #expect(editor.weights.numberOfRows > 1)
+        editor.section.selectedSegment = 1
+        editor.selectSection()
+        #expect(editor.weights.selectedRow == 2)
+        #expect(calls == 1)
+        NotificationCenter.default.post(name:NSPopUpButton.willPopUpNotification,object:editor.topic)
+        #expect(editor.topic.itemTitles == ["ball","cat","dog"])
+        #expect(editor.topic.indexOfSelectedItem == 2)
+        editor.topic.selectItem(at:1)
+        editor.update(editor.topic)
+        #expect(editor.weights.selectedRow == 1)
+        #expect(editor.weight.integerValue == 100)
+        editor.weights.selectRowIndexes(IndexSet(integer:2),byExtendingSelection:false)
+        #expect(editor.weight.integerValue == 153)
+    }
+}
+
+extension ViewerToolbarWorkflowTests {
+    @Test func statusContentAboveGlass() throws {
+        _ = NSApplication.shared
+        let view = ViewerToolbarStatusView(frame:NSRect(x:0,y:0,width:600,height:40))
+        let glass = try #require(view.subviews.first { $0 is NSVisualEffectView })
+        let foreground = try #require(view.subviews.last)
+        #expect(foreground !== glass)
+        #expect(foreground.subviews.contains { $0 is NSTextField })
+        #expect(foreground.subviews.contains { $0 is NSButton })
+    }
+}

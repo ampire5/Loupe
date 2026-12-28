@@ -327,9 +327,10 @@ import LoupeCore
     @objc private func editPolicy() {
         guard let viewer = contextViewer, let window = view.window, directorEditor == nil else { return }
         guard let options = viewer.contextSettings.activeDirection else { return }
-        let keys = Set((snapshot?.kinds ?? []).map(\.rawValue)).union(viewer.directionSubjects)
-            .union(options.priorities.keys).union([SubjectKind.face.rawValue]).sorted()
-        let editor = DirectorEditor(viewer.contextSettings,keys:keys,
+        let kinds = snapshot?.kinds ?? [], subjects = viewer.directionSubjects
+        let editor = DirectorEditor(viewer.contextSettings,
+            keys:Set(kinds.map(\.rawValue)).union(subjects)
+                .union(options.priorities.keys).union([SubjectKind.face.rawValue]).sorted(),
             chain:snapshot?.profileChain.map(\.rawValue) ?? [],review:viewer.directionReview,
             allowsInserts:viewer.montageOptions.panels <= 1 && viewer.montageOptions.addsCloseUps) { [weak self] settings in
             self?.changeContext?(settings)

@@ -326,6 +326,7 @@ public struct Config: Equatable, Sendable {
     public var trackballRingZoom = false
     public var trackballPanAuto = false
     public var trackballPanSpeed = 0.6
+    /// Legacy files only. MouseService now handles roller steps.
     public var trackballRollerStep = 2
     public var trackballZoomSpeed = 3.6
     public var trackballVideoSpeed = 1.0
@@ -769,7 +770,7 @@ public struct Config: Equatable, Sendable {
                               "cinematic-motion", "cinematic-style", "cinematic-ending", "cinematic-close-ups", "cinematic-attention", "cinematic-move-duration", "cinematic-pause-duration",
                               "cinematic-max-zoom", "cinematic-final-crop", "cinematic-intensity", "photo-slideshow-dwell",
                               "spread", "spread-shift", "spread-direction", "spread-landscape", "spread-wide-ratio",
-                              "trackball-pan-auto", "trackball-ring-zoom", "trackball-pan-speed", "trackball-roller-step", "trackball-zoom-speed", "trackball-video-speed",
+                              "trackball-pan-auto", "trackball-ring-zoom", "trackball-pan-speed", "trackball-zoom-speed", "trackball-video-speed",
                               "thumb-wheel-zoom", "thumb-zoom-speed", "thumb-zoom-stops", "thumb-zoom-invert",
                               "cache-full", "cache-previews", "cache-far-previews", "cache-files", "cache-memory", "keep-share", "cache-idle-trim", "cache-idle-keep",
                               "jxl-threads-current", "jxl-threads-other", "jxl-dc-preview",

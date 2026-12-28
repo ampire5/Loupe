@@ -456,6 +456,33 @@ import UniformTypeIdentifiers
             }
         }
     }
+    // A quick Classic comparison belongs to this viewer. Keep the configured
+    // zoom available for the return trip without writing a manual profile.
+    private var suspendedZoom: SmartZoomMode?
+    var plainPhoto: Bool { suspendedZoom != nil }
+
+    func setPlainPhoto(_ enabled: Bool) {
+        guard enabled != plainPhoto else { return }
+        if enabled {
+            suspendedZoom = smartZoom.mode
+            smartZoom.select(.off)
+            subjectZoom = false
+        } else if let mode = suspendedZoom {
+            suspendedZoom = nil
+            smartZoom.select(mode)
+        }
+        updateSpreadRules()
+        if enabled { transform = transform.withMode(.fit) }
+    }
+
+    func applyZoomMode(_ mode: SmartZoomMode) -> SmartZoomState.Effect {
+        if plainPhoto {
+            suspendedZoom = mode
+            return .none
+        }
+        return smartZoom.select(mode)
+    }
+
     var smartZoomRevision: UInt64 = 0
     var smartZoomMagnification = 1.0
     var manualZoomPhoto: URL?
@@ -889,9 +916,9 @@ import UniformTypeIdentifiers
     private var sentStamps: [URL: FileStamp] = [:]
     // A tab can publish its playlist before navigate() registers its folder.
     // Both mask and subject lookups depend on that registration's URL IDs.
-    var catalogRegistration:Task<Void,Never>? {
-        if let list = playlist, !list.isSourceOrdered,
-           sentThumbnailRequest?.files != list.files || sentStamps != list.stamps {
+    var catalogRegistration:ViewerThumbnailQueue.Registration? {
+        guard !closed, let list = playlist, !list.isSourceOrdered else { return nil }
+        if thumbnailQueue.registration?.listingID != list.listingID || sentStamps != list.stamps {
             sendThumbnailRequest()
         }
         return thumbnailQueue.registration
@@ -1656,8 +1683,13 @@ import UniformTypeIdentifiers
         if playlist?.current != from { navigate { _ = $0.move(to: from) } }
     }
 
+    var onContextLeadSelection: ((URL) -> Void)?
+
     func selectContextLead(_ index:Int) {
         guard let list = playlist, list.files.indices.contains(index), list.index != index else { return }
+        // The photo is already on screen. Move the anchor before the next decode
+        // without treating this as opening another photo for automatic pan.
+        onContextLeadSelection?(list.files[index])
         cancelPhotoTransition()
         navigate { _ = $0.move(by:index-$0.index) }
     }
@@ -1871,7 +1903,7 @@ import UniformTypeIdentifiers
         }
         let request = ThumbnailRequest(files: list.files, current: list.index, visible: visible,
                                        isKey: isKeyWindow, lastActive: lastActive, visibleOnly: pilotLimitsThumbnails)
-        guard request != sentThumbnailRequest || list.stamps != sentStamps else { return }
+        guard thumbnailQueue.registration?.listingID != list.listingID || request != sentThumbnailRequest || list.stamps != sentStamps else { return }
         if list.stamps != sentStamps { refreshAfterRegistration = true }
         sentThumbnailRequest = request
         sentStamps = list.stamps
@@ -1882,10 +1914,10 @@ import UniformTypeIdentifiers
             refreshAfterRegistration = false
             prefetchActions(force:refresh)
         }
-        thumbnailQueue.submit { await thumbnails.setRequest(window: window, request, stamps: stamps) }
+        thumbnailQueue.submit(listingID:list.listingID) { await thumbnails.setRequest(window: window, request, stamps: stamps) }
     }
 
-    private var thumbnailWindowID: Int { sessionID }
+    var thumbnailWindowID: Int { sessionID }
 
     /// Tells the colour corrector the playlist, position, direction of travel and colour keys (it drops whatever of
     /// its old order has not started).
@@ -1998,6 +2030,7 @@ import UniformTypeIdentifiers
     /// Sharpness planning and display consult the same tab memory, including pending edits on the outgoing photo.
     private func transform(showing url: URL, size: CGSize, over base: ViewTransform? = nil) -> ViewTransform {
         let current = base ?? judgedTransform
+        if plainPhoto { return current.withImageSize(size).withMode(.fit) }
         return longImageOpening(url, over: current.withImageSize(size))
             ?? ordinaryTransform(showing: url, size: size, over: base)
     }
@@ -2404,6 +2437,12 @@ import UniformTypeIdentifiers
     var spreadRules: (URL) -> SpreadRules = { _ in SpreadRules(config: Settings.shared.config) }
 
     /// The folder's rules, the known page sizes, the plan and the companion (`updateSpread`).
+    private func effectiveSpreadRules(_ url: URL) -> SpreadRules {
+        var rules = spreadRules(url)
+        if plainPhoto { rules.on = false }
+        return rules
+    }
+
     private var spreadState = SpreadState()
     /// The rules of the current photo's folder when they were last asked.
     private var folderSpread: SpreadRules { spreadState.rules }
@@ -2485,7 +2524,7 @@ import UniformTypeIdentifiers
     /// pair follows them at once.
     func updateSpreadRules() {
         guard let current = playlist?.current,
-              spreadState.setRules(spreadRules(current), folder: current.deletingLastPathComponent()) else { return }
+              spreadState.setRules(effectiveSpreadRules(current), folder: current.deletingLastPathComponent()) else { return }
         longImage.cancelArrival()
         let rules = spreadState.rules, options = rules.options
         if rules.on, longImage.enabled {
@@ -2507,7 +2546,7 @@ import UniformTypeIdentifiers
     @discardableResult
     private func updateSpread(rebuild: Bool = false) -> Bool {
         let changed = spreadState.update(files: playlist?.files ?? [], index: playlist?.index, rebuild: rebuild,
-                                         rules: spreadRules, aspects: aspectsFor)
+                                         rules: effectiveSpreadRules, aspects: aspectsFor)
         if latestCompanion?.url != companionURL { latestCompanion = nil }
         return changed
     }

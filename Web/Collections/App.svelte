@@ -1,6 +1,6 @@
 <script>
  import {tick,onDestroy} from 'svelte'
- import {studiosFor,topicPage} from './topics.mjs'
+ import {studiosFor,topicPager} from './topics.mjs'
  import {category,directoryTags,directoryOrder,matchLabel,variants} from './categories.mjs'
  import Filters from './Filters.svelte'
  import SetMap from './Map.svelte'
@@ -52,7 +52,8 @@
  let frameCount=$derived(albumGroups.reduce((n,g)=>n+g.frames,0))
  let total=$derived(photos?frameCount:setCount)
  let pageStart=$derived(Math.min(offset,Math.max(0,Math.ceil(total/limit)-1)*limit))
- let topicRows=$derived(topicPage(albumGroups,order,pageStart,limit,photos))
+ let pageForTopic=$derived(topicPager(albumGroups,order))
+ let topicRows=$derived(pageForTopic(pageStart,limit,photos))
  function chooseStudio(i){
   selectedStudio=byStudio[i]?.name??null
   jump(0)

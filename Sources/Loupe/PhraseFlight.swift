@@ -262,6 +262,12 @@ final class PhraseFlight: ViewerMotion {
         frame.layoutMask = 60
         copy.montage = frame
         copy.montageImages = layers.map { images[$0.index] }
+        if first.montageOrientations != nil || second.montageOrientations != nil {
+            copy.montageOrientations = layers.map { layer in
+                layer.index < left.count ? first.montageOrientations?[layer.index] ?? .up
+                    : second.montageOrientations?[layer.index - left.count] ?? .up
+            }
+        }
         copy.montageColors = layers.map { colors[$0.index] }
         copy.first.image = copy.montageImages?.first
         return copy

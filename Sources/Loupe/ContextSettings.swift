@@ -119,7 +119,15 @@ struct ContextSettings: Equatable, Sendable, Codable {
     // Kept separate so editing a preference during a one-off replay cannot save Story.
     static func rememberMode(_ mode:Int, in defaults:UserDefaults) {
         guard controlOrder.contains(mode) else { return }
+        if mode != classic { defaults.set(mode,forKey:key+".directorMode") }
         defaults.set(mode,forKey:key+".mode")
+    }
+
+    static func lastDirectorMode(in defaults:UserDefaults) -> Int {
+        let selected = preferredMode(in:defaults)
+        if selected != classic { return selected }
+        let saved = defaults.integer(forKey:key+".directorMode")
+        return (0...2).contains(saved) ? saved : 0
     }
 
     static func preferredMode(in defaults:UserDefaults) -> Int {

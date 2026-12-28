@@ -72,6 +72,7 @@ public enum InputConfTemplate {
     # 4 actual-400                                  # 400 %
     # 3 fill                                        # ordinary Fill, Manual zoom
     # KP3 fill                                      # ordinary Fill, Manual zoom
+    # Alt+g toggle-director                         # Classic photo / last Director mode
     # g toggle-zoom-set                             # Manual / SmartZoom (ordinary numeric presets stay fixed)
     # m cycle-detector-mode                         # next SmartZoom profile
     # Shift+m previous-detector-mode                 # previous SmartZoom profile
@@ -187,6 +188,7 @@ public enum InputConfTemplate {
     # MX_PANEL-long toggle-vibrance                 # long hold, then release: vibrance on/off; strength is in the toolbar
     # MX_PANEL toggle-auto-color                    # auto colour on/off
     # MX_PANEL+WHEEL add auto-color-strength 0.05    # hold panel + main wheel: auto colour strength
+    # MBTN_MID-long toggle-director                 # Classic photo / last Director mode
     # MBTN_MID toggle-fit-actual                     # Fit / 100%; current photo only while SmartZoom is on
     # MBTN_RIGHT+MBTN_MID fit-width                  # fit width
     #   No panel + thumb wheel: those controls need the same thumb.

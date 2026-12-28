@@ -58,8 +58,12 @@ import LoupeCore
                           moveStep: config.mouseMoveStep)
         }
 
-        var gestures: ButtonGestures {
+        @MainActor var gestures: ButtonGestures {
             var kinds = Dictionary(uniqueKeysWithValues: MouseButton.allCases.map { ($0, map.kinds(of: $0)) })
+            // Keep middle click on mouse-down for viewers without the plugin.
+            if !MissionWorkspace.contextEditorEnabled, map.mouse(.middle,.long) == .action(.toggleDirector) {
+                kinds[.middle]?.remove(.long)
+            }
             // History and PDF navigation are independent of the photo layout.
             kinds[.back, default: []].insert(.tap)
             kinds[.forward, default: []].insert(.tap)

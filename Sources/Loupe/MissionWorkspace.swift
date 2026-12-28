@@ -13,7 +13,8 @@ enum MissionWorkspace {
         #if DEBUG
         // Isolated replay tools exercise the plugin without saving an opt-in.
         if CommandLine.arguments.contains("--photo-transition-bench"),
-           CommandLine.arguments.contains("--context-audit") || CommandLine.arguments.contains("--context-fullscreen") {
+           CommandLine.arguments.contains("--context-audit") || CommandLine.arguments.contains("--context-fullscreen")
+            || CommandLine.arguments.contains("--director-navigation") {
             return true
         }
         #endif

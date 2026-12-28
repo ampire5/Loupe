@@ -118,7 +118,7 @@ private let usCharacters: [UInt16: (plain: String?, shifted: String?)] = [
         .cycleZoomStops: "U", .saveZoomStops: "⇧U", .toggleNeuralUpscale: "⌥U", .saveNeuralUpscale: "⌥⇧U",
         .toggleKeepZoom: "L", .saveKeepZoom: "⇧L", .toggleZoomCarry: "K", .saveZoomCarry: "⇧K", .cyclePanIndicators: "P", .savePanIndicators: "⇧P",
         .toggleSpread: "D", .saveSpread: "⇧D", .shiftSpread: "⌥D",
-        .toggleZoomSet: "G", .cycleDetectorMode: "M", .saveDetectorSize: "⌥⇧M", .previousDetectorMode: "⇧M", .toggleToolbarPin: "B", .toggleSubjects: "⇧G", .rememberZoom: "⌥L", .toggleStepZoom: "⌥⇧G", .toggleSmartZoom: "⌥S",
+        .toggleZoomSet: "G", .toggleDirector: "⌥G", .cycleDetectorMode: "M", .saveDetectorSize: "⌥⇧M", .previousDetectorMode: "⇧M", .toggleToolbarPin: "B", .toggleSubjects: "⇧G", .rememberZoom: "⌥L", .toggleStepZoom: "⌥⇧G", .toggleSmartZoom: "⌥S",
         .zoomSubject: "⇧Z", .cycleStepPan: "⌥K", .saveStepPan: "⌥⇧K", .cycleZoomAnchor: "⌥Z", .saveZoomAnchor: "⌥⇧Z",
     ]
     for a in KeyAction.allCases {

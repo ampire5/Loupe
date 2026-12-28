@@ -99,7 +99,11 @@ import Testing
     #expect(ZoomKeys.toggledTarget(c) == "face,person,object,saliency")
     #expect(ZoomKeys.toast(target: "object,saliency") == "Zoom to: an object · tab")
     #expect(Config.zoomFolderKeys.contains("subject-target"))
-    #expect(KeyMap.standard.action(keyCode: 5, character: "g", modifiers: .option, isRepeat: false) == nil)
+}
+
+@Test func optionGTogglesTheLastDirectorModeOncePerPress() {
+    #expect(KeyMap.standard.action(keyCode: 5, character: "g", modifiers: .option, isRepeat: false) == .toggleDirector)
+    #expect(KeyMap.standard.action(keyCode: 5, character: "g", modifiers: .option, isRepeat: true) == nil)
 }
 
 // The zoom keys and the zoom menu choose for the tab (owner, 2026-10-28): the tab's values over the folder's, until the

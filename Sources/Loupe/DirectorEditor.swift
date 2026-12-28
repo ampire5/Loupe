@@ -30,6 +30,11 @@ import AppKit
     private let later = NSButton(title:"Next page",target:nil,action:nil)
     let solo = NSPopUpButton()
     let topic = NSPopUpButton()
+    private var makeTopics:(() -> [String])?
+    private var topics = [String]()
+    private let styles = DirectorPolicy.Style.allCases.map(\.rawValue) + SequenceLabPlan.Phrase.Kind.allCases.map(\.rawValue)
+    private var topicRow = 0
+    private var styleRow = 0
     let weight = NSSlider(value:100,minValue:0,maxValue:200,target:nil,action:nil)
     let weightLabel = NSTextField(labelWithString:"100%")
     let timing = NSPopUpButton()
@@ -58,7 +63,7 @@ import AppKit
     private var baseline:Task<[SequenceLabPlan.Beat],Error>?
     private let apply:(ContextSettings)->Void
 
-    init(_ settings:ContextSettings, keys:[String], chain:[String], review:DirectorReview?, allowsInserts:Bool = true, apply:@escaping(ContextSettings)->Void) {
+    init(_ settings:ContextSettings, keys:@autoclosure @escaping () -> [String], chain:[String], review:DirectorReview?, allowsInserts:Bool = true, apply:@escaping(ContextSettings)->Void) {
         original = settings
         self.settings = settings
         self.review = review
@@ -102,9 +107,13 @@ import AppKit
         solo.addItems(withTitles:DirectorPolicy.Solo.allCases.map(\.rawValue))
         solo.setAccessibilityLabel("Solo close-ups in photos with interactions")
         solo.toolTip = "Only affects this subject on its own when this photo shows an interaction. Fewer is the default. Normal removes the spacing limit."
-        topic.addItems(withTitles:keys)
+        makeTopics = keys
+        for popup in [topic,style] {
+            NotificationCenter.default.addObserver(self,selector:#selector(populate(_:)),
+                name:NSPopUpButton.willPopUpNotification,object:popup)
+        }
         timing.addItems(withTitles:DirectorPolicy.Timing.allCases.map(\.rawValue))
-        style.addItems(withTitles:DirectorPolicy.Style.allCases.map(\.rawValue) + SequenceLabPlan.Phrase.Kind.allCases.map(\.rawValue))
+        if let first = styles.first { style.addItem(withTitle:first) }
         gap.addItems(withTitles:["Off","1 step","2 steps","3 steps","4 steps","5 steps"])
         for (control,name) in [(topic,"Subject"),(timing,"Placement"),(style,"Editing technique"),(gap,"Minimum topic gap")] {
             control.setAccessibilityLabel(name)
@@ -316,7 +325,14 @@ import AppKit
             weights.tableColumns[3].isHidden = page != 1
             weights.tableColumns[2].isHidden = page != 1
             weights.setAccessibilityLabel(page == 1 ? "Subject priorities" : "Technique frequencies")
-            syncList()
+            if page == 1, let makeTopics {
+                topics = makeTopics()
+                self.makeTopics = nil
+                if let first = topics.first { topic.addItem(withTitle:first) }
+                refresh()
+            } else {
+                syncList()
+            }
         }
     }
 
@@ -406,7 +422,12 @@ import AppKit
         }
     }
     @objc func update(_ sender:NSControl) {
-        if sender === topic || sender === style { refresh(); return }
+        if sender === topic || sender === style {
+            if sender === topic { topicRow = topic.indexOfSelectedItem }
+            else { styleRow = style.indexOfSelectedItem }
+            refresh()
+            return
+        }
         if sender === solo, let key = topic.titleOfSelectedItem,
            let title = solo.titleOfSelectedItem, let value = DirectorPolicy.Solo(rawValue:title) {
             var rates = policy.solo ?? [:]
@@ -483,22 +504,36 @@ import AppKit
 extension DirectorEditor:NSTableViewDataSource,NSTableViewDelegate {
     private var menu:NSPopUpButton { section.selectedSegment == 1 ? topic : style }
 
+    private var rows:[String] { menu === topic ? topics : styles }
+
+    @objc private func populate(_ notification:Notification) {
+        guard let popup = notification.object as? NSPopUpButton else { return }
+        let choices = popup === topic ? topics : styles
+        guard choices.count > popup.numberOfItems else { return }
+        // Add directly to the menu. NSPopUpButton.addItems also searches for
+        // duplicate titles for every insert, even with a unique row model.
+        popup.removeAllItems()
+        for title in choices { popup.menu?.addItem(withTitle:title,action:nil,keyEquivalent:"") }
+        popup.selectItem(at:popup === topic ? topicRow : styleRow)
+    }
+
     private func syncList() {
         guard !syncing else { return }
         syncing = true
         defer { syncing = false }
-        let index = menu.indexOfSelectedItem
+        let index = menu === topic ? topicRow : styleRow
         weights.reloadData()
-        if index >= 0 {
+        if rows.indices.contains(index) {
             weights.selectRowIndexes(IndexSet(integer:index),byExtendingSelection:false)
             weights.scrollRowToVisible(index)
         }
     }
 
-    func numberOfRows(in tableView:NSTableView) -> Int { menu.numberOfItems }
+    func numberOfRows(in tableView:NSTableView) -> Int { rows.count }
 
     func tableView(_ tableView:NSTableView,viewFor tableColumn:NSTableColumn?,row:Int) -> NSView? {
-        guard let column = tableColumn, let key = menu.item(at:row)?.title else { return nil }
+        guard let column = tableColumn, rows.indices.contains(row) else { return nil }
+        let key = rows[row]
         let label = tableView.makeView(withIdentifier:column.identifier,owner:nil) as? NSTextField
             ?? NSTextField(labelWithString:"")
         label.identifier = column.identifier
@@ -518,9 +553,11 @@ extension DirectorEditor:NSTableViewDataSource,NSTableViewDelegate {
 
     func tableViewSelectionDidChange(_ notification:Notification) {
         let row = weights.selectedRow
-        guard !syncing, !list.isHidden, row >= 0, row < menu.numberOfItems else { return }
+        guard !syncing, !list.isHidden, rows.indices.contains(row) else { return }
         syncing = true
-        menu.selectItem(at:row)
+        if menu === topic { topicRow = row } else { styleRow = row }
+        if menu.numberOfItems == rows.count { menu.selectItem(at:row) }
+        else { menu.item(at:0)?.title = rows[row]; menu.synchronizeTitleAndSelectedItem() }
         refresh()
         syncing = false
     }

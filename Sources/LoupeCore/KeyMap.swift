@@ -25,7 +25,7 @@ public enum KeyAction: String, CaseIterable, Sendable {
     /// `⌥L`: the tab's zoom choices (`ZoomKeys.layered`) written for the folder at once.
     case rememberZoom
     /// `⌥⇧G`: `step-zoom` for the tab, framing every next photo on its subject or not.
-    case toggleSmartZoom, manualZoom
+    case toggleSmartZoom, toggleDirector, manualZoom
     case toggleStepZoom
     case toggleFullScreen, cycleStats, toggleStrip, toggleStripPlacement, cheatSheet, toggleInfoPanel
     case cyclePanIndicators, savePanIndicators
@@ -321,6 +321,7 @@ public struct KeyMap: Sendable, Equatable {
         .saveDetectorSize: ("Save the size on screen as the custom detector's mode's size (detector.conf)", .zoom),
         .toggleSubjects: ("Show or hide what Vision found: the subjects, the frame, its centre", .view),
         .rememberZoom: ("Save settings of the active zoom workflow for this folder", .zoom),
+        .toggleDirector: ("Classic photo / last Director mode", .zoom),
         .toggleSmartZoom: ("SmartZoom on/off, preserving the current view", .zoom),
         .manualZoom: ("Manual zoom, preserving the current view and SmartZoom profile", .zoom),
         .toggleStepZoom: ("Apply automatic SmartZoom crop (legacy alias)", .zoom),
@@ -439,6 +440,7 @@ public struct KeyMap: Sendable, Equatable {
         KeyBinding(character: "k", modifiers: .shift, allowsRepeat: false, action: .saveZoomCarry),
         KeyBinding(character: "k", allowsRepeat: false, action: .toggleZoomCarry),
         KeyBinding(character: "g", modifiers: [.option, .shift], allowsRepeat: false, action: .toggleStepZoom),   // before ⇧G, ⌥G
+        KeyBinding(character: "g", modifiers: .option, allowsRepeat: false, action: .toggleDirector),
         KeyBinding(character: "g", modifiers: .shift, allowsRepeat: false, action: .toggleSubjects),   // before plain g
         KeyBinding(character: "g", allowsRepeat: false, action: .toggleZoomSet),
         KeyBinding(character: "k", modifiers: .option, allowsRepeat: false, action: .cycleStepPan),

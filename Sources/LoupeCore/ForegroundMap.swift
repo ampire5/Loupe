@@ -242,8 +242,11 @@ extension ThumbnailStore {
 
     // Only visited sets. Reuse the passive worker, one cached thumbnail at
     // a time. User input takes precedence even between analysis and commit.
-    package func prioritizeMasks(_ urls:[URL]) {
+    func prioritizeMasks(_ urls:[URL]) {
         guard passive.enabled, passive.cropQuality, !Task.isCancelled else { return }
+        if !urls.isEmpty {
+            guard let owner = passive.last?.window, windows[owner]?.request.isHome == false else { return }
+        }
         let candidates = Self.maskOrder(urls)
         let done = completedMasks(candidates)
         let order = candidates.filter { url in
@@ -273,8 +276,9 @@ extension ThumbnailStore {
         return order
     }
 
-    func measureForeground(seed:Int64,db:ThumbnailDatabase,priority:URL? = nil,preview:(File,Data)? = nil) async throws -> Bool {
-        let analyzer = passive.maskAnalyzer
+    func measureForeground(seed:Int64,db:ThumbnailDatabase,priority:URL? = nil,preview:(File,Data)? = nil) async throws -> PassiveMeasurement {
+        var result = PassiveMeasurement.complete
+        let analyze = passive.analyzeMask
         // A tab switch can replace the seed while Vision is suspended.
         let folder = priority?.deletingLastPathComponent() ?? passive.pending.last(where:{ $0.seed == seed })?.directory
         var updated = false
@@ -299,28 +303,33 @@ extension ThumbnailStore {
                     AND length(bits)%\(ForegroundMap.plane)=1 AND substr(bits,1,1)=x'02')
                 ORDER BY id LIMIT 32
                 """,[.int(preview?.0.id ?? seed),.int(cursor)]) { batch.append(($0.int(0),$0.int(1),$0.double(2))) }
-            guard let last = batch.last else { return true }
+            guard let last = batch.last else { return result }
             cursor = last.0
             for (id,size,mtime) in batch {
                 await Task.yield()
                 try Task.checkCancellation()
-                guard activity == .idle, (priority == passive.maskQueue.first && maskReady) || (jobs.isEmpty && uncommitted.isEmpty), database() === db else { return false }
+                guard activity == .idle, (priority == passive.maskQueue.first && maskReady) || (jobs.isEmpty && uncommitted.isEmpty), database() === db else { return .interrupted }
                 if let priority {
-                    guard passive.maskQueue.first == priority, ids[priority] == seed else { return true }
-                } else if passive.deadline > .now || passive.pending.last?.seed != seed { return false }
+                    guard passive.maskQueue.first == priority, ids[priority] == seed else { return result }
+                } else if passive.deadline > .now || passive.pending.last?.seed != seed { return .interrupted }
                 if let file = preview?.0, file.size != size || file.modified != mtime { continue }
                 if let fresh, fresh.stamp.size != Int(size) || fresh.stamp.modified.timeIntervalSinceReferenceDate != mtime { continue }
                 guard let jpeg = try fresh?.jpeg ?? preview?.1 ?? db.thumbnail(id)?.jpeg,
-                      let data = await analyzer.analyze(jpeg) else { continue }
+                      let data = await analyze(jpeg) else { result = .incomplete; continue }
                 try Task.checkCancellation()
-                guard activity == .idle, (priority == passive.maskQueue.first && maskReady) || (jobs.isEmpty && uncommitted.isEmpty), database() === db else { return false }
+                guard activity == .idle, (priority == passive.maskQueue.first && maskReady) || (jobs.isEmpty && uncommitted.isEmpty), database() === db else { return .interrupted }
+                if let priority {
+                    guard passive.maskQueue.first == priority, ids[priority] == id,
+                          let stamp = listed[priority], stamp.size == size,
+                          stamp.modified.timeIntervalSinceReferenceDate == mtime else { return .interrupted }
+                }
                 try sql.run("""
                     INSERT OR REPLACE INTO foreground_maps(file_id,bits)
                     SELECT id,? FROM files WHERE id=? AND size=? AND mtime=?
                     """,[.blob(ForegroundMap.stored(data)),.int(id),.int(size),.double(mtime)])
                 updated = true
             }
-            if priority != nil || preview != nil { return true }
+            if priority != nil || preview != nil { return result }
             if updated, let folder {
                 NotificationCenter.default.post(name:Self.personMasksReady,object:folder)
                 updated = false

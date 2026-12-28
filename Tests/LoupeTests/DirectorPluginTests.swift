@@ -35,6 +35,7 @@ struct DirectorPluginTests {
         defer { view.teardown(); session.close() }
         let files = ["first","second"].map { URL(fileURLWithPath:"/fixtures/"+$0+".jpg") }
         session.openSource(files,current:files[0])
+        #expect(!view.toggleDirector())
         view.setPhotoContext(2,remember:false)
         view.configureContext(ContextSettings(mode:1),remember:false)
         view.syncContextPreferences()

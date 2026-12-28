@@ -151,6 +151,12 @@ import LoupeRender
         #expect(labels.contains { $0.stringValue == "3840×2160" })
         #expect(labels.contains { $0.stringValue == "Decode 120 ms" })
         #expect(labels.contains { $0.stringValue == "Fit 40 % · Original" })
+        status.facts.removeAll { $0.kind == .zoom }
+        status.compactZoom = nil
+        status.upscale = .init(indicator: "Upscale 2×")
+        bar.update(status)
+        bar.layoutSubtreeIfNeeded()
+        #expect(visibleLabels(in: bar).contains { $0.stringValue == "Upscale 2×" })
     }
 
     @Test func automaticPhotoCaptureTemporarilyHidesViewerPanels() throws {
@@ -182,7 +188,8 @@ import LoupeRender
         controller.refreshMissionTabs()
         root.layoutSubtreeIfNeeded()
         #expect(viewer.frame.width > width)
-        #expect(!controller.benchTabsVisible && bar.isHidden)
+        #expect(!controller.benchTabsVisible)
+        #expect(bar.isHidden == hidden)
         #expect(controller.window?.toolbar?.isVisible != true)
         controller.benchBallCapture(automatic:false,captured:false)
         #expect(controller.benchTabsVisible)
@@ -488,15 +495,33 @@ import LoupeRender
                 #expect(abs(area.frame.maxY - bar.frame.minY) < 0.5)
                 #expect(photo.frame.maxY > bar.frame.minY) // Only panels move below floating stats.
             }
+            controller.benchBallCapture(automatic: true, captured: true)
+            #expect(!bar.isHidden)
             controller.toggleStatsBar(nil)
+            #expect(bar.isHidden)
+            controller.benchBallCapture(automatic: true, captured: false)
             root.layoutSubtreeIfNeeded()
             #expect(bar.isHidden)
             #expect(abs(area.frame.maxY - photo.frame.maxY) < 0.5)
+            controller.benchBallCapture(automatic: true, captured: true)
+            #expect(bar.isHidden)
             controller.toggleStatsBar(nil)
+            #expect(!bar.isHidden)
+            controller.benchBallCapture(automatic: false, captured: false)
             root.layoutSubtreeIfNeeded()
             #expect(!bar.isHidden)
             #expect(abs(area.frame.maxY - bar.frame.minY) < 0.5)
         }
+        controller.benchViewerPresentation(fullScreen: true, pinned: true)
+        #expect(bar.isHidden)
+        #expect(window.toolbar?.isVisible == true)
+        controller.benchBallCapture(automatic: true, captured: true)
+        #expect(window.toolbar?.isVisible == true)
+        #expect(bar.isHidden)
+        controller.toggleStatsBar(nil)
+        #expect(!bar.isHidden)
+        controller.benchBallCapture(automatic: false, captured: false)
+        #expect(!bar.isHidden)
         NotificationCenter.default.post(name: NSWindow.didExitFullScreenNotification, object: window)
     }
 }

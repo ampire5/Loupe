@@ -11,6 +11,64 @@ struct SequenceLabTests {
         })
     }
 
+    @MainActor @Test func independentPreviewUsesFreeSlotWhileFlightIsBlocked() async throws {
+        let pool = DecodePool(slots:2,reserved:1)
+        let release = DispatchSemaphore(value:0)
+        defer { release.signal() }
+        let (started,signal) = AsyncStream<Void>.makeStream()
+        let flight = Task {
+            try await pool.run(forCurrent:false,rank:0) {
+                signal.yield()
+                signal.finish()
+                return release.wait(timeout:.now()+5) == .success
+            }
+        }
+        for await _ in started { break }
+        var loads = [Int]()
+        await SequenceLab.loadPanels(missing:[0,1],incoming:[(0,flight)]) { ids in
+            loads += ids
+            for id in ids {
+                try? await pool.run(forCurrent:true,rank:0) {
+                    if id == 1 { release.signal() }
+                }
+            }
+        } join: { _, task in
+            let overlapped = try? await task.value
+            #expect(overlapped == true)
+            return overlapped == true
+        }
+        #expect(loads == [1])
+    }
+
+    @MainActor @Test func fullLayoutNeverReservesAPreviewTwice() async {
+        // Eight distinct sources and two retained reversals. Charge every
+        // outstanding preview as a square at the maximum navigation edge.
+        let urls = (0..<10).map { URL(fileURLWithPath:"/\($0).jpg") }
+        let area = 1920 * 1920
+        for a in 0..<7 {
+            for b in (a+1)..<8 {
+                var reservations = [urls[8],urls[9],urls[a],urls[b]]
+                await SequenceLab.loadPanels(missing:Array(0..<8),incoming:[(a,urls[a]),(b,urls[b])]) { ids in
+                    reservations += ids.map { urls[$0] }
+                    #expect(reservations.count * area <= 10 * area)
+                } join: { id,url in
+                    #expect(url == urls[id])
+                    return true
+                }
+                #expect(reservations.count == urls.count)
+                #expect(Set(reservations) == Set(urls))
+            }
+        }
+    }
+
+    @MainActor @Test func onlyMissingFailedFlightsNeedAnotherPreview() async {
+        var batches = [[Int]]()
+        await SequenceLab.loadPanels(missing:[0,1,2],incoming:[(0,true),(1,false),(3,false)]) { ids in
+            batches.append(ids)
+        } join: { _, available in available }
+        #expect(batches == [[2],[1]])
+    }
+
     @Test func pacedStepsSkipTheScanDelayOnlyForSustainedNavigation() {
         #expect(!SequenceLab.pacedInterval(0.060))
         #expect(SequenceLab.pacedInterval(0.700))
@@ -273,6 +331,7 @@ extension SequenceLabTests {
         #expect(ContextSettings.preferredMode(in:store) == 2)
         ContextSettings.rememberMode(ContextSettings.classic,in:store)
         #expect(ContextSettings.preferredMode(in:store) == ContextSettings.classic)
+        #expect(ContextSettings.lastDirectorMode(in:store) == 2)
         #expect(!ContextSettings(mode:ContextSettings.classic).usesSequence)
         #expect(ContextSettings.controlOrder == [3,0,1,2])
         ContextSettings.rememberMode(0,in:store)

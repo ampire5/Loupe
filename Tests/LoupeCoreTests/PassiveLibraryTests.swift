@@ -1,3 +1,4 @@
+import Synchronization
 import CoreGraphics
 import Foundation
 import UniformTypeIdentifiers
@@ -392,13 +393,13 @@ struct DirectorCacheTests {
         defer { try? FileManager.default.removeItem(at:dir) }
         let cache = try DirectorCache(path:dir.appending(path:"catalog").path)
         let file = ThumbnailStore.File(id:12,size:200,modified:3,catalog:"a",name:"a.jpg",missing:false,missingProviders:[],passes:[])
-        try cache.save(file,Data([0]))
+        try cache.save(DirectorInput(file),Data([0]))
         #expect(try cache.read(12,"a",3,200) == nil)
         var bytes = Data(repeating:0,count:DirectorGrid.length)
         bytes[1] = 60
         bytes[1024] = 1
         bytes[1024+255*384+1] = 50
-        try cache.save(file,bytes)
+        try cache.save(DirectorInput(file),bytes)
         #expect(try cache.read(12,"a",3,200,check:true) != nil)
         #expect(try cache.read(12,"b",3,200) == nil)
         #expect(try cache.read(12,"a",4,200) == nil)
@@ -411,5 +412,144 @@ struct DirectorCacheTests {
         #expect(a.similarity(b,theme:"ball").local == 0)
         #expect(a.similarity(a,theme:"ball").local == 1)
         #expect(a.similarity(b,theme:"dog").local == nil)
+    }
+}
+
+extension PassiveLibraryTests {
+    @Test func folderRevisionTracksInputsAcrossConnectionsOnlyInAffectedFolder() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let db = try ThumbnailDatabase(directory: dir, thumbSize: 320)
+        let sql = db.subjectIndex.db
+        let stamp = FileStamp(modified: Date(timeIntervalSinceReferenceDate: 1), size: 10)
+        let first = try db.addFile(.init(volume: "test", folder: "/A", name: "1.jpg"), stamp: stamp)
+        let other = try db.addFile(.init(volume: "test", folder: "/B", name: "1.jpg"), stamp: stamp)
+        func key() throws -> PassiveFolder { try #require(try PassiveFolder.read(sql, seed: first)) }
+        var before = try key()
+        let writer = try SQLiteConnection(path: sql.path, pragmas: [])
+        try writer.run("INSERT INTO library_scores VALUES(?,'test','garden',1)", [.int(other)])
+        try writer.run("UPDATE files SET last_access=100,size=size,mtime=mtime WHERE id=?", [.int(first)])
+        #expect(try key() == before)
+        let next = try db.addFile(.init(volume: "test", folder: "/A", name: "2.jpg"), stamp: stamp)
+        #expect(try PassiveFolder.read(sql, seed: next) == key())
+        #expect(try key() != before)
+        try writer.run("INSERT INTO crop_quality VALUES(?,x'00')", [.int(next)])
+        try writer.run("INSERT INTO foreground_maps VALUES(?,x'02')", [.int(next)])
+        for statement in [
+            "UPDATE files SET width=100 WHERE id=?",
+            "DELETE FROM crop_quality WHERE file_id=?",
+            "DELETE FROM foreground_maps WHERE file_id=?",
+            "INSERT INTO library_scores VALUES(?,'test','garden',1)",
+            "UPDATE library_scores SET score=0.4 WHERE file_id=?",
+            "INSERT INTO subject_scans(file_id,analysis,version,applied,searched) VALUES(?,'test',1,1,'[]')",
+            "INSERT INTO subject_hits SELECT id,'cat',1,'[]' FROM subject_scans WHERE file_id=?",
+            "UPDATE files SET mtime=2 WHERE id=?",
+            "DELETE FROM files WHERE id=?"
+        ] {
+            before = try key()
+            try writer.run(statement, [.int(next)])
+            #expect(try key() != before)
+        }
+    }
+
+    @Test func recycledFolderIDCannotReusePreviousCompletion() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let db = try ThumbnailDatabase(directory: dir, thumbSize: 320)
+        let sql = db.subjectIndex.db
+        let stamp = FileStamp(modified: Date(timeIntervalSinceReferenceDate: 1), size: 10)
+        let location = ThumbnailLocation(volume: "test", folder: "/Set", name: "1.jpg")
+        let seed = try db.addFile(location, stamp: stamp)
+        let first = try #require(try PassiveFolder.read(sql, seed: seed))
+        try sql.execute("DELETE FROM files; DELETE FROM folders;")
+        let replacement = try db.addFile(location, stamp: stamp)
+        let second = try #require(try PassiveFolder.read(sql, seed: replacement))
+        #expect(first.folder == second.folder)
+        #expect(first != second)
+    }
+
+    @Test func passiveRevisitBenchmark() async throws {
+        guard ProcessInfo.processInfo.environment["LOUPE_PASSIVE_REVISIT_BENCH"] == "1" else { return }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let db = try ThumbnailDatabase(directory: dir, thumbSize: 320)
+        let sql = db.subjectIndex.db
+        let stamp = FileStamp(modified: Date(timeIntervalSinceReferenceDate: 100), size: 100)
+        for count in [1000,5000,10000] {
+            let files = (0..<count).map { ("photo\($0).jpg", stamp) }
+            let ids = try db.sync(folder: .init(volume: "test", folder: "/Set", name: ""), files: files)
+            let seed = try #require(ids["photo0.jpg"])
+            let key = try #require(try PassiveFolder.read(sql, seed: seed))
+            for _ in 0..<3 {
+                let start = ContinuousClock.now
+                let rows = try await ThumbnailStore.missingPreviews(sql.path, seed: seed, providers: [], classify: false, includeAnalyzed: true)
+                let changes = try await SequenceEvidence.changes(path: sql.path, files: rows, setup: .init())
+                let cold = start.duration(to: .now)
+                #expect(rows.count == count && changes.isEmpty)
+                let repeatStart = ContinuousClock.now
+                for name in files.prefix(100) {
+                    guard let id = ids[name.0], try PassiveFolder.read(sql, seed: id) == key else {
+                        Issue.record("A selection changed the folder revision")
+                        return
+                    }
+                }
+                print("passive folder", count, "scan + sequence", cold, "revisit probe", repeatStart.duration(to: .now) / 100)
+            }
+        }
+    }
+}
+
+extension PassiveLibraryTests {
+    @Test func coldMarkupPublishesBeforeNextPreview() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:dir) }
+        let files = (1...40).map { dir.appendingPathComponent("Set/\($0).jpg") }
+        let reader = ThumbReader()
+        let data = TestJPEGs.gradient(width:1280,height:960)
+        for file in files { reader.add(file,data) }
+        let store = ThumbnailStore(directory:dir,reader:reader,thumbSize:512,limitBytes:16_000_000,
+            locate:{ ThumbnailLocation(volume:"test",folder:"/Set",name:$0.lastPathComponent) })
+        let first = Mutex<Int?>(nil)
+        let masks = Mutex(0)
+        let classified = Mutex<Int?>(nil)
+        func countMasks(_ store:isolated ThumbnailStore) {
+            let analyze = store.passive.analyzeMask
+            let bench = ProcessInfo.processInfo.environment["LOUPE_MARKUP_BENCH"] == "1"
+            store.passive.analyzeMask = { jpeg in
+                masks.withLock { $0 += 1 }
+                return bench ? await analyze(jpeg) : Data()
+            }
+        }
+        await countMasks(store)
+        let start = ContinuousClock.now
+        await store.enablePassiveLibrary({ batch in
+            classified.withLock { count in
+                guard count == nil else { return }
+                count = masks.withLock { $0 }
+                print("First classifier batch",start.duration(to:.now),batch.count)
+            }
+            return []
+        },providers:["test"],cropQuality:true)
+        let folder = files[0].deletingLastPathComponent()
+        let observer = NotificationCenter.default.addObserver(forName:ThumbnailStore.personMasksReady,object:nil,queue:nil) { note in
+            guard (note.object as? URL)?.path == folder.path else { return }
+            first.withLock { count in
+                if count == nil {
+                    count = reader.reads.count
+                    print("Cold markup",start.duration(to:.now),reader.reads.count)
+                }
+            }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        let request = ThumbnailRequest(files:files,current:-1,visible:[],isKey:true,isHome:true,visibleOnly:true)
+        await store.setRequest(window:1,request,stamps:reader.stamps)
+        await store.setRequest(window:1,nil,stamps:[:])
+        while classified.withLock({ $0 == nil }), ContinuousClock.now < start + .seconds(25) {
+            try await Task.sleep(for:.milliseconds(20))
+        }
+        await store.pauseForManualAnalysis()
+        await store.disablePassiveLibrary()
+        #expect(first.withLock { $0 } == 1)
+        #expect(classified.withLock { $0 } == 1)
     }
 }

@@ -44,6 +44,11 @@ import Testing
             x < 50 ? (0,0,255,255) : (255,0,0,255)
         })
         let unit = CGRect(x:0,y:0,width:1,height:1)
+        let tile = MontageTile(rect: CGRect(x: 0, y: 0, width: 100, height: 50), source: unit)
+        let rotated = try await render(image, panels: [tile], softness: 0, panelImages: [image],
+                                       orientations: [.down])
+        #expect(rotated[(25*100+10)*4] == 255)
+        #expect(rotated[(25*100+90)*4] == 0)
         for mirrored in [false,true] {
             var panel = MontageTile(rect:CGRect(x:0,y:0,width:100,height:50),source:unit)
             panel.mirrorImage = mirrored
@@ -265,7 +270,8 @@ import Testing
         #expect(fade[left] > 100 && fade[left] < 220 && fade[right] == 0)
     }
 
-    private func render(_ image: TiledImage, panels: [MontageTile], softness: Double, panelImages: [TiledImage]? = nil, colors:[ColorFrame?]? = nil,
+    private func render(_ image: TiledImage, panels: [MontageTile], softness: Double, panelImages: [TiledImage]? = nil,
+                        orientations: [ImageOrientation]? = nil, colors:[ColorFrame?]? = nil,
                         curved: Bool = false, mirror: Bool = false, sharp: Bool = false, fold: MontageFold = .none, opacity: Float = 1, layout: Int32 = 0, canvas: ViewTransform? = nil) async throws -> [UInt8] {
         let context = MetalContext.shared
         let target = TestImages.renderTarget(100, 50)
@@ -277,7 +283,7 @@ import Testing
         let renderer = TileRenderer(context: context, pixelFormat: target.pixelFormat)
         let commands = try #require(context.queue.makeCommandBuffer())
         let levels = try #require(renderer.encodeMontage(image: image, orientation: .up, panels: panels,
-                                                           softness: softness, curved: curved, canvas: canvas, panelImages: panelImages, panelColors:colors, mirrorContextMargins:mirror, sharpReflections: sharp, fold: fold, foldOpacity: opacity, layout:layout,
+                                                           softness: softness, curved: curved, canvas: canvas, panelImages: panelImages, panelOrientations: orientations, panelColors:colors, mirrorContextMargins:mirror, sharpReflections: sharp, fold: fold, foldOpacity: opacity, layout:layout,
                                                            into: commands, target: target))
         #expect(levels.count == panels.count)
         commands.commit()

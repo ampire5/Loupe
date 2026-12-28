@@ -17,6 +17,8 @@ package struct PassivePreview: Sendable {
 
 package typealias PreviewClassifier = @Sendable ([PassivePreview]) async throws -> [LibraryScores]
 
+enum PassiveMeasurement { case interrupted, incomplete, complete }
+
 struct PassiveLibrary {
     var enabled = false
     var cropQuality = false
@@ -35,11 +37,19 @@ struct PassiveLibrary {
     var sequenceSetup = DetectorSetup()
     var passes = [PassiveDetection]()
     var cursor: Int64?
-    let maskAnalyzer = ForegroundAnalyzer()
+    var analyzeMask: @Sendable (Data) async -> Data? = { [analyzer = ForegroundAnalyzer()] in
+        await analyzer.analyze($0)
+    }
+    var measuringPriority = false
     var maskQueue = [URL]()
     var maskDue = ContinuousClock.now
     var hasWork: Bool { !maskQueue.isEmpty || cursor != nil || !pending.isEmpty || !light.isEmpty }
     var pending = [Visit]()
+    var completed = [(key: PassiveFolder, measured: Bool)]()
+    // Only the current Director folder needs a natural order for its
+    // moving 4,600-photo horizon. Keep stamps, never JPEGs or detections.
+    var vectorOrder: (key: PassiveFolder, files: [DirectorInput])?
+
     var light = [Int64]()
     var worker: Task<Void, Never>?
     var processing = false
@@ -62,10 +72,12 @@ extension ThumbnailStore {
                                       priority: PriorityPreview? = nil, cropQuality: Bool = false, analyzeDirector:Bool = false) {
         let fast = priority.flatMap { classifier != nil && providers.contains($0.provider) ? $0 : nil }
         let passes = detector.passes.map { PassiveDetection($0, combined: detector.analysisID) }
-        if passive.enabled, passive.analyzeDirector == analyzeDirector, passive.cropQuality == cropQuality, passive.fast?.provider == fast?.provider, passive.requiredProviders == providers,
+        if passive.enabled, passive.sequenceSetup == detector, passive.analyzeDirector == analyzeDirector, passive.cropQuality == cropQuality, passive.fast?.provider == fast?.provider, passive.requiredProviders == providers,
            passive.passes.map(\.key) == passes.map(\.key),
            (passive.classifier == nil) == (classifier == nil) { return }
         passive.worker?.cancel()
+        passive.completed.removeAll()
+        passive.vectorOrder = nil
         passive.fast = fast
         passive.maskQueue = []
         passive.cropQuality = cropQuality
@@ -94,9 +106,18 @@ extension ThumbnailStore {
         if pause { passive.worker?.cancel() } else { pump(); schedulePassive() }
     }
 
+    /// Manual analysis shares the device with the passive child. Pausing
+    /// requests cancellation, but its slot is owned until the child exits.
+    package func pauseForManualAnalysis() async {
+        pausePassiveLibrary(true)
+        await passive.worker?.value
+    }
+
     func resetPassiveJobs() {
         passive.worker?.cancel()
         passive.cursor = nil
+        passive.completed.removeAll()
+        passive.vectorOrder = nil
         passive.maskQueue = []
         passive.pending.removeAll()
         passive.light.removeAll()
@@ -111,13 +132,27 @@ extension ThumbnailStore {
         if passive.processing && passive.running.isEmpty { passive.worker?.cancel() }
     }
 
-    func passiveRequest(_ window: Int, _ request: ThumbnailRequest, changed: Bool) {
+    // Another background read only preempts a folder pass. A priority
+    // mask can finish from its own JPEG while the next thumbnail loads.
+    func yieldFolderPass() {
+        if passive.processing && !passive.measuringPriority { passiveInput() }
+    }
+
+    func clearPreviewPriority() {
+        passive.worker?.cancel()
+        passive.focus = []
+        passive.maskQueue = []
+        passive.last = nil
+    }
+
+    func passiveRequest(_ window: Int, _ request: ThumbnailRequest, changed: Bool, viewportChanged: Bool = false) {
         guard passive.enabled, wantsDisk, request.isKey || changed, !request.files.isEmpty else { return }
         let url = request.files[request.files.indices.contains(request.current) ? request.current : 0]
-        guard changed || passive.last?.window != window || passive.last?.url != url else { return }
+        guard changed || viewportChanged || passive.last?.window != window || passive.last?.url != url else { return }
         let foreground = request.isKey || !windows.contains { $0.key != window && $0.value.request.isKey }
         if foreground {
-            passiveInput()
+            passive.deadline = .now + PassiveLibrary.delay
+            yieldFolderPass()
             focusPreviews(request)
             passive.last = (window, url)
             if !request.isHome, request.files.indices.contains(request.current) {
@@ -126,7 +161,7 @@ extension ThumbnailStore {
                     return request.files.indices.contains(i) ? request.files[i] : nil
                 }
                 prioritizeMasks(near)
-            }
+            } else { prioritizeMasks([]) }
         }
         guard let id = ids[url], !provisional.contains(url) else { return }
         if changed {
@@ -207,9 +242,11 @@ extension ThumbnailStore {
                     continue
                 }
                 passive.processing = true
+                passive.measuringPriority = true
                 let finished = try? await measureForeground(seed:id,db:db,priority:url)
+                passive.measuringPriority = false
                 passive.processing = false
-                if Task.isCancelled || finished == false { return }
+                if Task.isCancelled || finished == .interrupted { return }
                 if passive.maskQueue.first == url { passive.maskQueue.removeFirst() }
                 continue
             }
@@ -244,8 +281,16 @@ extension ThumbnailStore {
                     next = candidate.folder
                 } else { return }
                 let vectors = visit != nil && passive.analyzeDirector ? directorCache(db) : nil
-                let files = try await Self.missingPreviews(db.subjectIndex.db.path, seed: seed,
-                    providers: passive.requiredProviders, passes: passive.passes, classify: classifier != nil, includeAnalyzed:vectors != nil)
+                let rules = await CameraAction.rules.value
+                try Task.checkCancellation()
+                let sql = db.subjectIndex.db
+                let key = visit == nil ? nil : try PassiveFolder.read(sql, seed: seed)
+                let verified = passive.completed.first { $0.key == key }
+                let reuse = verified != nil && (vectors == nil || passive.vectorOrder?.key == key)
+                let sequence = !reuse && (!rules.isEmpty || !passive.passes.isEmpty)
+                let files = reuse ? [] : try await Self.missingPreviews(sql.path, seed: seed,
+                    providers: passive.requiredProviders, passes: passive.passes, classify: classifier != nil,
+                    includeAnalyzed: vectors != nil || sequence)
                 try Task.checkCancellation()
                 // Start with the viewed batch. Preserve sequence order for temporal classifiers.
                 let current = visit == nil ? 0 : (files.firstIndex { $0.id == seed } ?? 0)
@@ -253,19 +298,24 @@ extension ThumbnailStore {
                 var cachedIDs = Set<Int64>()
                 var batch = [PassivePreview]()
                 var maskBatch = 0
-                var changedSubjects = false
+                var subjectBatch = 0
+                var firstMask = true, firstSubject = true
                 defer {
-                    if changedSubjects, let visit {
+                    if subjectBatch > 0, let visit {
                         NotificationCenter.default.post(name:Self.passiveLabelsChanged,object:visit.directory)
                     }
                     if maskBatch > 0, let visit {
                         NotificationCenter.default.post(name:Self.personMasksReady,object:visit.directory)
                     }
                 }
+                var neededPreview = false
                 for index in files.indices {
-                    let position = (start + index) % files.count
+                    // Bring the selected photo to the front without changing
+                    // batch membership. importPreviews restores temporal order.
+                    let offset = index == 0 ? current-start : index <= current-start ? index-1 : index
+                    let position = (start + offset) % files.count
                     let file = files[position]
-                    await Task.yield()
+                    if position.isMultiple(of: PassiveLibrary.batch) || file.needsPreview { await Task.yield() }
                     try Task.checkCancellation()
                     guard activity == .idle, jobs.isEmpty, uncommitted.isEmpty else { return }
                     if visit == nil {
@@ -275,6 +325,7 @@ extension ThumbnailStore {
                         guard cachedIDs.contains(file.id) else { continue }
                     }
                     guard file.needsPreview else { continue }
+                    neededPreview = true
                     let jpeg: Data
                     if let cached = try db.thumbnail(file.id)?.jpeg {
                         jpeg = cached
@@ -282,23 +333,32 @@ extension ThumbnailStore {
                         guard let visit, let made = try await makePassivePreview(file, visit, db) else { continue }
                         jpeg = made
                     }
-                    // Reuse the current JPEG instead of parking all masks
-                    // behind detection, sequence analysis and quality scoring.
-                    if let visit, passive.cropQuality {
-                        guard try await measureForeground(seed:seed,db:db,preview:(file,jpeg)) else { return }
-                        maskBatch += 1
-                        if maskBatch == PassiveLibrary.batch {
-                            NotificationCenter.default.post(name:Self.personMasksReady,object:visit.directory)
-                            maskBatch = 0
-                        }
-                    }
                     let boxes = try db.subjects([file.id])[file.id]
                     if !file.passes.isEmpty {
                         let results = try await PassiveDetection.run(file.passes, jpeg: jpeg, prior: boxes)
                         try Task.checkCancellation()
                         guard database() === db else { return }
                         try db.subjectIndex.savePreview(file, results: results)
-                        if !results.isEmpty { passive.revision &+= 1; changedSubjects = true }
+                        if !results.isEmpty {
+                            passive.revision &+= 1
+                            subjectBatch += 1
+                            if let visit, firstSubject || subjectBatch == PassiveLibrary.batch {
+                                NotificationCenter.default.post(name:Self.passiveLabelsChanged,object:visit.directory)
+                                firstSubject = false
+                                subjectBatch = 0
+                            }
+                        }
+                    }
+                    // Only the first mask needs to precede classification.
+                    // The batch already holds the other JPEGs for us.
+                    if let visit, passive.cropQuality, firstMask || !file.missing || classifier == nil {
+                        guard try await measureForeground(seed:seed,db:db,preview:(file,jpeg)) != .interrupted else { return }
+                        maskBatch += 1
+                        if firstMask || maskBatch == PassiveLibrary.batch {
+                            firstMask = false
+                            NotificationCenter.default.post(name:Self.personMasksReady,object:visit.directory)
+                            maskBatch = 0
+                        }
                     }
                     guard file.missing, let classifier else { continue }
                     var existing = [String: [String: Double]]()
@@ -317,14 +377,16 @@ extension ThumbnailStore {
                                                 file: file.id, position: position, jpeg: jpeg, boxes: boxes,
                                                 catalog: file.catalog, modified: file.modified, size: file.size))
                     if batch.count == PassiveLibrary.batch {
-                        try await importPreviews(batch, classifier, db, folder: visit?.directory)
+                        guard try await classifyAndMask(batch, classifier, db, visit:visit, files:files) else { return }
                         batch.removeAll()
                     }
                 }
-                if !batch.isEmpty, let classifier { try await importPreviews(batch, classifier, db, folder: visit?.directory) }
+                if !batch.isEmpty, let classifier {
+                    guard try await classifyAndMask(batch, classifier, db, visit:visit, files:files) else { return }
+                }
                 try Task.checkCancellation()
-                if !(await CameraAction.rules.value).isEmpty || !passive.passes.isEmpty {
-                    let changes = try await SequenceEvidence.changes(path:db.subjectIndex.db.path,seed:seed,setup:passive.sequenceSetup)
+                if sequence {
+                    let changes = try await SequenceEvidence.changes(path:sql.path,files:files,setup:passive.sequenceSetup)
                     for offset in stride(from:0,to:changes.count,by:32) {
                         await Task.yield()
                         try Task.checkCancellation()
@@ -336,19 +398,41 @@ extension ThumbnailStore {
                         NotificationCenter.default.post(name:Self.passiveLabelsChanged,object:visit.directory)
                     }
                 }
-                if passive.cropQuality {
-                    if visit != nil, try await !measureForeground(seed:seed,db:db) { return }
-                    guard try await measureCrops(seed:seed,db:db) else { return }
+                try Task.checkCancellation()
+                var measured = true
+                if passive.cropQuality && verified?.measured != true {
+                    if visit != nil {
+                        let masks = try await measureForeground(seed:seed,db:db)
+                        guard masks != .interrupted else { return }
+                        measured = masks == .complete
+                    }
+                    let crops = try await measureCrops(seed:seed,db:db)
+                    guard crops != .interrupted else { return }
+                    measured = measured && crops == .complete
+                }
+                try Task.checkCancellation()
+                // A missing JPEG leaves measurements retriable independently
+                // of the folder's already verified scores and events.
+                if !reuse || verified?.measured != measured, let key, !neededPreview, database() === db,
+                   try PassiveFolder.read(sql, seed: seed) == key {
+                    passive.completed.removeAll { $0.key.folder == key.folder }
+                    if passive.completed.count == PassiveLibrary.batch { passive.completed.removeFirst() }
+                    passive.completed.append((key, measured))
+                    if !reuse, vectors != nil { passive.vectorOrder = (key, files.map(DirectorInput.init)) }
                 }
                 // Give indexing, detections and geometry priority over similarity.
                 // A completed label scan must not hide a missing grid. Stay within
                 // the cache horizon even for folders larger than the cache.
                 if let vectors {
-                    for offset in files.indices.prefix(4600) {
+                    let order = passive.vectorOrder?.key == key ? passive.vectorOrder?.files : nil
+                    let first = order?.firstIndex { $0.id == seed } ?? current
+                    let count = order?.count ?? files.count
+                    for offset in (0..<count).prefix(4600) {
                         try Task.checkCancellation()
                         await Task.yield()
                         guard activity == .idle, jobs.isEmpty, uncommitted.isEmpty, database() === db else { return }
-                        let file = files[(current+offset)%files.count]
+                        let i = (first + offset) % count
+                        let file = order?[i] ?? DirectorInput(files[i])
                         guard try vectors.read(file.id,file.catalog,file.modified,file.size,check:true) == nil,
                               let jpeg = try db.thumbnail(file.id)?.jpeg else { continue }
                         do {
@@ -356,7 +440,7 @@ extension ThumbnailStore {
                             try Task.checkCancellation()
                             guard database() === db else { return }
                             try vectors.save(file,data)
-                            changedSubjects = true
+                            subjectBatch += 1
                             passive.revision &+= 1
                         } catch {
                             try Task.checkCancellation()
@@ -374,6 +458,26 @@ extension ThumbnailStore {
             if let visit { passive.pending.removeAll { $0.directory == visit.directory && $0.seed == visit.seed } }
             passive.processing = false
         }
+    }
+
+    private func classifyAndMask(_ batch:[PassivePreview], _ classifier:PreviewClassifier,
+                                 _ db:ThumbnailDatabase, visit:PassiveLibrary.Visit?, files:[File]) async throws -> Bool {
+        try await importPreviews(batch, classifier, db, folder:visit?.directory)
+        guard let visit, passive.cropQuality else { return true }
+        var completed = false
+        defer {
+            if completed { NotificationCenter.default.post(name:Self.personMasksReady,object:visit.directory) }
+        }
+        for row in batch {
+            try Task.checkCancellation()
+            guard database() === db else { return false }
+            // Existing priority masks (including negative results) are skipped
+            // by the same revision check used for a single cached preview.
+            let result = try await measureForeground(seed:visit.seed,db:db,preview:(files[row.position],row.jpeg))
+            guard result != .interrupted else { return false }
+            completed = true
+        }
+        return true
     }
 
     // One background read at a time. Keep only the folder identity when a window
@@ -418,6 +522,11 @@ extension ThumbnailStore {
         if !boxes.faces.isEmpty { scores["object:face"] = 1 }
         if boxes.faces.count > 1 { scores["object:faces"] = 1 }
         if !boxes.people.isEmpty { scores["object:person"] = 1 }
+        var previous = [String: Double]()
+        try sql.query("SELECT label,score FROM library_scores WHERE file_id=? AND provider='objects-v1'", [.int(id)]) {
+            previous[$0.text(0)] = $0.double(1)
+        }
+        guard scores != previous else { return }
         try sql.transaction {
             try sql.run("DELETE FROM library_scores WHERE file_id=? AND provider='objects-v1'", [.int(id)])
             for (label, score) in scores {
@@ -480,7 +589,11 @@ extension ThumbnailStore {
                               missingProviders: missing, passes: needed))
         }
         guard includeAnalyzed || files.contains(where: { $0.missing || !$0.passes.isEmpty }) else { return [] }
-        return files.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        try files.sort {
+            try Task.checkCancellation()
+            return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }
+        return files
     }
 
     func importPreviews(_ batch: [PassivePreview], _ classify: PreviewClassifier,

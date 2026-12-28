@@ -636,6 +636,79 @@ import QuartzCore
             }
         }
         try await ensureForeground()
+        if CommandLine.arguments.contains("--director-navigation") {
+            try await open(files)
+            _ = style(.dissolve,duration:500)
+            view.photoTransitionReduceMotionForBench = false
+            view.configureContext(ContextSettings(mode:2,detail:.quick),remember:false)
+            guard let canvas = view.subviews.compactMap({ $0 as? SequenceLab }).first else {
+                throw Failure(description:"missing Story")
+            }
+            try await wait("Story did not open") { canvas.auditReady && canvas.displayedURL == files[0] }
+            for (i,target) in [1,2,1,0,1,2,1,0].enumerated() {
+                let direction = target > canvas.auditPosition ? 1 : -1
+                let start = CACurrentMediaTime()
+                if i < 4 { view.wheelStep(down:direction > 0,at:ProcessInfo.processInfo.systemUptime) }
+                else { _ = try key(direction,repeatKey:i == 5) }
+                try await wait("missing manual step \(i)") {
+                    visible(files[target],after:start).contains {
+                        $0.frame.encodedAt >= start && $0.frame.visible && $0.frame.montagePanels > 0
+                    }
+                }
+                try require(!canvas.playing && canvas.auditPosition == target,"wrong stop or resumed playback")
+                print("Director step",i,"target",target,"effect ms",canvas.stepDurationMS ?? -1,
+                      "first frame ms",Int(((visible(files[target],after:start).first?.time ?? start)-start)*1000))
+                try await Task.sleep(for:.milliseconds(i.isMultiple(of:2) ? 60 : 260))
+            }
+            for round in 1...3 {
+                let start = CACurrentMediaTime()
+                view.debugPerform(.toggleDirector)
+                try await wait("Classic did not fit one photo") {
+                    session.plainPhoto && session.transform.mode == .fit &&
+                    visible(files[0],after:start).contains { $0.frame.montagePanels == 0 && $0.frame.visible }
+                }
+                let next = CACurrentMediaTime()
+                view.performMouse(.action(.toggleDirector),steps:1,fresh:true,at:next)
+                try await wait("Story did not return") {
+                    !session.plainPhoto && view.contextSettings.mode == 2 &&
+                    visible(files[0],after:next).contains { $0.frame.montagePanels > 0 && $0.frame.visible }
+                }
+                print("Director round",round,"Classic ms",Int((next-start)*1000),
+                      "Story ms",Int((CACurrentMediaTime()-next)*1000))
+            }
+            _ = session.smartZoom.select(.frame)
+            view.configureContext(.init(mode:0,detail:.detailed),remember:false)
+            view.montageOptions = .init(panels:1,flow:true)
+            view.cinematicConfiguration.enabled = true
+            view.sessionDidChange()
+            func single(_ index:Int, playing:Bool) async throws {
+                try await wait("Single photo \(index), expected playback \(playing)") {
+                    session.entry?.url == files[index] && !session.hasPhotoTransition &&
+                    view.montageReadout(at:CACurrentMediaTime()).advancing == playing &&
+                    view.cameraPlaying == playing && !view.benchPanelRects.isEmpty
+                }
+            }
+            try await single(0,playing:true)
+            view.wheelStep(down:true,at:ProcessInfo.processInfo.systemUptime)
+            try await single(1,playing:true)
+            let point = view.convert(CGPoint(x:view.bounds.midX,y:view.bounds.midY),to:nil)
+            for type in [NSEvent.EventType.rightMouseDown,.rightMouseUp] {
+                let event = NSEvent.mouseEvent(with:type,location:point,modifierFlags:[],
+                    timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,
+                    context:nil,eventNumber:1,clickCount:1,pressure:1)!
+                if type == .rightMouseDown { view.rightMouseDown(with:event) }
+                else { view.rightMouseUp(with:event) }
+            }
+            try require(!view.cameraPlaying,"Single right click did not pause")
+            _ = try key(-1)
+            try await single(0,playing:false)
+            view.toggleMontagePlayback()
+            try await single(0,playing:true)
+            view.ringStep(down:true,at:ProcessInfo.processInfo.systemUptime)
+            try await single(1,playing:true)
+            print("Single wheel, right-click pause, arrow, resume and ring passed")
+            return
+        }
         if CommandLine.arguments.contains("--director-motion") {
             try await open(files)
             _ = session.smartZoom.select(.frame)

@@ -389,6 +389,14 @@ public actor ThumbnailStore {
     @discardableResult
     public func setRequest(window: Int, _ request: ThumbnailRequest?, stamps: [URL: FileStamp]) async -> [URL] {
         defer { replan() }
+        if let owner = passive.last?.window {
+            let relinquished = owner == window && (request?.files.isEmpty != false ||
+                (windows[window]?.request.isKey == true && request?.isKey == false) ||
+                windows[window]?.request.isHome != request?.isHome)
+            if relinquished || (owner != window && request?.isKey == true) {
+                clearPreviewPriority()
+            }
+        }
         guard let request else {
             windows[window] = nil
             closeUnshownFolders()
@@ -398,15 +406,14 @@ public actor ThumbnailStore {
         // Equal arrays and dictionaries of one playlist compare by identity first: free on every step.
         if let old = windows[window], old.request.files == request.files, old.stamps == stamps {
             windows[window]?.request = request
-            passiveRequest(window, request, changed: false)
+            let viewportChanged = request.isHome && (old.request.visibleOnly != request.visibleOnly ||
+                (request.visibleOnly && old.request.visible != request.visible))
+            passiveRequest(window, request, changed: false, viewportChanged: viewportChanged)
             return []
         }
         // Preempt the old set before resolving a new listing on a slow volume.
-        if request.isKey, passive.enabled, let previous = passive.last,
-           let next = request.files.indices.contains(request.current) ? request.files[request.current] : request.files.first,
-           next.deletingLastPathComponent() != previous.url.deletingLastPathComponent() {
-            passive.worker?.cancel()
-            passive.focus = []
+        if passive.last?.window == window {
+            clearPreviewPriority()
             passiveInput()
         }
         let listings = Self.listings(request.files, stamps)

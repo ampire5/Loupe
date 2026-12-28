@@ -146,3 +146,43 @@ extension LibraryCollectionTests {
         #expect(try await LibraryCollection.readHits(path, f, nil).isEmpty)
     }
 }
+
+extension LibraryCollectionTests {
+    @Test func coverQuotaDeduplicatesProvidersBeforeStopping() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let db = try ThumbnailDatabase(directory: dir, thumbSize: 320)
+        let sql = db.subjectIndex.db
+        let stamp = FileStamp(modified: Date(timeIntervalSinceReferenceDate: 1), size: 10)
+        let info = ImageInfo(pixelSize: PixelSize(width: 20, height: 10), typeIdentifier: "public.jpeg",
+                             isProgressive: false, fileSize: 10, colorSpaceName: nil)
+        var ids = [Int64]()
+        for n in 0..<30 {
+            let id = try db.addFile(.init(volume: "missing", folder: "/Set", name: "\(n).jpg"), stamp: stamp)
+            for provider in ["a", "b"] {
+                try sql.run("INSERT INTO library_scores VALUES(?,?,'garden',?)",
+                            [.int(id), .text(provider), .double(1 - Double(n) / 100)])
+            }
+            if n.isMultiple(of: 2) { ids.append(id) }
+        }
+        try db.put(ids.map { ($0, stamp, Data([1,2,3]), info) })
+        let options = try await LibraryCollection.alternatives(sql.path, label: "garden")
+        #expect(options.cached == Array(ids.prefix(12)))
+        #expect(options.mounted.isEmpty)
+    }
+
+    @Test func earlyQueryResetAllowsStatementReuse() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let db = try SQLiteConnection(path: url.path, pragmas: [])
+        let sql = "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<100) SELECT i FROM n"
+        for limit in [3,12,100] {
+            var rows = [Int64]()
+            try db.queryWhile(sql, []) {
+                rows.append($0.int(0))
+                return rows.count < limit
+            }
+            #expect(rows == (1...limit).map(Int64.init))
+        }
+    }
+}

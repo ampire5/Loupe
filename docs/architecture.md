@@ -251,8 +251,8 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
    The host handles local Back and Forward before leaving Collections. ViewerWindow sends
    side-button events through MouseButtons also when the folder grid is parked. Opening a
    frame keeps the collection route below the ordered viewer playlist. The track count opens
-   a filtered grid instead. topics.mjs chooses studios and order before paginating sets or frames,
-   preserving the per-set match index. App.svelte retains each topic's controls and page on Back.
+   a filtered grid instead. App.svelte derives a topicPager from the groups and order.
+   Page and display-mode changes reuse the prepared order and preserve the per-set match index. App.svelte retains each topic's controls and page on Back.
    For compound queries, LibrarySearch attaches the catalog studio to each group. CollectionWeb
    keeps the current query rows, applies studio selection and order off the main actor and shares
    that order between previews, Open Grid and the viewer. Changing the presentation reuses the query.
@@ -334,7 +334,10 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
    confirm an accent run. A bridged gap can carry a phase without a direct model score.
    The passive worker applies only changed sequence-v1 rows in revision-checked batches
    and yields to navigation. These binary event facets feed collection maps and search.
-   They never satisfy a missing classifier. See PassiveLibraryTests.
+   They never satisfy a missing classifier. PassiveFolder tracks changes to file
+   identities, scans, detections and scores using SQLite triggers. The worker
+   reuses a completed folder revision while provider and detector inputs match,
+   sharing natural order with the sequence pass. See PassiveLibraryTests.
    In Zoom Lab the passive worker also measures one cached thumbnail at a time
    after classification. CropQuality decodes off the store actor. The catalog
    stores the 12 × 12 descriptor in crop_quality, separate from searchable
@@ -360,7 +363,9 @@ abstractions. System modules CTurboJPEG and CJXL expose native decoders; CHeif i
    After 900 ms without input the regular pass starts with the batch containing
    the selected file. Positions retain folder order for sequence classifiers.
    Passive score commits notify LibraryMatches for the affected folder. Its
-   Analysis menu reuses LibraryCommands for an explicit reanalysis.
+   Analysis menu reuses LibraryCommands for an explicit reanalysis. Manual work
+   waits for the passive worker to finish. After cancellation the external
+   process retains its slot and staging files until its termination handler runs.
    ViewerThumbnailQueue serializes complete window registrations. It keeps
    one running operation and replaces the waiting snapshot on each move.
    Closing replaces the pending snapshot with unregistration. A weak drain
@@ -533,6 +538,12 @@ See [autonomous motion measurements](bench/2026-12-21-autonomous-motion.md), `Vi
 The viewer loading indicator stops animating while Home covers it or the window is hidden. Reduce Motion
 keeps its loading mark static.
 Neural Upscale inference is an opt-in viewer mode. `FolderSettings` stores recursive model overrides separately from loupe.conf values. `ViewerUpscale` resolves the nearest folder rule against the installed catalog for the viewer and batch inputs. `ViewerUpscale` submits the settled current photo first.
+Single-photo montages select the same enhanced texture as ordinary pages using the largest projected crop scale.
+Sequence and Story follow the displayed lead independently of the playlist anchor. ViewerUpscale owns one
+cancellable lead load through ImageCache, including archive members. SequenceLab refreshes the submitted textures
+in place. Only matching full-source panels in the working colour space receive the result. Native region patches
+retain their own crop coordinates. RenderPages and PhraseFlight keep the source orientation with each panel.
+The shared readout follows the actual lead texture even when a collage has no single zoom percentage.
 The process-wide service runs foreground requests alone and bounds speculative inference to the next configured
 playlist entries in the direction of travel. Navigation, scrubbing, hiding the viewer, and model or mode changes
 withdraw obsolete requests. Navigation retains requests still ahead and adopts an in-flight request for the
@@ -1120,8 +1131,10 @@ grid anchors. A two-cell limit keeps details with their own anchor. Portrait
 inserts can use full-height columns. SequenceLabPlan checks actual slot
 geometry, magnification and repeated views before emitting inspection steps.
 The draw pass protects detected faces again at the current window dimensions.
-ViewerThumbnailQueue publishes the registration task so cold window and whole-set
-planning can await stamped IDs. SubjectIndex.compositionSubjects reads matching
+ViewerThumbnailQueue publishes a readiness signal per listing so cold Window and
+whole-set planning can await stamped IDs. Each cancelled consumer removes its
+own continuation. A replacement listing invalidates the old signal while the
+shared queue drains the current operation and the latest pending request. SubjectIndex.compositionSubjects reads matching
 preview scans when full annotations are missing. It never promotes a preview to a
 full analysis. The planner uses a snapshot of detector framing and the same
 SequenceEvidence run detector as the catalog, breaking at folder and grid gaps.
@@ -1178,7 +1191,11 @@ folders when composition analysis is enabled. It checks idle state, cancellation
 and file identity around Vision analysis of an oriented cached thumbnail.
 The key window seeds a bounded queue with the current photo and its
 neighbors. SequenceLab refines this order with visible panels, predicted
-pages and nearby sources. Completed entries include negative results.
+pages and nearby sources. ThumbnailStore checks the current window owner
+and publishes both forecasts in one actor turn. Home in visible-only mode
+restricts priority candidates to the viewport. Starting a background read
+can interrupt a folder pass while leaving an active priority mask intact.
+Completed entries include negative results.
 ThumbnailStore prioritizes requested supporting previews behind the current
 focus. A stamp-matched in-memory JPEG can reach Vision before the batched
 thumbnail commit, even while the focus classifier awaits another file.
@@ -1273,9 +1290,12 @@ retain their geometry. Show Subjects starts with frozen shot masks and boxes.
 Missing diagnostics can come from the catalog after registration. The caption
 marks supplemental data so it is distinguishable from the original plan.
 The priority queue preserves an in-flight head when only its forecast changes.
-PassiveLibrary offers the current visited-folder preview to ForegroundAnalyzer
-during classification and batches notifications. The folder pass covers
-remaining thumbnails before crop scoring. Both paths use the same serial
+PassiveLibrary starts a visited batch at the selected photo and restores
+natural order before temporal classification. It publishes the first subject
+scan and first mask separately, then batches notifications. The first mask
+can run immediately. Remaining classifier inputs reuse the same bounded JPEG
+batch for masks after scores are imported. The folder pass covers remaining
+thumbnails before crop scoring. See the [cold set measurements](bench/director-cold.md). Both paths use the same serial
 worker and validate the catalog stamp before publishing.
 Mask status distinguishes pending analysis, empty results, missing registration,
 unavailable data, preview-only masks and masks linked to the plan.
@@ -1373,7 +1393,9 @@ or keeps that URL through indexing. A change of listing preserves the displayed
 lead only when the selection itself did not change. A hidden canvas defers
 refinement until the next visible session update. The 1920-pixel navigation
 pass can use a JPEG XL DC preview near that size. Final refinement keeps
-the requested resolution. See ViewerMouseWorkflowTests and the
+the requested resolution. On a cache miss, SequenceLab.Decoder resolves
+archive members through ArchiveReader on the decode pool for both panel
+images and native regions. See SequenceArchiveTests, ViewerMouseWorkflowTests and the
 [large-image measurements](bench/native-detail.md).
 
 SequenceLab prepares the next composition at its estimated pixel demand
@@ -1489,7 +1511,12 @@ ViewerView owns one ViewerEventIndex per viewing surface. Playlist.listingID
 is stable across moves, changes on replacement or resort, and is excluded
 from value equality. A utility task reads metadata in cancellable batches
 of 32 and constructs an immutable SequenceLabPlan with event roles, scores
-and a grid-number index. It holds metadata only. The viewer cancels work
+and a grid-number index. The shared snapshot retains measurement summaries and
+fingerprints instead of raster masks, row bands and quality maps. Single and
+Window restore a local range. For Story beyond one catalog batch, StoryDetails
+uses a read-only StoryCatalog off the main thread, keeping up to one batch of
+detail records plus the visible page. A changed fingerprint rejects the new
+measurement until the next plan. The viewer cancels work
 on replacement, analysis refresh, relevant camera changes and teardown.
 A new context canvas reuses this task and its result. Window can open from
 a bounded local query while the full index is still cold. It adopts the
@@ -1498,10 +1525,28 @@ Story waits for the shared result. Single uses the same roles to prioritize
 static montage targets and adjust cinematic holds and automatic endings.
 The viewer leaves existing visits intact when the background scan finishes.
 
+In Single, ViewerView keeps the explicit Play or Pause choice across photo
+changes. Cancelling an outgoing camera flight leaves that choice intact.
+MontagePlayback.configure applies it when building the next photo, and
+ordinary cinematic arrivals also respect Pause. Changing context, Cinema
+or Flow returns control to the profile. See ViewerMouseWorkflowTests and
+the Single pass of `--photo-transition-bench --director-navigation`.
+
+The toggle-director action (Option-G or middle hold) and Classic toolbar
+button use ViewerView.toggleDirector. This temporary comparison keeps the
+configured zoom and spread preferences intact. ViewerSession applies Fit
+and single-page navigation while plainPhoto is active. A second press uses
+the current lead and the prior Director mode. ContextSettings keeps the
+last explicit Director selection separately from a saved Classic preference.
+
 Window → Story enters at the current grid photo when the chosen themes
 include it. Exiting a timeline explicitly selects its lead grid position
 through ViewerSession.selectContextLead. This requires a matching listingID.
-Timeline travel itself does not navigate the grid.
+Timeline travel itself does not navigate the grid. SequenceLab applies montage
+options before starting a replacement load. An in-flight load takes precedence
+over recomposing a retained timeline. Both timeline paths publish through
+apply, which ignores cancelled tasks and releases the indexing handle even
+when no beat matches.
 
 SequenceLabPlan.index applies ZoomRules.applyActions separately to each
 photo using catalog candidates and detected regions. A grounded cue exposes
@@ -1637,7 +1682,10 @@ The latter discounts recent exposure using a 16 × 16 mask per crop.
 The final ledger accounts for pauses during rolls after phrases are known.
 After episode assignment, quietStep marks small internal changes within one
 lead. SequenceLab.readableSteps skips them in direct and buffered navigation.
-Automatic timing retains them. See ShotSearchTests and docs/bench/director-coverage.md.
+Automatic timing retains them. SequenceLab.ViewPositions indexes the final
+edit once. Loading and status count the same manual stops, keeping a quiet
+phase at its preceding stop and numbering Best Moments separately.
+See ShotSearchTests and docs/bench/director-coverage.md.
 
 SequenceContinuity.swift compares legal final layouts on the planning worker.
 Editorial keeps a bounded path of six stops in Detailed or eight in Study.
@@ -1661,7 +1709,7 @@ runs again after direction and across five-anchor boundaries. It retains
 a visit for each playlist item, even if both sides have only one page.
 SequenceDirection.completeViews checks single-panel coverage after local collection choices in
 both modes. It compares crop overlap, honours subject and technique exclusions, and tests
-source resolution before adding detail. DirectorEditor separates subject priorities from
+source resolution before adding detail. DirectorEditor uses separate row models and fills its subject and technique menus on first opening. It separates subject priorities from
 editing techniques and opens DirectorReview on per-photo coverage.
 
 DirectorEditor offers Wow as an opt-in selection priority in Direction.
@@ -1858,8 +1906,11 @@ the resolution needs of repeated crops by source. While staging, only retained
 levels count toward ordinary cell readiness. A borrowed weak backing can be
 evicted between the readiness check and encoding. Completion of the final
 foreground job or native patch calls finishStaging to revalidate the current
-composition. The next cut replaces that intent. A failed decode pauses
-playback instead of presenting a partial layout.
+composition. The next cut replaces that intent. A missing preview still
+pauses playback. When every panel has pixels, a failed upgrade submits
+the complete layout at available resolution. The ordinary delayed refinement
+retries once and suppresses further failed requests for that source until
+the next cut. Slow preparation and errors use the viewer toast.
 Matching jobs survive partial cuts. Obsolete jobs are cancelled and may not
 publish after ImageIO returns. Sharp images remain available for reversal
 within the existing pixel budget. Reindexing cancels jobs and remaps both
@@ -1867,7 +1918,10 @@ quality tiers by URL and revision. Quality redraws preserve normalized crops
 and skip transitions. Preview, refinement and proxy conversion share a
 DecodePool with one to three workers based on a quarter of physical cores,
 reserving foreground capacity when possible. Blocking ImageIO operations
-run outside the Swift cooperative executor.
+run outside the Swift cooperative executor. DecodePool.runCancellable shares
+a cancellation flag with Dispatch workers between stages. The worker owns
+its slot until it returns. Queued prefetch jobs can gain or relinquish visible
+priority, while independent missing panels start before joining existing flights.
 A bounded ten-image preview cache covers eight slots
 and two nearby images. After a foreground presentation, a utility task looks
 up to two steps ahead, or three if the nominal remaining step budget
@@ -1911,7 +1965,10 @@ RenderPages.montageColors carries independent fades into the Metal pass,
 which applies the cubes before blending the seams. Playback, keyboard,
 wheel notches and trackball roller steps use the configured photo transition.
 ViewerView.wheelStep routes discrete navigation through the same wheel gate
-in Single and through SequenceLab.step in Window and Story. A manual step
+in Single and through SequenceLab.discreteStep in Window and Story. Key,
+wheel and ring steps share PhotoTransitionPolicy.Cadence. Repeats and bursts
+cut without an effect, even between crops of the same source. Only playback
+can start a long editorial phrase. A manual step
 pauses playback and preserves the outgoing frame. Continuous trackpad travel
 interrupts the transition even when the new composition has the same lead URL.
 The manual flag survives asynchronous window indexing
@@ -2358,6 +2415,8 @@ The two-line viewer status fits within 36 pt. The strip resizes its own accessor
 changing toolbar style or titlebar height, and File View pins both rows in fullscreen.
 A single viewer hides the strip. Browser compatibility hosts reserve their own content mount.
 
+`ViewerToolbarStatusView` keeps labels, progress and controls above a dark, within-window HUD backdrop.
+A nested NSGlassEffectView in NSToolbar can blur even higher sibling layers on macOS 27.
 The native `ViewerToolbarController` dispatches commands through `Actions`, numeric popovers and native menus.
 The windowed `WindowToolbarRevealController` uses the native content layout edge, cancels pending hides during
 menu tracking and numeric popovers, and rechecks the pointer after dismissal or the hide delay. AppKit owns
@@ -2831,8 +2890,13 @@ of calibration. A missing source disables automatic capture. The existing upper
 right motion binding sends `toggleScrub` with that source. Loupe accepts it as
 `togglePan` and reserves `toggleTimeScrub` for explicit cinematic scrubbing.
 The optional `trackball-pan-auto` setting captures the ball on photo or video open.
-Successful automatic photo capture temporarily suppresses viewer tabs,
-toolbar, status, info, filmstrip and all three slot edges. ViewerWindowController
+Selecting an already displayed Director lead moves the playlist anchor without rearming capture.
+Automatic capture skips the revealed toolbar so the pointer can leave the controls.
+Successful automatic photo capture temporarily suppresses viewer tabs, the windowed
+toolbar, info, filmstrip and all three slot edges. In full screen the native toolbar
+stays installed in auto-hide mode to avoid interrupting its reveal animation. Image Status and its `I`
+command follow the user's toolbar pin and status preferences throughout capture,
+suspension and release. ViewerWindowController
 restores the current settings on release or suspension. Slot pins and toolbar
 preferences stay intact. Manual capture and video scrubbing keep their controls.
 Navigation follows the playlist even when a video has no photo cache entry.

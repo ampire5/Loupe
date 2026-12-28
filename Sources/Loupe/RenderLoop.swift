@@ -272,6 +272,9 @@ struct RenderPage: @unchecked Sendable {   // TiledImage is Sendable, ShownColor
     weak var upscaleImage: TiledImage?
     var prefersNeuralUpscale = false
     var showsUpscaleAtFit = false
+    var displayedImage: TiledImage? {
+        (prefersNeuralUpscale || showsUpscaleAtFit ? upscaleImage : nil) ?? image
+    }
 
     init(image: TiledImage?, orientation: ImageOrientation, color: ShownColor<ColorLUT>?, rect: CGRect,
          viewReceipt: FileViewReceipt? = nil, orientedThumbnail: PixelSize? = nil) {
@@ -291,6 +294,7 @@ struct RenderPages: @unchecked Sendable {
     var second: RenderPage?
     var montage: MontageFrame?
     var montageImages: [TiledImage]?
+    var montageOrientations: [ImageOrientation]?
     var montageColors: [ShownColor<ColorLUT>]?
 
     init(first: RenderPage, second: RenderPage? = nil, montage: MontageFrame? = nil) {
@@ -536,13 +540,21 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
     /// lock-protected store plus, when the link is paused, one block queued on the render thread's run loop to resume it.
     func update(pages: RenderPages, transform: ViewTransform, photoOwner: URL? = nil,
                 replacing transition: PhotoTransitionIntent? = nil, photoPresentation: PhotoPresentationRequest? = nil,
-                phrase:PhraseRequest? = nil) {
+                phrase:PhraseRequest? = nil, cutContext:Bool = false) {
         if pages.montage != nil { prepareMontageIfNeeded() }
         let now = CACurrentMediaTime()
         // Only the retained run-loop handle leaves the lock. CFRunLoopPerformBlock/WakeUp support cross-thread
         // control; rendering remains on its own thread. Use checked locking when CFRunLoop gains Sendable in the SDK.
         let wake: CFRunLoop? = state.withLockUnchecked { s in
             guard !s.stopped else { return nil }
+            // A new manual stop can have the same owner URL as the previous
+            // crop. Invalidate its animation atomically with the new panels.
+            if cutContext {
+                if s.viewerMotion is PhraseFlight { s.viewerMotion = nil }
+                s.transition = nil
+                s.transitionRetries = 0
+                s.transitionEpoch &+= 1
+            }
             var replacement = transition
             if let phrase, let photoOwner, s.transform.viewSize == transform.viewSize,
                let flight = PhraseFlight(owner:photoOwner,from:transform,phrase:phrase.phrase,
@@ -893,7 +905,8 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
         if pages.second == nil, let montage = pages.montage, let image = pages.first.image {
             return montage.panels.enumerated().allSatisfy { index, tile in
                 let source = pages.montageImages?[index] ?? image
-                let oriented = pages.first.orientation.orientedSize(source.grid.imageSize)
+                let orientation = pages.montageOrientations?[index] ?? pages.first.orientation
+                let oriented = orientation.orientedSize(source.grid.imageSize)
                 let size = CGSize(width: oriented.width, height: oriented.height)
                 let finest = source.finestResidentLevel
                 guard tile.source.width > 0, tile.source.height > 0 else { return true }
@@ -1862,7 +1875,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
             return (false, false, false)
         }
         if snapshot.opening == nil, snapshot.pages.second == nil,
-           let montage = snapshot.pages.montage, let image = snapshot.pages.first.image {
+           let montage = snapshot.pages.montage, let image = snapshot.pages.first.displayedImage {
             let page = snapshot.pages.first
             renderer.color = snapshot.bypassColour ? nil : colorFrame(page.color, at: now)
             renderer.conversion = pair.first
@@ -1876,6 +1889,7 @@ final class RenderLoop: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendabl
             if let levels = renderer.encodeMontage(image: image, orientation: page.orientation, panels: tiles,
                                                    softness: montage.softness, curved: montage.curved, canvas: montage.canvas,
                                                    panelImages: snapshot.pages.montageImages,
+                                                   panelOrientations: snapshot.pages.montageOrientations,
                                                    panelColors: snapshot.bypassColour ? nil : snapshot.pages.montageColors?.map { colorFrame($0,at:now) },
                                                    mirrorContextMargins: montage.mirrorContextMargins,
                                                    sharpReflections: montage.sharpReflections, fold: montage.fold, foldOpacity: montage.foldOpacity, layout: montage.layoutMask,

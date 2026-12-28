@@ -8,6 +8,7 @@ public struct InputMap: Sendable, Equatable {
         (.panel, .long, .action(.toggleVibrance)),
         (.panel, .wheel, .add(key: "auto-color-strength", step: 0.05)),
         (.middle, .tap, .action(.toggleFitActual)),
+        (.middle, .long, .action(.toggleDirector)),
         (.middle, .withRight, .action(.fitWidth)),
         (.back, .withRight, .action(.previousDetectorMode)),
         (.forward, .withRight, .action(.cycleDetectorMode)),

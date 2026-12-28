@@ -9,7 +9,10 @@ import LoupeCore
     private(set) var progress = ""
     static let analysisCompleted = Notification.Name("Loupe.analysisCompleted")
     private(set) var finished = 0
-    func stop() { job?.cancel() }
+    func stop() {
+        if job != nil { progress = "Stopping…" }
+        job?.cancel()
+    }
     private let recentKey = "LibraryObjectQueries"
     private var recent: [String] { UserDefaults.standard.stringArray(forKey: recentKey) ?? [] }
 
@@ -48,7 +51,7 @@ import LoupeCore
             viewer.showCategories()
             return
         }
-        if tag == 3 { job?.cancel(); return }
+        if tag == 3 { stop(); return }
         if tag == 0 {
             lookup?.cancel()
             lookup = Task { [weak viewer] in
@@ -87,14 +90,11 @@ import LoupeCore
             let includeArchives = options?.archives.state == .on
             progress = "Starting…"
             job = Task(priority: .utility) { [weak window] in
-                await store.pausePassiveLibrary(true)
-                defer {
-                    self.job = nil
-                    // Cancellation may follow one or more committed batches.
-                    NotificationCenter.default.post(name: Self.analysisCompleted, object: nil)
-                    Task { await store.pausePassiveLibrary(false) }
-                }
+                self.progress = "Waiting for background analysis…"
+                await store.pauseForManualAnalysis()
                 do {
+                    try Task.checkCancellation()
+                    self.progress = "Starting…"
                     let targets = includeArchives ? try await Self.includingArchives(urls) : urls
                     let summary = try await Self.run(targets, importing: tag == 2, store: store, setup: setup, analyzer: analyzer) { count in
                         self.progress = "\(count) processed"
@@ -104,6 +104,11 @@ import LoupeCore
                 } catch {
                     if let window, window.isVisible, !Task.isCancelled { self.message(error.localizedDescription, window) }
                 }
+                // Finish the handoff before a new job can pause the worker.
+                await store.pausePassiveLibrary(false)
+                self.job = nil
+                // Cancellation may follow one or more committed batches.
+                NotificationCenter.default.post(name: Self.analysisCompleted, object: nil)
             }
         }
         if let folder, tag == 5 { start([folder]) }
@@ -199,7 +204,7 @@ import LoupeCore
         return scores
     }
 
-    @concurrent private static func analyze(_ tool: URL, work: URL, priority: Bool = false) async throws -> URL {
+    @concurrent static func analyze(_ tool: URL, work: URL, priority: Bool = false) async throws -> URL {
         try Task.checkCancellation()
         let process = Process()
         let output = work.appendingPathComponent("result.jsonl")
@@ -217,7 +222,14 @@ import LoupeCore
         var mode = priority ? "ne" : await device()
         try Data(mode.utf8).write(to: signal, options: .atomic)
         try Task.checkCancellation()
+        let (exit, signalExit) = AsyncStream<Void>.makeStream()
+        process.terminationHandler = { _ in signalExit.finish() }
         try process.run()
+        // An independent waiter still receives the confirmation if our
+        // caller cancels during a sleep or while a device signal is written.
+        let terminated = Task(priority: .utility) {
+            for await _ in exit {}
+        }
         do {
             while process.isRunning {
                 try await Task.sleep(for: .milliseconds(priority ? 40 : 200))
@@ -231,17 +243,16 @@ import LoupeCore
         } catch {
             if process.isRunning {
                 process.terminate()
-                // Give the child a bounded opportunity to relinquish the device
-                // and close its staged files even if our own task was cancelled.
-                await Task(priority:.utility) { @concurrent in
-                    let deadline = ContinuousClock.now + .seconds(1)
-                    while process.isRunning && .now < deadline {
-                        try? await Task.sleep(for:.milliseconds(20))
-                    }
-                }.value
             }
+            let warning = Task(priority: .utility) {
+                try await Task.sleep(for: .seconds(1))
+                NSLog("Waiting for the local analyzer to exit. Further analysis is paused.")
+            }
+            await terminated.value
+            warning.cancel()
             throw error
         }
+        await terminated.value
         try Task.checkCancellation()
         guard process.terminationStatus == 0 else {
             throw NSError(domain: "LibraryAnalyzer", code: Int(process.terminationStatus),

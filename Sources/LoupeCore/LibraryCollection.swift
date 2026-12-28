@@ -309,7 +309,17 @@ extension LibraryCollection {
         let mounts = MountedFiles()
         let source = LibraryObjects.source(label)
         var cached = [Int64](), live = [Int64]()
-        try db.query("""
+        // A fully offline catalog cannot supply a live fallback. Avoid
+        // walking every score after the cached quota has already filled.
+        var hasMount = false
+        try db.queryWhile("SELECT key FROM volumes", []) {
+            hasMount = mounts.mounted($0.text(0))
+            return !hasMount
+        }
+        var hasArtwork = false
+        try db.query("SELECT 1 FROM artwork.thumbs LIMIT 1", []) { _ in hasArtwork = true }
+        guard hasMount || hasArtwork else { return ([], []) }
+        try db.queryWhile("""
             SELECT f.id,v.key,t.file_id FROM (\(source.sql)) s JOIN files f ON f.id=s.file_id
             JOIN folders d ON d.id=f.folder JOIN volumes v ON v.id=d.volume
             LEFT JOIN artwork.thumbs t ON t.file_id=f.id
@@ -318,7 +328,8 @@ extension LibraryCollection {
             try Task.checkCancellation()
             let id = row.int(0)
             if !row.isNull(2), cached.count < 12, !cached.contains(id) { cached.append(id) }
-            if live.count < 3, mounts.mounted(row.text(1)), !live.contains(id) { live.append(id) }
+            if hasMount, live.count < 3, mounts.mounted(row.text(1)), !live.contains(id) { live.append(id) }
+            return (hasArtwork && cached.count < 12) || (hasMount && live.count < 3)
         }
         return (cached, live)
     }

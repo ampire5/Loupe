@@ -223,7 +223,7 @@ import LoupeCore
 
     private func displayFacts(_ status: ImageStatus) -> [ImageStatus.Fact] {
         guard usesCompactZoom || status.upscale != nil else { return status.facts }
-        return status.facts.map { fact in
+        var facts: [ImageStatus.Fact] = status.facts.map { fact in
             if status.upscale != nil, fact.kind == .size, let size = status.resolutionText {
                 return .init(.size, size, tone: fact.tone)
             }
@@ -234,6 +234,10 @@ import LoupeCore
             }
             return fact
         }
+        if let upscale = status.upscale, !facts.contains(where: { $0.kind == .zoom }) {
+            facts.append(.init(.zoom, upscale.indicator))
+        }
+        return facts
     }
 
     /// The folder's name, or the news about the folder in its place.
@@ -385,7 +389,7 @@ import LoupeCore
         placePosition()
         let rowHeight: CGFloat = 16
         let available = max(0, bounds.width - 2 * Self.inset)
-        let hasZoom = fullZoomWidth > 0
+        let hasZoom = fullZoomWidth > 0 || status.upscale != nil
         let hasNames = titleWidth > 0 || folderWidth > 0
         let inlineWidth = titleWidth + Self.nameSeparatorWidth + folderWidth
         let shortNamesRoom = folderWidth > 0 && inlineWidth <= 160 ? inlineWidth : 0

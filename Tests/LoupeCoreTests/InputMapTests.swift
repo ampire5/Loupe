@@ -61,6 +61,7 @@ import Testing
         #expect(m.mouse(.panel, .wheel) == .add(key: "auto-color-strength", step: 0.05))
         #expect(m.mouse(.panel, .withRightWheel) == nil)
         #expect(m.mouse(.middle, .tap) == .action(.toggleFitActual))
+        #expect(m.mouse(.middle, .long) == .action(.toggleDirector))
         #expect(m.mouse(.middle, .withRight) == .action(.fitWidth))
         #expect(m.readerMouse(.back, .tap) == .action(.previous))
         #expect(m.readerMouse(.forward, .tap) == .action(.next))

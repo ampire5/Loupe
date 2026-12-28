@@ -942,3 +942,64 @@ extension MontagePlaybackTests {
         }
     }
 }
+
+extension MontagePlaybackTests {
+    @Test func cancelledRegistrationsReleaseListsBeforeDrain() async throws {
+        final class Capture {
+            let list = [URL](repeating:URL(fileURLWithPath:"/example.jpg"),count:128)
+        }
+        let queue = ViewerThumbnailQueue(ready:nil)
+        let first = UUID()
+        let gate = AsyncStream<Void>.makeStream()
+        let tail = AsyncStream<Void>.makeStream()
+        defer { gate.continuation.finish(); tail.continuation.finish() }
+        var applied = [Int]()
+        queue.submit(listingID:first) {
+            applied.append(0)
+            for await _ in gate.stream {}
+        }
+        let original = try #require(queue.registration)
+        for _ in 0..<1000 where applied.isEmpty { await Task.yield() }
+        #expect(applied == [0])
+        var released = 0
+        for _ in 0..<100 {
+            var capture:Capture? = Capture()
+            weak var weakCapture:Capture?
+            weakCapture = capture
+            let waiter = Task { [capture] in
+                let ready = await original.wait()
+                return ready && capture?.list.isEmpty == false
+            }
+            capture = nil
+            for _ in 0..<1000 where original.waiting == 0 { await Task.yield() }
+            #expect(original.waiting == 1)
+            waiter.cancel()
+            for _ in 0..<1000 where weakCapture != nil { await Task.yield() }
+            if weakCapture == nil { released += 1 }
+        }
+        #expect(released == 100)
+        #expect(original.waiting == 0)
+        #expect(queue.busy)
+        let next = UUID()
+        for i in 1...100 {
+            queue.submit(listingID:UUID()) { applied.append(i) }
+        }
+        queue.submit(listingID:next) {
+            applied.append(101)
+            queue.submit(listingID:next) {
+                applied.append(102)
+                for await _ in tail.stream {}
+            }
+        }
+        #expect(await original.wait() == false)
+        let current = try #require(queue.registration)
+        let consumer = Task { await current.wait() }
+        gate.continuation.finish()
+        for _ in 0..<1000 where applied.count < 3 { await Task.yield() }
+        #expect(applied == [0,101,102])
+        #expect(current.waiting == 0)
+        #expect(queue.busy)
+        tail.continuation.finish()
+        #expect(await consumer.value)
+    }
+}

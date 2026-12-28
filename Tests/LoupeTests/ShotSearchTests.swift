@@ -35,6 +35,13 @@ struct ShotSearchTests {
         var p = s.pages(1)[0]
         p.directedFraming = true
         let marked = plan.markHolds([p,p,p],screen:screen,story:false)
+        var replay = p
+        replay.replay = true
+        let positions = SequenceLab.ViewPositions(marked + [replay])
+        #expect(positions[0].total == 2)
+        #expect(positions[1].step == 1)
+        #expect(positions[2].step == 2)
+        #expect(positions[3].replay && positions[3].step == 1 && positions[3].total == 1)
         #expect(marked.map(\.quietStep) == [false,true,false])
         #expect(SequenceLab.readableSteps(1,from:0,in:marked).index == 2)
         #expect(SequenceLab.readableSteps(-1,from:2,in:marked).index == 0)

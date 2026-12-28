@@ -45,7 +45,7 @@ private enum UpscaleCacheKey: Hashable {
     // BGRA8 texture pyramid retains ~204 MiB with aprons. Allow that result and two such
     // results in the retained tier while we measure browsing with other viewer caches active.
     private let cacheLimit = 512 * 1024 * 1024
-    private let resultLimit = 256 * 1024 * 1024
+    let resultLimit = 256 * 1024 * 1024
     private var pressureLimit: Int?
     private var cache = UpscaleResultCache<UpscaleCacheKey, NeuralUpscaleWorker.Result>()
     private lazy var worker = NeuralUpscaleWorker()
@@ -952,8 +952,61 @@ private enum UpscaleCacheKey: Hashable {
         adoptedWork = nil
     }
 
+    private struct Lead: Equatable {
+        let url: URL
+        let stamp: FileStamp?
+        let factor: Int?
+    }
+    private var lead: Lead?
+    private var leadLoad: Task<Void, Never>?
+    private var leadEntry: CacheEntryView<TiledImage>?
+    private(set) var leadOrientation: ImageOrientation = .up
+
+    private func clearLead() {
+        leadLoad?.cancel()
+        leadLoad = nil
+        lead = nil
+        leadEntry = nil
+    }
+
+    // Director can advance independently of the focused playlist entry.
+    // Keep a single settled lead, never a queue of panel decodes.
+    func updateLead(_ url: URL, stamp: FileStamp?, anchor: CacheEntryView<TiledImage>?,
+                    cache: ImageCache<MetalPyramidLoader>, scale: Double, visible: Bool, active: Bool) -> TiledImage? {
+        let factor = isEnabled && selected != nil && (scale > 1 || autoSave || lookaheadDepth > 0)
+            ? self.scale.rawValue : nil
+        let next = Lead(url: url, stamp: stamp, factor: factor)
+        let resident = anchor?.url == url && anchor?.pyramidIsSeeded == false &&
+            (stamp == nil || anchor?.sourceStamp == stamp) && anchor?.info != nil &&
+            (factor == nil || anchor?.pyramid?.finestResidentLevel == 0)
+        if lead != next || resident || !visible || !active { clearLead() }
+        if !resident && lead == nil && visible && active {
+            lead = next
+            let limit = UpscaleService.shared.resultLimit
+            leadLoad = Task(priority: .utility) { [weak self] in
+                try? await Task.sleep(for: ViewerSession.dwellDelay)
+                guard !Task.isCancelled else { return }
+                let loaded = try? await cache.directorUpscaleEntry(url, factor: factor, limit: limit)
+                guard !Task.isCancelled, let self, lead == next else { return }
+                leadLoad = nil
+                if stamp == nil || loaded?.sourceStamp == stamp { leadEntry = loaded }
+                onChange?()
+            }
+        }
+        if companion != nil {
+            companion?.close()
+            companion = nil
+        }
+        if !aheadURLs.isEmpty { resetLookahead() }
+        let entry = resident ? anchor : leadEntry
+        leadOrientation = entry?.info?.orientation ?? .up
+        return update(entry: entry, current: url, scale: scale, visible: visible,
+                      active: active, excluded: false, director: true)
+    }
+
     func update(entry: CacheEntryView<TiledImage>?, current: URL?,
-                scale: Double, visible: Bool, active: Bool, excluded: Bool) -> TiledImage? {
+                scale: Double, visible: Bool, active: Bool, excluded: Bool, director: Bool = false) -> TiledImage? {
+        if !director, lead != nil { clearLead() }
         updateCurrent(current, mayAdopt: isEnabled && active && visible && !excluded)
         let enhanced = updateResult(entry: entry, current: current, scale: scale, visible: visible,
                                     active: active, excluded: excluded)
@@ -1181,6 +1234,7 @@ private enum UpscaleCacheKey: Hashable {
     }
 
     func close() {
+        clearLead()
         companion?.close()
         companion = nil
         catalog.viewers.remove(self)

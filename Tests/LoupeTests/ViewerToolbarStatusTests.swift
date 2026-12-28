@@ -10,9 +10,11 @@ import Testing
         _ = NSApplication.shared
         let view = ViewerToolbarStatusView()
         view.update(sample())
-        let glass = try #require(descendants(view).compactMap { $0 as? ChromeGlass }.first)
-        #expect(glass.style == .overMedia(.light))
-        #expect(glass.cornerRadius == 12)
+        let glass = try #require(view.subviews.compactMap { $0 as? NSVisualEffectView }.first)
+        #expect(glass.material == .hudWindow)
+        #expect(glass.blendingMode == .withinWindow)
+        #expect(!descendants(view).contains { $0 is NSGlassEffectView })
+        #expect(glass.layer?.cornerRadius == 12)
         #expect(glass.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua)
         let title = descendants(view).compactMap { $0 as? NSTextField }.first { $0.stringValue == "Portrait_001.jpg" }
         #expect(title?.textColor == ProCameraStyle.primary)

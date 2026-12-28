@@ -1215,7 +1215,7 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
     "subject-pan-detents": ("yes", "maybe"),
     "trackpad-navigation-haptics": ("no", "maybe"), "trackpad-haptic-pattern": ("alignment", "strong"),
     "zoom-stop-breakaway": ("0.125", "0"), "zoom-stop-haptics": ("no", "maybe"), "rmb-zoom-speed": ("2", "9"), "rmb-zoom-inertia": ("yes", "maybe"),
-    "trackball-pan-speed": ("0.8", "0"), "trackball-roller-step": ("3", "1.5"),
+    "trackball-pan-speed": ("0.8", "0"),
     "trackball-zoom-speed": ("4.2", "9"), "trackball-video-speed": ("0.125", "0"),
     "trackball-pan-auto": ("yes", "maybe"), "trackball-ring-zoom": ("yes", "maybe"),
     "thumb-wheel-zoom": ("no", "maybe"), "thumb-zoom-speed": ("4", "9"), "thumb-zoom-stops": ("tick", "stop"),
@@ -2120,4 +2120,12 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
     #expect(config.showsTabCaptions && config.gridNames == .below)
     config.tabCaptions = false
     #expect(!config.showsTabCaptions)
+}
+
+@Test func legacyRollerStepIsReadOnly() {
+    let (config, warnings) = Config.parse("trackball-roller-step=3")
+    #expect(warnings.isEmpty)
+    #expect(config.trackballRollerStep == 3)
+    #expect(!Config.keys.contains("trackball-roller-step"))
+    #expect(!Config.parse("trackball-roller-step=1.5").1.isEmpty)
 }

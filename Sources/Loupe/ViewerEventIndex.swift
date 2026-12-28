@@ -14,6 +14,40 @@ import LoupeRender
             return SequenceLabPlan(shots:local,events:plan.events)
         }
         func shot(_ number:Int) -> SequenceLabPlan.Shot? { offsets[number].map { plan.shots[$0] } }
+
+        @concurrent func window(_ range:Range<Int>,store:ThumbnailStore) async throws -> SequenceLabPlan {
+            try await hydrate(slice(range).shots,store:store)
+        }
+
+        @concurrent private func hydrate(_ input:[SequenceLabPlan.Shot],store:ThumbnailStore) async throws -> SequenceLabPlan {
+            var local = input
+            for start in stride(from:0,to:input.count,by:SubjectIndex.batchSize) {
+                try Task.checkCancellation()
+                let batch = input[start...].prefix(SubjectIndex.batchSize)
+                let masks = await store.foregroundMaps(batch.compactMap { $0.maskFingerprint == nil ? nil : $0.url })
+                let quality = await store.qualityMaps(batch.compactMap { $0.qualityFingerprint == nil ? nil : $0.url })
+                for i in batch.indices {
+                    try Task.checkCancellation()
+                    let shot = input[i]
+                    local[i].stored = shot.restored(masks[shot.url],quality[shot.url])
+                }
+            }
+            return SequenceLabPlan(shots:local,events:plan.events)
+        }
+
+        @concurrent func story(store:ThumbnailStore) async throws -> SequenceLabPlan {
+            try Task.checkCancellation()
+            if plan.shots.count <= StoryDetails.capacity { return try await hydrate(plan.shots,store:store) }
+            guard plan.shots.contains(where:{ $0.maskFingerprint != nil || $0.qualityFingerprint != nil }),
+                  let catalog = await store.storyCatalog() else { return plan }
+            let cache = StoryDetails(read:catalog.read)
+            var local = plan.shots
+            for i in local.indices {
+                try Task.checkCancellation()
+                local[i].storyDetails = cache
+            }
+            return SequenceLabPlan(shots:local,events:plan.events)
+        }
     }
     private struct Key: Equatable {
         let listing: UUID
@@ -28,6 +62,57 @@ import LoupeRender
     private(set) var snapshot: Snapshot?
     var listingID: UUID? { key?.listing }
     private(set) var builds = 0
+
+    struct SinglePage {
+        var range:Range<Int>?
+        private(set) var shots = [Int:SequenceLabPlan.Shot]()
+        private var awaiting:URL?
+
+        // A distant jump may arrive before its raster batch. Keep showing
+        // the photo, but do not commit the first crop with partial evidence.
+        mutating func deferComposition(_ summary:SequenceLabPlan.Shot) -> Bool {
+            guard range?.contains(summary.gridNumber-1) == true, shots[summary.gridNumber] == nil,
+                  summary.maskFingerprint != nil || summary.qualityFingerprint != nil else { return false }
+            awaiting = summary.url
+            return true
+        }
+
+        mutating func publish(_ local:[SequenceLabPlan.Shot]) -> URL? {
+            shots = Dictionary(uniqueKeysWithValues:local.map { ($0.gridNumber,$0) })
+            defer { awaiting = nil }
+            return awaiting
+        }
+    }
+
+    private var focusTask:Task<Void,Never>?
+    private var single = SinglePage()
+
+    func shot(_ number:Int) -> SequenceLabPlan.Shot? { single.shots[number] ?? snapshot?.shot(number) }
+
+    func deferComposition(_ list:Playlist) -> Bool {
+        guard listingID == list.listingID, let summary = snapshot?.shot(list.index+1),
+              summary.url == list.current else { return false }
+        return single.deferComposition(summary)
+    }
+
+    func focus(_ list:Playlist,viewer:ViewerView) {
+        guard let snapshot, listingID == list.listingID else { return }
+        let range = SequenceLabPlan.WindowSchedule(index:list.index,count:list.files.count,width:0).metadata
+        guard single.range != range else { return }
+        focusTask?.cancel()
+        single.range = range
+        let store = viewer.session.thumbnails
+        let priority:TaskPriority = single.shots[list.index+1] == nil ? .userInitiated : .utility
+        focusTask = Task(priority:priority) { [weak self,weak viewer] in
+            guard let local = try? await snapshot.window(range,store:store),
+                  !Task.isCancelled,let self else { return }
+            let awaiting = single.publish(local.shots)
+            guard let viewer, !viewer.contextSettings.usesSequence else { return }
+            if viewer.subjectOverlayView.isOn { viewer.refreshSubjectPreview() }
+            else if let awaiting, viewer.session.playlist?.current == awaiting,
+                    viewer.session.entry?.url == awaiting { viewer.sessionDidChange() }
+        }
+    }
 
     var native = [URL:[(CGRect,NativeDetail.Reading)]]()
     private var singleFrozen = [URL:[(CGRect,NativeDetail.Reading)]]()
@@ -80,6 +165,9 @@ import LoupeRender
     }
 
     func reset() {
+        focusTask?.cancel()
+        focusTask = nil
+        single = SinglePage()
         analysisChanged = false
         preparedURL = nil
         nextProbe?.cancel()
@@ -110,10 +198,10 @@ import LoupeRender
         let setup = rules.detector == nil ? nil : Settings.shared.config.detectorSetup
         let registration = session.catalogRegistration
         let build = Task(priority:.utility) { @concurrent [weak self, weak viewer, rules] () -> Snapshot? in
-            await registration?.value
+            guard await registration?.wait() != false else { return nil }
             guard !Task.isCancelled, var plan = try? await SequenceLabPlan.index(list,range:list.files.indices,store:store,rules:rules,
                 setup:setup,maximum:camera.maximumFitScale,intensity:camera.intensity,
-                viewport:viewport.width > 0 && viewport.height > 0 ? viewport : CGSize(width:1600,height:900)),
+                viewport:viewport.width > 0 && viewport.height > 0 ? viewport : CGSize(width:1600,height:900),compact:true),
                 !Task.isCancelled else { return nil }
             plan.events = plan.eventMap()
             var offsets = [Int:Int]()
@@ -132,8 +220,8 @@ import LoupeRender
     private func publish(_ result:Snapshot,viewer:ViewerView?) {
         guard !Task.isCancelled else { return }
         snapshot = result
-        if let viewer, viewer.subjectOverlayView.isOn, !viewer.contextSettings.usesSequence {
-            viewer.refreshSubjectPreview()
+        if let viewer, !viewer.contextSettings.usesSequence, let list = viewer.session.playlist {
+            focus(list,viewer:viewer)
         }
     }
 }

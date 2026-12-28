@@ -92,13 +92,13 @@ extension SequenceLabPlan.Shot {
 
     mutating func setForeground(_ map:ForegroundMap?) {
         guard let map else { return }
-        instances = map
-        instanceBands = (0..<map.count).map { map.instance($0)?.occupiedRows() ?? [] }
+        stored.instances = map
+        stored.instanceBands = (0..<map.count).map { map.instance($0)?.occupiedRows() ?? [] }
         for i in instanceBands.indices {
             let bounds = instanceBands[i].reduce(CGRect.null) { $0.union($1) }
             guard !bounds.isEmpty else { continue }
             let keys = Set(subjects.compactMap { map.owner(of:$0.value) == i ? $0.key : nil })
-            participants[i] = .init(local:i,bounds:bounds,keys:keys)
+            stored.participants[i] = .init(local:i,bounds:bounds,keys:keys)
         }
         let anchor = interaction ?? focus ?? faces.first
         let selected = anchor.flatMap { map.owner(of:$0) }
@@ -119,7 +119,7 @@ extension SequenceLabPlan.Shot {
         let rows = instanceBands[selected]
         let area = rows.reduce(CGFloat.zero) { $0+$1.width*$1.height }
         guard area > 0.015, area < 0.94 else { return }
-        foreground = primary
+        stored.foreground = primary
         silhouette = rows
     }
 

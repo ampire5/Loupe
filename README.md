@@ -165,6 +165,16 @@ It is off by default. Choose **File → Plugins → Director**, then quit and re
 Loupe to apply the change. The same command turns it off. Viewing profiles and
 marked examples stay on your Mac and remain available when you turn it back on.
 
+In **Single**, Play carries over to each photo as you browse. Pause keeps
+the camera still across photos until you press Play again. You can also
+right-click to pause or resume.
+
+With Director enabled, press **⌥G**, hold the **middle mouse button**, or
+click **Classic** in the toolbar to fit one photo. Repeat to return to the
+last Single, Sequence or Story mode at the current photo. A short middle
+click still toggles Fit / 100%. Rebind `toggle-director` in Key Bindings
+or `input.conf`. On a trackball use the button mapped to Middle.
+
 ### Folder panels
 
 While viewing a photo, bring the pointer to the right edge or press ⌃⌘→ for the neighbouring folders. The wheel, trackpad and visible scrollbar only browse folders; click or Return opens the selected folder. The open photo stays unchanged while browsing. Escape returns the selection to the open folder. The capsule pins the panel beside the photo or lets it float over it. Left and bottom slots use ⌃⌘← and ⌃⌘↓.

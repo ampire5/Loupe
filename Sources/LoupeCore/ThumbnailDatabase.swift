@@ -916,6 +916,7 @@ public final class ThumbnailDatabase {
             if let format = try readMeta(db)["format_version"], format != String(formatVersion) {
                 try db.execute("""
                     \(SubjectIndex.reset)
+                    DROP TABLE IF EXISTS passive_inputs;
                     DROP TABLE IF EXISTS photo_metadata; DROP TABLE IF EXISTS file_facts; DROP TABLE IF EXISTS file_subjects;
                     DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS folders; DROP TABLE IF EXISTS volumes;
                     DELETE FROM meta;
@@ -926,6 +927,7 @@ public final class ThumbnailDatabase {
             try db.execute(listingSchema)
             try db.execute(factsSchema)
             try db.execute(SubjectIndex.schema)
+            try db.execute(PassiveFolder.schema)
             // A catalog without an id is a new one (or the remains of one): it gets a new id.
             catalogID = try readMeta(db)["catalog_id"] ?? UUID().uuidString
             try writeMeta(db, catalogID: catalogID, thumbSize: thumbSize)

@@ -330,11 +330,13 @@ public final class TileRenderer {
     /// Returns the selected scales and levels to the view's normal presentation/detail accounting.
     public func encodeMontage(image: TiledImage, orientation: ImageOrientation,
                               panels: [MontageTile], softness: Double, curved: Bool, canvas: ViewTransform? = nil,
-                              panelImages: [TiledImage]? = nil, panelColors: [ColorFrame?]? = nil,
+                              panelImages: [TiledImage]? = nil, panelOrientations: [ImageOrientation]? = nil,
+                              panelColors: [ColorFrame?]? = nil,
                               mirrorContextMargins: Bool = false, sharpReflections: Bool = false, fold: MontageFold = .none, foldOpacity: Float = 1, layout: Int32 = 0,
                               into commands: MTLCommandBuffer, target: MTLTexture)
         -> [(transform: ViewTransform, level: Int)]? {
         guard !panels.isEmpty, panels.count <= 8 else { return nil }
+        if let panelOrientations, panelOrientations.count != panels.count { return nil }
         if let panelImages {
             guard panelImages.count == panels.count, panelImages.first === image, orientation == .up,
                   panelImages.allSatisfy({ $0.colorSpace == image.colorSpace }) else { return nil }
@@ -349,6 +351,7 @@ public final class TileRenderer {
         uniforms.reserveCapacity(panels.count)
         var grainTexture = context.emptyGrain
         for (index,panel) in panels.enumerated() {
+            let orientation = panelOrientations?[index] ?? orientation
             let panelSource = panelImages?[index] ?? image
             var sampled = leadResident
             if panelSource !== image { sampled = panelSource.montageSource() }

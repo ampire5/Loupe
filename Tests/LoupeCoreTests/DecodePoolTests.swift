@@ -232,6 +232,87 @@ private func instant(_ name: String, _ log: Log) -> @Sendable () throws -> Strin
         #expect(try await task.value == "job")
     }
 
+    @Test(arguments: [true, false])
+    func cancellationStopsAfterReadAndKeepsSlotUntilExit(current: Bool) async throws {
+        let pool = DecodePool(slots: 1)
+        let log = Log(), gate = Gate()
+        defer { gate.open() }
+        let read = Task {
+            try await pool.runCancellable(forCurrent: current, rank: 0) { cancellation in
+                log.started("read")
+                gate.wait()
+                try cancellation.check()
+                log.started("decode")
+            }
+        }
+        try #require(await log.awaitStarted("read"))
+        read.cancel()
+        let next = Task { try await pool.run(forCurrent: true, rank: 0, instant("visible", log)) }
+        try #require(await waitUntil { pool.waitingCount == 1 })
+        #expect(pool.runningCount == 1)
+        #expect(log.order == ["read"])
+        gate.open()
+        await #expect(throws: CancellationError.self) { try await read.value }
+        #expect(try await next.value == "visible")
+        #expect(log.order == ["read", "visible"])
+        #expect(pool.runningCount == 0)
+    }
+
+    @Test(arguments: [true, false])
+    func promoteFlightUsesReservedLaneOnce(beforeEnqueue: Bool) async throws {
+        let pool = DecodePool(slots: 2, reserved: 1)
+        let log = Log(), gate = Gate()
+        defer { gate.open() }
+        let busy = Task { try await pool.run(forCurrent: false, rank: 0, blocking("busy", log, gate)) }
+        try #require(await log.awaitStarted("busy"))
+        let promotion = DecodePool.Promotion(pool: pool)
+        if beforeEnqueue { promotion.setVisible(true) }
+        let flight = Task {
+            try await pool.runCancellable(forCurrent: false, rank: 10, promotion: promotion) { _ in
+                log.started("flight")
+                return qos_class_self()
+            }
+        }
+        if !beforeEnqueue {
+            try #require(await waitUntil { pool.waitingCount == 1 })
+            promotion.setVisible(true)
+        }
+        try #require(await log.awaitStarted("flight"))
+        #expect(try await flight.value == QOS_CLASS_USER_INITIATED)
+        promotion.setVisible(true)
+        // A promoted job must release a current slot. Releasing it as shared
+        // would incorrectly admit another neighbour while "busy" is running.
+        let spare = Task { try await pool.run(forCurrent: false, rank: 0, instant("spare", log)) }
+        try #require(await waitUntil { pool.waitingCount == 1 })
+        gate.open()
+        _ = try await busy.value
+        _ = try await spare.value
+        #expect(log.order == ["busy", "flight", "spare"])
+        #expect(pool.runningCount == 0)
+    }
+
+    @Test func queuedFlightReturnsToUtilityAfterCut() async throws {
+        let pool = DecodePool(slots: 2, reserved: 1)
+        let log = Log(), shared = Gate(), reserved = Gate()
+        defer { shared.open(); reserved.open() }
+        let busy = Task { try await pool.run(forCurrent: false, rank: 0, blocking("busy", log, shared)) }
+        let front = Task { try await pool.run(forCurrent: true, rank: 0, blocking("front", log, reserved)) }
+        try #require(await log.awaitStarted("busy"))
+        try #require(await log.awaitStarted("front"))
+        let promotion = DecodePool.Promotion(pool: pool)
+        let next = Task { try await pool.run(forCurrent: false, rank: 0, promotion: promotion, instant("next", log)) }
+        try #require(await waitUntil { pool.waitingCount == 1 })
+        promotion.setVisible(true)
+        promotion.setVisible(false)
+        reserved.open()
+        _ = try await front.value
+        #expect(pool.waitingCount == 1)
+        shared.open()
+        _ = try await busy.value
+        _ = try await next.value
+        #expect(log.order.last == "next")
+    }
+
     @Test func errorsPropagate() async throws {
         let pool = DecodePool()
         await #expect(throws: Boom.self) {

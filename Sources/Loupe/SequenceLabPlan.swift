@@ -81,19 +81,57 @@ struct SequenceLabPlan: Sendable {
             return subjects.keys.sorted()
         }
         var protectedDetails = [CGRect]()
-        var participants = [Int:Participant]()
-        var instanceBands = [[CGRect]]()
-        var instances:ForegroundMap?
-        var foreground:ForegroundMap?
-        var silhouette = [CGRect]()
+        struct Details:Sendable {
+            var participants = [Int:Participant]()
+            var instanceBands = [[CGRect]]()
+            var instances:ForegroundMap?
+            var foreground:ForegroundMap?
+            var silhouette = [CGRect]()
+            var quality:CropQuality?
+        }
+        var stored = Details()
+        var storyDetails:StoryDetails?
+        var maskFingerprint:Int?
+        var qualityFingerprint:Int?
+        private var details:Details { storyDetails?.details(for:self) ?? stored }
+        var participants:[Int:Participant] { details.participants }
+        var instanceBands:[[CGRect]] { details.instanceBands }
+        var instances:ForegroundMap? { details.instances }
+        var foreground:ForegroundMap? { details.foreground }
+        var silhouette:[CGRect] {
+            get { details.silhouette }
+            set { stored.silhouette = newValue }
+        }
+        var quality:CropQuality? { details.quality }
+
+        mutating func recordDetails(_ mask:ForegroundMap?,quality:CropQuality?,compact:Bool) {
+            setQuality(quality)
+            if compact {
+                maskFingerprint = mask?.fingerprint
+                qualityFingerprint = quality?.fingerprint
+                stored.quality = nil
+            } else {
+                setForeground(mask)
+            }
+        }
+
+        // An analysis refresh belongs to the next plan, never mix a new
+        // segmentation or quality measurement with an earlier edit.
+        func restored(_ mask:ForegroundMap?,_ quality:CropQuality?) -> Details {
+            var local = self
+            local.storyDetails = nil
+            if let mask, mask.fingerprint == maskFingerprint { local.setForeground(mask) }
+            if let quality, quality.fingerprint == qualityFingerprint { local.stored.quality = quality }
+            return local.stored
+        }
+
         var outlines = [[CGRect]]()
         var poseContext = [CGRect]()
         var gestures = [Gesture]()
-        var quality:CropQuality?
         var reference:CropQuality.Sample?
 
         mutating func setQuality(_ map:CropQuality?, candidates:[CGRect]? = nil) {
-            quality = map
+            stored.quality = map
             guard let map else { reference = nil; return }
             let regions = (candidates ?? lenses).filter { !$0.isEmpty }.map { map.sample($0) }
             reference = map.sample(CGRect(x:0,y:0,width:1,height:1)).including(regions)
@@ -466,7 +504,7 @@ struct SequenceLabPlan: Sendable {
     }
 
     @concurrent static func index(_ list: Playlist, range: Range<Int>, store: ThumbnailStore, rules: ZoomRules,
-                                  setup: DetectorSetup?, maximum: Double, intensity: Double, viewport: CGSize, pinned: [URL:Shot] = [:]) async throws -> Self {
+                                  setup: DetectorSetup?, maximum: Double, intensity: Double, viewport: CGSize, pinned: [URL:Shot] = [:], compact:Bool = false) async throws -> Self {
         let framing = setup.map { DetectorFraming($0) } ?? SubjectFraming.detector
         var shots = [Shot]()
         for start in stride(from: range.lowerBound, to: range.upperBound, by: 32) {
@@ -499,8 +537,7 @@ struct SequenceLabPlan: Sendable {
                 var shot = plannedShot(quality:quality[url],url:url,gridIndex:gridIndex,dimensions:dimensions[url],boxes:boxes[url],
                                          cues:cues[url] ?? [],rules:rules,maximum:maximum,intensity:intensity,viewport:viewport,framing:framing,instances:masks[url])
                 if let grid = grids[url] { shot.sampleVisual(grid,boxes:boxes[url]) }
-                shot.setForeground(masks[url])
-                shot.setQuality(quality[url])
+                shot.recordDetails(masks[url],quality:quality[url],compact:compact)
                 shots.append(shot)
             }
             await Task.yield()

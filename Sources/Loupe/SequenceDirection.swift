@@ -327,7 +327,8 @@ extension SequenceLabPlan {
         let unit = CGRect(x:0,y:0,width:1,height:1)
         let solos = pages[start...].filter { $0.panels.count == 1 && $0.sourceSet.contains(id) }
         var shown = solos.compactMap { visits($0,screen:screen,story:story).first?.crop }
-        let recent = pages[..<start].suffix(8)
+        // A live ArraySlice would force every insertion to copy the whole timeline.
+        let recent = Array(pages[..<start].suffix(8))
         let previous = recent.compactMap { $0.inspection || $0.framingScore != nil ? $0.theme : nil }
         let otherViews = pages[start...].filter { $0.panels.count > 1 }.flatMap { visits($0,screen:screen,story:story) }
             .filter { $0.source == id }

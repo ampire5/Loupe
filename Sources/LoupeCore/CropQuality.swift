@@ -170,7 +170,8 @@ extension ThumbnailStore {
 
 extension ThumbnailStore {
     /// One cached JPEG in flight. No source reads, no decode on the store actor.
-    func measureCrops(seed:Int64, db:ThumbnailDatabase) async throws -> Bool {
+    func measureCrops(seed:Int64, db:ThumbnailDatabase) async throws -> PassiveMeasurement {
+        var result = PassiveMeasurement.complete
         let sql = db.subjectIndex.db
         var cursor:Int64 = 0
         while true {
@@ -181,15 +182,15 @@ extension ThumbnailStore {
                 AND NOT EXISTS(SELECT 1 FROM crop_quality WHERE file_id=f.id)
                 ORDER BY id LIMIT 32
                 """,[.int(seed),.int(cursor)]) { batch.append(($0.int(0),$0.int(1),$0.double(2))) }
-            guard let last = batch.last else { return true }
+            guard let last = batch.last else { return result }
             cursor = last.0
             for (id,size,mtime) in batch {
                 await Task.yield()
                 try Task.checkCancellation()
-                guard activity == .idle, jobs.isEmpty, uncommitted.isEmpty, database() === db else { return false }
-                guard let jpeg = try db.thumbnail(id)?.jpeg, let data = await CropQuality.analyze(jpeg) else { continue }
+                guard activity == .idle, jobs.isEmpty, uncommitted.isEmpty, database() === db else { return .interrupted }
+                guard let jpeg = try db.thumbnail(id)?.jpeg, let data = await CropQuality.analyze(jpeg) else { result = .incomplete; continue }
                 try Task.checkCancellation()
-                guard database() === db else { return false }
+                guard database() === db else { return .interrupted }
                 try sql.run("""
                     INSERT OR IGNORE INTO crop_quality(file_id,map)
                     SELECT id,? FROM files WHERE id=? AND size=? AND mtime=?

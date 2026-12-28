@@ -147,7 +147,7 @@ extension ThumbnailStore {
     }
 
     func start(_ url: URL, listedStamp: FileStamp) {
-        if passive.processing { passiveInput() }
+        yieldFolderPass()
         nextToken += 1
         let token = nextToken
         let recipe = Recipe(url: url, listedStamp: listedStamp, maxSide: thumbSize, reader: reader,

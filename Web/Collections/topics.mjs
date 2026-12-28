@@ -70,8 +70,9 @@ function mixedPage(groups,offset,limit,photos) {
  return items
 }
 
-export function topicPage(groups,order,offset,limit,photos) {
- if(order==='studio')return pageOfStudios(groups,offset,limit,photos)
+// The component derives this function only when the groups or sort order change.
+export function topicPager(groups,order) {
+ if(order==='studio')return (offset,limit,photos)=>pageOfStudios(groups,offset,limit,photos)
  const sets=groups.flatMap(g=>g.items)
  const compare={
   oldest:(a,b)=>Number(!a.year)-Number(!b.year)||newest(b,a),
@@ -81,8 +82,11 @@ export function topicPage(groups,order,offset,limit,photos) {
  sets.sort(compare)
  if(order==='mix'){
   const ranked=studiosFor(sets).sort((a,b)=>newest(a.items[0],b.items[0]))
-  const items=mixedPage(ranked,offset,limit,photos)
-  return items.length?[{name:null,items}]:[]
+  return (offset,limit,photos)=>{
+   const items=mixedPage(ranked,offset,limit,photos)
+   return items.length?[{name:null,items}]:[]
+  }
  }
- return pageOfStudios([{name:null,items:sets}],offset,limit,photos)
+ const ranked=[{name:null,items:sets}]
+ return (offset,limit,photos)=>pageOfStudios(ranked,offset,limit,photos)
 }

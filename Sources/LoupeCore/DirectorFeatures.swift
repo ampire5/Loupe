@@ -121,6 +121,18 @@ actor DirectorEncoder {
     private func unload() { models.removeAll() }
 }
 
+struct DirectorInput: Sendable {
+    let id, size: Int64
+    let modified: Double
+    let catalog: String
+    init(_ file: ThumbnailStore.File) {
+        id = file.id
+        size = file.size
+        modified = file.modified
+        catalog = file.catalog
+    }
+}
+
 // One entry per catalog file, replaced on modification. A separate disposable
 // database keeps the catalog migration and thumbnail budget independent.
 final class DirectorCache {
@@ -136,7 +148,7 @@ final class DirectorCache {
             [.int(id),.text(catalog),.double(time),.int(size),.int(Int64(DirectorGrid.length))]) { data = $0.blob(0) }
         return data
     }
-    func save(_ f:ThumbnailStore.File,_ data:Data) throws {
+    func save(_ f:DirectorInput,_ data:Data) throws {
         guard data.count == DirectorGrid.length else { return }
         try db.run("INSERT OR REPLACE INTO vectors VALUES(?,?,?,?,?,?)",[.int(f.id),.text(f.catalog),.double(f.modified),.int(f.size),.blob(data),.double(Date.timeIntervalSinceReferenceDate)])
         // 99,328 B per record. Evict a batch around 460 MiB, reusing free pages.

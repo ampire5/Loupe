@@ -117,13 +117,18 @@ public final class SQLiteConnection {
 
     /// Runs a query and calls `row` for each result row.
     public func query(_ sql: String, _ args: [SQLiteValue], row: (SQLiteRow) throws -> Void) throws {
+        try queryWhile(sql, args) { try row($0); return true }
+    }
+
+    /// Reset as soon as the caller has enough rows, including on a cached statement.
+    func queryWhile(_ sql: String, _ args: [SQLiteValue], row: (SQLiteRow) throws -> Bool) throws {
         let statement = try prepared(sql, args)
         defer { sqlite3_reset(statement) }
         while true {
             let rc = sqlite3_step(statement)
             if rc == SQLITE_DONE { return }
             guard rc == SQLITE_ROW else { throw lastError(rc) }
-            try row(SQLiteRow(statement: statement))
+            if try !row(SQLiteRow(statement: statement)) { return }
         }
     }
 

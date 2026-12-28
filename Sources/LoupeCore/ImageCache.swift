@@ -189,10 +189,26 @@ public actor ImageCache<Loader: PyramidLoader> {
     /// An upscale request admits one missing neighbour at a time. It reuses the shared reader and decode pool,
     /// and keeps a temporary pyramid outside the interactive cache only for the lifetime of this request.
     package func upscaleSource(_ url: URL, stamp: FileStamp, factor: Int, limit: Int) async throws -> (Pyramid, ImageOrientation) {
+        let entry = try await upscaleEntry(url, stamp: stamp, factor: factor, limit: limit)
+        guard let image = entry.pyramid, let info = entry.info else { throw CancellationError() }
+        return (image, info.orientation)
+    }
+
+    package func directorUpscaleEntry(_ url: URL, factor: Int?, limit: Int) async throws -> CacheEntryView<Pyramid>? {
+        let stamp = try await upscaleStamp(url)
+        try Task.checkCancellation()
+        if factor == nil {
+            guard SavedUpscale.supports(url), SavedUpscale(source: url, stamp: stamp).exists else { return nil }
+        }
+        return try await upscaleEntry(url, stamp: stamp, factor: factor, limit: limit)
+    }
+
+    private func upscaleEntry(_ url: URL, stamp: FileStamp, factor: Int?, limit: Int) async throws -> CacheEntryView<Pyramid> {
         try Task.checkCancellation()
         if let e = entries[url], e.stamp == stamp, !e.seeded,
            let image = e.pyramid, loader.finestResidentLevel(of: image) == 0, let info = e.info {
-            return (image, info.orientation)
+            return CacheEntryView(url: url, info: info, pyramid: image, failure: nil, decoderName: nil,
+                                  timings: LoadTimings(), state: .full, sourceStamp: stamp)
         }
         let data: Data
         if let e = entries[url], e.stamp == stamp, let resident = e.data {
@@ -210,6 +226,10 @@ public actor ImageCache<Loader: PyramidLoader> {
             let decoder = makeDecoder(data).forRole(.thumbnail)
             return (decoder, try decoder.probe(data))
         }
+        guard let factor else {
+            return CacheEntryView(url: url, info: info, pyramid: nil, failure: nil, decoderName: nil,
+                                  timings: LoadTimings(), state: .bytes, sourceStamp: stamp)
+        }
         let size = info.pixelSize
         let maxSide = TileGrid.maxTilesPerLevel * TileGrid.tileSize / factor
         guard (1...maxSide).contains(size.width), (1...maxSide).contains(size.height),
@@ -219,7 +239,8 @@ public actor ImageCache<Loader: PyramidLoader> {
         try Task.checkCancellation()
         let image = loader.makePyramid(grid: TileGrid(imageSize: size), colorSpace: pixels.colorSpace)
         try await loader.upload(LevelImage(image: pixels, level: 0), into: image)
-        return (image, info.orientation)
+        return CacheEntryView(url: url, info: info, pyramid: image, failure: nil, decoderName: nil,
+                              timings: LoadTimings(), state: .full, sourceStamp: stamp)
     }
 
     /// `usedBytes`: every entry's resident bytes (the pinned photo's included) plus the levels uploads are building;

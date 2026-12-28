@@ -36,7 +36,10 @@ struct ViewerStatusChoices {
     private static let row: CGFloat = 17
     var onAction: ((ViewerStatusAction) -> Void)?
     var choices: (() -> ViewerStatusChoices)?
-    private let glass = ChromeGlass(style: .overMedia(.light), cornerRadius: 12)
+    // In a unified toolbar NSGlassEffectView samples even higher sibling
+    // layers on macOS 27. Keep the blur confined to the backdrop instead.
+    private let glass = NSVisualEffectView()
+    private let foreground = NSView()
     private let titleLabel = NSTextField(labelWithString: "Loupe")
     private let folderLabel = NSTextField(labelWithString: "")
     let positionButton = NSButton(title: "—", target: nil, action: nil)
@@ -74,15 +77,32 @@ struct ViewerStatusChoices {
         // NSToolbar owns this view's frame. A self-width constraint becomes its fitting minimum on macOS 26.
         translatesAutoresizingMaskIntoConstraints = false
         appearance = NSAppearance(named: .darkAqua)
+        glass.material = .hudWindow
+        glass.blendingMode = .withinWindow
+        glass.state = .active
+        glass.wantsLayer = true
+        glass.layer?.cornerRadius = 12
+        glass.layer?.cornerCurve = .continuous
+        glass.layer?.masksToBounds = true
+        glass.layer?.borderWidth = 0.5
+        glass.layer?.borderColor = ProCameraStyle.separator.cgColor
         glass.frame = bounds
         glass.autoresizingMask = [.width, .height]
         addSubview(glass)
+        // Keep controls out of the effect subtree during native toolbar reparenting.
+        foreground.wantsLayer = true
+        foreground.layer?.cornerRadius = 12
+        foreground.layer?.cornerCurve = .continuous
+        foreground.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.35).cgColor
+        foreground.frame = glass.frame
+        foreground.autoresizingMask = [.width, .height]
+        addSubview(foreground, positioned: .above, relativeTo: glass)
         for label in [titleLabel, folderLabel, noExposure, profileLabel, groupLabel] + exposureLabels {
             label.font = .systemFont(ofSize: 11)
             label.textColor = ProCameraStyle.primary
             label.lineBreakMode = .byTruncatingMiddle
             label.maximumNumberOfLines = 1
-            glass.contentView.addSubview(label)
+            foreground.addSubview(label)
         }
         titleLabel.font = .systemFont(ofSize: 12, weight: .medium)
         for label in [folderLabel, noExposure, profileLabel, groupLabel] { label.textColor = ProCameraStyle.secondary }
@@ -106,12 +126,12 @@ struct ViewerStatusChoices {
         for divider in dividers {
             divider.wantsLayer = true
             divider.layer?.backgroundColor = ProCameraStyle.separator.withAlphaComponent(0.14).cgColor
-            glass.contentView.addSubview(divider)
+            foreground.addSubview(divider)
         }
         progress.wantsLayer = true
         progress.layer?.backgroundColor = ProCameraStyle.secondary.cgColor
-        glass.contentView.addSubview(progress)
-        glass.contentView.addSubview(cutClock)
+        foreground.addSubview(progress)
+        foreground.addSubview(cutClock)
         heightAnchor.constraint(equalToConstant: Self.height).isActive = true
         toolTip = "Current photo, EXIF and zoom controls"
     }
@@ -137,7 +157,7 @@ struct ViewerStatusChoices {
             button.image = Icons.symbol(symbol, pointSize: 11, description: label)
             button.imagePosition = .imageOnly
         }
-        glass.contentView.addSubview(button)
+        foreground.addSubview(button)
     }
 
     override func viewDidMoveToWindow() {
@@ -201,7 +221,7 @@ struct ViewerStatusChoices {
             case .fill: "Fill"
             default: nil
             }
-            percentTitle = percent
+            percentTitle = new.upscale?.indicator ?? percent
             let auto = zoom.mode == .off ? nil : zoom.mode == .frame ? "Auto" : "Pan"
             zoomTitle = [auto, preset, percent, new.upscale?.indicator].compactMap { $0 }.joined(separator: " · ")
             profileButton.toolTip = "Profile: " + zoom.profile
@@ -209,8 +229,8 @@ struct ViewerStatusChoices {
             groupButton.toolTip = "Group: " + zoom.group
             groupButton.setAccessibilityLabel("Subject group: " + zoom.group)
         } else {
-            percentTitle = "—"
-            zoomTitle = "—"
+            percentTitle = new.upscale?.indicator ?? "—"
+            zoomTitle = percentTitle
             set(profileButton, "—"); set(groupButton, "—")
             profileButton.toolTip = "SmartZoom profile"
             profileButton.setAccessibilityLabel("SmartZoom profile")
@@ -290,6 +310,7 @@ struct ViewerStatusChoices {
             folderLabel.toolTip = director.hint
         }
         glass.frame = NSRect(x: 0, y: 0, width: width, height: Self.height)
+        foreground.frame = glass.frame
         for label in exposureLabels { label.isHidden = exposure?.parts.isEmpty != false || label.stringValue.isEmpty }
         noExposure.isHidden = exposure?.parts.isEmpty == false
         if width < 550 || zoomDetails?.mode ?? .off == .off { layoutCompact(width: width); return }
@@ -306,7 +327,7 @@ struct ViewerStatusChoices {
             divider.frame = backingAlignedRect(NSRect(x: x, y: 4, width: 1, height: Self.height - 8), options: .alignAllEdgesNearest)
         }
         let top = Self.top, bottom = Self.bottom, row = Self.row
-        // ChromeGlass's content is unflipped. Both rows are placed explicitly in its coordinates.
+        // The foreground is unflipped. Both rows are placed explicitly in its coordinates.
         compactInfo.isHidden = true
         folderLabel.isHidden = false
         let positionWidth = positionWidth

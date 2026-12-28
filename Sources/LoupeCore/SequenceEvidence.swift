@@ -40,21 +40,16 @@ package enum SequenceEvidence {
 
     // Read a whole folder in natural order even when every preview was already classified.
     @concurrent static func changes(path:String,seed:Int64,setup:DetectorSetup) async throws -> [Change] {
+        let files = try await ThumbnailStore.missingPreviews(path, seed:seed, providers:[], classify:false, includeAnalyzed:true)
+        return try await changes(path:path, files:files, setup:setup)
+    }
+
+    @concurrent static func changes(path:String,files:[ThumbnailStore.File],setup:DetectorSetup) async throws -> [Change] {
+        guard let catalog = files.first?.catalog else { return [] }
         let rules = await CameraAction.rules.value
         let db = try SQLiteConnection(path:path,pragmas:[],readOnly:true)
         let index = SubjectIndex(db)
         let framing = DetectorFraming(setup)
-        var files = [(id:Int64,size:Int64,modified:Double,name:String)]()
-        var catalog = ""
-        try db.query("SELECT value FROM meta WHERE key='catalog_id'",[]) { catalog = $0.text(0) }
-        try db.query("SELECT id,size,mtime,name FROM files WHERE folder=(SELECT folder FROM files WHERE id=?)",[.int(seed)]) { row in
-            try Task.checkCancellation()
-            let name = row.text(3)
-            if Playlist.imageExtensions.contains((name as NSString).pathExtension.lowercased()) {
-                files.append((row.int(0),row.int(1),row.double(2),name))
-            }
-        }
-        files.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         var saved = [Int64:[String:Double]](), next = saved
         var confidence = Array(repeating:0.0,count:files.count)
         for start in stride(from:0,to:files.count,by:32) {

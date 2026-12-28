@@ -69,7 +69,11 @@ import UniformTypeIdentifiers
     private weak var shownCompanionUpscale: TiledImage?
     private var companionAtFit = false
     private var companionPrefersUpscale = false
+    private weak var shownLeadUpscale: TiledImage?
     var upscaleStatus: ImageStatus.Upscale? {
+        if contextOwner != nil {
+            return neuralUpscale.imageStatus(displaying: shownLeadUpscale, orientation: neuralUpscale.leadOrientation)
+        }
         let displayed = showedUpscaleAtFit || showedNeuralUpscale
         return neuralUpscale.imageStatus(displaying: displayed ? shownUpscaleImage : nil,
                                          orientation: session.drawOrientation)
@@ -381,11 +385,10 @@ import UniformTypeIdentifiers
     var montageOptions = MontageOptions.load(from: Settings.effectPreferences) {
         didSet {
             guard oldValue != montageOptions else { return }
-            if oldValue.context != montageOptions.context {
-                eventIndex.reset()
-                contextCanvas?.profileChanged()
-            }
-            contextCanvas?.update(montageOptions)
+            if oldValue.flow != montageOptions.flow { singlePlayback = nil }
+            let profileChanged = oldValue.context != montageOptions.context
+            if profileChanged { eventIndex.reset() }
+            contextCanvas?.update(montageOptions,profileChanged:profileChanged)
             session.smartZoomMagnification = montageOptions.tuning.zoom
             session.cameraContextEnabled = montageOptions.context
             if oldValue.tuning != montageOptions.tuning && !usesMontage {
@@ -624,6 +627,7 @@ import UniformTypeIdentifiers
     func nextMontage() {
         guard contextCinemaEnabled else { regenerateLayout(); return }
         if let contextCanvas { contextCanvas.newLayout(); return }
+        rememberSinglePlayback(true)
         playMontage(advance: true)
     }
 
@@ -634,6 +638,7 @@ import UniformTypeIdentifiers
             onSmartZoomChanged?()
             return
         }
+        rememberSinglePlayback(!cameraPlaying)
         if !usesMontage && cinemaEnabled {
             if cinematic.visit != nil { cancelCinematicRoute(); sessionDidChange() }
             else { previewCinematicRoute() }
@@ -651,7 +656,8 @@ import UniformTypeIdentifiers
         explicitMontage = url
         sessionDidChange()
         if advance || !montage.timeline { montage.rebuild(play: true, advance: advance) }
-        else if !session.hasPhotoTransition { montage.resume() }
+        else if session.hasPhotoTransition { montage.pending = true }
+        else { montage.resume() }
         sessionDidChange()
     }
 
@@ -689,19 +695,13 @@ import UniformTypeIdentifiers
 
     private var lastSingleIndex: Int?
     private var singleTravel: CGFloat = 0
-    // Consumed when the newly requested photo reaches the montage, even if
-    // its texture arrives after the wheel event has returned.
-    private var singleWheelOrigin:URL?
-    private var wheelControlsSingle:Bool {
-        directorEnabled && contextSettings.mode == 0 &&
-        session.smartZoom.mode != .off && usesMontage
+    // A photo owns its flight. Only an explicit transport action changes the
+    // choice for subsequent Single photos. nil follows the camera/Flow profile.
+    private var singlePlayback: Bool?
+    private func rememberSinglePlayback(_ play: Bool) {
+        if directorEnabled && contextSettings.mode == 0 { singlePlayback = play }
     }
-    private func beginSingleWheelStep(continuous: Bool = false) {
-        guard wheelControlsSingle else { return }
-        singleWheelOrigin = session.playlist?.current
-        montage.pause()
-        if continuous { renderLoop.endContextTransition() }
-    }
+    private var automaticCinemaEnabled: Bool { cinemaEnabled && singlePlayback != false }
 
     func singleCaption(_ sample: MontageReadout) -> DirectorCaption? {
         guard directorEnabled, contextSettings.mode == 0, session.entry?.url == session.playlist?.current,
@@ -760,20 +760,18 @@ import UniformTypeIdentifiers
             panelPan = nil
             if panelCoast != nil { stopInertiaLink() }
         }
+        if montage.owner == nil, directorEnabled, contextSettings.mode == 0,
+           let list = session.playlist, list.current == visit.url, eventIndex.deferComposition(list) { return }
         montageVisit = visit
         let url = visit.url
         montage.configure(url: url, view: view, smart: session.smartZoom.mode != .off, options: activeMontageOptions,
-                          camera: cinematicConfiguration,
+                          camera: cinematicConfiguration, singlePlayback: singlePlayback,
                           detail: directorEnabled && contextSettings.mode == 0 ? contextSettings.detail : nil,
                           coverage: contextSettings.mode == 0 ? contextSettings.coverage : nil,
                           guardLimit:detailLimit, quality: singleEvent?.1.quality, foreground:singleEvent?.1.instances,
                           nativeLosses: contextSettings.mode == 0 && directorEnabled
                               ? session.playlist.map { eventIndex.singleQuality($0,cache:session.cache) } ?? [] : [],
                           boxes: { session.subjectBoxes(url) }, analyze: montageScene)
-        if let origin = singleWheelOrigin, origin != url, session.playlist?.current == url {
-            singleWheelOrigin = nil
-            if montage.pending { montage.pause() }
-        }
         if let list = session.playlist, list.current == url, !montage.singleFrames.isEmpty {
             if lastSingleIndex == list.index+1 { _ = montage.stepSingle(montage.singleFrames.count-1) }
             lastSingleIndex = list.index
@@ -801,6 +799,7 @@ import UniformTypeIdentifiers
     var cinematicConfiguration = CinematicController.Configuration() {
         didSet {
             if cinematicConfiguration != oldValue {
+                if cinematicConfiguration.enabled != oldValue.enabled { singlePlayback = nil }
                 cancelCinematicRoute()
                 if cinematicConfiguration.emphasis != oldValue.emphasis ||
                    cinematicConfiguration.maximumFitScale != oldValue.maximumFitScale ||
@@ -858,6 +857,7 @@ import UniformTypeIdentifiers
         contextSettings = directorEnabled ? ContextSettings.load(from: Settings.effectPreferences) : ContextSettings()
         pendingContextRestore = directorEnabled
         lastContextMode = directorEnabled ? ContextSettings.preferredMode(in: Settings.effectPreferences) : 0
+        returnContextMode = directorEnabled ? ContextSettings.lastDirectorMode(in:Settings.effectPreferences) : 0
         self.session = session
         super.init(frame: .zero)
         session.smartZoomMagnification = montageOptions.tuning.zoom
@@ -902,7 +902,7 @@ import UniformTypeIdentifiers
             }
         }
         session.onCinematicArrival = { [weak self] visit, fit, boxes, arrival in
-            guard let self, !usesMontage, cinemaEnabled, canRouteCinematic else { return false }
+            guard let self, !usesMontage, automaticCinemaEnabled, canRouteCinematic else { return false }
             beginCinematic(visit, fit: fit, boxes: boxes, afterBurst: arrival == .afterBurst)
             return true
         }
@@ -1001,6 +1001,7 @@ import UniformTypeIdentifiers
 
     var onContextPreference: (() -> Void)?
     private var lastContextMode: Int
+    private var returnContextMode: Int
 
     func syncContextPreferences() {
         guard directorEnabled else { return }
@@ -1092,7 +1093,7 @@ import UniformTypeIdentifiers
 
     private var singleEvent: (SequenceLabPlan.Event,SequenceLabPlan.Shot)? {
         guard let list = session.playlist, list.listingID == eventIndex.listingID, let snapshot = eventIndex.snapshot,
-              let shot = snapshot.shot(list.index+1), shot.url == list.current,
+              let shot = eventIndex.shot(list.index+1), shot.url == list.current,
               let event = snapshot.plan.events[shot.gridNumber] else { return nil }
         return (event,shot)
     }
@@ -1135,7 +1136,7 @@ import UniformTypeIdentifiers
         let setup = session.zoomRules(urls[0]).detector == nil ? nil : Settings.shared.config.detectorSetup
         let registration = session.catalogRegistration
         previewTask = Task(priority:.utility) { [weak self] in
-            await registration?.value
+            guard await registration?.wait() != false else { return }
             guard !Task.isCancelled else { return }
             let unique = Array(Set(urls))
             // Do not wait for all catalog boxes to reveal already available masks.
@@ -1164,7 +1165,7 @@ import UniformTypeIdentifiers
         guard let url = session.entry?.url, session.appliesOrientation else { return nil }
         loadPreviewMasks([url])
         guard let list = session.playlist, list.listingID == eventIndex.listingID,
-              let shot = eventIndex.snapshot?.shot(list.index+1), shot.url == url else { return previewMasks[url] }
+              let shot = eventIndex.shot(list.index+1), shot.url == url else { return previewMasks[url] }
         return shot.instances ?? previewMasks[url]
     }
 
@@ -1218,6 +1219,14 @@ import UniformTypeIdentifiers
         renderLoop.endContextTransition()
     }
 
+    func upscaleDidChange() {
+        if let canvas = contextCanvas, canvas.presented {
+            canvas.refreshTextures()
+        } else {
+            sessionDidChange()
+        }
+    }
+
     func presentContext(_ canvas: SequenceLab, frame: MontageFrame, images: [TiledImage], urls:[URL],
                         owner: URL, direction: Int, animated: Bool, phrase:PhraseRequest? = nil) {
         guard canvas === contextCanvas, !didTearDown, let image = images.first,
@@ -1262,7 +1271,28 @@ import UniformTypeIdentifiers
             subjectOverlayView.showMontage(frame,supplemental:supplemental,maskStates:states)
         }
         var pages = RenderPages(first:page,montage:frame)
-        pages.montageImages = images
+        let scale = canvas.leadScale(owner, frame: frame)
+        let enhanced = neuralUpscale.updateLead(owner, stamp: session.playlist?.stamps[owner],
+            anchor: session.entry, cache: session.cache, scale: scale ?? 0,
+            visible: permitsUpscale && visibleForUpscale && !session.isScrubbing && scale != nil,
+            active: activeForUpscale)
+        var sources = images
+        shownLeadUpscale = nil
+        if let enhanced {
+            for i in sources.indices where urls[i] == owner && canvas.hasWholeSource(i, tile: frame.panels[i])
+                && enhanced.colorSpace == sources[i].colorSpace {
+                sources[i] = enhanced
+                if neuralUpscale.leadOrientation != .up {
+                    if pages.montageOrientations == nil {
+                        pages.montageOrientations = Array(repeating: .up, count: sources.count)
+                    }
+                    pages.montageOrientations?[i] = neuralUpscale.leadOrientation
+                }
+                shownLeadUpscale = enhanced
+            }
+        }
+        pages.first.image = sources.first
+        pages.montageImages = sources
         let now = CACurrentMediaTime()
         contextColors = urls.map { url in
             .next(shown:contextColors.first { $0.url == url },url:url,cube:session.colorCube(for:url),
@@ -1270,7 +1300,7 @@ import UniformTypeIdentifiers
         }
         pages.montageColors = contextColors
         var config = photoTransitionConfiguration
-        if let duration = canvas.ringDurationMS { config.durationMS = min(config.durationMS, duration) }
+        if let duration = canvas.stepDurationMS { config.durationMS = min(config.durationMS, duration) }
         var transition: PhotoTransitionIntent?
         if animated, let previous = contextOwner, config.style != .instant, config.durationMS > 0,
            !reducePhotoMotion {
@@ -1286,17 +1316,35 @@ import UniformTypeIdentifiers
         submittedPanels = (urls,frame.panels)
         contextOwner = owner
         shownTransform = nil
-        renderLoop.update(pages:pages,transform:view,photoOwner:owner,replacing:transition,phrase:request)
+        renderLoop.update(pages:pages,transform:view,photoOwner:owner,replacing:transition,phrase:request,
+                          cutContext:animated && canvas.stepDurationMS == 0)
     }
 
     private var pendingContextRestore: Bool
 
-    func setPhotoContext(_ index: Int, remember:Bool = true) {
+    @discardableResult
+    func toggleDirector() -> Bool {
+        guard directorEnabled, let current = session.playlist?.current,
+              Playlist.imageExtensions.contains(current.pathExtension.lowercased()) else { return false }
+        stopTimeScrub()
+        holdSmartZoomView()
+        if contextSettings.isClassic {
+            setPhotoContext(returnContextMode, remember:false)
+            if returnContextMode == 0, session.smartZoom.mode != .off { frameSubjectNow() }
+        } else {
+            returnContextMode = contextSettings.mode
+            setPhotoContext(ContextSettings.classic, remember:false, plain:true)
+        }
+        return true
+    }
+
+    func setPhotoContext(_ index: Int, remember:Bool = true, plain:Bool = false) {
         guard directorEnabled else { return }
         // Closing the last photo or temporarily leaving for another media
         // type must not consume the preference for the next photo.
         pendingContextRestore = session.playlist == nil ||
             (!remember && session.playlist.map { !Playlist.imageExtensions.contains($0.current.pathExtension.lowercased()) } == true)
+        if remember && index != ContextSettings.classic { returnContextMode = index }
         if remember {
             lastContextMode = index
             ContextSettings.rememberMode(index,in:Settings.effectPreferences)
@@ -1304,7 +1352,7 @@ import UniformTypeIdentifiers
         }
         resetContinuousZoom()
         lastSingleIndex = nil
-        singleWheelOrigin = nil
+        singlePlayback = nil
         singleTravel = 0
         endRMBZoom()
         panelPan = nil
@@ -1318,6 +1366,7 @@ import UniformTypeIdentifiers
         renderLoop.cancelPhotoTransition(generation:contextGeneration)
         shownTransform = nil
         contextSettings.mode = session.playlist == nil && index != ContextSettings.classic ? 0 : index
+        session.setPlainPhoto(contextSettings.isClassic && (plain || session.plainPhoto))
         refreshPhotoTransitionCapture()
         publishContext(nil)
         if contextSettings.isClassic {
@@ -1366,6 +1415,7 @@ import UniformTypeIdentifiers
             if let list = session.playlist, session.smartZoom.mode != .off,
                list.current.isFileURL, session.entry?.url == list.current, window?.isVisible == true {
                 if eventIndex.needsPreparation(list) { eventIndex.prepare(list,viewer:self) }
+                eventIndex.focus(list,viewer:self)
             } else if session.playlist?.listingID != eventIndex.listingID { eventIndex.reset() }
         }
         contextCanvas?.sync(session.playlist)
@@ -1413,7 +1463,9 @@ import UniformTypeIdentifiers
         }
         let movie = session.entry?.info?.typeIdentifier == UTType.movie.identifier
         let upscaleVisible = permitsUpscale && visibleForUpscale && !session.isScrubbing
-        let primaryScale = session.drawnPage(session.entry?.url)?.scale ?? session.transform.drawnScale
+        let panelScale = montage.owner == session.entry?.url && !contextSettings.isClassic
+            ? montage.frame?.panels.compactMap { $0.projectedScale(session.transform.imageSize) }.max() : nil
+        let primaryScale = panelScale ?? session.drawnPage(session.entry?.url)?.scale ?? session.transform.drawnScale
         let enhanced = neuralUpscale.update(entry: session.entry, current: session.playlist?.current,
                                             scale: primaryScale, visible: upscaleVisible,
                                             active: activeForUpscale, excluded: movie)
@@ -1818,7 +1870,7 @@ import UniformTypeIdentifiers
                 let step = singleTravel > 0 ? 1 : -1
                 singleTravel.formTruncatingRemainder(dividingBy:55)
                 if !stepSingle(step) {
-                    _ = session.go(by:step) { beginSingleWheelStep(continuous:true); cancelCinematicRoute() }
+                    _ = session.go(by:step) { renderLoop.endContextTransition(); cancelCinematicRoute() }
                 }
             }
             return
@@ -1902,7 +1954,7 @@ import UniformTypeIdentifiers
 
     func wheelStep(down: Bool, at timestamp: TimeInterval, repeated: Bool = false) {
         if let contextCanvas {
-            contextCanvas.step(down ? 1 : -1, manual:true)
+            contextCanvas.discreteStep(down ? 1 : -1, at:timestamp, repeated:repeated)
             return
         }
         let fresh = EndBump.isFreshNotch(at: timestamp, previous: lastWheelNotch)
@@ -1942,7 +1994,6 @@ import UniformTypeIdentifiers
         let motion = photoStep(gated ? .wheel : .ring, at: timestamp, repeated: repeated, direction: step)
         let wait = Settings.shared.config.wheelStep
         let moved = session.go(by: step, wait: wait, transition: motion.transition, cinematic: motion.cinematic) {
-            beginSingleWheelStep()
             invalidateSmartZoomRequest()
             stopInertiaAtZoomTarget()
         }
@@ -2031,7 +2082,7 @@ import UniformTypeIdentifiers
         let wantsTransition = config.style != .instant && config.durationMS > 0
         // The outgoing media, focus and viewport govern transition capture only.
         // The incoming visit checks its own eligibility in onCinematicArrival.
-        let wantsCamera = !usesMontage && cinemaEnabled
+        let wantsCamera = !usesMontage && automaticCinemaEnabled
         guard wantsTransition || wantsCamera else { return .init() }
         // Evaluate against a copy. Only a successful change of file commits
         // this proposal, so a dropped event or a folder edge cannot extend a burst.
@@ -2112,7 +2163,7 @@ import UniformTypeIdentifiers
     }
 
     func beginCinematicAfterGridOpening(_ url: URL) {
-        guard !usesMontage, cinemaEnabled, !reducePhotoMotion, canPreviewCinematicRoute,
+        guard !usesMontage, automaticCinemaEnabled, !reducePhotoMotion, canPreviewCinematicRoute,
               let visit = session.cinematicVisit, visit.url == url, !isCinematicRouteInProgress else { return }
         // Continue from the displayed transform. Never reset a zoomed landing to Fit.
         let landing = session.transform
@@ -3911,6 +3962,7 @@ import UniformTypeIdentifiers
             guard !chorded, drag.url == montage.owner else { return }
             if drag.axis == nil && !clicked { return }
             if clicked && cinemaEnabled {
+                rememberSinglePlayback(!rightPressWasPlaying)
                 guard !rightPressWasPlaying, canRoutePhotoTransition, !reducePhotoMotion else { return }
                 if montage.timeline {
                     montage.resume()
@@ -3922,6 +3974,7 @@ import UniformTypeIdentifiers
             if contextCinemaEnabled && drag.axis != .zoom && montage.timeline && canRoutePhotoTransition {
                 guard !reducePhotoMotion else { return }
                 let coast = Settings.shared.config.rmbZoomInertia && event.timestamp - drag.timestamp < 0.09
+                rememberSinglePlayback(true)
                 montage.resume(velocity: coast ? drag.speed : 1)
                 sessionDidChange()
                 onSmartZoomChanged?()
@@ -3938,7 +3991,8 @@ import UniformTypeIdentifiers
             let point = viewPoint(event)
             clickAction = max(abs(point.x - press.x), abs(point.y - press.y)) < RMBZoom.clickSlopPoints * backing
                 ? (cinemaEnabled ? { [weak self] _ in
-                    guard let self, !rightPressWasPlaying, canRoutePhotoTransition, !reducePhotoMotion else { return }
+                    guard let self, canRoutePhotoTransition, !reducePhotoMotion else { return }
+                    if rightPressWasPlaying { rememberSinglePlayback(false); return }
                     toggleMontagePlayback()
                 } : onRightClick) : nil
         } else {
@@ -4295,11 +4349,11 @@ import UniformTypeIdentifiers
         if Self.zoomCommands.contains(action) { session.noteManualZoom(); invalidateSmartZoomRequest(); session.subjectZoom = false; subjectZoomPress = nil }
         switch action {
         case .toggleNeuralUpscale:
-            guard permitsUpscale, session.image != nil else { return false }
+            guard permitsUpscale, session.image != nil || contextOwner != nil else { return false }
             neuralUpscale.setEnabled(!neuralUpscale.isEnabled)
             return true
         case .toggleUpscaleOriginal:
-            guard permitsUpscale, session.image != nil else { return false }
+            guard permitsUpscale, session.image != nil || contextOwner != nil else { return false }
             neuralUpscale.setShowsOriginal(!neuralUpscale.showsOriginal)
             return true
         case .saveNeuralUpscale:
@@ -4311,6 +4365,7 @@ import UniformTypeIdentifiers
         case .showFramingFeedback: showFramingFeedbackMenu(); return true
         case .confirmDetail, .confirmOverview, .confirmDetailAndNext, .confirmOverviewAndNext,
              .undoFramingFeedback, .compareFraming, .toggleFramingIntent: return onZoomKey?(action) ?? false
+        case .toggleDirector: return toggleDirector()
         case .zoomSubject, .toggleStepZoom, .toggleSmartZoom, .manualZoom: return onZoomKey?(action) ?? false
         case .cycleStepPan, .saveStepPan, .cycleZoomAnchor, .saveZoomAnchor, .toggleZoomSet, .cycleSubjectTarget,
              .cycleDetectorMode, .saveDetectorSize:
@@ -4792,7 +4847,7 @@ import UniformTypeIdentifiers
     private func keyStep(_ what: String, by step: Int, now: TimeInterval, fresh: Bool?,
                          motion: PhotoStepMotion, longImageStep: LongImageController.FileStep? = nil,
                          endFeedback: Bool = true) {
-        if let contextCanvas { contextCanvas.step(step); return }
+        if let contextCanvas { contextCanvas.discreteStep(step,at:now,repeated:fresh == false); return }
         if abs(step) == 1 && stepSingle(step) { return }
         let waited = keyGate.pending
         guard keyGate.request(now: now) else {
@@ -4933,4 +4988,12 @@ final class DisplayLinkTarget: NSObject {
     init(_ handler: @escaping (CADisplayLink) -> Void?) { self.handler = handler }
     /// A nil result means the view is gone: the link has nothing left to drive.
     @objc func tick(_ link: CADisplayLink) { if handler(link) == nil { link.invalidate() } }
+}
+
+extension MontageTile {
+    func projectedScale(_ size: CGSize) -> CGFloat? {
+        guard source.width > 0, source.height > 0, size.width > 0, size.height > 0 else { return nil }
+        let scale = max(rect.width / (source.width * size.width), rect.height / (source.height * size.height))
+        return scale.isFinite && scale > 0 ? scale : nil
+    }
 }

@@ -223,9 +223,20 @@ import UniformTypeIdentifiers
     }
     private var toolbarVisibility: ViewerToolbarVisibility {
         if autoPanHidesPanels {
-            return ViewerToolbarVisibility(isFullScreen ? .fullScreen(enabled:false,tabsPinToolbar:false)
-                                                        : .windowed(enabled:false),pinOverride:nil)
+            // Leave the native sliding host installed. Toggling isVisible during
+            // a full-screen reveal can strand its glass halfway through the fade.
+            if isFullScreen {
+                return ViewerToolbarVisibility(.fullScreen(enabled: preferredToolbarVisibility.wanted,
+                                                          tabsPinToolbar: false), pinOverride: false)
+            }
+            return ViewerToolbarVisibility(.windowed(enabled: false), pinOverride: nil)
         }
+        return preferredToolbarVisibility
+    }
+
+    // Temporary panel suppression during pan must not change the status choice
+    // or make a pinned toolbar look unpinned to the Image Status command.
+    private var preferredToolbarVisibility: ViewerToolbarVisibility {
         guard isFullScreen else { return windowedToolbarVisibility }
         return fullScreenToolbarVisibility(pinOverride: fullScreenToolbarPin)
     }
@@ -483,7 +494,11 @@ import UniformTypeIdentifiers
             viewerToolbar.onContext = { [weak self] index in
                 guard let self else { return }
                 pausePhotoShowForInput()
-                viewerView.setPhotoContext(index)
+                if index == ContextSettings.classic {
+                    viewerView.toggleDirector()
+                } else {
+                    viewerView.setPhotoContext(index)
+                }
             }
             viewerView.contextChanged = { [weak self] _ in
                 self?.refreshDirectorToolbar()
@@ -519,6 +534,7 @@ import UniformTypeIdentifiers
         windowToolbarController.toolbar.isVisible = toolbarWasWanted
 
         session.onChange = { [weak self] in self?.sessionDidChange() }
+        session.onContextLeadSelection = { [weak self] url in self?.autoPhoto = url }
         session.onMotionFrame = { [weak self] in self?.motionFrameDidChange() }
         session.onFolderMembershipChange = { [weak self] folder in
             guard let self else { return }
@@ -533,7 +549,7 @@ import UniformTypeIdentifiers
         viewerView.neuralUpscale.folderSettings = folderSettings
         viewerView.neuralUpscale.onChange = { [weak self] in
             guard let self, !isClosed else { return }
-            viewerView.sessionDidChange()
+            viewerView.upscaleDidChange()
             updateStatus()
         }
         session.onSourceStep = { [weak self] step, atBoundary in
@@ -2393,7 +2409,11 @@ import UniformTypeIdentifiers
     #endif
 
     private func suspendTrackball(forget: Bool = false) {
-        if forget { requestedBall = nil; automaticBall = false }
+        if forget {
+            requestedBall = nil
+            automaticBall = false
+            autoPhoto = session.playlist?.current
+        }
         ballHeld = false
         embeddedPlayback?.endBallScrub()
         viewerView.cancelTrackballFrames()
@@ -2416,6 +2436,14 @@ import UniformTypeIdentifiers
         }
     }
 
+    private var pointerInToolbar: Bool {
+        guard let window, window.toolbar?.isVisible == true else { return false }
+        let point = window.mouseLocationOutsideOfEventStream
+        if point.y >= window.contentLayoutRect.maxY { return true }
+        // Full-screen toolbars can slide over the content without resizing it.
+        return viewerToolbar.pointerOverStatusRow
+    }
+
     func refreshTrackball() {
         guard canCaptureTrackball else {
             if ball.isActive && !canReceiveTrackball { suspendTrackball() }
@@ -2429,6 +2457,13 @@ import UniformTypeIdentifiers
         }
         if ball.isActive { updateBallPanels(); return }
         guard let source = requestedBall else { return }
+        // Do not freeze the pointer on the native toolbar, including when
+        // resuming a suspended capture after an interaction with a sheet.
+        if automaticBall && pointerInToolbar {
+            requestedBall = nil
+            automaticBall = false
+            return
+        }
         viewerView.cancelTrackballFrames()
         ball.profile = profile
         ball.onOtherMouse = { [weak self] in self?.suspendTrackball(forget:true) }
@@ -2513,7 +2548,7 @@ import UniformTypeIdentifiers
             viewerView.stopTimeScrub()
             viewerView.toggleMontagePlayback()
         case "autoUp", "autoDown", "vibranceUp", "vibranceDown", "toggleAutoColor", "toggleVibrance",
-             "toggleSmartZoom", "toggleFitActual", "cycleStats", "toggleInfoPanel":
+             "toggleDirector", "toggleSmartZoom", "toggleFitActual", "cycleStats", "toggleInfoPanel":
             _ = controlSurfaceReply(request)
         default: break
         }
@@ -2522,7 +2557,7 @@ import UniformTypeIdentifiers
     func controlSurfaceReply(_ request: String) -> [String: String] {
         guard !isShowingHome, !isShowingComparison, session.playlist != nil else { return ["status": "No photo"] }
         let allowed: Set<KeyAction> = [.previous, .next, .toggleAutoColor, .toggleVibrance, .zoomIn, .zoomOut,
-            .toggleFitActual, .toggleSmartZoom, .cycleDetectorMode, .toggleSpread, .toggleInfoPanel,
+            .toggleFitActual, .toggleSmartZoom, .toggleDirector, .cycleDetectorMode, .toggleSpread, .toggleInfoPanel,
             .toggleStrip, .cycleStats, .toggleFullScreen, .previousDetectorMode, .fitWidth, .fill,
             .toggleKeepZoom, .toggleSubjects, .toggleGrain, .toggleDeband]
         switch request {
@@ -4891,6 +4926,7 @@ import UniformTypeIdentifiers
            let i = report.leadIndex, let list = session.playlist, list.files.indices.contains(i), list.files[i] == owner {
             status.showLead(owner,index:i,count:list.files.count,counted:session.folderCounted,
                             size:report.leadSize,metadata:session.photoFacts[owner],bytes:list.stamps[owner]?.size)
+            status.upscale = viewerView.upscaleStatus
             status.zoomDetails?.group = report.caption?.theme ?? "—"
             askPhotoFacts(owner)
         }
@@ -5406,8 +5442,7 @@ import UniformTypeIdentifiers
         }
         effectiveConfig = config
         if autoChanged {
-            autoPhoto = nil
-            if config.trackballPanAuto { refreshTrackball() }
+            if config.trackballPanAuto { autoPhoto = nil; refreshTrackball() }
             else { suspendTrackball(forget:true) }
         }
         if keepZoomChanged, !changingFolder { session.rebaseManualZoom(keeping: config.keepZoomPosition) }
@@ -5432,7 +5467,7 @@ import UniformTypeIdentifiers
             viewerView.holdSmartZoomView(); subjectsAsked = nil; subjects.keepOnly([])
             viewerView.subjectOverlayView.analysisChanged()
         }
-        let smartZoomEffect = session.smartZoom.select(config.smartZoomMode)
+        let smartZoomEffect = session.applyZoomMode(config.smartZoomMode)
         if !viewerView.contextCinemaEnabled && viewerView.cameraPlaying { viewerView.cancelCinematicRoute() }
         if smartZoomEffect != .none { viewerView.holdSmartZoomView() }
         if session.smartZoom.mode == .off && !requestsSubjectPanAnalysis && !montageNeedsAnalysis { subjects.keepOnly([]); subjectsAsked = nil }
@@ -5663,7 +5698,7 @@ import UniformTypeIdentifiers
     /// `I` and View › Image Status: windowed hidden ↔ compact, fullscreen hidden ↔ shown.
     private func toggleStats() {
         trackpadStatusOverride = nil
-        if viewerToolbarPinned {
+        if preferredToolbarVisibility.pinned {
             toolbarPinnedOverride = false
             if isFullScreen { fullScreenStatus = true } else { statsMode = .compact }
             applyFullScreenToolbar()
@@ -6352,11 +6387,13 @@ import UniformTypeIdentifiers
     /// full screen at the window's top edge (the system's toolbar slides over it there). The picture always fills what is
     /// left of the toolbar.
     private func applyStatsLayout() {
-        let visible = !autoPanHidesPanels && (trackpadStatusOverride ?? toolbarVisibility.showsStatus(
+        // The native toolbar may still be visible until applyToolbarVisibility below.
+        let toolbarVisible = autoPanHidesPanels ? false : window?.toolbar?.isVisible
+        let visible = trackpadStatusOverride ?? preferredToolbarVisibility.showsStatus(
             requested: isFullScreen ? fullScreenStatus : statsMode != .hidden,
-            toolbarVisible: isFullScreen ? nil : window?.toolbar?.isVisible,
+            toolbarVisible: isFullScreen ? nil : toolbarVisible,
             toolbarArriving: isExitingFullScreen && windowedToolbarWanted,
-            allowsTogether: Settings.shared.config.statsBarWithToolbar))
+            allowsTogether: Settings.shared.config.statsBarWithToolbar)
         statsBar.isHidden = !visible
         guard !isClosed else { return }
         applyToolbarVisibility()
@@ -7018,6 +7055,7 @@ import UniformTypeIdentifiers
     }
 
     private func setSmartZoomMode(_ mode: SmartZoomMode, play: Bool = false) {
+        if session.plainPhoto { session.setPlainPhoto(false) }
         let same = session.smartZoom.mode == mode
         if mode != .off, let profile = effectiveConfig.selectedCameraProfile {
             if profile.camera["smart-zoom"] == mode.rawValue {
@@ -7309,10 +7347,12 @@ import UniformTypeIdentifiers
         viewerToolbar.dismissNumbers()
         pausePhotoShowForInput()
         let chain = ZoomRules(config:effectiveConfig,editingProfile:true).chain
-        let keys = Set(chain.flatMap(\.parts).map(\.rawValue)).union(viewerView.directionSubjects)
-            .union(active.priorities.keys).union([SubjectKind.face.rawValue]).sorted()
-        let editor = DirectorEditor(viewerView.contextSettings,keys:keys,chain:chain.map(\.rawValue),
-                                    review:viewerView.directionReview,
+        let subjects = viewerView.directionSubjects
+        let editor = DirectorEditor(viewerView.contextSettings,
+            keys:Set(chain.flatMap(\.parts).map(\.rawValue)).union(subjects)
+                .union(active.priorities.keys).union([SubjectKind.face.rawValue]).sorted(),
+            chain:chain.map(\.rawValue),
+            review:viewerView.directionReview,
             allowsInserts:viewerView.montageOptions.panels <= 1 && viewerView.montageOptions.addsCloseUps) { [weak self] settings in
             self?.viewerView.configureContext(settings)
         }

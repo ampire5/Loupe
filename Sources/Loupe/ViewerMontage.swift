@@ -764,7 +764,8 @@ final class MontageFlight: ViewerMotion {
     }
 
     func configure(url: URL, view: ViewTransform, smart: Bool, options: MontageOptions,
-                   camera: CinematicController.Configuration, detail: ContextSettings.Detail? = nil, coverage: ContextSettings.Coverage? = nil, guardLimit:DetailLimit = .init(), quality: CropQuality? = nil, foreground:ForegroundMap? = nil, nativeLosses:[(CGRect,NativeDetail.Reading)] = [], boxes: () -> SubjectBoxes?,
+                   camera: CinematicController.Configuration, singlePlayback: Bool? = nil,
+                   detail: ContextSettings.Detail? = nil, coverage: ContextSettings.Coverage? = nil, guardLimit:DetailLimit = .init(), quality: CropQuality? = nil, foreground:ForegroundMap? = nil, nativeLosses:[(CGRect,NativeDetail.Reading)] = [], boxes: () -> SubjectBoxes?,
                    analyze: (SubjectBoxes) -> MontageEdit.Scene) {
         let changed = owner != url || transform?.imageSize != view.imageSize || self.smart != smart
             || self.options.pose != options.pose || self.options.context != options.context
@@ -838,7 +839,8 @@ final class MontageFlight: ViewerMotion {
         transform = view
         let automaticCamera = smart && camera.enabled && (camera.style == .director || camera.emphasis != .narrative)
         let study = smart && !camera.enabled && detail?.explores == true && options.panels <= 1 && options.keepLayout != true
-        rebuild(play: !study && (resume || enableFlow || (changed && (options.flow || automaticCamera))))
+        let autoplay = smart && camera.enabled ? singlePlayback ?? (options.flow || automaticCamera) : options.flow
+        rebuild(play: !study && (resume || enableFlow || (changed && autoplay)))
     }
 
     func receive(_ b: SubjectBoxes, analyze: (SubjectBoxes) -> MontageEdit.Scene) {

@@ -32,6 +32,11 @@ enum ViewerMontageAction: Equatable {
     private let actions: Actions
     private var items: [NSToolbarItem.Identifier: NSToolbarItem] = [:]
     private let statusView = ViewerToolbarStatusView()
+    var pointerOverStatusRow: Bool {
+        guard let host = statusView.window, !statusView.isHiddenOrHasHiddenAncestor else { return false }
+        let frame = host.convertToScreen(statusView.convert(statusView.bounds, to: nil))
+        return frame.height > 0 && NSEvent.mouseLocation.y >= frame.minY
+    }
     #if DEBUG
     var auditPosition:String { statusView.positionButton.title }
     #endif
@@ -218,7 +223,7 @@ enum ViewerMontageAction: Equatable {
             controls.label = "Cinema controls"
             return controls
         case .context:
-            let control = group(item, [("photo", "Classic", "Classic · One photo without collages. Keep Manual or SmartZoom."),
+            let control = group(item, [("photo", "Classic", "Classic · Fit one photo. Press again to return to Director. ⌥G or hold and release the middle button."),
                 ("rectangle.split.2x1", "Single", "Single · Explore one photo with the director"),
                 ("rectangle.stack", "Sequence", "Sequence · Explore nearby photos in order"),
                 ("film", "Story", "Story · One folder keeps grid order. Several folders form themed chapters. Choose themes and effects in SmartZoom → Collage.")],
