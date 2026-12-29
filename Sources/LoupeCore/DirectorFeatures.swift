@@ -27,7 +27,7 @@ package struct DirectorGrid: Sendable {
 
     package func sample(_ subjects:[String:CGRect]) -> DirectorFeatures {
         let scene = bytes.prefix(1024).withUnsafeBytes { raw in
-            (0..<512).map { Float(raw.loadUnaligned(fromByteOffset:2*$0,as:Float16.self)) }
+            (0..<512).map { Float(raw.loadUnaligned(fromByteOffset:2*$0,as:Half.self)) }
         }
         var regions = [String:[Float]]()
         bytes.withUnsafeBytes { raw in
@@ -109,7 +109,7 @@ actor DirectorEncoder {
         try Task.checkCancellation()
         let z = try predict(image,name:"Regions",side:224)
         guard scene.count == 512 else { throw CocoaError(.fileReadCorruptFile) }
-        var data = scene.map(Float16.init).withUnsafeBytes { Data($0) }
+        var data = scene.map(Half.init).withUnsafeBytes { Data($0) }
         data.reserveCapacity(DirectorGrid.length)
         for start in stride(from:0,to:z.count,by:384) {
             let row = DirectorFeatures.unit(Array(z[start..<start+384]))
