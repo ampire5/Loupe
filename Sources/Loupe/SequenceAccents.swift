@@ -299,7 +299,7 @@ extension SequenceLabPlan {
                   let pick = beat.choices[i], shot.lenses.indices.contains(pick) else { continue }
             // Match a landscape overview to the two stacked cells, while
             // keeping both detail panels large enough to read.
-            let share = beat.columns ? beat.leadShare : max(beat.leadShare,min(0.68,shot.aspect*screen.height/screen.width))
+            let share: CGFloat = beat.columns ? beat.leadShare : max(beat.leadShare,min(0.68,shot.aspect*screen.height/screen.width))
             let cells = SequenceLab.slots(count:3,size:screen,share:share,fraction:1,nested:false,columns:beat.columns)
             let cell = cells[j].size
             let fit = min(cell.width/native.width,cell.height/native.height)

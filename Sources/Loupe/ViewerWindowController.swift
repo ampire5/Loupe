@@ -511,11 +511,11 @@ import UniformTypeIdentifiers
             viewerView.contextOptionsChanged = { [weak self] in
                 guard let self else { return }
                 refreshDirectorToolbar()
-                folderSlots?.refreshContext()
+                self.folderSlots?.refreshContext()
             }
             viewerView.contextReportChanged = { [weak self] report in
                 guard let self else { return }
-                folderSlots?.refreshContextReadout(report)
+                self.folderSlots?.refreshContextReadout(report)
                 applyContextStatus()
             }
         }
@@ -539,7 +539,7 @@ import UniformTypeIdentifiers
         session.onFolderMembershipChange = { [weak self] folder in
             guard let self else { return }
             recentViewerMembership = nil
-            folderSlots?.refreshFolderCoverage(folder)
+            self.folderSlots?.refreshFolderCoverage(folder)
         }
         session.projectLongImageHeight = { [weak self] height in
             guard let self, let window = self.window else { return height }
@@ -640,7 +640,7 @@ import UniformTypeIdentifiers
         viewerView.onTransportChange = { [weak self] in self?.syncTransport() }
         viewerView.onSmartZoomChanged = { [weak self] in
             guard let self else { return }
-            folderSlots?.refreshSmartZoom()
+            self.folderSlots?.refreshSmartZoom()
             viewerToolbar.updateMontage(playing: viewerView.cameraPlaying, transitions: effectiveConfig.photoTransition != .off)
             viewerToolbar.updateCollage(viewerView.montageOptions, available: montageAvailable)
         }

@@ -338,7 +338,7 @@ extension SequenceLabPlan {
                   !prior.contains(where:{ Self.similar($0.0,crop,threshold:0.55) &&
                       projected < $0.1*MontageFrame.minimumDetailGain }) else { continue }
             let loss = shot.cropLoss(target,crop:crop,pixels:slot)
-            let score = projected * (1-0.9*loss)
+            let score = CGFloat(projected * (1-0.9*loss))
             if score > (best?.1 ?? 0) { best = (target,score) }
         }
         guard let target = best?.0, let first = steps.first else { return nil }
