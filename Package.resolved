@@ -42,8 +42,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/ampire5/MouseService.git",
       "state" : {
-        "revision" : "9081a6680c32644424579b7a441a93720d7de108",
-        "version" : "0.4.0"
+        "revision" : "37379b490bc9292606666557e468cea913f07222",
+        "version" : "0.6.1"
       }
     },
     {
