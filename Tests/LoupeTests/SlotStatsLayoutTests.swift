@@ -1,11 +1,80 @@
 import AppKit
 import Filmstrip
+import HomeScreenKit
 import Testing
 import LoupeCore
 import LoupeRender
 @testable import Loupe
 
 @Suite(.serialized) @MainActor struct SlotStatsLayoutTests {
+    @Test(arguments: [1, 2])
+    func folderProgressStaysInsideTheBarAndOnlyFlashesOnNavigation(rows: Int) throws {
+        _ = NSApplication.shared
+        var config = Config()
+        config.statsBarRows = rows
+        let bar = StatsBar(frame: NSRect(x: 0, y: 0, width: 320, height: StatsBar.height(rows: rows)))
+        bar.apply(config)
+        let track = bar.positionTrack
+        var status = ImageStatus()
+        status.count = 3
+        status.progress = 1.0 / 3
+        bar.update(status)
+        let fade = try #require(track.animation(forKey: "positionFade") as? CAKeyframeAnimation)
+        #expect(fade.duration == 1 && track.opacity == 0)
+        #expect(bar.bounds.contains(track.frame))
+        #expect(track.frame.minX == 12 && track.frame.maxY == bar.bounds.maxY - 1)
+        #expect(abs(bar.positionFill.frame.width - track.frame.width / 3) <= 0.5)
+        #expect(bar.hitTest(CGPoint(x: track.frame.midX, y: track.frame.midY)) == nil)
+        track.removeAllAnimations()
+        status.decodeMilliseconds = 37
+        status.facts = [.init(.zoom, "150 %")]
+        bar.update(status)
+        #expect(track.animation(forKey: "positionFade") == nil)
+        status.progress = 2.0 / 3
+        bar.update(status)
+        #expect(track.animation(forKey: "positionFade") != nil)
+        #expect(abs(bar.positionFill.frame.width - 2 * track.frame.width / 3) <= 0.5)
+        status.progress = 1
+        bar.update(status)
+        #expect(bar.positionFill.frame == track.bounds)
+        config.statsProgress = false
+        bar.apply(config)
+        #expect(track.animation(forKey: "positionFade") == nil)
+        status.count = 1
+        bar.update(status)
+        config.statsProgress = true
+        bar.apply(config)
+        #expect(track.animation(forKey: "positionFade") == nil)
+    }
+
+    @Test(arguments: [1, 2])
+    func compactStatsKeepPositionFilenameAndZoom(rows: Int) throws {
+        _ = NSApplication.shared
+        var config = Config()
+        config.statsBarRows = rows
+        config.statsIcons = true
+        let bar = StatsBar(frame: NSRect(x: 0, y: 0, width: 320, height: StatsBar.height(rows: rows)))
+        bar.apply(config)
+        var status = ImageStatus()
+        status.title = "Portrait_001.jpg"
+        status.folder = URL(fileURLWithPath: "/Demo/Studio session")
+        status.facts = [.init(.position, "1 / 141"), .init(.zoom, "Manual · 275 %", tone: .adjusted)]
+        status.compactZoom = "275 %"
+        bar.update(status)
+        for width: CGFloat in [320, 1280, 320] {
+            bar.setFrameSize(.init(width: width, height: bar.frame.height))
+            bar.layoutSubtreeIfNeeded()
+            let labels = bar.subviews.flatMap { [$0] + $0.subviews }.compactMap { $0 as? NSTextField }
+                .filter { !$0.isHiddenOrHasHiddenAncestor }
+            let filename = try #require(labels.first { $0.stringValue == status.title })
+            #expect(filename.frame.width >= filename.attributedStringValue.size().width)
+            for value in ["1 / 141", "275 %"] {
+                let label = try #require(labels.first { $0.stringValue.contains(value) })
+                #expect(label.frame.width >= label.attributedStringValue.size().width)
+            }
+        }
+    }
+
     @Test(arguments: [1, 2])
     func statsKeepTheFilenameFolderNoticeAndZoomAtNarrowWidths(rows: Int) throws {
         _ = NSApplication.shared
@@ -82,6 +151,52 @@ import LoupeRender
         #expect(labels.contains { $0.stringValue == "3840×2160" })
         #expect(labels.contains { $0.stringValue == "Decode 120 ms" })
         #expect(labels.contains { $0.stringValue == "Fit 40 % · Original" })
+        status.facts.removeAll { $0.kind == .zoom }
+        status.compactZoom = nil
+        status.upscale = .init(indicator: "Upscale 2×")
+        bar.update(status)
+        bar.layoutSubtreeIfNeeded()
+        #expect(visibleLabels(in: bar).contains { $0.stringValue == "Upscale 2×" })
+    }
+
+    @Test func automaticPhotoCaptureTemporarilyHidesViewerPanels() throws {
+        _ = NSApplication.shared
+        let store = ThumbnailStore(directory:nil,reader:FileReader(threads:1),thumbSize:320,limitBytes:0)
+        let controller = ViewerWindowController(cache:ImageCache(loader:MetalPyramidLoader()),thumbnails:store,
+            thumbnailsReady:nil,positions:FolderPositions(database:nil),folderSettings:FolderSettings(database:nil),recent:nil)
+        defer { controller.window?.close() }
+        let folder = URL(fileURLWithPath:"/Photos",isDirectory:true)
+        let tabs = MissionTabSessions(folder:folder)
+        tabs.add(folder.appendingPathComponent("Other"))
+        controller.missionSessions = tabs
+        controller.refreshMissionTabs()
+        let root = try #require(controller.window?.contentView)
+        let bar = try #require(root.subviews.compactMap { $0 as? StatsBar }.first)
+        let hidden = bar.isHidden
+        let config = Settings.shared.config.slots
+        root.layoutSubtreeIfNeeded()
+        controller.showBenchFolderStrip(true)
+        defer { controller.showBenchFolderStrip(false) }
+        root.layoutSubtreeIfNeeded()
+        let viewer = try #require(root.subviews.compactMap { $0 as? ViewerView }.first)
+        let width = viewer.frame.width
+        controller.benchBallCapture(automatic:false,captured:true)
+        #expect(controller.benchTabsVisible)
+        controller.benchBallCapture(automatic:true,captured:false)
+        #expect(controller.benchTabsVisible)
+        controller.benchBallCapture(automatic:true,captured:true)
+        controller.refreshMissionTabs()
+        root.layoutSubtreeIfNeeded()
+        #expect(viewer.frame.width > width)
+        #expect(!controller.benchTabsVisible)
+        #expect(bar.isHidden == hidden)
+        #expect(controller.window?.toolbar?.isVisible != true)
+        controller.benchBallCapture(automatic:false,captured:false)
+        #expect(controller.benchTabsVisible)
+        root.layoutSubtreeIfNeeded()
+        #expect(viewer.frame.width == width)
+        #expect(bar.isHidden == hidden)
+        #expect(Settings.shared.config.slots == config)
     }
 
     @Test func slotsAreInFrontOfFloatingFilmstripChrome() throws {
@@ -310,6 +425,40 @@ import LoupeRender
         #expect(!strip.view.isHidden)
     }
 
+    @Test func fileBrowserKeepsViewerSlotsHiddenAcrossLayoutAndSessionUpdates() async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let photo = root.appendingPathComponent("photo.png")
+        let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 16, pixelsHigh: 16,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        try #require(bitmap.representation(using: .png, properties: [:])).write(to: photo)
+        let thumbnails = ThumbnailStore(directory: nil, reader: FileReader(threads: 1), thumbSize: 320, limitBytes: 0)
+        let controller = ViewerWindowController(cache: ImageCache(loader: MetalPyramidLoader()), thumbnails: thumbnails,
+            thumbnailsReady: nil, positions: FolderPositions(database: nil), folderSettings: FolderSettings(database: nil), recent: nil)
+        defer { controller.window?.close() }
+        let window = try #require(controller.window)
+        let rootView = try #require(window.contentView)
+        let area = try #require(rootView.subviews.compactMap { $0 as? SlotOverlayArea }.first)
+        controller.open(photo)
+        for _ in 0..<200 where controller.session.playlist?.current != photo {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(controller.session.playlist?.current == photo)
+        for _ in 0..<3 {
+            controller.showHome(tab: .folders)
+            rootView.needsLayout = true; rootView.layoutSubtreeIfNeeded()
+            NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
+            #expect(controller.isShowingHome && area.isHidden)
+            controller.toggleRightSlot(nil)
+            #expect(area.isHidden)
+            #expect(area.hitTest(CGPoint(x: area.frame.maxX - 1, y: area.frame.midY)) == nil)
+            controller.hideHome()
+        }
+    }
+
     @Test func slotsStayBelowVisibleStatsAndReclaimTheTopWhenHidden() throws {
         _ = NSApplication.shared
         let defaults = UserDefaults.standard
@@ -346,15 +495,33 @@ import LoupeRender
                 #expect(abs(area.frame.maxY - bar.frame.minY) < 0.5)
                 #expect(photo.frame.maxY > bar.frame.minY) // Only panels move below floating stats.
             }
+            controller.benchBallCapture(automatic: true, captured: true)
+            #expect(!bar.isHidden)
             controller.toggleStatsBar(nil)
+            #expect(bar.isHidden)
+            controller.benchBallCapture(automatic: true, captured: false)
             root.layoutSubtreeIfNeeded()
             #expect(bar.isHidden)
             #expect(abs(area.frame.maxY - photo.frame.maxY) < 0.5)
+            controller.benchBallCapture(automatic: true, captured: true)
+            #expect(bar.isHidden)
             controller.toggleStatsBar(nil)
+            #expect(!bar.isHidden)
+            controller.benchBallCapture(automatic: false, captured: false)
             root.layoutSubtreeIfNeeded()
             #expect(!bar.isHidden)
             #expect(abs(area.frame.maxY - bar.frame.minY) < 0.5)
         }
+        controller.benchViewerPresentation(fullScreen: true, pinned: true)
+        #expect(bar.isHidden)
+        #expect(window.toolbar?.isVisible == true)
+        controller.benchBallCapture(automatic: true, captured: true)
+        #expect(window.toolbar?.isVisible == true)
+        #expect(bar.isHidden)
+        controller.toggleStatsBar(nil)
+        #expect(!bar.isHidden)
+        controller.benchBallCapture(automatic: false, captured: false)
+        #expect(!bar.isHidden)
         NotificationCenter.default.post(name: NSWindow.didExitFullScreenNotification, object: window)
     }
 }

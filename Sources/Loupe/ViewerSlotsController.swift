@@ -34,6 +34,8 @@ import HomeScreenModel
         diskSource = source
         folders = FolderStripController(source: source, store: store)
         folders.visit = { positions.visit(in: $0) }
+        folders.fileViewHistory = positions.fileViews
+        folders.photoNamesForCoverage = { $0.problem == nil ? $0.photoNames : nil }
         area.frame = container.bounds
         container.addSubview(area, positioned: .above, relativeTo: above)
         let backing = NSView(frame: area.bounds); area.addSubview(backing)
@@ -51,7 +53,7 @@ import HomeScreenModel
             guard let self else { return nil }
             let panel = smartPanel ?? makeSmartZoom()
             smartPanel = panel
-            let page = SlotPage(view: panel.view, visibilityChanged: { [weak panel, weak area] shown in
+            let page = SlotPage(view: panel.view, visibilityChanged: { [weak panel, weak area = self.area] shown in
                 panel?.setVisible(shown && area?.isHidden == false)
             })
             page.isTyping = { [weak panel] in panel?.isInteracting == true }
@@ -59,7 +61,7 @@ import HomeScreenModel
             return page
         })
         host.register(SlotTabDescriptor(id: FolderSlotSettings.upscale, title: "Neural Upscale",
-                                        symbol: "arrow.up.left.and.arrow.down.right", singleton: true) { _ in
+                                        symbol: "arrow.up.left.and.arrow.down.right", singleton: true) { [weak self] _ in
             let panel = UpscaleSlotPanel(upscale: upscale)
             let page = SlotPage(view: panel, visibilityChanged: { [weak panel] shown in
                 panel?.setVisible(shown)
@@ -74,7 +76,10 @@ import HomeScreenModel
         host.onLayout = { [weak self] video, _ in
             guard let self else { return }
             let next = ViewerSlotLayout.pinnedInsets(video: video, area: area.frame)
-            guard next != insets else { return }; insets = next; onInsets?(next)
+            guard next != insets else { return }
+            insets = next
+            // A pinned reveal can deliver its completion after capture starts.
+            if host.isEnabled { onInsets?(next) }
         }
         host.onPersist = { [weak self] edge, value in
             guard let self, appliedSlots[edge] != value else { return }
@@ -97,7 +102,7 @@ import HomeScreenModel
                 if let index = target.listIndex { onGallerySelected?(galleryID, target.folder, index) }
                 self.galleryID = galleryID; galleryFolder = target.folder.standardizedFileURL
             }
-            session.openFolderStripTarget(target, isWanted: { [weak folders] in folders?.isWanted(id, generation: generation) ?? false }) { [weak self] opened in
+            session.openFolderStripTarget(target, isWanted: { [weak folders = self.folders] in folders?.isWanted(id, generation: generation) ?? false }) { [weak self] opened in
                 guard let self else { return }
                 if opened {
                     preview.show(title: nil, image: nil)
@@ -173,6 +178,27 @@ import HomeScreenModel
         gallerySource = source; galleryID = id; galleryFolder = folder.standardizedFileURL
         folders.replaceSource(source, opened: .gallery(id))
     }
+    func refreshFolderCoverage(_ folder: URL) { folders.refreshCoverage(for: folder) }
+
+    #if DEBUG
+    func setBenchFoldersVisible(_ shown: Bool) {
+        let persist = host.onPersist
+        host.onPersist = nil
+        defer { host.onPersist = persist }
+        if shown {
+            var setting = host.configuration(.right)
+            setting.mode = .pinned
+            setting.shown = true
+            host.configure(setting, edge: .right)
+            host.refreshLayout()
+        } else {
+            host.configure(appliedSlots[.right] ?? SlotConfiguration(), edge: .right)
+        }
+    }
+
+    func benchFolderProgress(_ folder: URL) -> PhotoProgress? { folders.benchProgress(for: folder) }
+    #endif
+
     func synchronize(folder: URL?) {
         guard let folder else { setActive(false); return }
         if gallerySource != nil, let galleryID, galleryFolder == folder.standardizedFileURL {
@@ -183,6 +209,12 @@ import HomeScreenModel
                 folders.replaceSource(diskSource, opened: .folder(folder.standardizedFileURL))
             } else { folders.synchronize(opened: .folder(folder.standardizedFileURL)) }
         }
+    }
+    func setPanSuppressed(_ hidden:Bool) {
+        if hidden { preview.show(title:nil,image:nil) }
+        guard host.isEnabled == hidden else { return }
+        host.isEnabled = !hidden
+        onInsets?(hidden ? .zero : insets)
     }
     func setActive(_ enabled: Bool) {
         guard active != enabled else { return }; active = enabled
@@ -195,6 +227,8 @@ import HomeScreenModel
         if area.frame != frame { area.frame = frame; host.refreshLayout() }
     }
     func refreshSmartZoom() { smartPanel?.refresh() }
+    func refreshContext() { smartPanel?.refreshContext() }
+    func refreshContextReadout(_ report: ContextReadout?) { smartPanel?.refreshContextReadout(report) }
     func refreshObjectFeedbackBinding() { smartPanel?.refreshObjectFeedbackBinding() }
     func setSmartZoomEditing(_ editing: Bool) { smartPanel?.setProfileEditing(editing) }
     func showSmartZoom() {

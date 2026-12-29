@@ -18,6 +18,10 @@ public struct CatalogStats: Equatable, Sendable {
     public var total: Volume
     /// `Catalog.db` and `Thumbs.db` with their `-wal` and `-shm`.
     public var diskBytes: Int
+    public var catalogBytes = 0
+    public var maskBytes = 0
+    public var maskCount = 0
+    public var thumbnailDatabaseBytes: Int { diskBytes - catalogBytes }
 
     /// Nil when there is no catalog in `directory` (or it cannot be read).
     public static func read(directory: URL) -> CatalogStats? {
@@ -56,13 +60,22 @@ public struct CatalogStats: Equatable, Sendable {
                 total.thumbnails += v.thumbnails
                 total.thumbnailBytes += v.thumbnailBytes
             }
-            var disk = 0
+            // The mask payload is already inside Catalog.db. Older catalogs
+            // may not have this optional table yet.
+            var maskBytes = 0, maskCount = 0
+            try? catalog.query("SELECT COUNT(*), SUM(length(bits)) FROM foreground_maps WHERE length(bits)>1", []) {
+                maskCount = Int($0.int(0))
+                maskBytes = Int($0.int(1))
+            }
+            var disk = 0, metadata = 0
             for path in [catalogPath, thumbsPath] {
                 for suffix in ["", "-wal", "-shm"] {
-                    disk += ((try? fm.attributesOfItem(atPath: path + suffix))?[.size] as? Int) ?? 0
+                    let size = ((try? fm.attributesOfItem(atPath: path + suffix))?[.size] as? Int) ?? 0
+                    disk += size
+                    if path == catalogPath { metadata += size }
                 }
             }
-            return CatalogStats(volumes: volumes, total: total, diskBytes: disk)
+            return CatalogStats(volumes: volumes, total: total, diskBytes: disk, catalogBytes:metadata, maskBytes:maskBytes, maskCount:maskCount)
         } catch {
             return nil
         }

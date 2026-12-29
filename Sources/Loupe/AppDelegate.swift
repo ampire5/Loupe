@@ -1,6 +1,5 @@
 import AppKit
 import HomeChrome
-import LogiHIDPP
 import LoupeCore
 import LoupeRender
 import LoupeSettings
@@ -16,6 +15,8 @@ import UniformTypeIdentifiers
     /// The process-wide photo cache (M2): every viewer reads from it. Made after the first config read.
     private var cache: ImageCache<MetalPyramidLoader>?
     /// The app's one thumbnail store (one per cache directory): every window's strip asks it.
+    let library = LibraryCommands()
+    private let catalogMaintenance = CatalogMaintenanceWindow()
     private var thumbnails: ThumbnailStore?
     /// Finishes once the store knows the cache's activity (`connect`); every session waits for it.
     private var thumbnailsReady: Task<Void, Never>?
@@ -28,10 +29,11 @@ import UniformTypeIdentifiers
     /// Launch can receive file events before the first window or the secondary handover is ready.
     private var pendingExternalOpens: [ExternalOpen] = []
     private weak var launchViewer: ViewerWindowController?
+    private let launchFullScreen = ViewerWindowController.lastFullScreen
     private var externalOpensReady = false
     private var externalOpenGeneration = 0
     private let framingLibrary = FramingLearningLibrary(store: FramingReferenceStore(
-        directory: (StateDatabase.defaultDirectory ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".loupe"))
+        directory: (AppDelegate.stateDirectory ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".loupe"))
             .appendingPathComponent("Learning", isDirectory: true)))
     /// The photo last viewed in each folder, kept across launches; flushed on quit. In memory only until the
     /// primary instance has opened the database.
@@ -50,14 +52,16 @@ import UniformTypeIdentifiers
     private var settingsObserver: NSObjectProtocol?
     /// The layout the menus' key equivalents show; a reload that changes it shows them again (`refreshShownKeys`).
     private var menuInputMap: InputMap?
+    private var observedShowBlurry: ShowBlurry?
     private let pluginMenu = NSMenu(title: "Plugins")
     /// `LOUPE_AUTOPAN` (debug): the synthetic pan driver for latency runs.
     private var autoPan: AutoPan?
     /// The Logitech mouse through MouseService (M4c spec §3.1; MouseService's core spec): the `MX_*` buttons and the
     /// thumb wheel `input.conf` binds, and the haptics. Made after the first window is up, by the primary instance only.
     private var mouseClient: MouseClient?
+    var motionProfile: PointingProfile { mouseClient?.pointingProfile ?? .empty }
     /// What the mouse was last asked to divert and watch; a reload that changes it sends a new wish.
-    private var divertedInputs: (cids: Set<UInt16>, watched: Set<UInt16>, thumbWheel: Bool)?
+    private var divertedInputs: (controls: Set<PointerControl>, watched: Set<PointerControl>, thumbWheel: Bool)?
     /// The settings window's store over loupe.conf, made on the first ⌘, (`Settings.settingsStore` holds it weakly).
     private var settingsStore: ConfigSettingsStore?
     /// What refreshes the settings window's folder notes (`observeFolderNotes`).
@@ -75,10 +79,26 @@ import UniformTypeIdentifiers
         let browserPlaces: BrowserPlaces
     }
 
+    private var controlSurface: ControlSurfacePort?
+    private var pointingControls: ControlSurfacePort?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let primary = Self.primaryInstance() {
             becomeSecondary(primary)
             return
+        }
+        NSWindow.allowsAutomaticWindowTabbing = false
+        CameraMotionInput.prepare()
+        pointingControls = ControlSurfacePort(name: "local.loupe.pointing.v1.\(getpid())") { [weak self] request in
+            guard NSApp.modalWindow == nil, let viewer = self?.registry.current else { return [:] }
+            viewer.pointingCommand(request, profile: self?.mouseClient?.pointingProfile ?? .empty)
+            return [:]
+        }
+        controlSurface = ControlSurfacePort(name: "local.loupe.controlSurface") { [weak self] request in
+            guard NSApp.modalWindow == nil, let viewer = self?.registry.current, viewer.window?.attachedSheet == nil else {
+                return ["status": "No viewer"]
+            }
+            return viewer.controlSurfaceReply(request)
         }
         // The Dock icon (~10 ms for an alternate's .icns) waits until the window is up.
         Settings.shared.reload(applyingIcon: false)
@@ -145,8 +165,11 @@ import UniformTypeIdentifiers
         self.thumbnails = thumbnails
         registry.pathStores.append(thumbnails)   // a folder renamed in the browser keeps its card's summary
         Settings.shared.thumbnails = thumbnails
-        thumbnailsReady = Self.connect(cache, to: thumbnails, framingGate: framingLibrary.gate)
+        thumbnailsReady = Self.connect(cache, to: thumbnails, framingGate: framingLibrary.gate, detector: config.detectorSetup)
         registry.makeController = { [unowned self] in self.makeController() }
+        registry.tabOverviewSources = { $0.tabOverviewSources(rank: $1) }
+        registry.tabOverviewThumbnailInvalidations = { await $0.tabOverviewInvalidations(epoch: $1) }
+        registry.onTabOverviewVisibilityChange = { $0.setTabOverviewVisible($1) }
         // Active as it is added: its first photo is planned at once.
         let controller = makeController()
         // The first window takes the place and size it was left at and keeps them; the others cascade from the front one.
@@ -154,10 +177,19 @@ import UniformTypeIdentifiers
         controller.window?.setFrameAutosaveName(ViewerWindowController.frameName)
         pluginMenu.delegate = self
         let menu = Self.makeMainMenu(pluginMenu: pluginMenu)
+        menu.editMenu?.delegate = self
         menu.onTabKey = { [weak self] key in self?.registry.tabKey(key) ?? false }
+        menu.onLogicalTabStep = { [weak self] key in
+            guard let viewer = NSApp.keyWindow?.windowController as? ViewerWindowController,
+                  viewer.missionSessions != nil, viewer.window?.attachedSheet == nil,
+                  !viewer.isTabOverviewVisible, NSApp.modalWindow == nil,
+                  (viewer.window?.firstResponder as? NSTextView)?.hasMarkedText() != true else { return false }
+            return self?.registry.tabKey(key) ?? false
+        }
         menu.canChooseCardStyle = { [weak self] in self?.registry.keyWindowCanChooseCardStyle ?? false }
         NSApp.mainMenu = menu
         menuInputMap = Settings.shared.inputMap
+        Settings.shared.configWriteFailed = { [weak self] keys, error in self?.showConfigWriteFailure(keys, error: error) }
         observeSettings()
         observeLastViewerClose()
         let activating = WindowRegistry.canActivate(after: launchFrontmost)
@@ -179,9 +211,11 @@ import UniformTypeIdentifiers
             window.setFrameOrigin(NSPoint(x: area.midX - size.width / 2, y: area.midY - size.height / 2))
             DebugLog.log("window on screen \(i): \(NSScreen.screens[i].frame.size)")
         }
-        if activating { controller.restoreFullScreen() }
         refreshStashItem()
         finishLaunchOpening(in: controller, after: launchFrontmost)
+        #if DEBUG
+        NativeWorkspaceRelaunchBench.checkLaunch(controller)
+        #endif
         DispatchQueue.main.async { Settings.shared.applyAppIcon() }
         // `LOUPE_CHEATSHEET` (debug): the `?` sheet open from the start, to look at it without pressing a key.
         if DebugLog.isEnabled, ProcessInfo.processInfo.environment["LOUPE_CHEATSHEET"] != nil { controller.toggleCheatSheet() }
@@ -205,6 +239,7 @@ import UniformTypeIdentifiers
         guard let cache, let thumbnails, let folderSettings else { preconditionFailure("made before the shared stores") }
         let controller = ViewerWindowController(cache: cache, thumbnails: thumbnails, thumbnailsReady: thumbnailsReady,
                                                 positions: positions, folderSettings: folderSettings, recent: recent)
+        MissionWorkspace.configure(controller)
         registry.add(controller)
         return controller
     }
@@ -215,7 +250,7 @@ import UniformTypeIdentifiers
     /// empty cache and leaves the user's alone.
     private static let thumbnailDirectory: URL? = {
         guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
-        var directory = caches.appendingPathComponent("Loupe", isDirectory: true)
+        var directory = caches.appendingPathComponent(!MissionWorkspace.usesReleaseProfile ? "Loupe Mission" : "Loupe", isDirectory: true)
         if DebugLog.isEnabled, let path = ProcessInfo.processInfo.environment["LOUPE_CACHE_DIR"], !path.isEmpty {
             directory = URL(fileURLWithPath: path, isDirectory: true)
         }
@@ -233,9 +268,12 @@ import UniformTypeIdentifiers
     /// status changes to every strip. The task returned finishes once the first activity reached the store: the
     /// store starts out `.idle`, so the sessions hold their first request until then. Nonisolated: the forwarding
     /// never waits for the main thread.
-    nonisolated private static func connect(_ cache: ImageCache<MetalPyramidLoader>, to store: ThumbnailStore, framingGate: FramingWorkGate) -> Task<Void, Never> {
+    nonisolated private static func connect(_ cache: ImageCache<MetalPyramidLoader>, to store: ThumbnailStore, framingGate: FramingWorkGate, detector: DetectorSetup) -> Task<Void, Never> {
         let (activities, sink) = AsyncStream.makeStream(of: CacheActivity.self)
         return Task {
+            if LibraryCommands.usesPreviewWorker || (detector.detects && !UserDefaults.standard.bool(forKey: "DisablePassiveLibrary")) {
+                await store.enablePassiveLibrary(LibraryCommands.passiveClassifier, providers: LibraryCommands.providers, detector: detector, priority: LibraryCommands.priorityPreview, cropQuality: MissionWorkspace.contextEditorEnabled, analyzeDirector: MissionWorkspace.contextEditorEnabled)
+            }
             await store.setOnThumbnail { url in
                 Task { @MainActor in NotificationCenter.default.post(name: .thumbnailChanged, object: url) }
             }
@@ -265,23 +303,42 @@ import UniformTypeIdentifiers
     private func finishLaunchOpening(in controller: ViewerWindowController, after previousApp: NSRunningApplication?) {
         launchViewer = controller
         let earlyCount = pendingExternalOpens.count
-        let generation = externalOpenGeneration
+        registry.restoringStartup = true
+        // Probe arguments and read the workspace concurrently. Keep Finder
+        // and handover requests queued until every window has its own tabs.
+        let restoration = Task { [weak self, weak controller] in
+            let windows = await MissionWorkspace.startupWindows(
+                sessions:self?.sessions, restoreAll:Settings.shared.config.sessionRestore == .last)
+            guard let self, let controller, self.canUseLaunchViewer(controller) else { return }
+            await self.restoreStartup(windows,in:controller)
+        }
         registry.openRequests.submit(.arguments(Array(CommandLine.arguments.dropFirst()))) {
             [weak self, weak controller] targets in
-            guard let self, !self.isTerminating, !self.registry.controllers.isEmpty else { return }
-            let pending = self.pendingExternalOpens
-            self.pendingExternalOpens = []
-            self.externalOpensReady = true
-            if !targets.isEmpty { self.routeExternal(targets, after: previousApp) }
-            for (index, event) in pending.enumerated() {
-                // A path argument takes precedence over Finder URLs already present at launch.
-                if !targets.isEmpty, index < earlyCount, case .finder = event.request { continue }
-                self.queueExternal(event)
-            }
-            if targets.isEmpty, let controller {
-                self.restoreLaunchFallback(in: controller, generation: generation, after: previousApp)
+            Task { @MainActor [weak self, weak controller] in
+                await restoration.value
+                guard let self, !self.isTerminating, !self.registry.controllers.isEmpty else { return }
+                self.registry.restoringStartup = false
+                let pending = self.pendingExternalOpens
+                self.pendingExternalOpens = []
+                self.externalOpensReady = true
+                let restored = self.launchViewer == nil
+                if !targets.isEmpty { self.routeExternal(targets,after:previousApp,preserve:restored) }
+                for (index,event) in pending.enumerated() {
+                    if !targets.isEmpty, index < earlyCount, case .finder = event.request { continue }
+                    self.queueExternal(event,preserve:restored)
+                }
+                if targets.isEmpty, self.externalOpenGeneration == 0, let controller {
+                    self.startUnusedViewer(controller)
+                }
             }
         }
+    }
+
+    private func startUnusedViewer(_ controller:ViewerWindowController) {
+        guard launchViewer === controller, canUseLaunchViewer(controller) else { return }
+        launchViewer = nil
+        controller.startEmpty()
+        if launchFullScreen, NSApp.isActive { controller.enterFullScreen() }
     }
 
     private func canUseLaunchViewer(_ controller: ViewerWindowController) -> Bool {
@@ -290,28 +347,30 @@ import UniformTypeIdentifiers
             && !controller.isShowingHome && !controller.isShowingComparison
     }
 
-    private func restoreLaunchFallback(in controller: ViewerWindowController, generation: Int,
-                                       after previousApp: NSRunningApplication?) {
-        guard canUseLaunchViewer(controller), generation == externalOpenGeneration else { return }
-        guard Settings.shared.config.sessionRestore == .last, let sessions else {
-            controller.showHome()
-            return
+    private func restoreStartup(_ windows:[MissionTabSessions.Snapshot],in controller:ViewerWindowController) async {
+        guard let first = windows.first, controller.missionSessions?.restore(first) == true else { return }
+        launchViewer = nil
+        var fullScreen = [ViewerWindowController]()
+        if first.fullScreen ?? self.launchFullScreen { fullScreen.append(controller) }
+        controller.activateMission()
+        controller.warmMissionCovers()
+        var origin = controller.window?.frame.origin ?? .zero
+        for snapshot in windows.dropFirst() {
+            await Task.yield()
+            guard !self.isTerminating, self.registry.hasViewer(controller) else { return }
+            let other = self.makeController()
+            guard other.missionSessions?.restore(snapshot) == true else { other.window?.close(); continue }
+            origin = other.window?.cascadeTopLeft(from: NSPoint(x: origin.x, y: origin.y + (controller.window?.frame.height ?? 0))) ?? origin
+            other.window?.order(.below, relativeTo: controller.window?.windowNumber ?? 0)
+            other.activateMission()
+            other.warmMissionCovers()
+            if snapshot.fullScreen == true { fullScreen.append(other) }
+            origin = other.window?.frame.origin ?? origin
         }
-        Task { [weak self, weak controller] in
-            let last = await sessions.last()
-            guard let self, let controller, self.canUseLaunchViewer(controller),
-                  generation == self.externalOpenGeneration else { return }
-            if let last {
-                self.registry.open(session: last, first: controller, whileCurrent: { [weak self, weak controller] in
-                    guard let self, let controller else { return false }
-                    return generation == self.externalOpenGeneration && self.canUseLaunchViewer(controller)
-                }, canActivate: { [weak self] in
-                    self?.externalOpenGeneration == generation && WindowRegistry.canActivate(after: previousApp)
-                })
-            } else {
-                controller.showHome()
-            }
-        }
+        self.registry.restoreFullScreenWindows(fullScreen, front: controller, whileAllowed: { [weak self] in
+            guard let self else { return false }
+            return !self.isTerminating && NSApp.isActive
+        })
     }
 
     /// Finder, the Dock and loupe://open links share the same tab routing.
@@ -326,7 +385,7 @@ import UniformTypeIdentifiers
         }
     }
 
-    private func queueExternal(_ event: ExternalOpen) {
+    private func queueExternal(_ event: ExternalOpen, preserve:Bool = false) {
         let finder: Bool
         let expectsTarget: Bool
         switch event.request {
@@ -357,18 +416,18 @@ import UniformTypeIdentifiers
                     (self.registry.current ?? self.registry.controllers.last)?.bringToFront()
                 }
                 // A rejected handover path leaves an unused launch window eligible for its usual fallback.
-                if expectsTarget, let controller = self.launchViewer {
-                    self.restoreLaunchFallback(in: controller, generation: generation, after: event.previousApp)
+                if expectsTarget, generation == self.externalOpenGeneration, let controller = self.launchViewer {
+                    self.startUnusedViewer(controller)
                 }
                 return
             }
-            self.routeExternal(targets, after: event.previousApp)
+            self.routeExternal(targets, after: event.previousApp,preserve:preserve)
         }
         if accepted { externalOpenGeneration = generation }
         else if finder { NSSound.beep() }
     }
 
-    private func routeExternal(_ targets: [OpenTarget], after previousApp: NSRunningApplication?) {
+    private func routeExternal(_ targets: [OpenTarget], after previousApp: NSRunningApplication?, preserve:Bool = false) {
         guard !isTerminating, !registry.controllers.isEmpty else { return }
         for target in targets {
             let activating = WindowRegistry.canActivate(after: previousApp)
@@ -378,8 +437,9 @@ import UniformTypeIdentifiers
                 launchViewer = nil
                 controller.open(target)
                 controller.bringToFront(activating: activating)
+                if activating, launchFullScreen { controller.enterFullScreen() }
             } else {
-                registry.open(target, activating: activating)
+                registry.open(target, activating: activating, preservingRestoredTabs:preserve)
             }
         }
         // If ordering the viewer couldn't activate Loupe, ask Launch Services to bring the running
@@ -395,13 +455,11 @@ import UniformTypeIdentifiers
     /// The delegate form of `NSApplication.didBecomeActiveNotification`: loupe.conf may have been edited
     /// in another app while this one was in the background.
     func applicationDidBecomeActive(_ notification: Notification) {
-        guard !isSecondary, sessions != nil else { return }
-        let showBlurry = Settings.shared.config.showBlurry
-        Settings.shared.reload()
-        // A photo waiting to be sharp enough may qualify under the new rule.
-        let showBlurryChanged = Settings.shared.config.showBlurry != showBlurry
+        guard !isSecondary, !isTerminating, sessions != nil else { return }
+        let timing = SettingsIOTiming()
+        defer { timing.finish("activation-handler") }
+        Settings.shared.reloadInBackground()
         for controller in registry.controllers {
-            if showBlurryChanged { controller.session.refresh() }
             // Files may have come or gone while Loupe was in the background (spec §4.5): each tab that can be seen
             // re-reads its folder, the others once they are shown (`FolderWatcher`).
             controller.forgetFolderListings()
@@ -412,11 +470,26 @@ import UniformTypeIdentifiers
         guard !isSecondary else { return .terminateNow }
         guard !isTerminating else { return .terminateLater }
         isTerminating = true
-        registry.isQuitting = true   // closing a window will no longer start the next one's reads
-        registry.openRequests.cancel()
-        registry.stageLastForQuit()
+        SettingsPanel.endEditing()
+        registry.controllers.forEach { $0.flushCardSize() }
+        let front = registry.current
+        if externalOpensReady && !registry.restoringStartup {
+            MissionWorkspace.save(registry.controllers.sorted { a, b in a === front && b !== front })
+        }
+        let initialDrain = Settings.shared.stopFileWorkForQuit()
         Task {
+            var settingsWrites = initialDrain
+            while true {
+                await settingsWrites?.value
+                guard let failure = Settings.shared.quitWriteFailure() else { break }
+                guard await retrySettingsWritesAtQuit(failure.keys, error: failure.error) else { break }
+                settingsWrites = Settings.shared.stopFileWorkForQuit()
+            }
+            registry.isQuitting = true   // closing a window will no longer start the next one's reads
+            registry.openRequests.cancel()
+            registry.stageLastForQuit()
             await sessions?.flush()
+            await MissionWorkspace.store.flush()
             await WebImageFiles.clearTemporaryFiles()
             sender.reply(toApplicationShouldTerminate: true)
         }
@@ -427,7 +500,7 @@ import UniformTypeIdentifiers
         for controller in registry.controllers { controller.playbackVisibilityChanged(false, active: false) }
         if let handOverObserver { DistributedNotificationCenter.default().removeObserver(handOverObserver) }
         if !isSecondary {
-            // Every tab's photo keeps its zoom and position; the active window's full screen is the one restored.
+            // Keep the legacy preference for launches without a workspace snapshot.
             for controller in registry.controllers { controller.session.recordView() }
             registry.active?.rememberFullScreenAtQuit()
             positions.flush()
@@ -438,8 +511,12 @@ import UniformTypeIdentifiers
 
     /// `Loupe.db` in Application Support, or nil (positions and folder settings then live in memory for this
     /// run) when it cannot be opened.
+    nonisolated private static var stateDirectory: URL? {
+        return MissionWorkspace.directory
+    }
+
     nonisolated private static func openStateDatabase() -> StateDatabase? {
-        guard let directory = StateDatabase.defaultDirectory else { return nil }
+        guard let directory = stateDirectory else { return nil }
         do {
             return try StateDatabase(directory: directory)
         } catch {
@@ -542,10 +619,47 @@ import UniformTypeIdentifiers
         }
     }
 
+    @objc func closeTab(_ sender: Any?) {
+        if let window = NSApp.keyWindow, let viewer = window.windowController as? ViewerWindowController,
+           viewer.registry?.closeFocusedTabInOverview(in: window) == true { return }
+        if let viewer = NSApp.keyWindow?.windowController as? ViewerWindowController,
+           let tabs = viewer.missionSessions, (tabs.tabs.count > 1 || tabs.current.pinned) {
+            viewer.missionClose(tabs.selected)
+            return
+        }
+        NSApp.sendAction(#selector(NSWindow.performClose(_:)), to: nil, from: sender)
+    }
+
     /// File › Reopen Closed Tab (⇧⌘T): the tab closed last, beside the current one.
     @objc func reopenClosedTab(_ sender: Any?) { registry.reopenClosedTab() }
 
+    @objc func showLibraryMatches(_ sender: Any?) { registry.current?.showLibraryMatches() }
+
+    @objc func goToSetOnDisk(_ sender: Any?) {
+        guard let viewer = registry.current, let file = viewer.libraryFileOnDisk else { return }
+        viewer.goToSetOnDisk(file)
+    }
+
+    func analyzeCollection(_ folder: URL? = nil) {
+        guard let thumbnails, let viewer = registry.current else { return }
+        library.handle(folder == nil ? 1 : 5, viewer: viewer, store: thumbnails, folder: folder)
+    }
+
+    @objc func libraryCommand(_ sender: NSMenuItem) {
+        guard let thumbnails, let viewer = registry.current else { return }
+        if sender.tag == 6 {
+            guard let folder = viewer.libraryFolder, folder.isFileURL else { return }
+            library.handle(5, viewer: viewer, store: thumbnails, folder: folder)
+        } else {
+            library.handle(sender.tag, viewer: viewer, store: thumbnails)
+        }
+    }
+
     @objc func openDocument(_ sender: Any?) {
+        if let viewer = registry.current, viewer.missionSessions != nil {
+            viewer.chooseMissionItem()
+            return
+        }
         let panel = ViewerWindowController.makeOpenPanel()
         guard panel.runModal() == .OK, let url = panel.url else { return }
         registry.open(.file(url))
@@ -557,6 +671,10 @@ import UniformTypeIdentifiers
     @objc func openInNewWindow(_ sender: Any?) { openPicked(force: .window) }
 
     private func openPicked(force: OpenForce) {
+        if let viewer = registry.current, viewer.missionSessions != nil {
+            viewer.chooseMissionItem(force: force)
+            return
+        }
         let panel = ViewerWindowController.makeOpenPanel()
         guard panel.runModal() == .OK, let url = panel.url else { return }
         registry.open(.file(url), force: force)
@@ -574,8 +692,65 @@ import UniformTypeIdentifiers
     }
 
     /// Window › Next Tab (⌘⇧]) and Previous Tab (⌘⇧[): the key window's tab group, as ⌃Tab / ⌃⇧Tab.
-    @objc func showNextTab(_ sender: Any?) { NSApp.keyWindow?.selectNextTab(sender) }
-    @objc func showPreviousTab(_ sender: Any?) { NSApp.keyWindow?.selectPreviousTab(sender) }
+    @objc func showNextTab(_ sender: Any?) {
+        _ = registry.tabKey(.next)
+    }
+    @objc func showPreviousTab(_ sender: Any?) {
+        _ = registry.tabKey(.previous)
+    }
+
+    @objc func showTabOverview(_ sender: Any?) { registry.showTabOverview() }
+
+    #if DEBUG
+    static func checkTabOverviewMenuRoute() -> Bool {
+        let oldDelegate = NSApp.delegate
+        let oldWindows = NSApp.windowsMenu
+        let oldHelp = NSApp.helpMenu
+        let delegate = AppDelegate()
+        NSApp.delegate = delegate
+        defer {
+            NSApp.delegate = oldDelegate
+            NSApp.windowsMenu = oldWindows
+            NSApp.helpMenu = oldHelp
+        }
+        let menu = makeMainMenu(pluginMenu: NSMenu())
+        let action = #selector(showTabOverview(_:))
+        guard let item = menu.item(withTitle: "Window")?.submenu?.items.first(where: { $0.action == action }) else {
+            return false
+        }
+        return NSApp.sendAction(action, to: item.target, from: item)
+    }
+
+    static func sendBenchCloseTabMenuShortcut(in window: NSWindow) async -> Bool {
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        window.makeKey()
+        let deadline = ContinuousClock.now + .seconds(2)
+        while NSApp.keyWindow !== window && ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        guard NSApp.keyWindow === window,
+              let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                                          timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                          characters: "w", charactersIgnoringModifiers: "w",
+                                          isARepeat: false, keyCode: 13) else { return false }
+        let oldDelegate = NSApp.delegate
+        let oldMain = NSApp.mainMenu
+        let oldWindows = NSApp.windowsMenu
+        let oldHelp = NSApp.helpMenu
+        let delegate = AppDelegate()
+        NSApp.delegate = delegate
+        defer {
+            NSApp.delegate = oldDelegate
+            NSApp.mainMenu = oldMain
+            NSApp.windowsMenu = oldWindows
+            NSApp.helpMenu = oldHelp
+        }
+        let menu = makeMainMenu(pluginMenu: NSMenu())
+        NSApp.mainMenu = menu
+        return withExtendedLifetime(delegate) { menu.performKeyEquivalent(with: event) }
+    }
+    #endif
 
     /// File › New Tab (⌘T) while the key window is not a viewer (Settings): a tab in the current viewer's window. A
     /// viewer's own `newWindowForTab` comes first in its responder chain.
@@ -584,19 +759,19 @@ import UniformTypeIdentifiers
     /// File › New Window (⌘N), the same way.
     @objc func newViewerWindow(_ sender: Any?) { registry.newWindow() }
 
-    /// File › Show in Finder (`⌘R`, M4a spec §2.5): Finder opens the photo's folder with the file selected. With two
-    /// pages on screen it is the current page (the one the last step landed on: the pair's first page after a step).
+    /// Reveal each archive once, even when several of its members are selected.
     @objc func showInFinder(_ sender: Any?) {
-        guard let url = registry.current?.session.playlist?.current, url.isFileURL else { return }
-        NSWorkspace.shared.activateFileViewerSelecting([ArchivePath.split(url)?.archive ?? url])
+        guard let urls = registry.current?.fileMenuURLs, !urls.isEmpty else { return }
+        var seen = Set<URL>()
+        let items = urls.map { ArchivePath.split($0)?.archive ?? $0 }.filter { seen.insert($0).inserted }
+        NSWorkspace.shared.activateFileViewerSelecting(items)
     }
 
-    /// File › Copy Path (⌥⌘C, as Finder's Copy as Pathname): the photo's path; in an archive, the archive's and the
-    /// inner path. With two pages on screen, the current page's, as Show in Finder.
     @objc func copyPath(_ sender: Any?) {
-        guard let url = registry.current?.session.playlist?.current, url.isFileURL else { return }
+        guard let urls = registry.current?.fileMenuURLs, !urls.isEmpty else { return }
+        let text = urls.map(ArchivePath.copyText).joined(separator: "\n")
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(ArchivePath.copyText(url), forType: .string)
+        NSPasteboard.general.setString(text, forType: .string)
     }
 
     /// Loupe › About Loupe: the standard panel naming the build (BuildInfo), its credits selectable to copy.
@@ -632,11 +807,11 @@ import UniformTypeIdentifiers
                 folderValues: { [weak self] url in self?.folderSettings?.values(for: url) ?? [:] },
                 editFolder: { [weak self] key, value, url in
                     guard let folders = self?.folderSettings else { return }
-                    if key == "deband" || key == "grain" {
+                    if key == "deband" || key == "grain" || key == "photo-transition" {
                         let previous = folders.values(for: url)[key] ?? Settings.shared.config.text(forKey: key)
                         folders.setEffectMode(key, value, remembering: previous, for: url)
                     } else { folders.set(key, value, for: url) }
-                })
+                }, editFile: { settings.editConfigFile($0) })
             observeFolderNotes()
         }
         guard let store = settingsStore else { return }
@@ -645,7 +820,8 @@ import UniformTypeIdentifiers
                                            iconChoices: { Settings.appIconChoices() },
                                            iconChoice: { Settings.appIconChoice($0) }, iconFolder: Settings.userIcons,
                                            translateKey: { KeyboardLayout.translate(keyCode: $0, shift: $1) },
-                                           reloadInput: { Settings.shared.reload() },
+                                           inputFileText: { Settings.shared.inputText },
+                                           applyInputText: { Settings.shared.adoptInputText($0) },
                                            menuRows: { MenuShortcuts.rows() },
                                            catalogDirectory: Self.thumbnailDirectory,
                                            clearThumbnails: { [weak self] in
@@ -653,6 +829,35 @@ import UniformTypeIdentifiers
                                            }, showPlaybackExtensions: { PlaybackExtensionSettings.show() })
         store.folderContextDidChange()
         SettingsPanel.show(store: store, context: context, page: page)
+    }
+
+    private func showConfigWriteFailure(_ keys: [String], error: Error) {
+        guard !isTerminating else { return }
+        if let window = NSApp.keyWindow, !(window.windowController is ViewerWindowController), window.attachedSheet == nil {
+            let alert = NSAlert(error: error)
+            alert.messageText = "Could not save loupe.conf"
+            alert.informativeText = keys.joined(separator: ", ") + "\n" + error.localizedDescription
+            alert.beginSheetModal(for: window)
+        } else {
+            registry.current?.showConfigWriteFailure()
+        }
+    }
+
+    private func retrySettingsWritesAtQuit(_ keys: [String], error: Error) async -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Could not save loupe.conf"
+        alert.informativeText = keys.joined(separator: ", ") + "\n" + error.localizedDescription
+        alert.addButton(withTitle: "Retry")
+        alert.addButton(withTitle: "Quit Without Saving")
+        if let window = NSApp.keyWindow, window.attachedSheet == nil {
+            return await withCheckedContinuation { result in
+                alert.beginSheetModal(for: window) { response in
+                    result.resume(returning: response != .alertSecondButtonReturn)
+                }
+            }
+        }
+        return alert.runModal() != .alertSecondButtonReturn
     }
 
     /// The settings window's folder (spec §4.3): the viewer's folder and what it records for itself (an ancestor's
@@ -678,23 +883,47 @@ import UniformTypeIdentifiers
         }
     }
 
-    /// Show in Finder needs a photo.
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(cleanUpThumbnails(_:)) {
+            return thumbnails != nil && registry.current != nil && !catalogMaintenance.running && Settings.shared.config.thumbCacheBytes > 0
+        }
+        if item.action == #selector(showLibraryMatches(_:)) { return registry.current?.matchContext != nil }
+        if item.action == #selector(goToSetOnDisk(_:)) { return registry.current?.libraryFileOnDisk != nil }
+        if item.action == #selector(libraryCommand(_:)) {
+            if item.tag == 6 {
+                let folder = registry.current?.libraryFolder
+                item.title = folder?.isFileURL == true
+                    ? "Reanalyze “" + (folder?.lastPathComponent ?? "") + "”" : "Reanalyze Current Folder"
+                return folder?.isFileURL == true && library.validate(item)
+            }
+            return registry.current != nil && library.validate(item)
+        }
         if item.action == #selector(showInFinder(_:)) || item.action == #selector(copyPath(_:)) {
-            return registry.current?.session.playlist?.current.isFileURL == true
+            return registry.current?.hasFileMenuTarget == true
+        }
+        if item.action == #selector(closeTab(_:)) {
+            if let window = NSApp.keyWindow, let viewer = window.windowController as? ViewerWindowController,
+               let allowed = viewer.registry?.canCloseFocusedTabInOverview(in: window) { return allowed }
+            if let viewer = NSApp.keyWindow?.windowController as? ViewerWindowController,
+               let tabs = viewer.missionSessions, tabs.current.pinned { return false }
+            let action = #selector(NSWindow.performClose(_:))
+            let nativeItem = NSMenuItem(title: item.title, action: action, keyEquivalent: item.keyEquivalent)
+            guard let target = NSApp.target(forAction: action, to: nil, from: nativeItem) else { return false }
+            return (target as? NSMenuItemValidation)?.validateMenuItem(nativeItem) ?? true
         }
         if item.action == #selector(reopenClosedTab(_:)) { return registry.canReopenTab }
+        if item.action == #selector(showTabOverview(_:)) { return registry.canShowTabOverview }
         if item.action == #selector(showNextTab(_:)) || item.action == #selector(showPreviousTab(_:)) {
-            return (NSApp.keyWindow?.tabGroup?.windows.count ?? 0) > 1
+            if let viewer = NSApp.keyWindow?.windowController as? ViewerWindowController,
+               let tabs = viewer.missionSessions { return tabs.tabs.count > 1 && !viewer.isTabOverviewVisible }
+            return false
         }
         return true
     }
 
-    /// File › Clean Up Thumbnails: forget the thumbnails of files gone from the mounted volumes.
     @objc func cleanUpThumbnails(_ sender: Any?) {
-        guard let thumbnails else { return }
-        DebugLog.log("thumbnails: clean up")
-        Task { await thumbnails.cleanUp() }
+        guard let thumbnails, let window = registry.current?.window else { return }
+        catalogMaintenance.run(store: thumbnails, window: window)
     }
 
     /// File › Clear Thumbnail Cache…: after a confirmation, every thumbnail goes (the open folders' are made again).
@@ -721,9 +950,25 @@ import UniformTypeIdentifiers
     /// or none when the file left it without one.
     private func observeSettings() {
         let center = NotificationCenter.default
+        observedShowBlurry = Settings.shared.config.showBlurry
         settingsObserver = center.addObserver(forName: .settingsChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
+                if let store = self.thumbnails, !UserDefaults.standard.bool(forKey: "DisablePassiveLibrary") {
+                    let detector = Settings.shared.config.detectorSetup
+                    Task {
+                        if detector.detects || LibraryCommands.usesPreviewWorker {
+                            await store.enablePassiveLibrary(LibraryCommands.passiveClassifier,
+                                providers: LibraryCommands.providers, detector: detector, priority: LibraryCommands.priorityPreview, cropQuality: MissionWorkspace.contextEditorEnabled, analyzeDirector: MissionWorkspace.contextEditorEnabled)
+                        } else { await store.disablePassiveLibrary() }
+                    }
+                }
+                let updatedShowBlurry = Settings.shared.config.showBlurry
+                if updatedShowBlurry != self.observedShowBlurry {
+                    self.observedShowBlurry = updatedShowBlurry
+                    // A photo waiting to be sharp enough may qualify under the new rule.
+                    self.registry.controllers.forEach { $0.session.refresh() }
+                }
                 self.divertMouseInputs()
                 self.refreshStashItem()
                 self.registry.controllers.forEach { $0.stashSettingsChanged() }
@@ -744,8 +989,9 @@ import UniformTypeIdentifiers
     private func startMouseClient() {
         let client = MouseClient()
         mouseClient = client
-        MouseButtons.shared.heardSideButtons = { [weak client] in client?.watching ?? [] }
-        client.onButton = { cid, pressed, time in Self.button(cid, pressed: pressed, at: time) }
+        client.onPointingProfile = { [weak self] _ in self?.registry.current?.refreshTrackball() }
+        MouseButtons.shared.heardSideButtons = { [weak client] in client?.watchedControls ?? [] }
+        client.observeControls { control, pressed, time in Self.button(control, pressed: pressed, at: time) }
         client.onThumbWheel = { [weak client] delta, touching, phase, time in
             Self.thumbWheel(delta: delta, touching: touching, phase: phase,
                             stepsPerRevolution: client?.device.thumbWheelStepsPerRevolution, at: time)
@@ -762,27 +1008,28 @@ import UniformTypeIdentifiers
         guard let mouseClient else { return }
         let map = Settings.shared.inputMap
         let side = Settings.shared.config.mxSideButtons
-        let wanted = (cids: map.divertedCIDs.union(side.divertedCIDs), watched: side.watchedCIDs,
+        let wanted = (controls: map.divertedControls.union(side.divertedControls), watched: side.watchedControls,
                       thumbWheel: map.wantsThumbWheel || Settings.shared.config.thumbWheelZoom)
         if let divertedInputs, divertedInputs == wanted { return }
         divertedInputs = wanted
-        DebugLog.log("mx divert \(wanted.cids.sorted().map(Self.hex)) watch \(wanted.watched.sorted().map(Self.hex)) "
+        DebugLog.log("mx divert \(wanted.controls.map(\.rawValue).sorted()) watch \(wanted.watched.map(\.rawValue).sorted()) "
                      + "thumb wheel \(wanted.thumbWheel)")
-        mouseClient.want(Want(divert: wanted.cids, watch: wanted.watched, thumbWheel: wanted.thumbWheel))
+        mouseClient.wantControls(divert: wanted.controls, watch: wanted.watched, thumbWheel: wanted.thumbWheel)
     }
 
     /// A button by its control ID goes to `MouseButtons` like an AppKit button; an unknown ID is ignored. A watched
     /// side button (`mx-side-buttons=watch`) comes the same way as a diverted one, through `AppKitButtonFilter`. Times
     /// are the service's, on NSEvent's clock (`systemUptime`).
-    private static func button(_ cid: UInt16, pressed: Bool, at time: TimeInterval) {
-        DebugLog.log("mx \(pressed ? "pressed" : "released") \(hex(cid))")
-        guard let b = MouseButton(cid: cid) else { return }
+    private static func button(_ control: PointerControl, pressed: Bool, at time: TimeInterval) {
+        guard !keyWindowShowsTabOverview else { return }
+        DebugLog.log("mx \(pressed ? "pressed" : "released") \(control)")
+        guard let b = MouseButton(control: control) else { return }
         guard pressed else {
             MouseButtons.shared.mouseRelease(b, at: time)
             return
         }
         // Watched, not taken: the system delivers it too (only the side buttons, with `mx-side-buttons=watch`).
-        let watched = Settings.shared.config.mxSideButtons == .watch && SideButtonsMode.watch.watchedCIDs.contains(cid)
+        let watched = Settings.shared.config.mxSideButtons == .watch && SideButtonsMode.watch.watchedControls.contains(control)
         MouseButtons.shared.mousePress(b, at: time, watched: watched)
     }
 
@@ -791,6 +1038,7 @@ import UniformTypeIdentifiers
     /// be scaled to `input.conf`'s steps and is dropped.
     private static func thumbWheel(delta: Int, touching: Bool, phase: ThumbPhase,
                                    stepsPerRevolution: Int?, at time: TimeInterval) {
+        guard !keyWindowShowsTabOverview else { return }
         DebugLog.log("mx thumb wheel \(delta) touching \(touching) \(phase) per turn \(stepsPerRevolution ?? 0)")
         guard let perTurn = stepsPerRevolution,
               !MouseButtons.shared.thumbWheel(delta: delta, stepsPerRevolution: perTurn),
@@ -798,12 +1046,18 @@ import UniformTypeIdentifiers
         if let controller = NSApp.keyWindow?.windowController as? ViewerWindowController, controller.isShowingHome {
             controller.homeThumbWheel(delta: delta, stepsPerRevolution: perTurn)
         }
+        if let pdf = (NSApp.keyWindow?.windowController as? ViewerWindowController)?.pdfReader {
+            pdf.pointer.thumbWheel(delta: delta, perTurn: perTurn, began: phase == .began, ended: phase == .ended, at: time)
+            return
+        }
         MouseButtons.shared.target()?.thumbWheelZoom(delta: delta, stepsPerRevolution: perTurn,
                                                      began: phase == .began, ended: phase == .ended, at: time)
     }
 
 
-    private static func hex(_ cid: UInt16) -> String { "0x" + String(format: "%04x", cid) }
+    private static var keyWindowShowsTabOverview: Bool {
+        (NSApp.keyWindow?.windowController as? ViewerWindowController)?.isTabOverviewVisible == true
+    }
 
     /// File › Stash Library's tag, to find it again (`refreshStashItem`).
     private static let stashItemTag = 0x5354
@@ -833,6 +1087,23 @@ import UniformTypeIdentifiers
         // The standard selector: the tab bar's + sends it too.
         file.addItem(withTitle: "New Tab", action: #selector(newWindowForTab(_:)), keyEquivalent: "t")
         file.addItem(withTitle: "Open…", action: #selector(openDocument(_:)), keyEquivalent: "o")
+        let people = file.addItem(withTitle: "Collections…", action: #selector(libraryCommand(_:)), keyEquivalent: "k")
+        people.keyEquivalentModifierMask = [.command, .option]
+        people.tag = 4
+        file.addItem(withTitle: "Photo & Set Labels…", action: #selector(showLibraryMatches(_:)), keyEquivalent: "k")
+        file.addItem(withTitle: "Go to Set on Disk", action: #selector(goToSetOnDisk(_:)), keyEquivalent: "r")
+            .keyEquivalentModifierMask = [.option, .command]
+        let indexing = NSMenu(title: "Indexing")
+        file.addItem(submenu: indexing, title: indexing.title)
+        func indexCommand(_ title: String, tag: Int) {
+            indexing.addItem(withTitle: title, action: #selector(libraryCommand(_:)), keyEquivalent: "").tag = tag
+        }
+        indexCommand("Index Folders or Archives…", tag: 1)
+        if LibraryCommands.analyzer != nil { indexCommand("Reanalyze Current Folder", tag: 6) }
+        indexCommand("Stop Indexing", tag: 3)
+        indexing.addItem(.separator())
+        indexCommand("Search Objects…", tag: 0)
+        indexCommand("Import Classifier Results…", tag: 2)
         file.addItem(withTitle: "Open in New Tab…", action: #selector(openInNewTab(_:)), keyEquivalent: "o")
             .keyEquivalentModifierMask = [.command, .option]
         file.addItem(withTitle: "Open in New Window…", action: #selector(openInNewWindow(_:)), keyEquivalent: "o")
@@ -876,7 +1147,7 @@ import UniformTypeIdentifiers
         file.addItem(withTitle: "Save Session As…", action: #selector(ViewerWindowController.saveSessionAs(_:)),
                      keyEquivalent: "")
         file.addItem(.separator())
-        file.addItem(withTitle: "Clean Up Thumbnails", action: #selector(cleanUpThumbnails(_:)), keyEquivalent: "")
+        file.addItem(withTitle: "Catalog Maintenance…", action: #selector(cleanUpThumbnails(_:)), keyEquivalent: "")
         file.addItem(withTitle: "Clear Thumbnail Cache…", action: #selector(clearThumbnailCache(_:)), keyEquivalent: "")
         file.addItem(.separator())
         // Shown only with `stash-url` (`refreshStashItem`).
@@ -886,7 +1157,7 @@ import UniformTypeIdentifiers
         stash.tag = stashItemTag
         file.addItem(.separator())
         // ⌘W closes the tab, ⇧⌘W the window with all its tabs, ⇧⌘T brings the last closed tab back, as in a browser.
-        file.addItem(withTitle: "Close Tab", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        file.addItem(withTitle: "Close Tab", action: #selector(closeTab(_:)), keyEquivalent: "w")
         file.addItem(withTitle: "Close Window", action: #selector(ViewerWindowController.closeWindow(_:)), keyEquivalent: "w")
             .keyEquivalentModifierMask = [.command, .shift]
         file.addItem(withTitle: "Reopen Closed Tab", action: #selector(reopenClosedTab(_:)), keyEquivalent: "t")
@@ -909,8 +1180,16 @@ import UniformTypeIdentifiers
         edit.addItem(withTitle: "Move to Trash", action: #selector(ViewerWindowController.trashFileViewItems(_:)),
                      keyEquivalent: "\u{8}")
         main.addItem(submenu: edit, title: "Edit")
+        main.editMenu = edit
 
         let view = NSMenu(title: "View")
+        let appearance = MissionToolbarMenu.shared.make()
+        view.addItem(withTitle: appearance.title, action: nil, keyEquivalent: "").submenu = appearance
+        if FolderShell67.enabled {
+            let text = GridTextMenu.shared.make()
+            view.addItem(withTitle: text.title, action: nil, keyEquivalent: "").submenu = text
+        }
+        view.addItem(.separator())
         let slots = NSMenu(title: "Slots")
         for (title, selector, key) in [("Left Slot", #selector(ViewerWindowController.toggleLeftSlot(_:)), "\u{f702}"),
                                        ("Right Slot", #selector(ViewerWindowController.toggleRightSlot(_:)), "\u{f703}"),
@@ -961,6 +1240,19 @@ import UniformTypeIdentifiers
         let subjects = view.addItem(withTitle: "Show Subjects", action: #selector(ViewerWindowController.toggleSubjects(_:)),
                                     keyEquivalent: "")
         subjects.showKey(of: .toggleSubjects)
+        view.addItem(.viewerKey("Toggle Photo Transitions", .togglePhotoTransition))
+        view.addItem(.viewerKey("Save Photo Transitions as Default", .savePhotoTransition))
+        view.addItem(withTitle: "Preview Cinematic Motion",
+                     action: #selector(ViewerWindowController.previewCinematicMotion(_:)), keyEquivalent: "")
+        if MissionWorkspace.contextEditorEnabled {
+            view.addItem(withTitle: "Director Inspector", action: #selector(ViewerWindowController.inspectDirector(_:)), keyEquivalent: "")
+            view.addItem(withTitle: "More Like This…", action: #selector(ViewerWindowController.moreLikeThis(_:)), keyEquivalent: "")
+        }
+        let photoShow = NSMenu(title: "Photo Slideshow")
+        photoShow.addItem(withTitle: "Play", action: #selector(ViewerWindowController.playPhotoShow(_:)), keyEquivalent: "")
+        photoShow.addItem(withTitle: "Pause", action: #selector(ViewerWindowController.pausePhotoShow(_:)), keyEquivalent: "")
+        photoShow.addItem(withTitle: "Stop", action: #selector(ViewerWindowController.stopPhotoShow(_:)), keyEquivalent: "")
+        view.addItem(submenu: photoShow, title: photoShow.title)
         // The Dock icon picker (Settings), the same choices as the settings window's `app-icon` pop-up.
         let icon = view.addItem(withTitle: "App Icon…", action: #selector(Settings.showIconPicker(_:)), keyEquivalent: "i")
         icon.keyEquivalentModifierMask = [.control, .option, .command]
@@ -983,23 +1275,46 @@ import UniformTypeIdentifiers
         view.addItem(withTitle: "Landscape Pages Alone",
                      action: #selector(ViewerWindowController.toggleLandscapeAlone(_:)), keyEquivalent: "")
         view.addItem(.viewerKey("Save Two Pages as Default", .saveSpread))
+        let navigation = NSMenu(title: "Photo Navigation")
+        for (title, action) in [
+            ("Next Unseen Photo", KeyAction.nextUnseen), ("Previous Unseen Photo", .previousUnseen),
+            ("First Unseen Photo", .firstUnseen), ("Next Reading Screen", .nextReadingScreen),
+            ("Previous Reading Screen", .previousReadingScreen), ("Skip to Next File", .skipReadingFile),
+            ("Skip to Previous File", .skipReadingFileBack),
+        ] {
+            let item = NSMenuItem.viewerKey(title, action)
+            item.action = #selector(ViewerWindowController.performPhotoNavigation(_:))
+            navigation.addItem(item)
+        }
+        navigation.addItem(.separator())
+        navigation.addItem(withTitle: "Center Next Subject", action: #selector(ViewerWindowController.centerPanSubject(_:)),
+                           keyEquivalent: "").tag = 1
+        navigation.addItem(withTitle: "Center Previous Subject", action: #selector(ViewerWindowController.centerPanSubject(_:)),
+                           keyEquivalent: "").tag = -1
+        let finePan = NSMenu(title: "Pan One Point")
+        for (index, direction) in ["Left", "Right", "Up", "Down"].enumerated() {
+            finePan.addItem(withTitle: direction, action: #selector(ViewerWindowController.panSubjectOnePoint(_:)),
+                           keyEquivalent: "").tag = index
+        }
+        navigation.addItem(submenu: finePan, title: finePan.title)
+        view.addItem(submenu: navigation, title: navigation.title)
         main.addItem(submenu: view, title: "View")
 
         main.addItem(submenu: Settings.shared.makeZoomMenu(), title: "Zoom")
         main.addItem(submenu: Settings.shared.makeScalingMenu(), title: "Scaling")
         main.addItem(submenu: Settings.shared.makeColourMenu(), title: "Colour")
 
-        // AppKit adds the tab items (Show Tab Bar, Show All Tabs, Show Previous / Next Tab ⌃⇧Tab / ⌃Tab, Move Tab to
-        // New Window, Merge All Windows) and the window list to the windows menu.
+        // AppKit supplies the window list; the tab commands operate on logical sessions.
         let window = NSMenu(title: "Window")
         window.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         window.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
         window.addItem(.separator())
-        // ⌘⇧] / ⌘⇧[ (spec §2.1): AppKit gives only ⌃Tab / ⌃⇧Tab. Selectors of our own, so that AppKit, which adds
-        // its tab items (Show Next Tab ⌃Tab, Move Tab to New Window, …) only where they are missing, still adds them.
-        // `}` / `{` with ⌘, as Safari and Finder have them: the shifted bracket is what the keyboard sends.
+        // `}` / `{` with ⌘ match the shifted bracket keys used for tab navigation.
         window.addItem(withTitle: "Next Tab", action: #selector(showNextTab(_:)), keyEquivalent: "}")
         window.addItem(withTitle: "Previous Tab", action: #selector(showPreviousTab(_:)), keyEquivalent: "{")
+        let overview = window.addItem(withTitle: "Tab Overview…", action: #selector(showTabOverview(_:)),
+                                      keyEquivalent: "")
+        overview.showKey(of: .showTabOverview)
         window.addItem(.separator())
         main.addItem(submenu: window, title: "Window")
         NSApp.windowsMenu = window
@@ -1014,9 +1329,23 @@ import UniformTypeIdentifiers
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
+        if let main = NSApp.mainMenu as? MainMenu, menu === main.editMenu {
+            main.updateEditTargets()
+            return
+        }
         guard menu === pluginMenu else { return }
         menu.removeAllItems()
-        for action in registry.current?.slotPluginActions() ?? [] {
+        let actions = registry.current?.slotPluginActions() ?? []
+        let plugin = MissionWorkspace.directorPlugin
+        if plugin.available {
+            let requested = plugin.requested(in: .standard)
+            let title = requested == plugin.enabled ? "Director" : "Director (Restart Required)"
+            let item = menu.addItem(withTitle: title, action: #selector(toggleDirectorPlugin(_:)), keyEquivalent: "")
+            item.state = requested ? .on : .off
+            item.target = self
+            if !actions.isEmpty { menu.addItem(.separator()) }
+        }
+        for action in actions {
             let item = menu.addItem(withTitle: action.label, action: #selector(runSlotPluginAction(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = action.id
@@ -1026,6 +1355,18 @@ import UniformTypeIdentifiers
             item.isEnabled = false
             menu.addItem(item)
         }
+    }
+
+    @objc private func toggleDirectorPlugin(_ sender: NSMenuItem) {
+        let plugin = MissionWorkspace.directorPlugin
+        let enable = !plugin.requested(in: .standard)
+        plugin.setRequested(enable, in: .standard)
+        guard enable != plugin.enabled else { return }
+        let alert = NSAlert()
+        alert.messageText = enable ? "Director will turn on next time you open Loupe." : "Director will turn off next time you open Loupe."
+        alert.informativeText = "Your viewing profiles and settings stay on this Mac."
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
     }
 
     @objc private func runSlotPluginAction(_ sender: NSMenuItem) {
@@ -1047,11 +1388,32 @@ import UniformTypeIdentifiers
 /// the key window can choose a card style: elsewhere (the settings window and its key recorder, the Open panel) a
 /// disabled item would take them.
 final class MainMenu: NSMenu {
+    weak var editMenu: NSMenu?
+
+    func updateEditTargets() {
+        let viewer = NSApp.keyWindow?.windowController as? ViewerWindowController
+        let target = MainActor.assumeIsolated { viewer?.routesGridEditing == true ? viewer : nil }
+        for item in editMenu?.items ?? [] {
+            switch item.action {
+            case #selector(NSText.copy(_:)), #selector(NSText.paste(_:)): break
+            case #selector(NSText.selectAll(_:)), #selector(ViewerWindowController.selectGridFiles(_:)):
+                let action = target == nil ? #selector(NSText.selectAll(_:)) : #selector(ViewerWindowController.selectGridFiles(_:))
+                if item.action != action { item.action = action }
+            default: continue
+            }
+            if item.target !== target { item.target = target }
+        }
+    }
+
     var onTabKey: ((BrowserTabKeys.Key) -> Bool)?
+    var onLogicalTabStep: ((BrowserTabKeys.Key) -> Bool)?
     var canChooseCardStyle: (() -> Bool)?
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let flags = event.modifierFlags
+        if event.type == .keyDown, event.keyCode == 48,
+           flags.intersection([.control, .command, .option]) == .control,
+           onLogicalTabStep?(flags.contains(.shift) ? .previous : .next) == true { return true }
         // Only the explicit Option-digit crop commands enter the menus without Command/Control.
         // Their delegate still requires a key photo viewer and leaves text input alone.
         let cropKey = event.type == .keyDown && [UInt16(18), 19].contains(event.keyCode)
@@ -1070,6 +1432,7 @@ final class MainMenu: NSMenu {
            onTabKey?(key) == true {
             return true
         }
+        updateEditTargets()
         return super.performKeyEquivalent(with: event)
     }
 }
@@ -1101,7 +1464,7 @@ private extension NSMenu {
 
     init(client: MouseClient) { self.client = client }
 
-    func play(_ pattern: HapticPattern, strength: UInt8?) {
-        client.play(pattern: pattern.rawValue, strength: strength)
+    func play(_ pattern: PointerHapticPattern, strength: UInt8?) {
+        client.play(pattern, strength: strength)
     }
 }

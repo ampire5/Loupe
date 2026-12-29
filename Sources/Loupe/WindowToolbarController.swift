@@ -8,6 +8,12 @@ import AppKit
     let toolbar = NSToolbar(identifier: "loupe.window.\(UUID().uuidString)")
     private var source: NSToolbar?
     private var fullScreenAutohiding: Bool?
+    private struct FullScreenPolicy: Equatable {
+        let visible: Bool
+        let autoHide: Bool
+        let hostReady: Bool
+    }
+    private var fullScreenPolicy: FullScreenPolicy?
 
     /// Photos uses these AppKit toolbar operations through UXKit. Keep this
     /// compatibility boundary here: no UXKit linkage and no content-view replica.
@@ -24,18 +30,39 @@ import AppKit
         fullScreenAutohiding = enabled
     }
 
-    /// AppKit itself applies the delegate's initial policy during entry. Do not
-    /// enable/disable its native host a second time when didEnter is delivered.
-    func prepareForFullScreen(autohiding: Bool) { fullScreenAutohiding = autohiding }
+    /// The presentation delegate starts AppKit's native host in auto-hide mode.
+    /// Reconcile pinning once the host is ready.
+    func prepareForFullScreen() {
+        fullScreenAutohiding = true
+        fullScreenPolicy = nil
+    }
 
-    func resetFullScreenAutohiding() { fullScreenAutohiding = nil }
+    func resetFullScreenAutohiding() {
+        fullScreenAutohiding = nil
+        fullScreenPolicy = nil
+    }
 
-    /// Loupe's only bottom titlebar accessory is AppKit's native tab bar.
+    /// Keep the accessory geometry current on layout. The native host owns
+    /// auto-hide visibility between explicit policy changes, including while
+    /// the sliding header itself is producing more layouts.
+    func reconcileFullScreenToolbar(visible: Bool, autoHide: Bool, hostReady: Bool, in window: NSWindow) {
+        guard window.toolbar === toolbar else { return }
+        setFullScreenTabBarAutohiding(autoHide, in: window)
+        let policy = FullScreenPolicy(visible: visible, autoHide: autoHide, hostReady: hostReady)
+        let changed = fullScreenPolicy != policy
+        fullScreenPolicy = policy
+        if hostReady { setFullScreenAutohiding(autoHide) }
+        if (changed || !autoHide || !visible), toolbar.isVisible != visible {
+            toolbar.isVisible = visible
+        }
+    }
+
+    /// The grouped viewer and File View mount the window's shared tab strip in a bottom accessory.
     /// A nonzero minimum would leave it independently visible while the toolbar
     /// slides over it. In auto mode both must reveal and hide as one header.
     func setFullScreenTabBarAutohiding(_ enabled: Bool, in window: NSWindow) {
         for accessory in window.titlebarAccessoryViewControllers where accessory.layoutAttribute == .bottom {
-            let height: CGFloat = enabled ? 0 : accessory.view.frame.height
+            let height: CGFloat = enabled || accessory.isHidden ? 0 : accessory.view.frame.height
             if accessory.fullScreenMinHeight != height { accessory.fullScreenMinHeight = height }
         }
     }
@@ -66,10 +93,20 @@ import AppKit
         for case let .remove(index, _, _) in changes { toolbar.removeItem(at: index) }
         for index in source.items.indices.reversed() { source.removeItem(at: index) }
         self.source = source
+        // An actual surface change may enable or disable the header before
+        // the selected surface's fullscreen policy is reconciled.
+        fullScreenPolicy = nil
         toolbar.centeredItemIdentifiers = source.centeredItemIdentifiers
         for case let .insert(index, item, _) in changes {
             toolbar.insertItem(withItemIdentifier: item.identifier, at: index)
         }
+    }
+
+    func replaceItem(_ old: NSToolbarItem.Identifier, with new: NSToolbarItem.Identifier, source: NSToolbar) {
+        guard self.source === source,
+              let index = toolbar.items.firstIndex(where: { $0.itemIdentifier == old }) else { return }
+        toolbar.removeItem(at: index)
+        toolbar.insertItem(withItemIdentifier: new, at: index)
     }
 
     private struct ItemIdentity: Equatable {

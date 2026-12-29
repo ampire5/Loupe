@@ -394,3 +394,31 @@ private func stamped(_ names: [(String, Double, Int)]) -> (files: [URL], stamps:
         #expect(Playlist(files: pages, current: pages[0], stamps: [:], sort: sort).files == grid.map(\.url))
     }
 }
+
+@Test func relistReusesOnlyVerifiedOrder() async throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try fm.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: root) }
+    let a = root.appendingPathComponent("a.jpg"), b = root.appendingPathComponent("b.jpg")
+    let c = root.appendingPathComponent("c.jpg")
+    try Data([1]).write(to: a)
+    try Data([2, 3]).write(to: b)
+    let original = try #require(await Playlist.relist(current: a))
+    let check = try #require(await Playlist.relist(current: a, keeping: original.files, reusing: original))
+    #expect(check.files.withUnsafeBufferPointer { left in
+        original.files.withUnsafeBufferPointer { left.baseAddress == $0.baseAddress }
+    })
+    let reverse = BrowserSort(key: .name, ascending: false)
+    let reordered = try #require(await Playlist.relist(current: a, keeping: original.files, reusing: original, sort: reverse))
+    #expect(reordered.files == Array(original.files.reversed()))
+    try Data([4, 5, 6]).write(to: b)
+    let edited = try #require(await Playlist.relist(current: a, keeping: original.files, reusing: original))
+    #expect(edited.stamps[b.standardizedFileURL]?.size == 3)
+    try fm.moveItem(at: b, to: c)
+    let renamed = try #require(await Playlist.relist(current: a, keeping: edited.files, reusing: edited))
+    #expect(renamed.files == [a.standardizedFileURL, c.standardizedFileURL])
+    try fm.removeItem(at: a)
+    let removed = try #require(await Playlist.relist(current: a, keeping: renamed.files, reusing: renamed))
+    #expect(removed.current == c.standardizedFileURL)
+}

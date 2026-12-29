@@ -41,7 +41,8 @@ jobs:
       - name: Package.resolved
         run: cat Package.resolved
       - name: Build the app
-        run: scripts/make-app.sh
+        # Edge publishes only main's push artifacts. PR and manual builds are for local testing.
+        run: scripts/make-app.sh ${{ github.event_name == 'push' && '--distribution' || '' }}
       - name: Upload the app
         run: ditto -c -k --keepParent build/Loupe.app Loupe-macOS-arm64.zip
       - uses: actions/upload-artifact@v7
@@ -87,7 +88,7 @@ jobs:
           path: .build/test.log
           retention-days: 14
       - name: Build the app
-        run: scripts/make-app.sh
+        run: scripts/make-app.sh ${{ github.event_name == 'push' && '--distribution' || '' }}
       - name: Upload the app
         run: ditto -c -k --keepParent build/Loupe.app Loupe-macOS-x86_64.zip
       - uses: actions/upload-artifact@v7

@@ -49,12 +49,12 @@ import Testing
     #expect(EffectFolderKeys.toggled(.deband, config: Config(), remembered: nil) == "window")
 }
 
-@Test func folderEffectHotkeysUseNAndLeaveSmartZoomOnOptionN() {
+@Test func folderEffectHotkeysUseNAndLeaveOptionNUnbound() {
     let map = KeyMap.standard
     #expect(map.action(keyCode: 45, character: "n", modifiers: [], isRepeat: false)?.rawValue == "toggleDeband")
     #expect(map.action(keyCode: 45, character: "n", modifiers: .shift, isRepeat: false)?.rawValue == "saveDeband")
-    #expect(map.action(keyCode: 45, character: "n", modifiers: .option, isRepeat: false) == .nextTarget)
-    #expect(map.action(keyCode: 45, character: "n", modifiers: [.option, .shift], isRepeat: false) == .previousTarget)
+    #expect(map.action(keyCode: 45, character: "n", modifiers: .option, isRepeat: false) == nil)
+    #expect(map.action(keyCode: 45, character: "n", modifiers: [.option, .shift], isRepeat: false) == nil)
 }
 
 @Test func effectFolderMemoryPersistsWithSettingsAcrossReopen() throws {

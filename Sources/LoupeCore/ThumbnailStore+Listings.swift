@@ -12,7 +12,7 @@ extension ThumbnailStore {
         guard !ArchivePath.isArchive(folder) else { return }
         let locate = self.locate
         // `resolve` may block on a slow share, the encoding is a few ms for a big folder: neither on the actor.
-        guard let location = await Self.offActor(qos: .utility, { locate(folder.appendingPathComponent("_")) }) else { return }
+        guard let location = await Self.offActor(qos: .utility, { locate(folder.appendingPathComponent("_", isDirectory: false)) }) else { return }
         let before = namesOnly ? perform("stored listing", { try $0.listing(at: location) }) ?? nil : nil
         guard let data = await Self.offActor(qos: .utility, { () -> Data? in
             guard let before, let old = StoredListing.decode(before, in: folder) else { return StoredListing.encode(entries) }
@@ -33,14 +33,14 @@ extension ThumbnailStore {
     public func storedListing(_ folder: URL) async -> [BrowserEntry]? {
         guard !ArchivePath.isArchive(folder) else { return nil }
         let locate = self.locate
-        guard let location = await Self.offActor({ locate(folder.appendingPathComponent("_")) }),
+        guard let location = await Self.offActor({ locate(folder.appendingPathComponent("_", isDirectory: false)) }),
               let data = perform("stored listing", { try $0.listing(at: location) }) ?? nil else { return nil }
         return await Self.offActor { StoredListing.decode(data, in: folder) }
     }
 
     public func storedRecursiveListing(_ folder: URL) async -> [BrowserEntry]? {
         let locate = self.locate
-        guard let location = await Self.offActor({ locate(folder.appendingPathComponent("_")) }),
+        guard let location = await Self.offActor({ locate(folder.appendingPathComponent("_", isDirectory: false)) }),
               let data = perform("stored recursive listing", { try $0.listing(at: location, recursive: true) }) ?? nil
         else { return nil }
         return await Self.offActor {
@@ -54,7 +54,7 @@ extension ThumbnailStore {
 
     public func storeRecursiveListing(_ entries: [BrowserEntry], of folder: URL, scannedAt: Date) async {
         let locate = self.locate
-        guard let location = await Self.offActor(qos: .utility, { locate(folder.appendingPathComponent("_")) }),
+        guard let location = await Self.offActor(qos: .utility, { locate(folder.appendingPathComponent("_", isDirectory: false)) }),
               let data = await Self.offActor(qos: .utility, { RecursiveListingSnapshot.encode(entries, in: folder) }),
               !Task.isCancelled else { return }
         _ = perform("store recursive listing") { try $0.putListing(data, at: location, recursive: true, scannedAt: scannedAt) }

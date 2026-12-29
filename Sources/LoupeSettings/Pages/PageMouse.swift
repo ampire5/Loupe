@@ -1,11 +1,11 @@
+import MouseContract
 import AppKit
-import LogiHIDPP
 import SettingsKit
 
 extension SettingsPanel {
     /// The `haptic-*` patterns as loupe.conf spells them: none, every pattern, then every pattern at the strong strength.
     static let hapticChoices: [(word: String, title: String)] = {
-        let plain = HapticPattern.all.map { (word: $0.configName, title: $0.name.prefix(1).uppercased() + $0.name.dropFirst()) }
+        let plain = PointerHapticPattern.all.map { (word: $0.configName, title: $0.name.prefix(1).uppercased() + $0.name.dropFirst()) }
         return [(word: "none", title: "None")] + plain + plain.map { (word: $0.word + " strong", title: $0.title + ", strong") }
     }()
 
@@ -20,6 +20,18 @@ extension SettingsPanel {
             .number("mouse-move-step", "Movement step", unit: "pt", step: 2, symbol: "arrow.up.and.down.circle",
                     description: "One step of a held button + moving the mouse up or down (the panel + movement: "
                         + "vibrance strength). 4–200 pt, default 20."),
+        ]),
+        SettingsSection("Trackball", rows: [
+            .toggle("trackball-pan-auto", "Pan when opening a photo", symbol: "hand.draw.fill",
+                    description: "Use the trackball assigned in MouseService. The upper right button switches between pointer and pan. Zoom affects the panel under the pointer or the entire collage in pan mode. On video, the Cinema button plays or pauses. Esc returns to the pointer."),
+            .toggle("trackball-ring-zoom", "Use ring for zoom", symbol: "arrow.triangle.2.circlepath.circle.fill",
+                    description: "Off by default. The ring changes photos and the right roller zooms. Turn on to swap them. Set Pulses per step for each control in the MouseService profile. The ring always browses on video in pan mode."),
+            .number("trackball-pan-speed", "Pan speed", unit: "×", step: 0.1, symbol: "hand.point.up.left.fill",
+                    description: "Distance moved per ball movement. 0.1–4, default 0.6."),
+            .number("trackball-video-speed", "Video scrub speed", unit: "×", step: 0.01, symbol: "film.stack",
+                    description: "In pan mode, roll the ball horizontally to scrub video. The ring browses the playlist. Speed multiplies the MouseService calibration. 0.01–10, default 1."),
+            .number("trackball-zoom-speed", "Trackball zoom speed", unit: "", step: 0.1, symbol: "magnifyingglass.circle.fill",
+                    description: "Scale doublings per 52 steps of the selected zoom control. 0.25–8, default 3.6."),
         ]),
         SettingsSection("Wheel", rows: [
             .choice("wheel-direction", "Wheel direction", [

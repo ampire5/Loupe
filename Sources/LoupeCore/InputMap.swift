@@ -1,3 +1,4 @@
+import MouseContract
 /// The effective layout: the built-in keys (`KeyMap.standard`) and mouse buttons (`standardMouse`, spec §4), with the
 /// lines of `input.conf` on top (spec §2.1). The view, the menus, the cheat sheet and the button recogniser read it.
 public struct InputMap: Sendable, Equatable {
@@ -7,9 +8,8 @@ public struct InputMap: Sendable, Equatable {
         (.panel, .long, .action(.toggleVibrance)),
         (.panel, .wheel, .add(key: "auto-color-strength", step: 0.05)),
         (.middle, .tap, .action(.toggleFitActual)),
+        (.middle, .long, .action(.toggleDirector)),
         (.middle, .withRight, .action(.fitWidth)),
-        (.back, .tap, .action(.previousTarget)),
-        (.forward, .tap, .action(.nextTarget)),
         (.back, .withRight, .action(.previousDetectorMode)),
         (.forward, .withRight, .action(.cycleDetectorMode)),
         (.right, .wheel, .action(.nextFolder)),
@@ -23,6 +23,20 @@ public struct InputMap: Sendable, Equatable {
 
     /// The keyboard table, built-in keys and the file's.
     public let keys: KeyMap
+    /// Whether an unmodified Space still comes from the built-in layout.
+    public let usesDefaultSpace: Bool
+    private let ignored: Set<MouseInput>
+
+    public func readerMouse(_ button: MouseButton, _ kind: PressKind) -> InputAction? {
+        if let binding = mouse(button, kind) { return binding }
+        guard kind == .tap, !ignored.contains(MouseInput(button: button, kind: kind)) else { return nil }
+        switch button {
+        case .back: return .action(.previous)
+        case .forward: return .action(.next)
+        default: return nil
+        }
+    }
+
     private let buttons: [MouseInput: InputAction]
 
     struct MouseInput: Hashable, Sendable {
@@ -41,6 +55,7 @@ public struct InputMap: Sendable, Equatable {
     /// before the built-in `f`.
     public init(lines: [InputLine]) {
         let merged = Self.merge(lines)
+        usesDefaultSpace = !merged.fileKeys.contains { $0.chord.modifiers.isEmpty && $0.chord.keyCode == 49 }
         if merged.fileKeys.isEmpty {
             keys = .standard
         } else {
@@ -54,6 +69,7 @@ public struct InputMap: Sendable, Equatable {
         }
         var buttons = Dictionary(uniqueKeysWithValues: Self.standardMouse.map { (MouseInput(button: $0.0, kind: $0.1), $0.2) })
         for (input, file) in merged.fileButtons { buttons[input] = file.input == .ignore ? nil : file.input }
+        ignored = Set(merged.fileButtons.filter { $0.value.input == .ignore }.keys)
         self.buttons = buttons
     }
 
@@ -106,7 +122,7 @@ public struct InputMap: Sendable, Equatable {
     /// `zoom-step`.
     private static func repeats(_ input: InputAction) -> Bool {
         switch input {
-        case .action(let a): repeatingActions.contains(a)
+        case .action(let a): repeatingActions.contains(a) || a == .nextReadingScreen || a == .previousReadingScreen
         case .add, .zoomStep: true
         case .ignore: false
         }
@@ -125,8 +141,8 @@ public struct InputMap: Sendable, Equatable {
     }
 
     /// The control IDs of the Logitech buttons with any binding: the ones to divert from the system.
-    public var divertedCIDs: Set<UInt16> {
-        Set(buttons.keys.compactMap(\.button.cid))
+    public var divertedControls: Set<PointerControl> {
+        Set(buttons.keys.compactMap(\.button.control))
     }
 
     /// Whether any binding uses the thumb wheel, which is diverted from the system only then.

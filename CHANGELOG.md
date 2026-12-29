@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.0 — 2026-12-29
+
+- Read PDFs in tabs, search text, follow links and resume on the last page. Choose single pages, spreads or continuous scrolling.
+- Browse collections on a timeline and keep separate grid settings for each tab. Folder covers adapt to the available space.
+- Enable Director in File → Plugins and restart Loupe to arrange photos into sequences and stories. Return to Classic with ⌥G or a middle-button hold.
+- Pan through long photos one screen at a time, try cinematic motion and optical flow transitions, and browse by complete trackball ring steps.
+- Load visible photos sooner by cancelling obsolete preview work when you move between folders.
+
 ## 0.7.0 — 2026-12-03
 
 - Browse CBZ and CBR comics as photo folders and manage supported file associations in Settings.

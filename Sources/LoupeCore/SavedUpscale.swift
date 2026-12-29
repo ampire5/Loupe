@@ -34,7 +34,7 @@ package struct SavedUpscale: Sendable, Hashable {
         }
         let digest = SHA256.hash(data: identity).map { String(format: "%02x", $0) }.joined()
         return Self.directory(for: source)
-            .appendingPathComponent("\(name)--\(digest)-\(Self.revision(stamp)).avif")
+            .appendingPathComponent("\(name)--\(digest)-\(Self.revision(stamp)).avif", isDirectory: false)
     }
 
     var previewFile: URL { file.deletingPathExtension().appendingPathExtension("thumb.jpg") }

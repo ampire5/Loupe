@@ -17,6 +17,14 @@ public struct Playlist: Equatable, Sendable {
     public var usesFolderListing: Bool { !isSourceOrdered && recursiveRoot == nil }
     /// `model`'s URLs, kept: the cache and the strip read them on every step.
     public private(set) var files: [URL]
+    /// A navigation step retains the ordered listing. A new listing or
+    /// resort gets a new token even when it has the same selected URL.
+    package private(set) var listingID = UUID()
+
+    public static func == (lhs:Self, rhs:Self) -> Bool {
+        lhs.model == rhs.model && lhs.sourceIndex == rhs.sourceIndex &&
+        lhs.recursiveRoot == rhs.recursiveRoot && lhs.files == rhs.files && lhs.stamps == rhs.stamps
+    }
     public var index: Int { sourceIndex ?? model.index }
     public var sort: BrowserSort { model.sort }
     /// Size and mtime of the files, as the folder listing reported them (empty when the playlist was
@@ -91,7 +99,7 @@ public struct Playlist: Equatable, Sendable {
     /// The listing includes hidden entries, so this costs no stat; only a `current` missing from it is checked
     /// (spelled differently, or gone). The result's own position means nothing; a folder left with nothing to show
     /// is just `current`.
-    public static func relist(current: URL, keeping: [URL] = [],
+    public static func relist(current: URL, keeping: [URL] = [], reusing previous: Playlist? = nil,
                               sort: @autoclosure @escaping @Sendable () -> BrowserSort = .standard) async -> Playlist? {
         guard current.isFileURL else { return nil }
         return await Task.detached(priority: .userInitiated) {
@@ -112,6 +120,16 @@ public struct Playlist: Equatable, Sendable {
             }
             // An archive's listing is all its entries: one it does not list is gone.
             let sort = sort()
+            // The folder was actually re-read. Complete matching stamps prove both
+            // membership and sort inputs, so keep the previous COW buffers. A
+            // missing stamp, a directly opened odd file or a changed sort falls
+            // back to the full build. Do this comparison here, off the main actor.
+            if listsMe, odd.isEmpty, let previous, previous.usesFolderListing,
+               previous.current == me, previous.sort == sort,
+               previous.files.count == images.count, stamps.count == images.count,
+               previous.stamps == stamps {
+                return previous
+            }
             if listsMe || (ArchivePath.split(me) == nil && FileManager.default.fileExists(atPath: me.path)) {
                 return Playlist(files: images, current: me, stamps: stamps, keeping: odd, sort: sort)
             }
@@ -196,6 +214,7 @@ public struct Playlist: Equatable, Sendable {
         var result = self
         result.model.resort(sort)
         result.files = result.model.urls
+        result.listingID = UUID()
         return result
     }
 

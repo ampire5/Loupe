@@ -7,6 +7,22 @@ import LoupeCore
 @MainActor public final class BrowserInspectorController: NSViewController {
     public let loader: BrowserInspectorLoader
     public var onClose: (() -> Void)?
+    private var supplement: NSView?
+    private var updateSupplement: ((BrowserEntry?) -> Void)?
+    private var supplementalEntry: BrowserEntry?
+
+    /// The app owns optional catalog content. Only active selections drive it.
+    public func installSupplement(_ child: NSView, update: @escaping (BrowserEntry?) -> Void) {
+        precondition(supplement == nil)
+        supplement = child
+        updateSupplement = update
+        if isViewLoaded {
+            content.insertArrangedSubview(child, at: 3)
+            child.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
+            refresh()
+        }
+    }
+
     private let defaults: UserDefaults
     private let name = NSTextField(wrappingLabelWithString: "")
     private let subtitle = NSTextField(labelWithString: "")
@@ -116,6 +132,7 @@ import LoupeCore
         add(message)
         summary.onFullText = { [weak self] label, value in self?.showFullText(label, value) }
         add(summary)
+        if let supplement { add(supplement) }
         for title in ["Capture", "Generation", "File and Location", "Technical Details"] {
             let section = InspectorSection(title: title, defaults: defaults)
             section.rows.onFullText = { [weak self] label, value in self?.showFullText(label, value) }
@@ -138,6 +155,11 @@ import LoupeCore
 
     private func refresh() {
         guard isViewLoaded else { return }
+        let selected = loader.isActive ? loader.entry : nil
+        if updateSupplement != nil, selected?.url != supplementalEntry?.url || selected?.kind != supplementalEntry?.kind {
+            supplementalEntry = selected
+            updateSupplement?(selected)
+        }
         let value = loader.content
         if value != displayed {
             if name.stringValue != value.name { name.stringValue = value.name }

@@ -63,6 +63,14 @@ public struct TurboJPEGDecoder: ImageDecoder {
         return try session.decode(level: 0, expected: info.pixelSize)
     }
 
+    /// Decode a bounded insert in upright source pixels. The returned rect
+    /// includes a chroma guard and the iMCU-aligned left edge.
+    package func region(_ data:Data, size:PixelSize, rect:CGRect) throws -> (DecodedImage,CGRect) {
+        let session = try Session(data,forPixels:true,live:liveSessions)
+        guard session.size == size, Self.orientation(data) == .up else { throw DecodeError.unreadable }
+        return try session.region(rect)
+    }
+
     /// One TurboJPEG handle with the header already parsed; destroyed with it.
     private final class Session {
         private let handle: tjhandle
@@ -142,6 +150,22 @@ public struct TurboJPEGDecoder: ImageDecoder {
             let divisor = 1 << level
             guard (size.width + divisor - 1) / divisor == expected.width,
                   (size.height + divisor - 1) / divisor == expected.height else { throw DecodeError.unreadable }
+            return try decompress(expected)
+        }
+
+        func region(_ rect:CGRect) throws -> (DecodedImage,CGRect) {
+            let unit = CGRect(x:0,y:0,width:size.width,height:size.height)
+            let mcu = Int(ltj_mcu_width(ltj_get_subsamp(handle)))
+            guard !rect.isEmpty, unit.contains(rect), mcu > 0 else { throw DecodeError.unreadable }
+            let padded = rect.insetBy(dx:-CGFloat(mcu),dy:-2).integral.intersection(unit)
+            let x = Int(padded.minX)/mcu*mcu, y = Int(padded.minY)
+            let output = PixelSize(width:Int(padded.maxX)-x,height:Int(padded.height))
+            let crop = tjregion(x:Int32(x),y:Int32(y),w:Int32(output.width),h:Int32(output.height))
+            guard tj3SetCroppingRegion(handle,crop) == 0 else { throw DecodeError.unreadable }
+            return (try decompress(output),CGRect(x:x,y:y,width:output.width,height:output.height))
+        }
+
+        private func decompress(_ expected:PixelSize) throws -> DecodedImage {
             let (buffer, bytesPerRow) = try ImageIODecoder.allocateBGRA(width: expected.width, height: expected.height)
             let status = data.withUnsafeBytes { bytes in
                 tj3Decompress8(handle, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count,

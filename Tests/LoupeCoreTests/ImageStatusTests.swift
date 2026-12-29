@@ -73,4 +73,18 @@ private extension ImageStatus {
         self.init()
         self.facts = facts
     }
+    @Test func contextLeadReplacesAllAnchorFacts() {
+        var status = ImageStatus()
+        status.photo = URL(fileURLWithPath:"/x/a.jpg")
+        status.facts = [.init(.position,"1"),.init(.zoom,"75%"),.init(.exposure,"old"),.init(.format,"old")]
+        status.decodeMilliseconds = 99
+        let url = URL(fileURLWithPath:"/y/b.jpg")
+        status.showLead(url,index:6,count:10,counted:true,size:CGSize(width:400,height:300),metadata:nil)
+        #expect(status.photo == url && status.folder == url.deletingLastPathComponent())
+        #expect(status.index == 6 && status.progress == 0.7)
+        #expect(status.value(.position) == StatsLine.position(index:6,companion:nil,count:10,counted:true))
+        #expect(status.value(.size) == "400×300")
+        #expect(status.value(.format) == nil && status.value(.zoom) == nil)
+        #expect(status.value(.exposure) == nil && status.decodeMilliseconds == nil)
+    }
 }

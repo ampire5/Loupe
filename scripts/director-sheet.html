@@ -1,0 +1,49 @@
+<!doctype html><meta charset="utf-8"><title>Loupe · Director sheet</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#141518;color:#eee;font:14px system-ui}header{position:sticky;top:0;background:#1e2025;padding:16px;z-index:5;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+button,label{cursor:pointer;background:#343840;color:inherit;border:none;border-radius:8px;padding:8px 14px}button[aria-pressed=true]{background:#ffd183;color:#1b1916}
+main{padding:18px;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(360px,100%),1fr));gap:22px 14px}
+article{min-width:0}section{aspect-ratio:16/9;position:relative;background:#080808;overflow:hidden}
+div,img,i{position:absolute}div{overflow:hidden}i{display:grid;place-items:center;outline:1px solid #141518;font:600 19px system-ui;font-style:normal}
+footer{padding:8px 0;color:#c0c6d1}b{color:#ffd183}small{color:#aab1bf}
+</style>
+<header><strong>Loupe · Director sheet</strong><button>Reference</button><button>Editorial</button><button>Compare</button><label>Choose ordered photos<input hidden multiple type=file accept="image/*"></label><small>Local only · ~ estimated crop · planned times · select the complete set in grid order</small></header>
+<main></main>
+<script>
+const reels=/*REELS*/[], main=document.querySelector('main'), buttons=[...document.querySelectorAll('button')];
+let mode=1, files=[], urls=new Map();
+function place(e,[x,y,w,h]){Object.assign(e.style,{left:x*100+'%',top:y*100+'%',width:w*100+'%',height:h*100+'%'})}
+function card(p,k){
+ const a=document.createElement('article'),s=document.createElement('section'),f=document.createElement('footer');
+ a.append(s,f);main.append(a);
+ for (const [j,c] of p.cells.entries()){
+ const d=document.createElement('div'), t=document.createElement('i'), [x,y,w,h]=c.crop;
+ place(d,c.box);place(t,[-x/w,-y/h,1/w,1/h]);t.style.background='hsl('+c.id*47+' 24% '+(28+j*4)+'%)';t.textContent=c.id;
+ d.title='Photo '+c.id+' · '+c.crop.map(x=>Math.round(x*100)).join(' / ')+' %';
+ if(c.bands?.length){
+ const edge=(b,r)=>(b[0]+(r?b[2]:0))*100+'% '+(b[1]+b[3]/2)*100+'%';
+ d.style.clipPath='polygon('+[...c.bands.map(b=>edge(b,0)),...c.bands.slice().reverse().map(b=>edge(b,1))].join(',')+')'
+ }
+ if(j && (p.mask===38||p.layout==='lens'))d.style.clipPath='ellipse(50% 50%)';
+ d.append(t);s.append(d);
+ if(files[c.id-1]){
+ if(!urls.has(c.id))urls.set(c.id,URL.createObjectURL(files[c.id-1]));
+ const img=new Image();img.loading='lazy';img.decoding='async';img.src=urls.get(c.id);place(img,[0,0,1,1]);t.append(img)
+ }}
+ const area=p.cells.reduce((s,c)=>s+c.box[2]*c.box[3],0);
+ const fill=p.cells.reduce((s,c)=>s+c.box[2]*c.box[3]/Math.max(1,c.crop[2])/Math.max(1,c.crop[3]),0);
+ const b=document.createElement('b');b.textContent=(mode===2?['A ','B '][k]:'')+p.id+' · '+p.step;
+ f.append(b,'   '+p.role+' / '+p.layout+' · '+p.time.toFixed(1)+' s · '+(area<=1.001?Math.round(fill*100)+'% · ':'')+p.cells.map(c=>(c.estimated?'~':'')+c.id).join(', '));
+}
+function draw(){main.replaceChildren();buttons.forEach((b,k)=>b.setAttribute('aria-pressed',mode===k));
+ main.style.gridTemplateColumns=mode===2?'1fr 1fr':'';
+ if(mode===2){
+ const keys=new Set(reels.flat().map(p=>p.id*1000+p.step));
+ for(const key of [...keys].sort((a,b)=>a-b))reels.forEach((list,k)=>{
+ const page=list.find(p=>p.id*1000+p.step===key);
+ if(page)card(page,k);else main.append(document.createElement('article'))})
+ }
+ else reels[mode].forEach(p=>card(p,mode))}
+buttons.forEach((b,k)=>b.onclick=()=>{mode=k;draw()});
+document.querySelector('input').onchange=e=>{urls.forEach(u=>URL.revokeObjectURL(u));urls.clear();files=[...e.target.files].sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true}));draw()};draw()
+</script>

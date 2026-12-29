@@ -42,6 +42,8 @@ extension SettingsPanel {
                 .toggle("strip-jump-preview", "Preview on a jump", symbol: "forward.end",
                         description: "A jump along the strip shows the stretched thumbnail at once, then the sharp "
                             + "photo; off: the usual switch, as Show before sharp says. Default on."),
+                .toggle("strip-viewing-coverage", "Viewing coverage", symbol: "chart.bar.xaxis",
+                        description: "Show which parts of the current list you have viewed. Drag across the bar to jump to a photo."),
                 .toggle("strip-loading-indicator", "Loading spinner", symbol: "progress.indicator",
                         description: "A spinner in the corner while only the thumbnail is on screen. Default on."),
             ]),

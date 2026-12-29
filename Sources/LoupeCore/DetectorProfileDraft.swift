@@ -49,7 +49,7 @@ public struct DetectorProfileDraft: Equatable, Sendable {
         public var errorDescription: String? { rawValue }
     }
     public var normalizedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-    public func writing(in text: String, creating: Bool) throws -> String {
+    public func writing(in text: String, creating: Bool, camera: [String: String] = [:]) throws -> String {
         let name = normalizedName
         guard !name.isEmpty, name.count <= 64, name != "classes", name != "vision",
               !name.contains(where: { "[]#=\r\n".contains($0) }), !self.name.contains(where: { $0.isNewline }) else { throw Invalid.name }
@@ -59,9 +59,20 @@ public struct DetectorProfileDraft: Equatable, Sendable {
         if !creating && !exists { throw Invalid.missing }
         try validate(known: Set(setup.kinds + SubjectKind.vision))
         var values = composition.values
+        values["director-style"] = composition.directorData
+        var validator = Config()
+        for (key, value) in camera {
+            guard Config.profileCameraKeys.contains(key), validator.set(key, value) == .ok,
+                  key != "smart-zoom" || validator.smartZoomMode != .off else { throw Invalid.range }
+            values[key] = validator.text(forKey: key)
+        }
         values["size"] = "\(size * 100)%"
         values["chain"] = chain.map(\.rawValue).joined(separator: ", ")
         if !creating {
+            if let previous = setup.modes.first(where: { $0.name == name })?.composition {
+                if !previous.holdWeights.isEmpty { values["hold-weights"] = CompositionOptions.priorityText(composition.holdWeights) }
+                if !previous.finishWeights.isEmpty { values["finish-weights"] = CompositionOptions.priorityText(composition.finishWeights) }
+            }
             guard let edited = DetectorSetup.settingValues(values, of: name, in: text) else { throw Invalid.missing }
             return edited
         }

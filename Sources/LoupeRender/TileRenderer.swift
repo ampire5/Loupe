@@ -78,6 +78,8 @@ public final class TileRenderer {
     /// pyramid level; nil when it drew no image.
     private(set) var lastMode: ResampleMode?
     public var drawnMode: ResampleMode? { lastMode }
+    /// Level sampled by the last successful encode, independent of subsequent uploads.
+    public var encodedLevel: Int? { drawnMode == nil ? nil : lastLevel }
     private(set) var lastLevel: Int?
     /// Whether the last `encode` drew with a `HAS_ALPHA` pipeline (for tests).
     private(set) var lastHasAlpha = false
@@ -130,6 +132,8 @@ public final class TileRenderer {
 
     let context: MetalContext
     private let device: MTLDevice
+    private var previewMasks = [ForegroundMap?]()
+    private var previewBuffer: MTLBuffer?
     private let pixelFormat: MTLPixelFormat
     private let pipeline: MTLRenderPipelineState
     private let nearestPipeline: MTLRenderPipelineState
@@ -294,26 +298,231 @@ public final class TileRenderer {
         lastHasAlpha = frame.hasAlpha
         lastCurveTable = frame.inverseCurve != nil
         lastColorLUT = frame.color != nil
+        let drewPhoto: Bool
         switch mode {
         case .kernel(let kernel, let upscale):
             // At exactly one view pixel per level texel the kernel has its native support,
             // even when a fractional pan requires interpolation. The wider reduction taps are zero.
-            encodeResample(frame, kernel: kernel, upscale: upscale || frame.levelToView == 1,
-                           commandBuffer: commandBuffer, target: target, region: region)
+            drewPhoto = encodeResample(frame, kernel: kernel, upscale: upscale || frame.levelToView == 1,
+                                       commandBuffer: commandBuffer, target: target, region: region)
         case .ewaLanczos:
-            encodeResample(frame, kernel: nil, upscale: true, commandBuffer: commandBuffer, target: target, region: region)
+            drewPhoto = encodeResample(frame, kernel: nil, upscale: true, commandBuffer: commandBuffer, target: target, region: region)
         case .bilinear:
-            encodeTiles(frame, nearest: false, commandBuffer: commandBuffer, target: target, region: region)
+            drewPhoto = encodeTiles(frame, nearest: false, commandBuffer: commandBuffer, target: target, region: region)
         case .nearest:
-            encodeTiles(frame, nearest: true, commandBuffer: commandBuffer, target: target, region: region)
+            drewPhoto = encodeTiles(frame, nearest: true, commandBuffer: commandBuffer, target: target, region: region)
         case .metalfx:
-            if !encodeMetalFX(frame, commandBuffer: commandBuffer, target: target, region: region) {
+            if encodeMetalFX(frame, commandBuffer: commandBuffer, target: target, region: region) {
+                drewPhoto = true
+            } else {
                 let size = "\(target.width)x\(target.height)"
-                lastMode = metalFXFallback(because: "no MetalFX spatial scaler or textures could be made for \(size)")
-                encodeResample(frame, kernel: .lanczos3, upscale: true, commandBuffer: commandBuffer, target: target,
-                               region: region)
+                lastMode = metalFXFallback(because: "the \(size) frame could not be encoded")
+                drewPhoto = encodeResample(frame, kernel: .lanczos3, upscale: true, commandBuffer: commandBuffer,
+                                           target: target, region: region)
             }
         }
+        if !drewPhoto { lastMode = nil }
+    }
+
+    /// Draws a collage in a single pass. Optional panel images are pre-oriented in the same
+    /// working color space as the lead. Each panel selects its own pyramid level,
+    /// so a large establishing view and an inset close-up need no extra decode or resampling surface.
+    /// Returns the selected scales and levels to the view's normal presentation/detail accounting.
+    public func encodeMontage(image: TiledImage, orientation: ImageOrientation,
+                              panels: [MontageTile], softness: Double, curved: Bool, canvas: ViewTransform? = nil,
+                              panelImages: [TiledImage]? = nil, panelOrientations: [ImageOrientation]? = nil,
+                              panelColors: [ColorFrame?]? = nil,
+                              mirrorContextMargins: Bool = false, sharpReflections: Bool = false, fold: MontageFold = .none, foldOpacity: Float = 1, layout: Int32 = 0,
+                              into commands: MTLCommandBuffer, target: MTLTexture)
+        -> [(transform: ViewTransform, level: Int)]? {
+        guard !panels.isEmpty, panels.count <= 8 else { return nil }
+        if let panelOrientations, panelOrientations.count != panels.count { return nil }
+        if let panelImages {
+            guard panelImages.count == panels.count, panelImages.first === image, orientation == .up,
+                  panelImages.allSatisfy({ $0.colorSpace == image.colorSpace }) else { return nil }
+        }
+        let viewSize = CGSize(width: target.width, height: target.height)
+        let canvasScale = canvas?.scale ?? 1
+        let canvasOrigin = canvas?.viewPoint(forImage: .zero) ?? .zero
+        let leadResident = image.montageSource()
+        var frames: [LevelFrame] = []
+        var uniforms: [MontagePanelUniforms] = []
+        frames.reserveCapacity(panels.count)
+        uniforms.reserveCapacity(panels.count)
+        var grainTexture = context.emptyGrain
+        for (index,panel) in panels.enumerated() {
+            let orientation = panelOrientations?[index] ?? orientation
+            let panelSource = panelImages?[index] ?? image
+            var sampled = leadResident
+            if panelSource !== image { sampled = panelSource.montageSource() }
+            let source = sampled.image
+            let resident = sampled.resident
+            let size = orientation.orientedSize(source.grid.imageSize)
+            let imageSize = CGSize(width: size.width, height: size.height)
+            let rect = panel.rect, crop = panel.source
+            guard rect.width > 0, rect.height > 0, crop.width > 0, crop.height > 0,
+                  [rect.minX, rect.minY, rect.width, rect.height, crop.minX, crop.minY, crop.width, crop.height]
+                    .allSatisfy(\.isFinite) else { return nil }
+            let scale = canvasScale * max(rect.width / (crop.width * imageSize.width),
+                            rect.height / (crop.height * imageSize.height))
+            guard scale.isFinite else { return nil }
+            var transform = ViewTransform(imageSize: imageSize, viewSize: viewSize, mode: .actual(scale))
+            // Keep the checkerboard and source grain aligned to the projected source image.
+            let origin = CGPoint(x: canvasOrigin.x + canvasScale * (rect.minX - crop.minX / crop.width * rect.width),
+                                 y: canvasOrigin.y + canvasScale * (rect.minY - crop.minY / crop.height * rect.height))
+            let currentOrigin = transform.viewPoint(forImage: .zero)
+            transform.offset = CGVector(dx: origin.x - currentOrigin.x, dy: origin.y - currentOrigin.y)
+            guard var frame = LevelFrame(image: source, transform: transform, orientation: orientation,
+                                         resident: resident) else { return nil }
+            if conversion != nil { frame.dropCurve() }
+            let levelSize = frame.grid.levelSize(frame.level)
+            let (grain, texture) = grainState(frame)
+            grainTexture = texture
+            let data = MontagePanelUniforms(
+                rect: SIMD4(Float(rect.minX), Float(rect.minY), Float(rect.width), Float(rect.height)),
+                source: SIMD4(Float(crop.minX), Float(crop.minY), Float(crop.width), Float(crop.height)),
+                extent: frame.orientedExtent, levelSize: SIMD2(Float(levelSize.width), Float(levelSize.height)),
+                orient: frame.orient, shift: frame.shift, columns: UInt32(frame.columns), pad: panel.mirrorImage ? 0x80000000 : 0,
+                backdrop: transparencyParams(frame), grain: grain)
+            uniforms.append(data)
+            frames.append(frame)
+        }
+        guard let frame = frames.first else { return nil }
+        if let panelColors, panelColors.count != panels.count { return nil }
+        func correction(_ value: ColorFrame?) -> ColorFrame? {
+            if let conversion { return convertedFrame(value, conversion, commandBuffer: commands) }
+            return value.flatMap { $0.isIdentity ? nil : $0 }
+        }
+        let colors = panelColors?.map(correction) ?? [correction(color)]
+        let usesColor = colors.contains { $0 != nil }
+
+        var output = target
+        if frame.inverseCurve != nil {
+            guard let format = Self.unormFormat(of: target.pixelFormat),
+                  let raw = target.makeTextureView(pixelFormat: format) else { return nil }
+            output = raw
+        }
+        guard let pipeline = context.montagePipeline(pixelFormat: output.pixelFormat, alpha: frames.contains(where: { $0.hasAlpha }),
+                                                     curveTable: frame.inverseCurve != nil, colorLUT: usesColor)
+        else { return nil }
+
+        let attachment = pass.colorAttachments[0]!
+        attachment.texture = output
+        attachment.loadAction = .dontCare
+        let made = commands.makeRenderCommandEncoder(descriptor: pass)
+        attachment.texture = nil
+        guard let encoder = made else { return nil }
+        encoder.label = "montage"
+        encoder.setRenderPipelineState(pipeline)
+        let reflection:UInt32 = sharpReflections ? 2 : 1
+        let margins:UInt32
+        if panelImages != nil && mirrorContextMargins { margins = reflection }
+        else if panels.count == 1 { margins = 0 }
+        else { margins = panelImages == nil ? reflection : 3 }
+        // Keep the diagnostic mask upload off the ordinary path. A zoom,
+        // pan or texture upgrade only changes the sampling coordinates.
+        if panels.contains(where:{ $0.subjectPreview != nil }) {
+            let maps = panels.map(\.subjectPreview)
+            if previewMasks != maps {
+                previewMasks = maps
+                var bytes = Data()
+                for map in maps { if let map { bytes.append(map.bits) } }
+                previewBuffer = bytes.withUnsafeBytes { device.makeBuffer(bytes:$0.baseAddress!,length:$0.count,options:.storageModeShared) }
+            }
+        } else if !previewMasks.isEmpty {
+            previewMasks = []
+            previewBuffer = nil
+        }
+        if let buffer = previewBuffer {
+            var words = 0
+            for (i,map) in previewMasks.enumerated() {
+                guard let map else { continue }
+                // Bit 31 belongs to image reflection, independent of preview metadata.
+                uniforms[i].pad |= UInt32(words << 8 | map.count)
+                words += map.bits.count/4
+            }
+            encoder.setFragmentBuffer(buffer,offset:0,index:5)
+        } else {
+            var zero:UInt32 = 0
+            encoder.setFragmentBytes(&zero,length:4,index:5)
+        }
+        // The optional preview uses the full photo's UVs even when a panel
+        // has been rebound to an independently decoded native patch.
+        var regions = [SIMD4<Float>]()
+        func vector(_ r:CGRect) -> SIMD4<Float> {
+            .init(Float(r.minX),Float(r.minY),Float(r.width),Float(r.height))
+        }
+        for (i,tile) in panels.enumerated() {
+            guard let crop = tile.diagnosticCrop else { continue }
+            if regions.isEmpty { regions = .init(repeating:.zero,count:panels.count*20) }
+            let offset = i*20
+            regions[offset] = vector(crop)
+            if let target = tile.diagnosticTarget { regions[offset+1] = vector(target) }
+            let boxes = tile.diagnosticBoxes.prefix(18)
+            for (j,r) in boxes.enumerated() { regions[offset+j+2] = vector(r) }
+            uniforms[i].pad |= UInt32((boxes.count+1)<<3)
+        }
+        if regions.isEmpty { regions.append(.zero) }
+        regions.withUnsafeBytes { encoder.setFragmentBytes($0.baseAddress!,length:$0.count,index:7) }
+        let boundary = panels.count == 2 ? panels[1].boundary : nil
+        var resolved = layout
+        if layout == 42 && boundary?.count != 33*4 { resolved = 40 }
+        if (layout == 37 || layout == 39) && boundary?.count != 3200 { resolved = 34 }
+        if let boundary, resolved == 42 || resolved == 37 || resolved == 39 {
+            boundary.withUnsafeBytes { encoder.setFragmentBytes($0.baseAddress!,length:$0.count,index:4) }
+        } else {
+            var empty:UInt32 = 0
+            encoder.setFragmentBytes(&empty,length:4,index:4)
+        }
+        var info = MontageUniforms(canvasOrigin: SIMD2(Float(canvasOrigin.x), Float(canvasOrigin.y)),
+                                   canvasScale: Float(canvasScale), viewSize: SIMD2(Float(viewSize.width), Float(viewSize.height)),
+                                   softness: Float(max(0, min(softness, min(viewSize.width, viewSize.height) * 0.12))),
+                                   count: UInt32(panels.count), curved: curved ? 1 : 0,
+                                   mirror: margins,
+                                   axes: panels.count > 1 ? fold.axes(in: panels[0].source) : .zero,
+                                   foldOpacity: min(1,max(0,foldOpacity)), layout: resolved)
+        if resolved == 60 {
+            for j in panels.indices where panels[j].keepBackground { info.backgroundPanels |= 1 << j }
+        }
+        encoder.setFragmentBytes(&info, length: MemoryLayout<MontageUniforms>.stride, index: 0)
+        uniforms.withUnsafeBytes { bytes in
+            encoder.setFragmentBytes(bytes.baseAddress!, length: bytes.count, index: 1)
+        }
+        var backdrop = background(for: output)
+        encoder.setFragmentBytes(&backdrop, length: MemoryLayout<SIMD4<Float>>.stride, index: 3)
+        // All eight resources must be bound, regardless of the actual panel count in this frame.
+        for (i, binding) in (7...14).enumerated() {
+            encoder.setFragmentTexture(frames[min(i, frames.count - 1)].view, index: binding)
+        }
+        if let inverse = frame.inverseCurve { encoder.setFragmentTexture(inverse, index: 3) }
+        if usesColor {
+            // Bind a complete pair of arrays even when only one panel is fading.
+            let identity = ColorFrame(lut: ColorLUT.identity(context: context))
+            var parameters = [ColorLUTParams]()
+            for i in 0..<8 {
+                let value = colors[min(i,colors.count-1)] ?? identity
+                let params = ColorLUTParams(mix:value.mix)
+                parameters.append(params)
+                encoder.setFragmentTexture(value.lut.texture,index:15+i)
+                encoder.setFragmentTexture(fromTexture(value,params),index:23+i)
+            }
+            parameters.withUnsafeBytes { encoder.setFragmentBytes($0.baseAddress!,length:$0.count,index:2) }
+        }
+        encoder.setFragmentTexture(grainTexture, index: 6)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        encoder.endEncoding()
+
+        // Montage frames are sampled directly. Release stages kept by a previous single-photo frame.
+        metalFX = nil
+        debandCache.clear()
+        debandFailures.removeAll()
+        lastMode = .bilinear
+        lastLevel = frames.lazy.map(\.level).max()
+        lastHasAlpha = frames.contains(where: { $0.hasAlpha })
+        lastCurveTable = frame.inverseCurve != nil
+        lastColorLUT = usesColor
+        lastDebandApplied = false
+        return frames.map { ($0.transform, $0.level) }
     }
 
     /// Where one `encode` call writes and where its picture ends.
@@ -412,8 +621,8 @@ public final class TileRenderer {
     /// writes every pixel of `target` (of the region's cut, when it does not clear), background included, so there is no
     /// render pass and no clear. Needs no tile instances: each threadgroup finds its texels' slots itself.
     private func encodeResample(_ frame: LevelFrame, kernel: ResampleKernel?, upscale: Bool,
-                                commandBuffer: MTLCommandBuffer, target: MTLTexture, region: Region = .whole) {
-        guard target.width > 0, target.height > 0 else { return }
+                                commandBuffer: MTLCommandBuffer, target: MTLTexture, region: Region = .whole) -> Bool {
+        guard target.width > 0, target.height > 0 else { return false }
         let clip = region.writes(target)
         // The dispatch covers view px x0 ..< x0 + w, y0 ..< y0 + h: the whole target, or the clip. The kernels work in
         // the dispatch's own px, so the view geometry is given less (x0, y0) (whole px, exact in Float for offsets under
@@ -430,7 +639,7 @@ public final class TileRenderer {
             target = view
             encodeSRGB = true
         }
-        guard let encoder = commandBuffer.makeComputeCommandEncoder() else { return }
+        guard let encoder = commandBuffer.makeComputeCommandEncoder() else { return false }
         encoder.label = kernel == nil ? "resampleEWA" : "resample"
         let size = frame.grid.levelSize(frame.level)
         // lanczos-antiring is a Lanczos option (spec §5), EWA Lanczos included; the separable shader applies it only
@@ -481,6 +690,7 @@ public final class TileRenderer {
         encoder.dispatchThreadgroups(MTLSize(width: (w + group - 1) / group, height: (h + group - 1) / group, depth: 1),
                                      threadsPerThreadgroup: MTLSize(width: group, height: group, depth: 1))
         encoder.endEncoding()
+        return true
     }
 
     /// The tile fragment pass: clears `target` and draws `frame`'s visible tiles, if any, bilinear or (`nearest`,
@@ -488,26 +698,28 @@ public final class TileRenderer {
     /// turns their corners into the view. With a cut (a page of a spread, `encode`) the pass scissors to it and pushes
     /// the image's edge corners outwards (`tileBleed`), so the cut alone ends the picture; a region that does not clear
     /// loads `target` instead of clearing it.
+    @discardableResult
     func encodeTiles(_ frame: LevelFrame?, nearest: Bool, commandBuffer: MTLCommandBuffer, target: MTLTexture,
-                     region: Region = .whole) {
+                     region: Region = .whole) -> Bool {
         let attachment = pass.colorAttachments[0]!
         attachment.texture = target
         attachment.loadAction = region.clears ? .clear : .load
         attachment.clearColor = clearColor(for: target)
         let made = commandBuffer.makeRenderCommandEncoder(descriptor: pass)
         attachment.texture = nil   // the encoder has its copy; do not keep the drawable alive until the next frame
-        guard let encoder = made else { return }
+        guard let encoder = made else { return false }
         encoder.label = "tiles"
         if let cut = region.cut { encoder.setScissorRect(cut) }
-        if let frame {
+        let drewPhoto = frame.map { frame in
             drawTiles(frame, nearest: nearest, bleeds: region.cut != nil, encoder: encoder, commandBuffer: commandBuffer,
                       target: target)
-        }
+        } ?? false
         encoder.endEncoding()
+        return drewPhoto
     }
 
     private func drawTiles(_ frame: LevelFrame, nearest: Bool, bleeds: Bool, encoder: MTLRenderCommandEncoder,
-                           commandBuffer: MTLCommandBuffer, target: MTLTexture) {
+                           commandBuffer: MTLCommandBuffer, target: MTLTexture) -> Bool {
         let grid = frame.grid, level = frame.level, factor = frame.factor
         let extentX = frame.extent.x, extentY = frame.extent.y
         let storedSize = CGSize(width: grid.imageSize.width, height: grid.imageSize.height)
@@ -524,7 +736,7 @@ public final class TileRenderer {
                                           slotOrigin: SIMD2(Float(slot.x), Float(slot.y)),
                                           slice: UInt32(tile.row*frame.columns+tile.column)-frame.sliceOffset))
         }
-        guard !instances.isEmpty else { return }
+        guard !instances.isEmpty else { return false }
 
         let levelSize = grid.levelSize(level)
         var uniforms = TileUniforms(levelToViewScale: SIMD2(frame.levelToView, frame.levelToView),
@@ -564,7 +776,7 @@ public final class TileRenderer {
             bufferedFrameCount += 1
             return true
         }
-        guard bound else { return }
+        guard bound else { return false }
         encoder.setVertexBytes(&uniforms, length: MemoryLayout<TileUniforms>.stride, index: 1)
         if nearest { encoder.setFragmentBytes(&uniforms, length: MemoryLayout<TileUniforms>.stride, index: 0) }
         encoder.setFragmentTexture(frame.view, index: 0)
@@ -572,6 +784,7 @@ public final class TileRenderer {
         encoder.setFragmentBytes(&grain, length: MemoryLayout<GrainParams>.stride, index: 3)
         encoder.setFragmentTexture(grainTexture, index: 6)
         encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: instances.count)
+        return true
     }
 
     /// Binds a frame's colour cube for a `COLOR_LUT` fragment function: `lut` at texture 4, `from` at 5, `ColorLUTParams`
@@ -699,9 +912,10 @@ struct LevelFrame {
     /// meanwhile cannot change what this frame draws. When the level the scale needs is not resident, the finest
     /// resident one is stretched instead (`scale * 2^level` handles any level), so a zoomed-in preview is blurry
     /// rather than empty.
-    init?(image: TiledImage, transform: ViewTransform, orientation: ImageOrientation) {
+    init?(image: TiledImage, transform: ViewTransform, orientation: ImageOrientation,
+          resident: (views: [MTLTexture?], hasAlpha: Bool, curve: CurveTables?)? = nil) {
         let grid = image.grid
-        let (views, hasAlpha, tables) = image.residentState()
+        let (views, hasAlpha, tables) = resident ?? image.residentState()
         guard let finest = views.firstIndex(where: { $0 != nil }) else { return nil }
         let level = grid.drawnLevel(forScale: transform.drawnScale, finestResident: finest)
         guard level < views.count, let view = views[level] else { return nil }

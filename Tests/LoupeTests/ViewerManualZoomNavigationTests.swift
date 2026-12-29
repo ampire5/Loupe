@@ -7,6 +7,35 @@ import UniformTypeIdentifiers
 @testable import Loupe
 
 @Suite(.serialized) @MainActor struct ViewerManualZoomNavigationTests {
+    @Test func logicalTabsRestoreDifferentViewsOfTheSamePhoto() async throws {
+        try await withViewer(carry: .scale) { session, files in
+            let file = files[0]
+            var first = session.transform.withMode(.actual(1.2))
+            first.center = CGPoint(x: 0.3, y: 0.65)
+            var second = session.transform.withMode(.actual(1.5))
+            second.center = CGPoint(x: 0.6, y: 0.4)
+
+            for view in [first, second, first] {
+                session.openLogicalTab(file, view: SavedView(view))
+                let timeout = ContinuousClock.now + .seconds(4)
+                while session.transform.mode != view.mode || session.transform.center != view.center {
+                    try #require(ContinuousClock.now < timeout, "The logical tab did not restore its own view.")
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                #expect(session.entry?.url == file)
+            }
+
+            session.openLogicalTab(file, view: nil)
+            let defaultView = PhotoSwitchView.shown(.opened, current: first, imageSize: first.imageSize,
+                                                    rules: session.zoomRules(file))
+            let timeout = ContinuousClock.now + .seconds(4)
+            while session.transform.mode != defaultView.mode || session.transform.center != defaultView.center {
+                try #require(ContinuousClock.now < timeout, "The unvisited tab inherited the previous view.")
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+    }
+
     @Test(arguments: [ZoomCarry.scale, .share, .screen])
     func automaticZoomOnSmallPhotoDoesNotReplaceReference(carry: ZoomCarry) async throws {
         try await withViewer(carry: carry) { session, files in
@@ -82,6 +111,29 @@ import UniformTypeIdentifiers
             #expect(session.transform.mode == .actual(1.2))
             try await step(session, by: -2, to: files[0])
             #expect(session.transform.mode == .actual(1.2))
+        }
+    }
+
+    @Test(arguments: [SmartZoomMode.off, .pan])
+    func nearbyProportionsKeepTheirOwnFitModeOrPixelScale(mode: SmartZoomMode) async throws {
+        let sizes = [PixelSize(width: 400, height: 600), PixelSize(width: 600, height: 400),
+                     PixelSize(width: 302, height: 450), PixelSize(width: 900, height: 602)]
+        try await withViewer(carry: .scale, sizes: sizes) { session, files in
+            session.smartZoom.select(mode)
+            session.noteManualZoom()
+            session.transform = session.transform.withMode(.fitWidth)
+
+            try await step(session, by: 1, to: files[1])
+            #expect(session.transform.mode == .fit)
+            session.noteManualZoom()
+            session.transform = session.transform.zoomed(toScale: 0.75, anchor: CGPoint(x: 60, y: 40))
+
+            try await step(session, by: 1, to: files[2])
+            #expect(session.transform.mode == .fitWidth)
+            #expect(abs(session.transform.scale - 120.0 / 302) < 1e-9)
+
+            try await step(session, by: 1, to: files[3])
+            #expect(abs(session.transform.scale - 0.75) < 1e-9)
         }
     }
 

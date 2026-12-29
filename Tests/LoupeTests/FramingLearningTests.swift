@@ -176,7 +176,13 @@ import LoupeCore
         panel.feedbackSettings = { library }
         panel.setVisible(true)
         let stack = try #require(panel.view.documentView as? NSStackView)
-        let checkbox = try #require(stack.arrangedSubviews.compactMap { $0 as? NSButton }.first {
+        let selector = try #require(stack.arrangedSubviews.compactMap { $0 as? NSSegmentedControl }.first {
+            $0.identifier?.rawValue == "smartzoom.section"
+        })
+        selector.selectedSegment = 2
+        selector.sendAction(selector.action, to: selector.target)
+        let checkbox = try #require(stack.arrangedSubviews.compactMap { $0 as? NSStackView }
+            .flatMap(\.arrangedSubviews).compactMap { $0 as? NSButton }.first {
             $0.identifier?.rawValue == "smartzoom.object-feedback-on-right-click"
         })
         #expect(checkbox.state == .off)

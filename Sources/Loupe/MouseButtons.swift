@@ -1,3 +1,4 @@
+import MouseContract
 import AppKit
 import HomeScreenKit
 import LoupeCore
@@ -20,19 +21,21 @@ import LoupeCore
     /// not act on a photo nobody sees; the cards and the page have the system's own events.
     var target: () -> ViewerView? = {
         guard let controller = NSApp.keyWindow?.windowController as? ViewerWindowController,
-              !controller.isShowingHome else { return nil }
+              !controller.isShowingHome, !controller.isTabOverviewVisible else { return nil }
         return controller.viewerView
     }
 
     /// The Folders tab of the key window while it covers the viewer: a click of the back and forward buttons is its
     /// Back and Forward there (file browser spec §3.1), whatever the layout binds them to on a photo.
     var browser: () -> HomeBrowserView? = {
-        (NSApp.keyWindow?.windowController as? ViewerWindowController)?.browserView
+        guard let controller = NSApp.keyWindow?.windowController as? ViewerWindowController,
+              !controller.isTabOverviewVisible else { return nil }
+        return controller.browserView
     }
 
     /// The side buttons' control IDs LogiMouse hears itself right now (`LogiMouse.watching`, set by `AppDelegate`):
     /// their AppKit events are dropped (`AppKitButtonFilter`, M4c spec §12.1). Empty without a Logitech mouse.
-    var heardSideButtons: () -> Set<UInt16> = { [] }
+    var heardSideButtons: () -> Set<PointerControl> = { [] }
     /// Physical state is injectable for deterministic modifier-release tests.
     var pressedButtons: () -> Int = { NSEvent.pressedMouseButtons }
     private var appKitFilter = AppKitButtonFilter()
@@ -55,8 +58,15 @@ import LoupeCore
                           moveStep: config.mouseMoveStep)
         }
 
-        var gestures: ButtonGestures {
-            let kinds = Dictionary(uniqueKeysWithValues: MouseButton.allCases.map { ($0, map.kinds(of: $0)) })
+        @MainActor var gestures: ButtonGestures {
+            var kinds = Dictionary(uniqueKeysWithValues: MouseButton.allCases.map { ($0, map.kinds(of: $0)) })
+            // Keep middle click on mouse-down for viewers without the plugin.
+            if !MissionWorkspace.contextEditorEnabled, map.mouse(.middle,.long) == .action(.toggleDirector) {
+                kinds[.middle]?.remove(.long)
+            }
+            // History and PDF navigation are independent of the photo layout.
+            kinds[.back, default: []].insert(.tap)
+            kinds[.forward, default: []].insert(.tap)
             return ButtonGestures(kinds: kinds, longPress: Double(longPressMilliseconds) / 1000, moveStep: moveStep, tapOnRelease: [.back, .forward, .gesture])
         }
     }
@@ -268,6 +278,16 @@ import LoupeCore
         rearm()
         for fire in fires {
             // The Folders tab: its Back and Forward on a click (`BrowserButtons`), nothing else of the photo's layout.
+            if let controller = NSApp.keyWindow?.windowController as? ViewerWindowController,
+               controller.isShowingHome, !controller.isTabOverviewVisible,
+               let host = controller.directFolder, host.page.running || host.location == LibraryPage.location {
+                switch BrowserButtons.action(fire.button, fire.kind) {
+                case .back: host.performFolderCommand(.history(back: true))
+                case .forward: host.performFolderCommand(.history(back: false))
+                case nil: break
+                }
+                continue
+            }
             if let browser = browser() {
                 switch BrowserButtons.action(fire.button, fire.kind) {
                 case .back: browser.goBack()
@@ -276,10 +296,22 @@ import LoupeCore
                 }
                 continue
             }
-            guard let input = source.map.mouse(fire.button, fire.kind) else { continue }
+            let pdf = (NSApp.keyWindow?.windowController as? ViewerWindowController)?.pdfReader?.mouseReader
+            if let reader = pdf,
+               fire.kind == .tap, fire.button == .back || fire.button == .forward,
+               reader.followHistory(forward: fire.button == .forward) { continue }
+            guard let input = pdf == nil ? source.map.mouse(fire.button, fire.kind) : source.map.readerMouse(fire.button, fire.kind) else { continue }
             DebugLog.log("mouse input \(fire.button.rawValue) \(fire.kind) steps \(fire.steps) -> \(input)")
             let fresh = [.tap, .long, .withRight].contains(fire.kind)   // a press, not a held button's wheel / move
-            target()?.performMouse(input, steps: fire.steps, fresh: fresh, at: t)
+            if let reader = pdf {
+                switch input {
+                case .action(let action): reader.perform(action)
+                case .zoomStep: reader.zoomStep(fire.steps)
+                default: break
+                }
+            } else {
+                target()?.performMouse(input, steps: fire.steps, fresh: fresh, at: t)
+            }
         }
     }
 

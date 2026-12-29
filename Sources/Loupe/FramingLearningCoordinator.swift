@@ -146,7 +146,13 @@ struct FramingCaptureOrigin: Sendable {
                 guard try await library.store.snapshot().revision == revision else { throw FramingLearningError.stale }
                 try check(token)
                 self.result = result; fitRevision = revision
-                message = result.exploratory ? "Exploratory fit · reserve independent series for validation." : "Fit ready · compare reserved images before applying."
+                if result.validation == nil {
+                    message = "Exploratory fit · reserve independent series for validation."
+                } else if result.exploratory {
+                    message = "Exploratory fit · fewer than three training series."
+                } else {
+                    message = "Fit ready · compare reserved images before applying."
+                }
             } catch { if runToken == token { message = error is CancellationError ? "Fit cancelled" : error.localizedDescription } }
         }
     }

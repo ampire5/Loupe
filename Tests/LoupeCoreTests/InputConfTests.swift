@@ -1,3 +1,4 @@
+import MouseContract
 import Testing
 @testable import LoupeCore
 
@@ -48,10 +49,10 @@ private func key(_ code: UInt16, _ modifiers: KeyModifiers = []) -> InputTrigger
 }
 
 @Test func mouseButtonCIDs() {
-    #expect(MouseButton.panel.cid == 0x01A0)
-    #expect(MouseButton.gesture.cid == 0x00C3)
-    #expect(MouseButton.shift.cid == 0x00C4)
-    for b in [MouseButton.middle, .back, .forward, .right] { #expect(b.cid == nil) }
+    #expect(MouseButton.panel.control == .panel)
+    #expect(MouseButton.gesture.control == .gesture)
+    #expect(MouseButton.shift.control == .shift)
+    for b in [MouseButton.middle, .back, .forward, .right] { #expect(b.control == nil) }
 }
 
 @Test func notInputs() {
@@ -93,7 +94,7 @@ private func key(_ code: UInt16, _ modifiers: KeyModifiers = []) -> InputTrigger
     let toggles = KeyAction.allCases.filter(InputConf.isToggle)
     #expect(Set(toggles) == [.cycleZoomStops, .toggleNeuralUpscale, .toggleUpscaleOriginal, .toggleKeepZoom, .toggleZoomCarry, .toggleFullScreen, .toggleToolbarPin, .cycleStats, .toggleStrip, .toggleStripPlacement,
                              .toggleInfoPanel, .cyclePanIndicators, .cycleFilter, .toggleAntiring, .toggleAutoColor,
-                             .toggleVibrance, .toggleGrain, .toggleDeband, .toggleSpread, .cycleStepPan, .cycleZoomAnchor, .toggleZoomSet, .cycleSubjectTarget, .cycleDetectorMode, .toggleSubjects, .toggleStepZoom, .toggleSmartZoom, .toggleFramingIntent])
+                             .toggleVibrance, .togglePhotoTransition, .toggleGrain, .toggleDeband, .toggleSpread, .cycleStepPan, .cycleZoomAnchor, .toggleZoomSet, .cycleSubjectTarget, .cycleDetectorMode, .toggleSubjects, .toggleStepZoom, .toggleSmartZoom, .toggleDirector, .toggleFramingIntent])
 }
 
 @Test func parsesAddWithTrailingComment() {
@@ -179,7 +180,7 @@ private func key(_ code: UInt16, _ modifiers: KeyModifiers = []) -> InputTrigger
     let lines = InputConf.parse("TP_3DOWN fit\nTP_FORCE ignore").lines
     #expect(InputMap(lines: lines).mouse(.threeDown, .tap) == .action(.fit))
     #expect(InputMap(lines: lines).mouse(.forceClick, .tap) == nil)
-    #expect(MouseButton.allCases.filter(\.isTrackpad).allSatisfy { $0.cid == nil })
+    #expect(MouseButton.allCases.filter(\.isTrackpad).allSatisfy { $0.control == nil })
 }
 
 @Test func templateHasTheSpreadKeys() {

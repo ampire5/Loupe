@@ -158,6 +158,8 @@ enum SettingsBench {
         if editKey != nil {
             guard let page = SettingsPanel.pages().first(where: { $0.keys.contains(key) }) else { fail("--edit-key needs a settings key") }
             switch key {
+            case "cinematic-style": editValues = ["subtle", "explore", "cinematic", "subtle"]
+            case "cinematic-ending": editValues = ["subject", "overview", "group", "original", "automatic"]
             case "deband": editValues = ["single", "double", "adaptive", "reference", "window", "off"]
             case "deband-strength": editValues = ["0", "0.5", "1", "0.75"]
             case "deband-threshold": editValues = ["0.1", "9", "32", "12"]
@@ -169,7 +171,7 @@ enum SettingsBench {
             case "grain-amount": editValues = ["1", "2", "3", "0.65"]
             case "grain-size": editValues = ["0.5", "1", "2", "1"]
             default:
-                guard ["yes", "no"].contains(config.text(forKey: key) ?? "") else { fail("--edit-key needs a boolean, debanding or grain key") }
+                guard ["yes", "no"].contains(config.text(forKey: key) ?? "") else { fail("--edit-key needs a boolean, cinematic, debanding or grain key") }
                 editValues = ["yes", "no", "yes", "no"]
             }
             SettingsPanel.show(store: store, context: context, page: page.id)

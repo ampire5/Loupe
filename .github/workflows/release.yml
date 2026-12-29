@@ -22,7 +22,7 @@ jobs:
       - name: Test
         run: scripts/test.sh --no-parallel   # timing tests share 3 cores badly in parallel
       - name: Build the app
-        run: scripts/make-app.sh
+        run: scripts/make-app.sh --distribution
       # Not signed with a Developer ID yet: the release notes say how to open it.
       - name: Publish
         env:
@@ -71,7 +71,7 @@ jobs:
       - name: Test
         run: scripts/test.sh --no-parallel
       - name: Build the app
-        run: scripts/make-app.sh
+        run: scripts/make-app.sh --distribution
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}

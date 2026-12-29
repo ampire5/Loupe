@@ -219,3 +219,22 @@ private struct Failing: ImageDecoder {
     _ = try decoder.decodeFull(rgb, info: try decoder.probe(rgb))
     #expect(decoder.liveSessions.value == before)
 }
+
+@Test func nativeRegionMatchesUnalignedInteriorAndBoundary() throws {
+    let data = TestJPEGs.gradient(width:1001,height:713)
+    let info = try turbo.probe(data)
+    let full = try turbo.decodeFull(data,info:info)
+    for rect in [CGRect(x:351.25,y:91.5,width:277,height:303),CGRect(x:771,y:419,width:230,height:294)] {
+        let (patch,box) = try turbo.region(data,size:info.pixelSize,rect:rect)
+        #expect(box.contains(rect))
+        #expect(box.width < 400 && box.height < 330)
+        for x in [Int(rect.minX),Int(rect.midX),Int(rect.maxX)-1] {
+            for y in [Int(rect.minY),Int(rect.midY),Int(rect.maxY)-1] {
+                #expect(channels(patch,x:x-Int(box.minX),y:y-Int(box.minY)) == channels(full,x:x,y:y))
+            }
+        }
+    }
+    #expect(throws:DecodeError.self) {
+        try turbo.region(data,size:info.pixelSize,rect:CGRect(x:-1,y:0,width:30,height:40))
+    }
+}

@@ -2,7 +2,7 @@ import Foundation
 
 public enum FramingParameters {
     public static let keys = ["size", "chain", "weights", "weight-normalization", "max-zoom", "margin", "circle-radius",
-        "circle-radii", "max-crop", "protection-margin", "protection-margins", "protection-scope", "pan-overflow", "steady-framing"]
+        "circle-radii", "max-crop", "protection-margin", "protection-margins", "protection-scope", "adaptive-context", "pan-overflow", "steady-framing"]
     public static func neighbors(profile: FramingProfile, references: [FramingReference], step: Double) -> [FramingProfile] {
         var result: [FramingProfile] = []
         func edit(_ body: (inout FramingProfile) -> Void) { var p = profile; body(&p); if p.isValid && p != profile { result.append(p) } }

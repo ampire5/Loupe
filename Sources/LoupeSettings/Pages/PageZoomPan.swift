@@ -28,6 +28,12 @@ extension SettingsPanel {
             .toggle("fit-upscale", "Enlarge small photos in Fit", symbol: "arrow.up.left.and.arrow.down.right",
                     description: "Fill more of the window when a photo is smaller than it. Turn this off to show it at 100%, centred."),
         ]),
+        SettingsSection("Long Images", rows: [
+            .toggle("long-image-reading", "Read long images one screen at a time", symbol: "rectangle.portrait",
+                    description: "Start at the edge of a long image. The default Space key advances one screen."),
+            .number("long-image-overlap", "Screen overlap", unit: "%", step: 5, symbol: "square.on.square.intersection.dashed",
+                    description: "How much of the previous screen stays visible after each step. Default 10%."),
+        ]),
         SettingsSection("Zoom Stops", rows: [
             .choice("zoom-stop-mode", "Zoom stop mode", [
                 (word: "fixed", title: "Fixed"), (word: "adaptive", title: "Adaptive"), (word: "off", title: "Off"),
@@ -62,7 +68,7 @@ extension SettingsPanel {
                 ], symbol: "sparkle.magnifyingglass",
                 description: "Ahead: the photo on screen and the next few are looked at in the background. When asked: "
                     + "only the photo on screen, only while it is needed. SmartZoom requests only: no pre-analysis. "
-                    + "SmartZoom Off pauses all subject analysis in every case. Default Ahead."),
+                    + "With SmartZoom off, Hold at subject centres can look at the current photo with Ahead or When asked. Default Ahead."),
             ]),
             .group("Gesture Zoom", symbol: "hand.pinch",
                    description: "Adjust the zoom anchor, animation and gesture limits.", expands: [
@@ -100,7 +106,10 @@ extension SettingsPanel {
                         description: "Drag down to zoom in (the inertia follows). Default off."),
             ]),
             .group("Pan & Inertia", symbol: "move.3d",
-                   description: "Adjust how a drag ends and how far it moves past the edge.", expands: [
+                   description: "Adjust how the photo moves while panning and after release.", expands: [
+                .toggle("subject-pan-detents", "Hold at subject centres", symbol: "viewfinder.circle",
+                        description: "When panning slowly, the view holds as a detected subject reaches the centre. "
+                            + "Continue panning to move past it. Default off."),
                 .toggle("drag-inertia", "Inertia after a drag", symbol: "hand.draw",
                         description: "A photo thrown with the left button keeps sliding. Default on.",
                         nested: [
@@ -233,9 +242,11 @@ struct StandardZoomStops: View {
         let value = model.value(key)
         guard model.draft(key).map({ $0 == value }) ?? true else { return }
         var config = config(for: value)
+        let enabled = !config.hasZoomStop(stop)
+        model.cancelEditing(key)
+        if let store = model.store as? ConfigSettingsStore, store.enqueueZoomStop(stop, enabled: enabled) { return }
         config.toggleZoomStop(stop)
         guard let updated = config.text(forKey: key) else { return }
-        model.cancelEditing(key)
         model.set(key, updated)
     }
 

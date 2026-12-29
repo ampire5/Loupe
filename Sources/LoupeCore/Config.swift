@@ -1,8 +1,8 @@
+import MouseContract
 import FilmstripModel
 import Foundation
 import SlotModel
 import HomeScreenModel
-import LogiHIDPP
 
 /// `appearance`: light or dark windows and Home (the photo and everything over it stay dark). `system` follows macOS.
 public enum AppAppearance: String, Sendable {
@@ -21,6 +21,24 @@ public enum AppAppearance: String, Sendable {
 /// `strip-window`: the thumbnail strip in a window (fullscreen always shows it over the photo).
 public enum StripWindowMode: String, Sendable {
     case over, beside, hidden
+}
+
+public enum PhotoTransitionStyle: String, Sendable {
+    case off, dissolve, slide, morph, dreamy, crossWarp = "cross-warp"
+    case opticalFlowSmooth = "optical-flow-smooth", opticalFlowRaw = "optical-flow-raw"
+}
+
+public struct PhotoOpticalFlowOptions: Equatable, Sendable {
+    public var analysisWidth = 1920
+    public var warpPercent = 100
+    public var smoothingPercent = 100
+    public var adaptiveSmoothing = true
+    public var subpixel = true
+    public var occlusion = true
+
+    public init() {}
+    public static let analysisWidths = [480, 960, 1440, 1920]
+    public static let percentRange = 0...200
 }
 
 /// `strip-scroll-direction`: which way a two-finger swipe over the strip moves the selection (the kit's
@@ -247,6 +265,9 @@ public struct Config: Equatable, Sendable {
     /// `zoom-stops` as written in the file, unknown tokens included, so a menu toggle adds or removes only
     /// its own token and leaves a typo or a token from a newer Loupe where it was.
     private var zoomStopTokens = defaultZoomStops.map(Config.text(of:))
+    public var longImageReading = false
+    public var longImageOverlap = 10.0
+    public var subjectPanDetents = false
     public var zoomStopMode = ZoomStopMode.adaptive
     /// `zoom-stop-breakaway`: travel in scale doublings to leave an Adaptive stop.
     public var zoomStopBreakaway = ZoomStopGesture.defaultBreakaway
@@ -302,6 +323,14 @@ public struct Config: Equatable, Sendable {
     public var rmbZoomSpeed = 1.5
     /// `rmb-zoom-inertia`: the zoom keeps going, slowing down, after the right button is released mid-motion.
     public var rmbZoomInertia = false
+    public var trackballRingZoom = false
+    public var trackballPanAuto = false
+    public var trackballPanSpeed = 0.6
+    /// Legacy files only. MouseService now handles roller steps.
+    public var trackballRollerStep = 2
+    public var trackballZoomSpeed = 3.6
+    public var trackballVideoSpeed = 1.0
+
     /// `thumb-wheel-zoom`: the MX Master's thumb wheel with no button held zooms smoothly at the pointer, right = in
     /// (`ThumbZoom`); `no` leaves it to the system's horizontal scrolling.
     public var thumbWheelZoom = true
@@ -329,6 +358,33 @@ public struct Config: Equatable, Sendable {
     /// `pan-indicators-on-switch`: a switch to another photo shows the pills like a pan (`auto`); `no` (the default):
     /// only panning and zooming the photo on screen do (M4b spec §5.2).
     public var panIndicatorsOnSwitch = false
+
+    /// `photo-transition`: the effect on a deliberate change between photos.
+    public var photoTransition = PhotoTransitionStyle.dissolve
+    /// `photo-transition-duration`: milliseconds for the selected effect. Zero makes the change immediate.
+    public var photoTransitionDurationMilliseconds = 600
+    public var photoTransitionDebounce = 160
+    public var photoTransitionResume = 240
+    public var photoOpticalFlow = PhotoOpticalFlowOptions()
+    public var photoFlowRawSmoothingPercent = 80
+    public static let photoTransitionDurationRange = 0...1500
+
+    public var cinematicMotion = Bundle.main.object(forInfoDictionaryKey: "LoupeZoomLab") as? Bool == true
+    public var cinematicAttention = false
+    public var cinematicCloseUps = false
+    public var cinematicStyle = CinematicStyle.cinematic
+    public var cinematicEnding = CinematicEnding.automatic
+    public var cinematicMoveMilliseconds = 1400
+    public var cinematicPauseMilliseconds = 300
+    public var cinematicMaxZoom = 2.0
+    public var cinematicFinalCrop = 0
+    public var cinematicIntensity = 0.8
+    public static let cinematicMoveRange = 0...6000
+    public static let cinematicPauseRange = 0...3000
+    public static let cinematicZoomRange = 1.0...4.0
+    public static let cinematicIntensityRange = 0.0...1.0
+    public var photoShowDwellSeconds = 3
+    public static let photoShowDwellRange = 1...30
 
     /// `spread`: two pages side by side (folder key; spec 2026-10-23-spread).
     public var spread = false
@@ -424,6 +480,8 @@ public struct Config: Equatable, Sendable {
     /// `strip-jump-preview`: show the stretched thumbnail at once on a jump or scrub (`no`: a normal
     /// transition, as `show-blurry` says).
     public var stripJumpPreview = true
+    /// `strip-viewing-coverage`: show viewing coverage beside the thumbnails while the strip is open.
+    public var stripViewingCoverage = true
     /// `strip-loading-indicator`: a spinner while only the thumbnail is on screen.
     public var stripLoadingIndicator = true
     /// `thumb-size`: pixels on the long side, 256...1024 (part of the thumbnail cache key).
@@ -470,21 +528,21 @@ public struct Config: Equatable, Sendable {
     public var mxSideButtons = SideButtonsMode.watch
     /// `haptic-strong-strength`: 0…100, the strength of a `haptic-*` value that ends in `strong`.
     public var hapticStrongStrength = 80
-    /// The `haptic-*` keys: a LogiHIDPP pattern, optionally strong, `nil` for `none` (M4c spec §5, §10.4).
+    /// The `haptic-*` keys: a semantic pointing-device pattern, optionally strong, `nil` for `none`.
     /// `haptic-zoom-stop`: a right-button zoom or a `zoom-step` meets a zoom stop.
-    public var hapticZoomStop: HapticChoice? = HapticChoice(pattern: .subtleCollision)
+    public var hapticZoomStop: PointerHapticChoice? = PointerHapticChoice(pattern: .subtleCollision)
     /// `haptic-limit`: a right-button zoom or a `zoom-step` reaches its limit, an `add` reaches the end of its range.
-    public var hapticLimit: HapticChoice? = HapticChoice(pattern: .sharpCollision)
+    public var hapticLimit: PointerHapticChoice? = PointerHapticChoice(pattern: .sharpCollision)
     /// `haptic-step`: a step of `add`.
-    public var hapticStep: HapticChoice? = HapticChoice(pattern: .whisperCollision)
+    public var hapticStep: PointerHapticChoice? = PointerHapticChoice(pattern: .whisperCollision)
     /// `haptic-long-armed`: a held button whose long press fires on release reaches the long-press deadline (M4c spec §11).
-    public var hapticLongArmed: HapticChoice? = HapticChoice(pattern: .dampStateChange)
+    public var hapticLongArmed: PointerHapticChoice? = PointerHapticChoice(pattern: .dampStateChange)
     /// `haptic-detent`: an `add` step lands on or crosses 25 / 50 / 75 % of the key's range (M4c spec §11).
-    public var hapticDetent: HapticChoice? = HapticChoice(pattern: .dampCollision)
+    public var hapticDetent: PointerHapticChoice? = PointerHapticChoice(pattern: .dampCollision)
     /// `haptic-toggle`: a toggling action (`toggle-*`, `cycle-*`).
-    public var hapticToggle: HapticChoice? = HapticChoice(pattern: .sharpStateChange)
+    public var hapticToggle: PointerHapticChoice? = PointerHapticChoice(pattern: .sharpStateChange)
     /// `haptic-end`: a previous / next step by the wheel, a key or a mouse button stopped at an end of the folder.
-    public var hapticEnd: HapticChoice? = HapticChoice(pattern: .sharpCollision, strong: true)
+    public var hapticEnd: PointerHapticChoice? = PointerHapticChoice(pattern: .sharpCollision, strong: true)
 
     /// `config-warnings`: loupe.conf problems are shown in the window as well as on stderr (Task 17c; `no`: stderr only).
     public var configWarnings = true
@@ -494,14 +552,11 @@ public struct Config: Equatable, Sendable {
     /// `info-panel-font-size`: the photo viewer's information panel text size in points.
     public var infoPanelFontSize = 12
     public static let infoPanelFontSizeRange = 8...40
-    /// `stats-progress`: the stats bar is lightened from the left up to the photo's place in the folder.
+    /// `stats-progress`: briefly show folder progress above the photo counter.
     public var statsProgress = true
-    /// `stats-progress-opacity`: how strongly the filled part is lightened, as the opacity of white laid over the bar,
-    /// 0.02...0.6 (user, Build 2 trial: the first fill, the bar's own grey a little more opaque, was hard to see).
+    /// `stats-progress-opacity`: brightness of the progress bar, 0.02...0.6.
     public var statsProgressOpacity = 0.15
-    /// `stats-bar-opacity`: how dark the stats bar is, 0.3...1. White text needs about 0.6 to be read over a white sky, the
-    /// coloured values (yellow, green, amber) about 0.7; the part the fill has not reached, which the fill lightens by
-    /// `stats-progress-opacity`.
+    /// `stats-bar-opacity`: darkness of the text backdrop, 0.3...1.
     public var statsBarOpacity = 0.7
     /// `stats-bar-rows`: 2, the facts over the names, or 1 (the default), everything in one row (the names, the file and
     /// the folder, in the middle).
@@ -542,6 +597,7 @@ public struct Config: Equatable, Sendable {
     public var playbackAutoplay = false
     /// `home-tab`: the source Home opens on (`HomeTab`).
     public var homeTab = HomeTab.recent
+    public var categoryLanguage = "en"
     /// `home-start`: Home's start page, where the toolbar's house and ⇧⌘H on Home go (`HomeTab`; `folders`: Places).
     public var homeStart = HomeTab.recent
     /// `home-sidebar`: Home's sidebar shown (⌃⌘S hides it and writes it back).
@@ -550,7 +606,7 @@ public struct Config: Equatable, Sendable {
     public var homePathBar = true
     /// `home-sidebar-width`: Home's sidebar width in points, 180...1600, shown at most a third of the window (never
     /// held under 400); dragging its edge writes it back.
-    public var homeSidebarWidth = 384
+    public var homeSidebarWidth = 296
     /// `home-sidebar-compact`: a folder holding one folder only shows with it on one row, `a › b › c`.
     public var homeSidebarCompact = true
     /// `home-sidebar-indent`: the sidebar tree's indent (`SidebarIndent`).
@@ -560,13 +616,16 @@ public struct Config: Equatable, Sendable {
     /// `home-sidebar-reroot`: the current folder this many levels under its place or deeper starts the sidebar tree
     /// again further down, under one row of the folders left out; 0 (the default) never, else 3...20.
     public var homeSidebarReroot = 0
-    /// `browser-card-size`: the wanted photo slot width in the file browser (Home's Folders tab) in points, 60...480.
-    public var browserCardSize = 387
-    /// `grid-style`: each photo filling its square, cropped (the default), or whole inside it.
-    public var gridStyle = GridStyle.square
+    /// `browser-card-size`: the wanted photo slot width in the file browser (Home's Folders tab) in points, 60...960.
+    public var browserCardSize = 177
+    /// `grid-style`: each photo shown whole (the default), or cropped to fill its square tile.
+    public var gridStyle = GridStyle.aspect
     /// `grid-names`: file names by the tile's size (`auto`, the default: under the photo with its facts from 160 pt,
     /// a band on hover on smaller tiles), off, on the photo, or under it.
     public var gridNames = GridNames.auto
+    public var tabCaptions = true
+    public var zenMode = false
+    public var showsTabCaptions: Bool { tabCaptions && !zenMode }
     /// `folder-cover`: the layout of a folder's, a zip's or a session's card picture (`FolderCoverLayout`).
     public var folderCover = FolderCoverLayout.hero
     /// `folder-cards`: how Home's browser draws a folder's folders and archives (`CardStyle`: a poster with a band of
@@ -699,12 +758,19 @@ public struct Config: Equatable, Sendable {
     /// Every key loupe.conf understands, in file order.
     public static let keys = ["zoom-stops", "zoom-stop-mode", "zoom-stop-breakaway", "zoom-stop-haptics",
                               "zoom-animation", "zoom-rubber-band", "keep-zoom-position", "keep-zoom-as", "step-pan", "step-zoom", "subject-target", "subject-size", "subject-pull", "subject-recheck", "subject-analysis", "default-zoom-mode", "fit-upscale",
+                              "long-image-reading", "long-image-overlap", "subject-pan-detents",
                               "smart-zoom", "smart-zoom-gesture", "smart-zoom-options", "zoom-anchor", "zoom-anchor-center",
                               "rmb-zoom-speed", "rmb-zoom-inertia",
                               "rubber-band", "drag-inertia", "inertia-deceleration", "rmb-zoom-invert",
                               "pan-indicators", "pan-indicators-hide", "pan-indicators-fade",
-                              "pan-indicators-on-switch",
+                              "pan-indicators-on-switch", "photo-transition", "photo-transition-duration",
+                              "photo-transition-debounce", "photo-transition-resume",
+                              "photo-flow-analysis", "photo-flow-warp", "photo-flow-smoothing", "photo-flow-raw-smoothing",
+                              "photo-flow-adaptive", "photo-flow-subpixel", "photo-flow-occlusion",
+                              "cinematic-motion", "cinematic-style", "cinematic-ending", "cinematic-close-ups", "cinematic-attention", "cinematic-move-duration", "cinematic-pause-duration",
+                              "cinematic-max-zoom", "cinematic-final-crop", "cinematic-intensity", "photo-slideshow-dwell",
                               "spread", "spread-shift", "spread-direction", "spread-landscape", "spread-wide-ratio",
+                              "trackball-pan-auto", "trackball-ring-zoom", "trackball-pan-speed", "trackball-zoom-speed", "trackball-video-speed",
                               "thumb-wheel-zoom", "thumb-zoom-speed", "thumb-zoom-stops", "thumb-zoom-invert",
                               "cache-full", "cache-previews", "cache-far-previews", "cache-files", "cache-memory", "keep-share", "cache-idle-trim", "cache-idle-keep",
                               "jxl-threads-current", "jxl-threads-other", "jxl-dc-preview",
@@ -721,7 +787,7 @@ public struct Config: Equatable, Sendable {
                               "vibrance", "vibrance-amount",
                               "strip-window", "strip-height", "strip-cell-max", "strip-corner-radius", "strip-scroll-direction",
                               "strip-hide-delay", "strip-fade-in", "strip-fade-out",
-                              "strip-jump-preview", "strip-loading-indicator",
+                              "strip-jump-preview", "strip-viewing-coverage", "strip-loading-indicator",
                               "thumb-size", "thumb-cache-size", "folder-poll", "folder-view-memory",
                               "folder-scroll-gesture", "folder-scroll-direction", "folder-scroll-threshold", "folder-scroll-repeat",
                               "archive-folders", "folder-toast",
@@ -732,7 +798,7 @@ public struct Config: Equatable, Sendable {
                               "haptic-long-armed", "haptic-detent",
                               "slot-left", "slot-right", "slot-bottom",
                               "stash-url", "stash-api-key", "stash-path-map", "stash-title",
-                              "appearance", "home-tab", "home-start", "home-sidebar", "home-path-bar", "home-sidebar-width", "home-sidebar-compact", "home-sidebar-indent", "home-sidebar-folders-first", "home-sidebar-reroot", "browser-card-size", "grid-style", "grid-names", "folder-cover", "folder-cards", "grid-style-memory", "thumbs-ahead", "thumbs-depth", "thumbs-pill-delay", "recent-count", "session-restore",
+                              "appearance", "home-tab", "home-start", "category-language", "home-sidebar", "home-path-bar", "home-sidebar-width", "home-sidebar-compact", "home-sidebar-indent", "home-sidebar-folders-first", "home-sidebar-reroot", "browser-card-size", "grid-style", "grid-names", "tab-captions", "zen-mode", "folder-cover", "folder-cards", "grid-style-memory", "thumbs-ahead", "thumbs-depth", "thumbs-pill-delay", "recent-count", "session-restore",
                               "info-panel-font-size", "config-warnings", "toast-duration",
                               "stats-progress", "stats-progress-opacity", "stats-bar-opacity", "stats-bar-rows", "stats-folder-name", "toast-position", "stats-bar-with-toolbar", "stats-icons", "stats-monochrome", "icon-set",
                               "fullscreen-toolbar", "fullscreen-tabs", "stats-modified", "stats-bar-autohide", "stats-bar-hide-delay",
@@ -751,8 +817,9 @@ public struct Config: Equatable, Sendable {
     /// The two-page keys a folder sets for itself.
     public static let spreadFolderKeys = ["spread", "spread-shift", "spread-direction", "spread-landscape",
                                           "spread-wide-ratio"]
+    public static let transitionFolderKeys = keys.filter { $0.hasPrefix("photo-transition") || $0.hasPrefix("photo-flow-") }
     /// The keys a folder may set for itself.
-    public static let folderKeys = scalingFolderKeys + colorFolderKeys + zoomFolderKeys + spreadFolderKeys + detectorFolderKeys
+    public static let folderKeys = scalingFolderKeys + colorFolderKeys + zoomFolderKeys + spreadFolderKeys + detectorFolderKeys + transitionFolderKeys
     /// Home's own keys in a folder's settings: its sort (`BrowserSort.settingKey`), how its folders are drawn
     /// (`CardStyle.settingKey`) and Square / Aspect under `grid-style-memory=folder` (`GridStyle.settingKey`). Home
     /// reads them itself; a folder's config neither takes nor refuses them.
@@ -798,6 +865,9 @@ public struct Config: Equatable, Sendable {
         case "zoom-animation": return String(zoomAnimationMilliseconds)
         case "zoom-rubber-band": return zoomRubberBand ? "yes" : "no"
         case "keep-zoom-position": return keepZoomPosition ? "yes" : "no"
+        case "long-image-reading": return longImageReading ? "yes" : "no"
+        case "long-image-overlap": return formatNumber(longImageOverlap)
+        case "subject-pan-detents": return subjectPanDetents ? "yes" : "no"
         case "keep-zoom-as": return keepZoomAs.rawValue
         case "step-pan": return stepPan.rawValue
         case "smart-zoom": return smartZoomMode.rawValue
@@ -819,6 +889,28 @@ public struct Config: Equatable, Sendable {
         case "pan-indicators-hide": return String(panIndicatorsHideMilliseconds)
         case "pan-indicators-fade": return String(panIndicatorsFadeMilliseconds)
         case "pan-indicators-on-switch": return panIndicatorsOnSwitch ? "yes" : "no"
+        case "photo-transition": return photoTransition.rawValue
+        case "photo-transition-debounce": return String(photoTransitionDebounce)
+        case "photo-transition-resume": return String(photoTransitionResume)
+        case "photo-transition-duration": return String(photoTransitionDurationMilliseconds)
+        case "photo-flow-analysis": return String(photoOpticalFlow.analysisWidth)
+        case "photo-flow-warp": return String(photoOpticalFlow.warpPercent)
+        case "photo-flow-smoothing": return String(photoOpticalFlow.smoothingPercent)
+        case "photo-flow-raw-smoothing": return String(photoFlowRawSmoothingPercent)
+        case "photo-flow-adaptive": return photoOpticalFlow.adaptiveSmoothing ? "yes" : "no"
+        case "photo-flow-subpixel": return photoOpticalFlow.subpixel ? "yes" : "no"
+        case "photo-flow-occlusion": return photoOpticalFlow.occlusion ? "yes" : "no"
+        case "cinematic-motion": return cinematicMotion ? "yes" : "no"
+        case "cinematic-attention": return cinematicAttention ? "yes" : "no"
+        case "cinematic-close-ups": return cinematicCloseUps ? "yes" : "no"
+        case "cinematic-style": return cinematicStyle.rawValue
+        case "cinematic-ending": return cinematicEnding.rawValue
+        case "cinematic-move-duration": return String(cinematicMoveMilliseconds)
+        case "cinematic-pause-duration": return String(cinematicPauseMilliseconds)
+        case "cinematic-max-zoom": return formatNumber(cinematicMaxZoom)
+        case "cinematic-final-crop": return String(cinematicFinalCrop)
+        case "cinematic-intensity": return formatNumber(cinematicIntensity)
+        case "photo-slideshow-dwell": return String(photoShowDwellSeconds)
         case "spread": return spread ? "yes" : "no"
         case "spread-shift": return spreadShift ? "yes" : "no"
         case "spread-direction": return spreadRightToLeft ? "rtl" : "ltr"
@@ -830,17 +922,23 @@ public struct Config: Equatable, Sendable {
         case "trackpad-haptic-pattern": return trackpadHapticPattern.rawValue
         case "trackpad-navigation-haptics": return trackpadNavigationHaptics ? "yes" : "no"
         case "mouse-haptics": return mouseHaptics ? "yes" : "no"
-        case "haptic-zoom-stop": return HapticChoice.text(hapticZoomStop)
-        case "haptic-limit": return HapticChoice.text(hapticLimit)
-        case "haptic-step": return HapticChoice.text(hapticStep)
-        case "haptic-toggle": return HapticChoice.text(hapticToggle)
-        case "haptic-end": return HapticChoice.text(hapticEnd)
-        case "haptic-long-armed": return HapticChoice.text(hapticLongArmed)
-        case "haptic-detent": return HapticChoice.text(hapticDetent)
+        case "haptic-zoom-stop": return PointerHapticChoice.text(hapticZoomStop)
+        case "haptic-limit": return PointerHapticChoice.text(hapticLimit)
+        case "haptic-step": return PointerHapticChoice.text(hapticStep)
+        case "haptic-toggle": return PointerHapticChoice.text(hapticToggle)
+        case "haptic-end": return PointerHapticChoice.text(hapticEnd)
+        case "haptic-long-armed": return PointerHapticChoice.text(hapticLongArmed)
+        case "haptic-detent": return PointerHapticChoice.text(hapticDetent)
         case "mx-side-buttons": return mxSideButtons.rawValue
         case "haptic-strong-strength": return String(hapticStrongStrength)
         case "rmb-zoom-speed": return formatNumber(rmbZoomSpeed)
         case "rmb-zoom-inertia": return rmbZoomInertia ? "yes" : "no"
+        case "trackball-pan-speed": return formatNumber(trackballPanSpeed)
+        case "trackball-roller-step": return String(trackballRollerStep)
+        case "trackball-video-speed": return formatNumber(trackballVideoSpeed)
+        case "trackball-zoom-speed": return formatNumber(trackballZoomSpeed)
+        case "trackball-ring-zoom": return trackballRingZoom ? "yes" : "no"
+        case "trackball-pan-auto": return trackballPanAuto ? "yes" : "no"
         case "thumb-wheel-zoom": return thumbWheelZoom ? "yes" : "no"
         case "thumb-zoom-speed": return formatNumber(thumbZoomSpeed)
         case "thumb-zoom-stops": return thumbZoomStops.rawValue
@@ -877,6 +975,7 @@ public struct Config: Equatable, Sendable {
         case "strip-fade-in": return String(stripFadeInMilliseconds)
         case "strip-fade-out": return String(stripFadeOutMilliseconds)
         case "strip-jump-preview": return stripJumpPreview ? "yes" : "no"
+        case "strip-viewing-coverage": return stripViewingCoverage ? "yes" : "no"
         case "strip-loading-indicator": return stripLoadingIndicator ? "yes" : "no"
         case "thumb-size": return String(thumbSize)
         case "thumb-cache-size": return Self.memoryText(thumbCacheBytes)
@@ -910,6 +1009,7 @@ public struct Config: Equatable, Sendable {
         case "open-in": return openIn.rawValue
         case "new-window-fullscreen": return newWindowFullScreen.rawValue
         case "playback-autoplay": return playbackAutoplay ? "yes" : "no"
+        case "category-language": return categoryLanguage
         case "home-tab": return homeTab.rawValue
         case "home-start": return homeStart.rawValue
         case "home-sidebar": return homeSidebar ? "yes" : "no"
@@ -922,6 +1022,8 @@ public struct Config: Equatable, Sendable {
         case "browser-card-size": return String(browserCardSize)
         case "grid-style": return gridStyle.rawValue
         case "grid-names": return gridNames.rawValue
+        case "tab-captions": return String(tabCaptions)
+        case "zen-mode": return String(zenMode)
         case "folder-cover": return folderCover.rawValue
         case "folder-cards": return folderCards.rawValue
         case "grid-style-memory": return gridStyleMemory.rawValue
@@ -1016,6 +1118,13 @@ public struct Config: Equatable, Sendable {
             } else { return .badValue }
         case "zoom-rubber-band":
             if let v = Self.bool(value) { zoomRubberBand = v } else { return .badValue }
+        case "long-image-reading":
+            if let v = Self.bool(value) { longImageReading = v } else { return .badValue }
+        case "long-image-overlap":
+            guard let v = Double(value), (0...90).contains(v) else { return .badValue }
+            longImageOverlap = v
+        case "subject-pan-detents":
+            if let v = Self.bool(value) { subjectPanDetents = v } else { return .badValue }
         case "keep-zoom-position":
             if let v = Self.bool(value) { keepZoomPosition = v } else { return .badValue }
         case "keep-zoom-as":
@@ -1079,6 +1188,70 @@ public struct Config: Equatable, Sendable {
             if let v = Int(value), (0...2000).contains(v) { panIndicatorsFadeMilliseconds = v } else { return .badValue }
         case "pan-indicators-on-switch":
             if let v = Self.bool(value) { panIndicatorsOnSwitch = v } else { return .badValue }
+        case "photo-transition":
+            guard let style = PhotoTransitionStyle(rawValue: value.lowercased()) else { return .badValue }
+            photoTransition = style
+        case "photo-transition-debounce", "photo-transition-resume":
+            guard let ms = Int(value), (0...1500).contains(ms) else { return .badValue }
+            if key == "photo-transition-debounce" { photoTransitionDebounce = ms }
+            else { photoTransitionResume = ms }
+        case "photo-transition-duration":
+            guard let duration = Int(value), Self.photoTransitionDurationRange.contains(duration) else { return .badValue }
+            photoTransitionDurationMilliseconds = duration
+        case "photo-flow-analysis":
+            guard let width = Int(value), PhotoOpticalFlowOptions.analysisWidths.contains(width) else { return .badValue }
+            photoOpticalFlow.analysisWidth = width
+        case "photo-flow-warp":
+            guard let percent = Int(value), PhotoOpticalFlowOptions.percentRange.contains(percent) else { return .badValue }
+            photoOpticalFlow.warpPercent = percent
+        case "photo-flow-smoothing":
+            guard let percent = Int(value), PhotoOpticalFlowOptions.percentRange.contains(percent) else { return .badValue }
+            photoOpticalFlow.smoothingPercent = percent
+        case "photo-flow-raw-smoothing":
+            guard let percent = Int(value), PhotoOpticalFlowOptions.percentRange.contains(percent) else { return .badValue }
+            photoFlowRawSmoothingPercent = percent
+        case "photo-flow-adaptive":
+            guard let enabled = Self.bool(value) else { return .badValue }
+            photoOpticalFlow.adaptiveSmoothing = enabled
+        case "photo-flow-subpixel":
+            guard let enabled = Self.bool(value) else { return .badValue }
+            photoOpticalFlow.subpixel = enabled
+        case "photo-flow-occlusion":
+            guard let enabled = Self.bool(value) else { return .badValue }
+            photoOpticalFlow.occlusion = enabled
+        case "cinematic-motion":
+            guard let enabled = Self.bool(value) else { return .badValue }
+            cinematicMotion = enabled
+        case "cinematic-attention":
+            guard let enabled = Self.bool(value) else { return .badValue }
+            cinematicAttention = enabled
+        case "cinematic-close-ups":
+            guard let enabled = Self.bool(value) else { return .badValue }
+            cinematicCloseUps = enabled
+        case "cinematic-style":
+            guard let style = CinematicStyle(rawValue: value) else { return .badValue }
+            cinematicStyle = style
+        case "cinematic-ending":
+            guard let ending = CinematicEnding(rawValue: value) else { return .badValue }
+            cinematicEnding = ending
+        case "cinematic-move-duration":
+            guard let duration = Int(value), Self.cinematicMoveRange.contains(duration) else { return .badValue }
+            cinematicMoveMilliseconds = duration
+        case "cinematic-pause-duration":
+            guard let duration = Int(value), Self.cinematicPauseRange.contains(duration) else { return .badValue }
+            cinematicPauseMilliseconds = duration
+        case "cinematic-max-zoom":
+            guard let zoom = Double(value), Self.cinematicZoomRange.contains(zoom) else { return .badValue }
+            cinematicMaxZoom = zoom
+        case "cinematic-final-crop":
+            guard let percent = Int(value), (0...100).contains(percent) else { return .badValue }
+            cinematicFinalCrop = percent
+        case "cinematic-intensity":
+            guard let strength = Double(value), Self.cinematicIntensityRange.contains(strength) else { return .badValue }
+            cinematicIntensity = strength
+        case "photo-slideshow-dwell":
+            guard let seconds = Int(value), Self.photoShowDwellRange.contains(seconds) else { return .badValue }
+            photoShowDwellSeconds = seconds
         case "spread":
             if let v = Self.bool(value) { spread = v } else { return .badValue }
         case "spread-shift":
@@ -1112,19 +1285,19 @@ public struct Config: Equatable, Sendable {
         case "mouse-haptics":
             if let v = Self.bool(value) { mouseHaptics = v } else { return .badValue }
         case "haptic-zoom-stop":
-            if let v = HapticChoice.parse(value) { hapticZoomStop = v } else { return .badValue }
+            if let v = PointerHapticChoice.parse(value) { hapticZoomStop = v } else { return .badValue }
         case "haptic-limit":
-            if let v = HapticChoice.parse(value) { hapticLimit = v } else { return .badValue }
+            if let v = PointerHapticChoice.parse(value) { hapticLimit = v } else { return .badValue }
         case "haptic-step":
-            if let v = HapticChoice.parse(value) { hapticStep = v } else { return .badValue }
+            if let v = PointerHapticChoice.parse(value) { hapticStep = v } else { return .badValue }
         case "haptic-toggle":
-            if let v = HapticChoice.parse(value) { hapticToggle = v } else { return .badValue }
+            if let v = PointerHapticChoice.parse(value) { hapticToggle = v } else { return .badValue }
         case "haptic-end":
-            if let v = HapticChoice.parse(value) { hapticEnd = v } else { return .badValue }
+            if let v = PointerHapticChoice.parse(value) { hapticEnd = v } else { return .badValue }
         case "haptic-long-armed":
-            if let v = HapticChoice.parse(value) { hapticLongArmed = v } else { return .badValue }
+            if let v = PointerHapticChoice.parse(value) { hapticLongArmed = v } else { return .badValue }
         case "haptic-detent":
-            if let v = HapticChoice.parse(value) { hapticDetent = v } else { return .badValue }
+            if let v = PointerHapticChoice.parse(value) { hapticDetent = v } else { return .badValue }
         case "mx-side-buttons":
             if let v = SideButtonsMode(rawValue: value.lowercased()) { mxSideButtons = v } else { return .badValue }
         case "haptic-strong-strength":
@@ -1133,6 +1306,22 @@ public struct Config: Equatable, Sendable {
             if let v = Double(value), (0.25...5).contains(v) { rmbZoomSpeed = v } else { return .badValue }
         case "rmb-zoom-inertia":
             if let v = Self.bool(value) { rmbZoomInertia = v } else { return .badValue }
+        case "trackball-pan-speed":
+            guard let v = Double(value), (0.1...4).contains(v) else { return .badValue }
+            trackballPanSpeed = v
+        case "trackball-roller-step":
+            guard let v = Int(value), (1...8).contains(v) else { return .badValue }
+            trackballRollerStep = v
+        case "trackball-video-speed":
+            guard let v = Double(value), (0.01...10).contains(v) else { return .badValue }
+            trackballVideoSpeed = v
+        case "trackball-zoom-speed":
+            guard let v = Double(value), (0.25...8).contains(v) else { return .badValue }
+            trackballZoomSpeed = v
+        case "trackball-ring-zoom":
+            if let v = Self.bool(value) { trackballRingZoom = v } else { return .badValue }
+        case "trackball-pan-auto":
+            if let v = Self.bool(value) { trackballPanAuto = v } else { return .badValue }
         case "thumb-wheel-zoom":
             if let v = Self.bool(value) { thumbWheelZoom = v } else { return .badValue }
         case "thumb-zoom-speed":
@@ -1216,6 +1405,8 @@ public struct Config: Equatable, Sendable {
             if let v = Int(value), (0...2000).contains(v) { stripFadeOutMilliseconds = v } else { return .badValue }
         case "strip-jump-preview":
             if let v = Self.bool(value) { stripJumpPreview = v } else { return .badValue }
+        case "strip-viewing-coverage":
+            if let v = Self.bool(value) { stripViewingCoverage = v } else { return .badValue }
         case "strip-loading-indicator":
             if let v = Self.bool(value) { stripLoadingIndicator = v } else { return .badValue }
         case "thumb-size":
@@ -1289,6 +1480,9 @@ public struct Config: Equatable, Sendable {
             if let v = NewWindowFullScreen(rawValue: value.lowercased()) { newWindowFullScreen = v } else { return .badValue }
         case "playback-autoplay":
             if let v = Self.bool(value) { playbackAutoplay = v } else { return .badValue }
+        case "category-language":
+            guard ["en", "ru"].contains(value.lowercased()) else { return .badValue }
+            categoryLanguage = value.lowercased()
         case "home-tab":
             if let v = HomeTab(rawValue: value.lowercased()) { homeTab = v } else { return .badValue }
         case "home-start":
@@ -1308,9 +1502,13 @@ public struct Config: Equatable, Sendable {
         case "home-sidebar-reroot":
             if let v = Int(value), v == 0 || (3...20).contains(v) { homeSidebarReroot = v } else { return .badValue }
         case "browser-card-size":
-            if let v = Int(value), (60...480).contains(v) { browserCardSize = v } else { return .badValue }
+            if let v = Int(value), (60...960).contains(v) { browserCardSize = v } else { return .badValue }
         case "grid-style":
             if let v = GridStyle(rawValue: value.lowercased()) { gridStyle = v } else { return .badValue }
+        case "tab-captions":
+            if let v = Self.bool(value) { tabCaptions = v } else { return .badValue }
+        case "zen-mode":
+            if let v = Self.bool(value) { zenMode = v } else { return .badValue }
         case "grid-names":
             if let v = GridNames(rawValue: value.lowercased()) { gridNames = v } else { return .badValue }
         case "folder-cover":

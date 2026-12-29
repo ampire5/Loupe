@@ -14,6 +14,17 @@ import Testing
         return context.makeImage()!
     }
 
+    @Test func samplesFollowCoverEvictionAndBudget() {
+        var cards = CoverCards(limitBytes: 3 * 8 * 8 * 4)
+        let sample = image(8)
+        cards.delivered("a", image(8), samples: [sample, image(8)])
+        #expect(cards.bytes == cards.limitBytes)
+        #expect(cards.samples(for: "a").first === sample)
+        cards.delivered("b", image(8))
+        #expect(cards.samples(for: "a").isEmpty)
+        #expect(cards.ask(["a"], visible: 1).forget == ["a"])
+    }
+
     @Test func firstAskWaitsForAll() {
         var cards = CoverCards(limitBytes: 1 << 20)
         let ask = cards.ask(["a", "b", "c"], visible: 2)

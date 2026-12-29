@@ -6,6 +6,142 @@ import Testing
 @testable import Loupe
 
 @MainActor @Suite(.serialized) struct ViewerMouseWorkflowTests {
+    @Test(arguments:[true,false]) func singlePlaybackFollowsExplicitControlsAcrossPhotos(flow:Bool) async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let files = ["a.png","b.png"].map { root.appendingPathComponent($0) }
+        let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:640,pixelsHigh:480,
+            bitsPerSample:8,samplesPerPixel:3,hasAlpha:false,isPlanar:false,colorSpaceName:.deviceRGB,bytesPerRow:0,bitsPerPixel:0))
+        let data = try #require(bitmap.representation(using:.png,properties:[:]))
+        for url in files { try data.write(to:url) }
+        let store = ThumbnailStore(directory:nil,reader:FileReader(threads:1),thumbSize:320,limitBytes:0)
+        let session = ViewerSession(cache:ImageCache(loader:MetalPyramidLoader()),thumbnails:store,
+                                    positions:FolderPositions(database:nil))
+        let view = ViewerView(session:session,resampling:ResampleSettings(config:Config()),directorEnabled:true)
+        defer { view.teardown(); session.close() }
+        session.setActivity(active:true,visible:true,lastActive:1)
+        #if DEBUG
+        view.photoTransitionReduceMotionForBench = false
+        #endif
+        session.resizeViewport(to:CGSize(width:480,height:320))
+        session.openSource(files,current:files[0])
+        session.smartZoom.select(.frame)
+        view.configureContext(.init(mode:0,detail:.detailed),remember:false)
+        view.montageOptions = .init(panels:1,flow:flow)
+        view.cinematicConfiguration.enabled = true
+        func arrive(_ index:Int) async throws {
+            for _ in 0..<200 {
+                if session.entry?.url == files[index], session.cinematicVisit != nil { break }
+                try await Task.sleep(for:.milliseconds(10))
+            }
+            try #require(session.entry?.url == files[index])
+            view.sessionDidChange()
+        }
+        try await arrive(0)
+        if !flow { view.toggleMontagePlayback() }
+        try #require(view.cameraPlaying)
+        view.wheelStep(down:true,at:1)
+        try await arrive(1)
+        #expect(view.cameraPlaying)
+        view.toggleMontagePlayback()
+        #expect(!view.cameraPlaying)
+        view.debugPerform(.previous)
+        try await arrive(0)
+        #expect(!view.cameraPlaying)
+        view.toggleMontagePlayback()
+        #expect(view.cameraPlaying)
+        view.ringStep(down:true,at:3)
+        try await arrive(1)
+        #expect(view.cameraPlaying)
+    }
+
+    @Test func selectingAnotherPhotoKeepsStoryAndRequestedAnchor() throws {
+        _ = NSApplication.shared
+        let thumbs = ThumbnailStore(directory:nil,reader:FileReader(threads:1),thumbSize:320,limitBytes:0)
+        let session = ViewerSession(cache:ImageCache(loader:MetalPyramidLoader()),thumbnails:thumbs,
+                                    positions:FolderPositions(database:nil))
+        let view = ViewerView(session:session,resampling:ResampleSettings(config:Config()),directorEnabled:true)
+        defer { view.teardown(); session.close() }
+        let files = ["first","second"].map { URL(fileURLWithPath:"/fixtures/"+$0+".jxl") }
+        view.setPhotoContext(ContextSettings.classic,remember:false)
+        #expect(view.contextSettings.isClassic)
+        session.openSource(files,current:files[0])
+        view.setPhotoContext(2,remember:false)
+        var anchorChanges = [URL]()
+        session.onContextLeadSelection = { anchorChanges.append($0) }
+        session.selectContextLead(1)
+        session.selectContextLead(1)
+        #expect(anchorChanges == [files[1]])
+        view.sessionDidChange()
+        #expect(view.contextSettings.mode == 2)
+        #expect(session.playlist?.current == files[1])
+        view.setPhotoContext(ContextSettings.classic,remember:false)
+        view.sessionDidChange()
+        #expect(view.contextSettings.isClassic)
+    }
+
+    @Test func plainPhotoReturnsToEachDirectorModeWithoutEditingZoomPreferences() throws {
+        _ = NSApplication.shared
+        let store = ThumbnailStore(directory:nil,reader:FileReader(threads:1),thumbSize:320,limitBytes:0)
+        let session = ViewerSession(cache:ImageCache(loader:MetalPyramidLoader()),thumbnails:store,
+                                    positions:FolderPositions(database:nil))
+        let view = ViewerView(session:session,resampling:ResampleSettings(config:Config()),directorEnabled:true)
+        defer { view.teardown(); session.close() }
+        #expect(!view.toggleDirector())
+        let files = ["first","second"].map { URL(fileURLWithPath:"/fixtures/"+$0+".jpg") }
+        session.openSource(files,current:files[0])
+        session.smartZoom.select(.frame)
+        let preferred = ContextSettings.preferredMode(in:Settings.effectPreferences)
+        for mode in [1,2,0] {
+            view.setPhotoContext(mode,remember:false)
+            let settings = view.contextSettings
+            view.debugPerform(.toggleDirector)
+            #expect(view.contextSettings.isClassic)
+            #expect(!view.usesMontage && session.plainPhoto && session.smartZoom.mode == .off)
+            #expect(session.transform.mode == .fit)
+            #expect(session.currentPages?.second == nil)
+            _ = session.applyZoomMode(.frame)
+            #expect(session.smartZoom.mode == .off)
+            session.selectContextLead(1)
+            let map = InputMap.standard
+            let middle = try #require(MouseButtons.button(2))
+            var gestures = ButtonGestures(kinds: [middle: map.kinds(of: middle)], longPress: 0.4, moveStep: 20)
+            let actions = gestures.press(middle, at: 0) + gestures.tick(at: 0.41).fires + gestures.release(middle, at: 0.5)
+            try #require(actions.count == 1)
+            let command = try #require(map.mouse(actions[0].button, actions[0].kind))
+            #expect(command == .action(.toggleDirector))
+            view.trackballCaptured = true
+            view.performMouse(command,steps:1,fresh:true,at:1)
+            #expect(view.trackballCaptured)
+            view.trackballCaptured = false
+            #expect(view.contextSettings == settings)
+            #expect(session.playlist?.current == files[1])
+            #expect(!session.plainPhoto && session.smartZoom.mode == .frame)
+        }
+        #expect(ContextSettings.preferredMode(in:Settings.effectPreferences) == preferred)
+    }
+
+    @Test func unrelatedWheelEventsDoNotInvalidateSmartZoom() throws {
+        _ = NSApplication.shared
+        let reader = FileReader(threads: 1)
+        let cache = ImageCache(loader: MetalPyramidLoader(), reader: reader, pool: DecodePool(), limits: CacheLimits(config: Config()))
+        let thumbs = ThumbnailStore(directory: nil, reader: reader, thumbSize: 320, limitBytes: 0)
+        let session = ViewerSession(cache: cache, thumbnails: thumbs, positions: FolderPositions(database: nil))
+        let view = ViewerView(session: session, resampling: ResampleSettings(config: Config()))
+        defer { view.teardown(); session.close() }
+        session.smartZoom.select(.frame)
+        let revision = session.smartZoomRevision
+        let cg = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .line,
+                                      wheelCount: 2, wheel1: 0, wheel2: 1, wheel3: 0))
+        cg.flags = []
+        let event = try #require(NSEvent(cgEvent: cg))
+        try #require(!event.hasPreciseScrollingDeltas && event.scrollingDeltaY == 0)
+        view.scrollWheel(with: event)
+        #expect(session.smartZoomRevision == revision)
+    }
+
     @Test func referenceCaptureFinishesZoomAndClearsElasticMotion() throws {
         _ = NSApplication.shared
         let reader = FileReader(threads: 1)

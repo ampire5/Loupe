@@ -42,7 +42,11 @@ enum ReplayMetrics {
 }
 
 func msSince(_ t: ContinuousClock.Instant) -> Double {
-    let c = (ContinuousClock.now - t).components
+    durationMs(ContinuousClock.now - t)
+}
+
+func durationMs(_ duration: Duration) -> Double {
+    let c = duration.components
     return Double(c.seconds) * 1000 + Double(c.attoseconds) / 1e15
 }
 
@@ -53,6 +57,7 @@ struct StepRecord {
     let name: String
     let move: Int
     let burst: Bool
+    var rapid = false
     /// Already sharp enough to show when the step reached it (first entry read after the focus).
     var hit = false
     /// From the step to the moment the entry may be on screen (ShowPolicy under the run's show-blurry), to state ≥
@@ -61,6 +66,12 @@ struct StepRecord {
     /// From the step to the moment the entry is sharp for the zoom (ShowPolicy under show-blurry=no) with a level
     /// decoded from the file: a seeded thumbnail never counts.
     var sharpMs: Double?
+    /// Cache availability sampled by entry notifications, independently of display or the show-blurry setting.
+    var usableMs: Double?
+    var elapsedMs = 0.0
+    var detailedMs = 0.0
+    var detailSinceMs: Double?
+    var workAfterDeparture = ReplayDepartureWork()
     var landing = false
     /// When the step began (ReplayDriver.begin).
     var startedAt = ContinuousClock.now
@@ -171,7 +182,7 @@ actor ReplayDriver {
     /// strip: the press makes the photo current with a scrubbing focus and seeds its stored thumbnail (with
     /// `seeds`), the release sends the normal focus. The release is taken to come once the seed is in (a click lasts
     /// ~100 ms, a seed a few), so the seed's time delays the landing's reads as it does in the app.
-    func begin(number: Int, index: Int, move: Int, burst: Bool, landing: Bool = false, strip: Bool = false) async
+    func begin(number: Int, index: Int, move: Int, burst: Bool, rapid: Bool = false, landing: Bool = false, strip: Bool = false) async
         -> ContinuousClock.Instant {
         previousIndex = number == 0 ? nil : self.index
         self.index = index
@@ -182,7 +193,7 @@ actor ReplayDriver {
         dwelling = false
         stripJump = strip
         latestInfo = nil
-        records.append(StepRecord(number: number, index: index, name: files[index].lastPathComponent, move: move, burst: burst,
+        records.append(StepRecord(number: number, index: index, name: files[index].lastPathComponent, move: move, burst: burst, rapid: rapid,
                                   landing: landing, startedAt: start))
         publish()
         if strip {
@@ -246,6 +257,9 @@ actor ReplayDriver {
         let e = await cache.entry(url)
         let stats = await cache.stats()
         var r = records[records.count - 1]
+        r.elapsedMs = msSince(start)
+        if let began = r.detailSinceMs { r.detailedMs += r.elapsedMs - began }
+        r.detailSinceMs = nil
         r.endState = e?.state
         r.endFinest = e?.pyramid?.finestResidentLevel
         r.decoder = e?.decoderName
@@ -276,6 +290,12 @@ actor ReplayDriver {
             }
             let c = (e.time - records[i].startedAt).components
             records[i].readyAwaitMs = Double(c.seconds) * 1000 + Double(c.attoseconds) / 1e15
+        }
+    }
+
+    func markWorkAfterDeparture(_ log: TraceLog) {
+        for (index, work) in log.workAfterDeparture(records, files: files) {
+            records[index].workAfterDeparture = work
         }
     }
 
@@ -316,12 +336,15 @@ actor ReplayDriver {
 
     /// Sharp for the zoom with a level decoded from the file. A seeded thumbnail is never sharp, even when it is at
     /// the needed level (a photo no larger than the thumbnail is seeded at level 0).
-    private func isSharp(_ e: CacheEntryView<TiledImage>) -> Bool { !e.isSeededOnly && qualifies(e, mode: .no) }
+    private func isSharp(_ e: CacheEntryView<TiledImage>) -> Bool {
+        e.failure == nil && !e.isSeededOnly && qualifies(e, mode: .no)
+    }
 
     /// ViewerSession.consider: a photo already on screen stays (finer levels just arrive, `ShowPolicy.refinesShown`);
     /// otherwise it replaces the screen once it qualifies, or at once as the seeded thumbnail of a strip jump.
     private func consider(_ e: CacheEntryView<TiledImage>) async {
         guard stepNo >= 0, e.url == files[index] else { return }
+        let currentStep = stepNo
         let ms = msSince(start)
         var r = records[records.count - 1]
         if let state = e.state {
@@ -336,12 +359,18 @@ actor ReplayDriver {
         let onScreen = ShowPolicy.refinesShown(e, shown: shown)
         if e.failure != nil { r.failure = e.failure }
         let sharp = isSharp(e)
-        if sharp && r.sharpMs == nil { r.sharpMs = ms }
+        if e.failure == nil, e.pyramid?.finestResidentLevel != nil, r.usableMs == nil { r.usableMs = ms }
+        if sharp {
+            if r.sharpMs == nil { r.sharpMs = ms }
+            if r.detailSinceMs == nil { r.detailSinceMs = ms }
+        } else if let began = r.detailSinceMs {
+            r.detailedMs += ms - began
+            r.detailSinceMs = nil
+        }
+        var pin = false
         if onScreen || qualifies(e, mode: showBlurry, jumpPreview: stripJump && e.isSeededOnly) {
-            let pin = shown?.url != e.url
+            pin = shown?.url != e.url
             shown = e
-            if pin { await cache.setPinned(session, e.url) }
-            guard stepNo >= 0 else { return }
             if r.shownMs == nil {
                 r.shownMs = ms
                 r.sharpAtShow = sharp
@@ -349,6 +378,8 @@ actor ReplayDriver {
         }
         records[records.count - 1] = r
         publish()
+        if pin { await cache.setPinned(session, e.url) }
+        guard stepNo == currentStep else { return }
         let hadInfo = latestInfo != nil
         if !hadInfo, let info = e.info {
             latestInfo = info
@@ -623,6 +654,7 @@ enum Replay {
             index = target
             number += 1
             let start = await driver.begin(number: number, index: index, move: step.move, burst: step.burst,
+                                           rapid: step.burst && step.dwell < ReplayDriver.dwellDelay,
                                            landing: step.landing, strip: step.strip)
             // The schedule is absolute (a slow step does not delay the next one), like a user's key presses.
             deadline = max(deadline + step.dwell, start)
@@ -651,6 +683,7 @@ enum Replay {
         let cpuMs = cpuTimeMs() - cpu0
         sampler.stop()
         await driver.markReadyAwaits(log)
+        await driver.markWorkAfterDeparture(log)
         let records = await driver.records
         let peakUsed = await driver.peakUsed
         let peakGraphicsUsed = await driver.peakGraphicsUsed, peakReady = await driver.peakReady
@@ -749,11 +782,39 @@ enum Replay {
             out.append("")
             out.append("### \(r.script.name) (\(r.script.zoom.rawValue))")
             out.append("")
+            let navigation = r.records.filter { $0.number > 0 }
+            let elapsed = navigation.reduce(0) { $0 + $1.elapsedMs }
+            let detailed = navigation.reduce(0) { $0 + $1.detailedMs }
+            var usable = Samples()
+            navigation.compactMap(\.usableMs).forEach { usable.add($0) }
+            let work = r.records.map(\.workAfterDeparture)
+            let remainingDecode = work.reduce(0) { $0 + $1.decodeMs }
+            let remainingUpload = work.reduce(0) { $0 + $1.uploadMs }
+            let noRevisit = work.reduce(0) { $0 + $1.noRevisitMs }
+            let distantFull = work.reduce(0) { $0 + $1.distantFullDecodeMs }
+            let distantOtherZero = work.reduce(0) { $0 + $1.distantOtherLevelZeroMs }
+            out.append("Cache availability during navigation: sufficient original detail for "
+                       + "\(f0(elapsed > 0 ? 100 * detailed / elapsed : nil))% of measured dwell, "
+                       + "first usable image p50 \(f0(usable.median)) / p90 \(f0(usable.percentile(90))) ms "
+                       + "(\(usable.count)/\(navigation.count) steps). "
+                       + "Tails of stages begun while selected: \(f0(remainingDecode)) decode ms and \(f0(remainingUpload)) upload ms, "
+                       + "including \(f0(noRevisit)) ms for photos with no later visit. "
+                       + "Distant decodes overlapped rapid steps by \(f0(distantFull)) ms for full requests "
+                       + "and \(f0(distantOtherZero)) ms for preview or coarse requests that returned level zero. "
+                       + "Stage durations can overlap. Display presentation is measured by the window benchmarks.")
+            out.append("")
             let burst = r.records.filter(\.burst)
             if !burst.isEmpty {
                 let caught = burst.filter { $0.shownMs != nil }.count
                 out.append("Burst: \(caught)/\(burst.count) wheel steps had their photo on screen before the next step "
                            + "(the shown percentiles above cover only those).")
+                let fast = burst.filter(\.rapid)
+                let fastTime = fast.reduce(0) { $0 + $1.elapsedMs }
+                let fastDetail = fast.reduce(0) { $0 + $1.detailedMs }
+                let stops = burst.filter { !$0.rapid }
+                out.append("Rapid steps: \(f0(fastTime > 0 ? 100 * fastDetail / fastTime : nil))% sufficiently detailed. "
+                           + "First usable at the stop in ms: \(stops.map { f0($0.usableMs) }.joined(separator: ", ")). "
+                           + "First sufficient detail at the stop in ms: \(stops.map { f0($0.sharpMs) }.joined(separator: ", ")).")
                 out.append("")
             }
             let dwelt = r.records.filter { !$0.burst && $0.number > 0 }
@@ -900,7 +961,7 @@ enum Replay {
         var lines = ["script\tstep\tindex\tfile\tmove\tburst\thit\tshown_ms\tpreview_ms\tfull_ms\tfailure\tend_state\tfinest\t"
                      + "needed\tlfit\tdecoder\tread_ms\tlook_ms\tpreview_dec_ms\tfull_dec_ms\tupload_ms\tbytes_n\tpreviews_n\t"
                      + "full_n\tcache_used\tram\tgpu\tcpu_ms\tsharp_at_show\tsharp_ms\tlanding\tseeded_ms\tseed_focus_ms\tseed_thumb_ms\t"
-                     + "graphics_used\tready_n\tready_await_ms"]
+                     + "graphics_used\tready_n\tready_await_ms\tusable_ms\tstep_ms\tdetailed_ms\tdecode_after_leave_ms\tupload_after_leave_ms\tno_revisit_ms\tdistant_full_ms\tdistant_preview_level_zero_ms\trapid"]
         func o(_ v: Double?) -> String { v.map { String(format: "%.1f", $0) } ?? "" }
         func i(_ v: Int?) -> String { v.map(String.init) ?? "" }
         for r in results {
@@ -915,7 +976,10 @@ enum Replay {
                               "\(s.ram)", "\(s.gpu)", String(format: "%.1f", s.cpuMs),
                               s.sharpAtShow.map { $0 ? "1" : "0" } ?? "", o(s.sharpMs), s.landing ? "1" : "0",
                               o(seeded[s.number] ?? nil), o(s.seedFocusMs), o(s.seedThumbMs),
-                              i(st?.graphicsUsedBytes), i(st?.readyCount), o(s.readyAwaitMs)].joined(separator: "\t"))
+                              i(st?.graphicsUsedBytes), i(st?.readyCount), o(s.readyAwaitMs), o(s.usableMs), o(s.elapsedMs),
+                              o(s.detailedMs), o(s.workAfterDeparture.decodeMs), o(s.workAfterDeparture.uploadMs),
+                              o(s.workAfterDeparture.noRevisitMs), o(s.workAfterDeparture.distantFullDecodeMs),
+                              o(s.workAfterDeparture.distantOtherLevelZeroMs), s.rapid ? "1" : "0"].joined(separator: "\t"))
             }
         }
         do {

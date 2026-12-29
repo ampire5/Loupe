@@ -284,9 +284,8 @@ private let tall = ViewTransform(imageSize: CGSize(width: 10502, height: 14000),
     #expect(ZoomStop.percent(250).mode == .actual(2.5))
 }
 
-/// A gesture landing on a stop stays a free zoom at exactly the stop's scale, the anchor kept: a gesture gives a scale,
-/// a key a mode. The stats bar still names the stop.
-@Test func zoomingOntoAStopStaysFreeAndKeepsTheAnchor() {
+/// Direct scale changes keep the anchor and remain free even when the scale happens to match a stop.
+@Test func zoomingToANumericScaleStaysFreeAndKeepsTheAnchor() {
     let t0 = tall.withMode(.actual(0.4))
     let anchor = CGPoint(x: 3000, y: 1700)   // away from the edges, so clamping cannot move it
     let p = t0.imagePoint(forView: anchor)

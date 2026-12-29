@@ -1,3 +1,4 @@
+import MouseContract
 import Testing
 @testable import LoupeCore
 
@@ -5,59 +6,59 @@ import Testing
 /// side button are dropped because the mouse's own events already bring it.
 @Suite struct SideButtonsTests {
     @Test func modesWatchOrTakeTheTwoSideButtons() {
-        #expect(SideButtonsMode.watch.watchedCIDs == [0x53, 0x56] && SideButtonsMode.watch.divertedCIDs.isEmpty)
-        #expect(SideButtonsMode.take.watchedCIDs.isEmpty && SideButtonsMode.take.divertedCIDs == [0x53, 0x56])
-        #expect(SideButtonsMode.system.watchedCIDs.isEmpty && SideButtonsMode.system.divertedCIDs.isEmpty)
+        #expect(SideButtonsMode.watch.watchedControls == [.back, .forward] && SideButtonsMode.watch.divertedControls.isEmpty)
+        #expect(SideButtonsMode.take.watchedControls.isEmpty && SideButtonsMode.take.divertedControls == [.back, .forward])
+        #expect(SideButtonsMode.system.watchedControls.isEmpty && SideButtonsMode.system.divertedControls.isEmpty)
     }
 
     @Test func sideButtonCIDsAndTheButtonOfACID() {
-        #expect(MouseButton.back.sideCID == 0x53 && MouseButton.forward.sideCID == 0x56)
-        for b in [MouseButton.middle, .right, .panel, .gesture, .shift] { #expect(b.sideCID == nil, "\(b)") }
-        #expect(MouseButton(cid: 0x53) == .back && MouseButton(cid: 0x56) == .forward)
-        #expect(MouseButton(cid: 0x01A0) == .panel && MouseButton(cid: 0x00C3) == .gesture && MouseButton(cid: 0x00C4) == .shift)
-        #expect(MouseButton(cid: 0x52) == nil)
+        #expect(MouseButton.back.sideControl == .back && MouseButton.forward.sideControl == .forward)
+        for b in [MouseButton.middle, .right, .panel, .gesture, .shift] { #expect(b.sideControl == nil, "\(b)") }
+        #expect(MouseButton(control: .back) == .back && MouseButton(control: .forward) == .forward)
+        #expect(MouseButton(control: .panel) == .panel && MouseButton(control: .gesture) == .gesture && MouseButton(control: .shift) == .shift)
+        #expect(PointerControl(rawValue: 0x52) == nil)
     }
 
     @Test func appKitEventOfAHeardButtonIsDropped() {
-        let heard: Set<UInt16> = [0x53, 0x56]
+        let heard: Set<PointerControl> = [.back, .forward]
         #expect(AppKitButtonFilter.drops(.back, heard: heard))
         #expect(AppKitButtonFilter.drops(.forward, heard: heard))
         #expect(!AppKitButtonFilter.drops(.middle, heard: heard))
         #expect(!AppKitButtonFilter.drops(.back, heard: []))
-        #expect(!AppKitButtonFilter.drops(.back, heard: [0x56]))
-        #expect(AppKitButtonFilter.drops(.forward, heard: [0x56]))
+        #expect(!AppKitButtonFilter.drops(.back, heard: [.forward]))
+        #expect(AppKitButtonFilter.drops(.forward, heard: [.forward]))
     }
 
     @Test func filterPassesPressesWhileNothingIsHeard() {
         var f = AppKitButtonFilter()
         #expect(f.down(.back, heard: [], at: 0) == true)
         #expect(f.up(.back, heard: []) == true)
-        #expect(f.down(.middle, heard: [0x53, 0x56], at: 0) == true)
-        #expect(f.up(.middle, heard: [0x53, 0x56]) == true)
+        #expect(f.down(.middle, heard: [.back, .forward], at: 0) == true)
+        #expect(f.up(.middle, heard: [.back, .forward]) == true)
     }
 
     @Test func filterDropsBothEventsOfAHeardButton() {
         var f = AppKitButtonFilter()
-        #expect(f.down(.forward, heard: [0x56], at: 0) == false)
-        #expect(f.up(.forward, heard: [0x56]) == false)
+        #expect(f.down(.forward, heard: [.forward], at: 0) == false)
+        #expect(f.up(.forward, heard: [.forward]) == false)
         // Heard at the press, not any more at the release (the app went inactive, the mouse left): still dropped, the
         // press never reached the recogniser.
-        #expect(f.down(.back, heard: [0x53], at: 0) == false)
+        #expect(f.down(.back, heard: [.back], at: 0) == false)
         #expect(f.up(.back, heard: []) == false)
     }
 
     @Test func releaseOfAPassedPressPassesEvenOnceTheButtonIsHeard() {
         var f = AppKitButtonFilter()
         #expect(f.down(.back, heard: [], at: 0) == true)          // before the mouse confirmed the watch
-        #expect(f.up(.back, heard: [0x53]) == true)         // the recogniser holds that press: it gets its release
-        #expect(f.up(.back, heard: [0x53]) == false)        // a second release is the mouse's again
+        #expect(f.up(.back, heard: [.back]) == true)         // the recogniser holds that press: it gets its release
+        #expect(f.up(.back, heard: [.back]) == false)        // a second release is the mouse's again
     }
 
     @Test func resetForgetsPassedPresses() {
         var f = AppKitButtonFilter()
         #expect(f.down(.back, heard: [], at: 0) == true)
         f.reset()
-        #expect(f.up(.back, heard: [0x53]) == false)
+        #expect(f.up(.back, heard: [.back]) == false)
     }
 
     // MARK: Presses from LogiMouse's events (M4c spec §12.1)
@@ -85,15 +86,15 @@ import Testing
         var f = AppKitButtonFilter()
         #expect(f.down(.back, heard: [], at: 10) == true)
         #expect(f.mousePress(.back, at: 10.5, watched: true, overOwnWindow: true) == false)   // a long hold
-        #expect(f.up(.back, heard: [0x53]) == true)       // AppKit's release ends AppKit's press
+        #expect(f.up(.back, heard: [.back]) == true)       // AppKit's release ends AppKit's press
         #expect(f.mouseRelease(.back) == false)
     }
 
     @Test func aDroppedAppKitPressIsNoReasonToDropTheMousePress() {
         var f = AppKitButtonFilter()
-        #expect(f.down(.back, heard: [0x53], at: 10) == false)
+        #expect(f.down(.back, heard: [.back], at: 10) == false)
         #expect(f.mousePress(.back, at: 10.01, watched: true, overOwnWindow: true) == true)
-        #expect(f.up(.back, heard: [0x53]) == false)
+        #expect(f.up(.back, heard: [.back]) == false)
         #expect(f.mouseRelease(.back) == true)
     }
 
@@ -128,14 +129,14 @@ import Testing
         var f = AppKitButtonFilter()
         #expect(f.down(.back, heard: [], at: 0) == true)
         #expect(f.down(.middle, heard: [], at: 0) == true)
-        #expect(f.down(.forward, heard: [0x56], at: 0) == false)     // LogiMouse brings it: not the recogniser's
+        #expect(f.down(.forward, heard: [.forward], at: 0) == false)     // LogiMouse brings it: not the recogniser's
         let middleDown = 1 << 2
         let none = f.lostReleases(pressedButtons: middleDown | 1 << 3)
         let back = f.lostReleases(pressedButtons: middleDown)
         let middle = f.lostReleases(pressedButtons: 0)
         let again = f.lostReleases(pressedButtons: 0)
         #expect(none == [] && back == [.back] && middle == [.middle] && again == [])
-        #expect(f.up(.back, heard: [0x53]) == false)                 // forgotten: a late release is the mouse's again
+        #expect(f.up(.back, heard: [.back]) == false)                 // forgotten: a late release is the mouse's again
         #expect(f.mousePress(.panel, at: 1, watched: false, overOwnWindow: true) == true)
         let logi = f.lostReleases(pressedButtons: 0)
         #expect(logi == [])
@@ -146,7 +147,7 @@ import Testing
     @Test func hasHeldIsTrueOnlyForPassedAppKitPresses() {
         var f = AppKitButtonFilter()
         #expect(!f.hasHeld)
-        #expect(f.down(.forward, heard: [0x56], at: 0) == false)
+        #expect(f.down(.forward, heard: [.forward], at: 0) == false)
         #expect(!f.hasHeld)
         #expect(f.mousePress(.panel, at: 1, watched: false, overOwnWindow: true) == true)
         #expect(!f.hasHeld)

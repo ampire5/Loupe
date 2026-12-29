@@ -55,7 +55,7 @@ extension ThumbnailStore {
             (_: @Sendable (OpenFolderPlace) -> Bool) -> OpenFolderPlace in
             // A URL of its own: one handed over may hold resource values cached before the listing.
             let fresh = URL(fileURLWithPath: folder.path, isDirectory: true)
-            return OpenFolderPlace(location: locate(folder.appendingPathComponent("_")),
+            return OpenFolderPlace(location: locate(folder.appendingPathComponent("_", isDirectory: false)),
                                    modified: try? fresh.resourceValues(forKeys: [.contentModificationDateKey])
                                        .contentModificationDate)
         }
@@ -76,8 +76,9 @@ extension ThumbnailStore {
     /// asked of the new path, off the actor (`locate` may block on a slow share); the old one is the same volume and
     /// parent with the old name.
     public func moveSummaries(from: URL, to: URL) async {
+        invalidateTabOverviewThumbnails()
         let locate = self.locate
-        guard let location = await Self.offActor(qos: Self.coverQoS, { locate(to.appendingPathComponent("_")) })
+        guard let location = await Self.offActor(qos: Self.coverQoS, { locate(to.appendingPathComponent("_", isDirectory: false)) })
         else { return }
         let parent = (location.folder as NSString).deletingLastPathComponent
         let move = PathMove(from: URL(fileURLWithPath: (parent == "/" ? "" : parent) + "/" + from.lastPathComponent),

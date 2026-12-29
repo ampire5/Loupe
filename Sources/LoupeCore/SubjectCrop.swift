@@ -46,8 +46,14 @@ public enum SubjectCrop {
         out.faces = boxes.faces.map(map)
         out.people = boxes.people.map(map)
         out.objects = boxes.objects.map(map)
+        out.outlines = boxes.outlines?.map { $0.map(map) }
         out.saliency = boxes.saliency.map(map)
         out.detections = boxes.detections.map { .init(kind: $0.kind, rect: map($0.rect), score: $0.score) }
+        out.poses = boxes.poses?.map { landmarks in
+            landmarks.mapValues { CGPoint(x: region.minX + $0.x * region.width,
+                                          y: region.minY + $0.y * region.height) }
+        }
+        out.poseAspect = boxes.poseAspect.map { $0 * region.height / region.width }
         return out
     }
 }

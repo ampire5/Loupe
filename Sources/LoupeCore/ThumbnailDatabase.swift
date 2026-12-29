@@ -57,6 +57,7 @@ public final class ThumbnailDatabase {
     /// `pendingStampLimit`).
     private var pendingStamps: [SummaryKey: Double] = [:]
     private struct SummaryKey: Hashable { let volume: String; let path: String }
+    var subjectIndex: SubjectIndex { SubjectIndex(catalog) }
     private var catalog: SQLiteConnection
     private var thumbs: SQLiteConnection
     private var catalogID: String
@@ -180,6 +181,32 @@ public final class ThumbnailDatabase {
             WHERE v.key = ? AND d.path = ? GROUP BY d.id
             """, [.text(location.volume), .text(location.folder)]) { count = Int($0.int(0)) }
         return count
+    }
+
+    /// One existing cover for a sleeping tab. Limit both indexed walks before looking up
+    /// JPEGs in the separate thumbnail store. Never enumerate the entire folder.
+    func restoredCover(_ location: ThumbnailLocation, file: Bool) throws -> Data? {
+        if file {
+            guard let row = try self.file(at: location) else { return nil }
+            return try thumbnail(row.id)?.jpeg
+        }
+        let prefix = location.folder == "/" ? "/" : location.folder + "/"
+        let end = location.folder == "/" ? "0" : location.folder + "0"
+        var candidates: [Int64] = []
+        // Match the exact directory first, then descendants only within its slash boundary.
+        for condition in ["d.path = ?", "d.path >= ? AND d.path < ?"] {
+            let paths: [SQLiteValue] = condition == "d.path = ?" ? [.text(location.folder)] : [.text(prefix), .text(end)]
+            try catalog.query("""
+                SELECT f.id FROM (SELECT d.id FROM folders d
+                    WHERE d.volume = (SELECT id FROM volumes WHERE key = ?) AND \(condition)
+                    ORDER BY d.path LIMIT 24) AS dirs
+                CROSS JOIN files f ON f.folder = dirs.id LIMIT 24
+                """, [.text(location.volume)] + paths) { candidates.append($0.int(0)) }
+            let ready = try hasThumbnail(candidates)
+            if let first = candidates.first(where: ready.contains) { return try thumbnail(first)?.jpeg }
+            candidates.removeAll(keepingCapacity: true)
+        }
+        return nil
     }
 
     /// Up to `limit` names in the folder of `location` that have a thumbnail, by name. Read only.
@@ -695,6 +722,60 @@ public final class ThumbnailDatabase {
         try thumbs.execute("PRAGMA incremental_vacuum")
     }
 
+    func matchesCatalog(_ expected: String) -> Bool {
+        expected == catalogID && !catalog.fileChanged && !thumbs.fileChanged
+    }
+
+    func removeMissing(_ group: CatalogReview.Group, rows: [CatalogReview.Record],
+                       catalogID: String) throws -> (ids: Set<Int64>, bytes: Int) {
+        guard matchesCatalog(catalogID) else { throw CancellationError() }
+        var gone = [Int64](), bytes = 0
+        try catalog.transaction {
+            for row in rows {
+                let key = ThumbnailLocation(volume: group.volume, folder: group.path, name: row.name)
+                guard let current = try file(at: key), current.id == row.id, current.stamp == row.stamp else { continue }
+                gone.append(row.id)
+            }
+            guard !gone.isEmpty else { return }
+            let args = [Self.idList(gone)]
+            try thumbs.query("SELECT coalesce(sum(length(jpeg)),0) FROM thumbs WHERE file_id IN (SELECT value FROM json_each(?))", args) {
+                bytes = Int($0.int(0))
+            }
+            try deleteThumbs(gone)
+            for table in ["file_facts", "photo_metadata", "file_subjects"] {
+                try catalog.run("DELETE FROM \(table) WHERE file_id IN (SELECT value FROM json_each(?))", args)
+            }
+            try catalog.run("DELETE FROM files WHERE id IN (SELECT value FROM json_each(?))", args)
+            for table in ["folder_listings", "folder_summaries", "recursive_folder_listings"] {
+                try catalog.run("DELETE FROM \(table) WHERE volume=? AND path=?", [.text(group.volume), .text(group.path)])
+            }
+        }
+        return (Set(gone), bytes)
+    }
+
+    func optimizeCatalog() throws {
+        for connection in [catalog, thumbs] {
+            try connection.execute("PRAGMA optimize")
+        }
+    }
+
+    func reclaimCatalogPages() throws -> Bool {
+        var more = false
+        for connection in [catalog, thumbs] {
+            func free() throws -> Int64 {
+                var pages: Int64 = 0
+                try connection.query("PRAGMA freelist_count", []) { pages = $0.int(0) }
+                return pages
+            }
+            let before = try free()
+            guard before > 0 else { continue }
+            try connection.execute("PRAGMA incremental_vacuum(64)")
+            let after = try free()
+            if after > 0 && after < before { more = true }
+        }
+        return more
+    }
+
     /// Closes both connections; any later call throws. For a caller about to delete the files.
     public func close() {
         catalog.close()
@@ -722,8 +803,13 @@ public final class ThumbnailDatabase {
     /// a new `catalog_id` and so empties `Thumbs.db`. Returns what was recreated: after `.catalog` no
     /// earlier file id may be used again (see `Reopened`).
     public func reopenIfDeleted() throws -> Reopened {
+        try reopenIfDeleted(beforeReplacing: {})
+    }
+
+    package func reopenIfDeleted(beforeReplacing: () -> Void) throws -> Reopened {
         let catalogChanged = catalog.fileChanged
         guard catalogChanged || thumbs.fileChanged else { return .nothing }
+        beforeReplacing()
         catalog.close()
         thumbs.close()
         let oldID = catalogID
@@ -757,11 +843,14 @@ public final class ThumbnailDatabase {
 
     // MARK: - Opening
 
+    // Install the existing lock handler before any header or journal access.
+    // Reopening while another connection closes can otherwise fail at the first pragma.
+    private static let busy = "busy_timeout=2000"
     private static let sharedPragmas = ["auto_vacuum=INCREMENTAL", "journal_mode=WAL", "synchronous=NORMAL",
-                                        "checkpoint_fullfsync=OFF", "busy_timeout=2000"]
-    private static let catalogPragmas = sharedPragmas + ["mmap_size=268435456", "cache_size=-65536"]
-    /// `page_size` before anything else: it only applies while the file is still empty.
-    private static let thumbsPragmas = ["page_size=16384"] + sharedPragmas
+                                        "checkpoint_fullfsync=OFF"]
+    private static let catalogPragmas = [busy] + sharedPragmas + ["mmap_size=268435456", "cache_size=-65536"]
+    /// `page_size` before any database access: it only applies while the file is still empty.
+    private static let thumbsPragmas = [busy, "page_size=16384"] + sharedPragmas
 
     private static let metaSchema = "CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);"
     /// File ids are AUTOINCREMENT so, within one catalog, a deleted file's id is never handed to another
@@ -826,6 +915,8 @@ public final class ThumbnailDatabase {
             // `Thumbs.db` is emptied below, and every file id handed out before is void.
             if let format = try readMeta(db)["format_version"], format != String(formatVersion) {
                 try db.execute("""
+                    \(SubjectIndex.reset)
+                    DROP TABLE IF EXISTS passive_inputs;
                     DROP TABLE IF EXISTS photo_metadata; DROP TABLE IF EXISTS file_facts; DROP TABLE IF EXISTS file_subjects;
                     DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS folders; DROP TABLE IF EXISTS volumes;
                     DELETE FROM meta;
@@ -835,6 +926,8 @@ public final class ThumbnailDatabase {
             try db.execute(summarySchema)
             try db.execute(listingSchema)
             try db.execute(factsSchema)
+            try db.execute(SubjectIndex.schema)
+            try db.execute(PassiveFolder.schema)
             // A catalog without an id is a new one (or the remains of one): it gets a new id.
             catalogID = try readMeta(db)["catalog_id"] ?? UUID().uuidString
             try writeMeta(db, catalogID: catalogID, thumbSize: thumbSize)

@@ -177,7 +177,7 @@ public enum ThumbnailMaker {
               abs(Double(thumbnail.pixelSize.height) * scale - Double(size.height)) <= 1,
               let pixels = try? resample(thumbnail, to: size)
         else { return nil }
-        return LevelImage(image: pixels, level: level)
+        return LevelImage(image: pixels, level: level, thumbnailPixelSize: thumbnail.pixelSize)
     }
 
     /// Turns full-size pixels on the caller's worker, using the thumbnail's exact EXIF transforms.

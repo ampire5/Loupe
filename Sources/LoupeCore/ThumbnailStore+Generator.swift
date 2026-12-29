@@ -60,6 +60,7 @@ extension ThumbnailStore {
     public func pauseAhead(_ on: Bool) async {
         if aheadPaused != on {
             aheadPaused = on
+            if on { passive.worker?.cancel() } else { schedulePassive() }
             queueIsStale = true
             pump()
         }
@@ -101,6 +102,19 @@ extension ThumbnailStore {
     }
 
     func nextFile() -> URL? {
+        if let focus = focusThumbnail {
+            queueIsStale = true
+            return focus
+        }
+        // A projected supporting shot may be well outside the grid focus.
+        if passive.enabled, !passive.paused, !aheadPaused, activity == .idle,
+           let url = passive.maskQueue.first(where:{ url in
+               listed[url] != nil && status(url) == .pending && !evicted.contains(url)
+                   && !jobs.values.contains(where:{ $0.url == url })
+           }) {
+            queueIsStale = true
+            return url
+        }
         if queueIsStale {
             let requests = windows.sorted { $0.key < $1.key }.map(\.value.request)
             // Key-window visible cells are the head of the normal order. Feed those first without walking the
@@ -133,6 +147,7 @@ extension ThumbnailStore {
     }
 
     func start(_ url: URL, listedStamp: FileStamp) {
+        yieldFolderPass()
         nextToken += 1
         let token = nextToken
         let recipe = Recipe(url: url, listedStamp: listedStamp, maxSide: thumbSize, reader: reader,
@@ -217,6 +232,7 @@ extension ThumbnailStore {
         // the job ran.
         if status(url) == .pending { queueIsStale = true }
         pump()
+        if jobs.isEmpty || focusReady || maskReady { schedulePassive() }
     }
 
     func add(_ url: URL, _ thumbnail: Made) {
@@ -265,6 +281,17 @@ extension ThumbnailStore {
     /// cannot give a sharp thumbnail, the whole file after all.
     static func generate(_ r: Recipe, _ t: inout Timing) async -> Outcome {
         do {
+            if PDFFile.matches(r.url) {
+                t.source = "PDF cover"
+                let start = ContinuousClock.now
+                let stamp = try await r.reader.stamp(r.url, priority: ReadPriority(r.rank, isBackground: true))
+                t.read += ContinuousClock.now - start
+                let (jpeg, info) = try await decode(r, &t) {
+                    try PDFFile.cover(r.url, maxSide: r.maxSide, fileSize: stamp.size)
+                }
+                await r.readEnded()
+                return .made(jpeg: jpeg, info: info, stamp: stamp)
+            }
             if PlaybackMedia.candidate(r.url) == .video {
                 t.source = "video poster"
                 let start = ContinuousClock.now

@@ -37,6 +37,7 @@ extension ThumbnailStore {
             recovering = true
             defer { recovering = false }
             do {
+                invalidateTabOverviewThumbnails()
                 reopened(try db.replaceDamaged())
             } catch {
                 warn("cannot recreate the thumbnail cache (\(error)); thumbnails stay in memory")
@@ -53,7 +54,10 @@ extension ThumbnailStore {
     /// Before a batch and a folder sync: the databases deleted under us (the user emptied `Caches/Loupe`) are
     /// made again. True when that happened, in which case every folder was synced anew.
     func checkReopen() -> Bool {
-        guard let result = perform("reopen", { try $0.reopenIfDeleted() }), result != .nothing else { return false }
+        let result = perform("reopen") { db in
+            try db.reopenIfDeleted(beforeReplacing: invalidateTabOverviewThumbnails)
+        }
+        guard let result, result != .nothing else { return false }
         reopened(result)
         return true
     }
@@ -61,6 +65,7 @@ extension ThumbnailStore {
     /// New database files: what the old ones held is gone, and after `.catalog` so are their ids. Thumbnails
     /// waiting for a batch are kept by URL and find their new ids in the sync.
     func reopened(_ result: ThumbnailDatabase.Reopened) {
+        resetPassiveJobs()
         databaseEpoch += 1
         storedBytes = perform("count", { try $0.storedBytes() }) ?? 0
         if result == .catalog {
@@ -73,6 +78,8 @@ extension ThumbnailStore {
     }
 
     func closeDatabase() {
+        resetPassiveJobs()
+        invalidateTabOverviewThumbnails()
         if case .open(let db) = disk { db.close() }
         databaseEpoch += 1
         commitTimer?.cancel()
@@ -100,6 +107,7 @@ extension ThumbnailStore {
     /// again when their folder is next synced (`sync` queues `made` entries whose stamp matches), or in the
     /// very next batch when the write failed on a damaged file that was just made anew.
     func commit() {
+        defer { schedulePassive() }
         commitTimer?.cancel()
         commitTimer = nil
         guard case .open = disk, !uncommitted.isEmpty || !touched.isEmpty || !pendingSummaries.isEmpty else { return }
@@ -126,6 +134,10 @@ extension ThumbnailStore {
             return
         }
         uncommitted = []
+        if passive.enabled, let first = batch.first, let latest = passive.last?.url,
+           latest.deletingLastPathComponent() == first.url.deletingLastPathComponent() {
+            queuePreviews(ids[latest] ?? first.item.id, url: latest)
+        }
         for (url, _) in batch {
             removeMade(url)
             stored.insert(url)
@@ -137,6 +149,7 @@ extension ThumbnailStore {
     /// Down to 90 % of the limit, oldest access first; what went from the open folders is not made again
     /// until they are opened again.
     func enforceLimit() {
+        invalidateTabOverviewThumbnails()
         let before = stored
         guard perform("limit", { db -> Void in
             _ = try db.enforceLimit(limitBytes)
@@ -157,6 +170,8 @@ extension ThumbnailStore {
 
     /// The JPEG of `url` from memory or the database. A thumbnail the database turns out not to have any
     /// more (evicted by another process, say) is pending again.
+    package func neighborJPEG(_ url: URL) -> Data? { storedJPEG(url) }
+
     func storedJPEG(_ url: URL) -> Data? { storedThumbnail(url)?.jpeg }
 
     /// `storedJPEG` with the source's `ImageInfo` stored beside it (the catalog row's), never the photo's.

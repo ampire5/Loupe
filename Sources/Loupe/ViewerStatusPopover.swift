@@ -6,6 +6,10 @@ import LoupeCore
     enum Kind: Hashable { case zoom, position }
     let kind: Kind
     var onAction: ((ViewerStatusAction) -> Void)?
+    var onClose: (() -> Void)?
+    var onCancel: (() -> Void)?
+
+    func popoverDidClose(_ notification: Notification) { onClose?() }
     private let heading = NSTextField(labelWithString: "")
     private let input = NSTextField(string: "")
     private let applyButton = NSButton(title: "Apply", target: nil, action: nil)
@@ -182,6 +186,11 @@ import LoupeCore
 
     // Closing the popover also ends editing. Only Return and the Apply/Go button commit.
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        guard control === input, !textView.hasMarkedText() else { return false }
+        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+            onCancel?()
+            return true
+        }
         guard commandSelector == #selector(NSResponder.insertNewline(_:)) else { return false }
         applyValue(textView.string)
         return true

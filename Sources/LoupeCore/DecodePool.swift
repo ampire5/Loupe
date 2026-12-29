@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// Decode slots with a reserved share for the current photo (design §4.3).
 ///
@@ -16,9 +17,10 @@ public final class DecodePool: @unchecked Sendable {
 
     private struct Waiter {
         let id: UInt64
-        let forCurrent: Bool
+        var forCurrent: Bool
+        let promotion: Promotion?
         let rank: Int
-        let continuation: CheckedContinuation<Void, Error>
+        let continuation: CheckedContinuation<Bool, Error>
     }
 
     /// Per-`run` cancellation state, shared between the waiting code and the cancellation handler.
@@ -43,12 +45,53 @@ public final class DecodePool: @unchecked Sendable {
         self.qos = qos
     }
 
+    /// One handle per speculative request. A promotion before enqueue is remembered.
+    /// Once granted, a job keeps its original slot and dispatch class until release.
+    public final class Promotion: @unchecked Sendable {
+        fileprivate let pool: DecodePool
+        fileprivate var visible = false // guarded by pool.lock
+        public init(pool: DecodePool) { self.pool = pool }
+
+        public func setVisible(_ isVisible: Bool) {
+            let granted = pool.lock.withLock {
+                visible = isVisible
+                for i in pool.waiting.indices where pool.waiting[i].promotion === self {
+                    pool.waiting[i].forCurrent = isVisible
+                }
+                return pool.grantWaiters()
+            }
+            pool.resume(granted)
+        }
+    }
+
+    /// Dispatch workers have no Swift task context. Check between blocking stages.
+    public final class Cancellation: Sendable {
+        fileprivate let flag = Mutex(false)
+        public var isCancelled: Bool { flag.withLock { $0 } }
+        public func check() throws {
+            if isCancelled { throw CancellationError() }
+        }
+    }
+
+    public func runCancellable<T: Sendable>(forCurrent: Bool, rank: Int, promotion: Promotion? = nil,
+                                            _ work: @escaping @Sendable (Cancellation) throws -> T) async throws -> T {
+        let cancellation = Cancellation()
+        return try await withTaskCancellationHandler {
+            try await run(forCurrent: forCurrent, rank: rank, promotion: promotion) {
+                try cancellation.check()
+                return try work(cancellation)
+            }
+        } onCancel: {
+            cancellation.flag.withLock { $0 = true }
+        }
+    }
+
     /// Runs blocking `work` on a pool thread once a slot is free. `forCurrent` jobs may take any slot,
     /// others only the `slots - reserved` shared ones. Waiting jobs start current first, then by rank (lower first),
     /// then in arrival order.
     /// Cancelled while waiting → CancellationError without running; once started, work runs to completion.
-    public func run<T: Sendable>(forCurrent: Bool, rank: Int, _ work: @escaping @Sendable () throws -> T) async throws -> T {
-        try await acquire(forCurrent: forCurrent, rank: rank)
+    public func run<T: Sendable>(forCurrent: Bool, rank: Int, promotion: Promotion? = nil, _ work: @escaping @Sendable () throws -> T) async throws -> T {
+        let forCurrent = try await acquire(forCurrent: forCurrent, rank: rank, promotion: forCurrent ? nil : promotion)
         // Cancelled between the grant and the start: hand the slot back, don't begin the work.
         if Task.isCancelled {
             release(forCurrent: forCurrent)
@@ -68,7 +111,7 @@ public final class DecodePool: @unchecked Sendable {
     /// elsewhere (the cache's one-progressive-full-decode-at-a-time gate). Same order and cancellation as `run`;
     /// every successful call must be paired with `releaseSlot(forCurrent:)` with the same `forCurrent`.
     func acquireSlot(forCurrent: Bool, rank: Int) async throws {
-        try await acquire(forCurrent: forCurrent, rank: rank)
+        _ = try await acquire(forCurrent: forCurrent, rank: rank, promotion: nil)
         if Task.isCancelled {
             release(forCurrent: forCurrent)
             throw CancellationError()
@@ -93,13 +136,15 @@ public final class DecodePool: @unchecked Sendable {
     // MARK: Slots
 
     /// Returns once the caller holds a slot (counted in `running`), or throws CancellationError without one.
-    private func acquire(forCurrent: Bool, rank: Int) async throws {
+    private func acquire(forCurrent: Bool, rank: Int, promotion: Promotion?) async throws -> Bool {
+        precondition(promotion == nil || promotion?.pool === self)
         let ticket = Ticket()
         let id: UInt64 = lock.withLock { defer { nextID += 1 }; return nextID }
 
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Bool, Error>) in
                 lock.lock()
+                let forCurrent = forCurrent || promotion?.visible == true
                 if ticket.cancelled {
                     // Cancelled before the entry existed: never enqueue.
                     lock.unlock()
@@ -107,12 +152,12 @@ public final class DecodePool: @unchecked Sendable {
                 } else if waiting.isEmpty && hasFreeSlot(forCurrent: forCurrent) {
                     take(forCurrent: forCurrent)
                     lock.unlock()
-                    continuation.resume()
+                    continuation.resume(returning: forCurrent)
                 } else {
-                    waiting.append(Waiter(id: id, forCurrent: forCurrent, rank: rank, continuation: continuation))
+                    waiting.append(Waiter(id: id, forCurrent: forCurrent, promotion: promotion, rank: rank, continuation: continuation))
                     let granted = grantWaiters()
                     lock.unlock()
-                    granted.forEach { $0.resume() }
+                    resume(granted)
                 }
             }
         } onCancel: {
@@ -132,7 +177,11 @@ public final class DecodePool: @unchecked Sendable {
         if !forCurrent { runningShared -= 1 }
         let granted = grantWaiters()
         lock.unlock()
-        granted.forEach { $0.resume() }
+        resume(granted)
+    }
+
+    private func resume(_ granted: [Waiter]) {
+        for waiter in granted { waiter.continuation.resume(returning: waiter.forCurrent) }
     }
 
     // The helpers below require `lock` to be held.
@@ -149,8 +198,8 @@ public final class DecodePool: @unchecked Sendable {
     /// Hands free slots to the best eligible waiters; the caller resumes the returned continuations
     /// after unlocking. A waiter blocked by the shared limit is skipped, not allowed to hold up
     /// a lower-priority waiter that is eligible (a current job behind a neighbour, say).
-    private func grantWaiters() -> [CheckedContinuation<Void, Error>] {
-        var granted: [CheckedContinuation<Void, Error>] = []
+    private func grantWaiters() -> [Waiter] {
+        var granted: [Waiter] = []
         while running < slots {
             var best: Int?
             for (i, w) in waiting.enumerated() where hasFreeSlot(forCurrent: w.forCurrent) {
@@ -162,7 +211,7 @@ public final class DecodePool: @unchecked Sendable {
             guard let i = best else { break }
             let w = waiting.remove(at: i)
             take(forCurrent: w.forCurrent)
-            granted.append(w.continuation)
+            granted.append(w)
         }
         return granted
     }

@@ -33,7 +33,7 @@ public actor FolderPlaylistPreparation {
 
     public func prepare(_ listing: RecursivePhotoListing, current: URL) throws -> Playlist {
         try Task.checkCancellation()
-        let entries = Array(listing.entries.values)
+        let entries = listing.entries.values.filter { !PDFFile.matches($0.url) }
         let filtered = listing.filter.isActive ? listing.filter.apply(entries) : entries
         let list = Playlist(recursiveRoot: listing.root, entries: filtered, sort: listing.sort, current: current)
         try Task.checkCancellation()

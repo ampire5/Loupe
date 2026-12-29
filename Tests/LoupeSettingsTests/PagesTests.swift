@@ -1,7 +1,7 @@
+import MouseContract
 import Testing
 import AppKit
 import SettingsKit
-import LogiHIDPP
 import LoupeCore
 @testable import LoupeSettings
 
@@ -23,9 +23,20 @@ struct PagesTests {
         #expect(pages.map(\.id) == ["general", "file-associations", "zoom-pan", "quality", "colour", "strip", "interface", "mouse",
                                     "key-bindings", "performance", "stash", "web-images", "advanced"])
         let keys = pages.flatMap(\.keys)
-        #expect(Config.keys.count == 175)
+        #expect(Config.keys.count == 209)
+        #expect(words("category-language") == ["en", "ru"])
         #expect(Set(keys).count == keys.count, "a key is listed twice: \(keys.filter { k in keys.filter { $0 == k }.count > 1 })")
-        #expect(Set(keys) == Set(Config.keys).union(ConfigSettingsStore.thumbnailKeys), "missing \(Set(Config.keys).subtracting(keys)), extra \(Set(keys).subtracting(Config.keys))")
+        #expect(Set(keys) == Set(Config.keys).union(ConfigSettingsStore.thumbnailKeys), "missing \(Set(Config.keys).subtracting(keys)), extra \(Set(keys).subtracting(Config.keys).subtracting(ConfigSettingsStore.thumbnailKeys))")
+    }
+
+    @Test func cinematicChoicesMatchConfig() {
+        #expect(words("cinematic-style") == CinematicStyle.allCases.map(\.rawValue))
+        #expect(words("cinematic-ending") == CinematicEnding.allCases.map(\.rawValue))
+    }
+
+    @Test func photoTransitionEffectsFollowConfiguredOrder() {
+        #expect(words("photo-transition") == ["off", "optical-flow-raw", "optical-flow-smooth", "dissolve", "cross-warp",
+                                               "dreamy", "morph", "slide"])
     }
 
     @Test func zoomOpensWithNavigationAndBreakawayDependsOnAdaptiveMode() throws {
@@ -58,8 +69,9 @@ struct PagesTests {
         #expect(sections["quality"] == ["Scaling", "Debanding", "Grain", "Transparency"])
         #expect(sections["colour"] == ["Auto Colour", "Vibrance"])
         #expect(sections["strip"] == ["Strip", "Thumbnails", "Prepare ahead"])
-        #expect(sections["interface"] == ["Stats Bar", "Information Panel", "Full Screen", "Toasts", "Two Pages"])
-        #expect(sections["mouse"] == ["Buttons", "Wheel", "Trackpad", "Haptics", "MX Master"])
+        #expect(sections["interface"] == ["Stats Bar", "Information Panel", "Full Screen", "Toasts", "Photo Transitions",
+                                           "Optical Flow", "Cinematic Motion", "Photo Slideshow", "Two Pages"])
+        #expect(sections["mouse"] == ["Buttons", "Trackball", "Wheel", "Trackpad", "Haptics", "MX Master"])
         #expect(sections["performance"] == ["Cache", "Catalog", "JPEG XL", "Navigation"])
         #expect(sections["key-bindings"] == ["Keyboard", "Mouse & Trackpad"])
         #expect(sections["advanced"] == ["Files", "Panel state"])
@@ -218,7 +230,7 @@ struct PagesTests {
         #expect(set("spread-direction") == ["ltr", "rtl"])
         #expect(set("spread-landscape") == ["alone", "pair"])
         // Every pattern, plain and strong, and none.
-        let patterns = HapticPattern.all.map(\.configName)
+        let patterns = PointerHapticPattern.all.map(\.configName)
         let haptics = Set(["none"] + patterns + patterns.map { $0 + " strong" })
         for key in Config.keys where key.hasPrefix("haptic-") && key != "haptic-strength" && key != "haptic-strong-strength" {
             #expect(set(key) == haptics, "\(key)")

@@ -17,6 +17,17 @@ import Testing
         OpenRouter.route(target, tabs: tabs, front: front, openIn: openIn, force: force)
     }
 
+    @Test func launchPreservesRestoredPhotoAndReusesExactMatches() {
+        let tabs = [tab(1,current:"/a/1.jpg",folder:"/a")]
+        func launch(_ path:String,_ preference:OpenIn) -> OpenDecision {
+            OpenRouter.route(.file(u(path)),tabs:tabs,front:1,openIn:preference,preservingRestoredTabs:true)
+        }
+        #expect(launch("/a/1.jpg",.tab) == .focus(tab:1,open:nil))
+        #expect(launch("/a/2.jpg",.tab) == .newTab(besideTab:1))
+        #expect(launch("/b/1.jpg",.replace) == .newTab(besideTab:1))
+        #expect(launch("/b/1.jpg",.window) == .newWindow)
+    }
+
     @Test func sameFileFocuses() {
         let tabs = [tab(1, current: "/a/1.jpg", folder: "/a"), tab(2, current: "/b/2.jpg", folder: "/b")]
         #expect(route(.file(u("/b/2.jpg")), tabs) == .focus(tab: 2, open: nil))

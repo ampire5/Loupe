@@ -1,7 +1,7 @@
 import AppKit
 import LoupeCore
 
-/// A modal draft: virtualized category/weight rows and explicit priority rules, no file work in UI actions.
+/// A modal draft: virtualized category rows and explicit priority rules, no file work in UI actions.
 @MainActor final class DetectorProfileEditor: NSWindowController, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate {
     private var draft: DetectorProfileDraft
     private let categories: [SubjectKind]
@@ -46,10 +46,10 @@ import LoupeCore
         let left = column(), right = column()
         left.addArrangedSubview(label("Categories and framing")); right.addArrangedSubview(label("Priority rules — first complete group wins"))
         categoryTable.identifier = .init("profile.categories"); ruleTable.identifier = .init("profile.rules")
-        for (id, title, width) in [("category", "Category", 140.0), ("weight", "Weight", 55.0),
+        for (id, title, width) in [("category", "Category", 195.0),
                                    ("radius", "Radius", 65.0), ("crop", "Max cut", 75.0)] {
             let col = NSTableColumn(identifier: .init(id)); col.title = title
-            col.minWidth = id == "category" ? 100 : id == "weight" ? 50 : id == "radius" ? 65 : 75
+            col.minWidth = id == "category" ? 100 : id == "radius" ? 65 : 75
             col.width = width
             col.resizingMask = id == "crop" ? [.autoresizingMask, .userResizingMask] : [.userResizingMask]
             categoryTable.addTableColumn(col)
@@ -81,11 +81,9 @@ import LoupeCore
         let steady = NSButton(checkboxWithTitle: "Keep similar photos steady", target: self, action: #selector(steadyChanged(_:)))
         steady.state = draft.composition.steadyFraming ? .on : .off
         body.addArrangedSubview(protection); body.addArrangedSubview(steady)
-        let normalize = NSSegmentedControl(labels: ["Weight per type", "Weight per object"], trackingMode: .selectOne, target: self, action: #selector(normalizationChanged(_:)))
-        normalize.selectedSegment = draft.composition.normalization == .class ? 0 : 1
         let overflow = NSSegmentedControl(labels: ["Zoom out if group does not fit", "Keep zoom"], trackingMode: .selectOne, target: self, action: #selector(overflowChanged(_:)))
         overflow.selectedSegment = draft.composition.panOverflow == .fit ? 0 : 1
-        body.addArrangedSubview(normalize); body.addArrangedSubview(overflow)
+        body.addArrangedSubview(overflow)
         note.font = .systemFont(ofSize: 11); note.textColor = .systemOrange; note.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(note)
         saveButton.title = applyingToTab ? "Apply to tab" : creating ? "Create profile" : "Save profile"
         saveButton.target = self; saveButton.action = #selector(saveClicked); saveButton.keyEquivalent = "\r"
@@ -131,12 +129,11 @@ import LoupeCore
             return field
         }
         let kind = categories[row]
-        if let name = column?.identifier.rawValue, ["weight", "radius", "crop"].contains(name) {
+        if let name = column?.identifier.rawValue, ["radius", "crop"].contains(name) {
             let id = NSUserInterfaceItemIdentifier("profile." + name)
             let field = tableView.makeView(withIdentifier: id, owner: self) as? NSTextField ?? NSTextField()
             field.identifier = id; field.delegate = self; field.tag = row
-            field.stringValue = name == "weight" ? String(draft.composition.weights[kind] ?? 1)
-                : draft.classValue(for: kind, field: name == "radius" ? .radius : .crop)
+            field.stringValue = draft.classValue(for: kind, field: name == "radius" ? .radius : .crop)
             field.alignment = .right
             field.setAccessibilityLabel(kind.title + " " + name)
             return field
@@ -166,12 +163,6 @@ import LoupeCore
             }
             field.stringValue = draft.classValue(for: kind, field: type); note.stringValue = ""; return
         }
-        guard name == "profile.weight" else { return }
-        guard let v = Double(field.stringValue.replacingOccurrences(of: ",", with: ".")), v.isFinite, (0.25...4).contains(v) else {
-            invalidEdit = true; field.stringValue = String(draft.composition.weights[kind] ?? 1)
-            note.stringValue = "Weights must be between 0.25 and 4."; return
-        }
-        draft.composition.weights[kind] = v; note.stringValue = ""
     }
     @objc private func categoryChanged(_ sender: NSButton) {
         let kind = categories[sender.tag]
@@ -218,7 +209,6 @@ import LoupeCore
     }
     @objc private func ruleUp() { move(-1) }
     @objc private func ruleDown() { move(1) }
-    @objc private func normalizationChanged(_ sender: NSSegmentedControl) { draft.composition.normalization = sender.selectedSegment == 0 ? .class : .object }
     @objc private func overflowChanged(_ sender: NSSegmentedControl) { draft.composition.panOverflow = sender.selectedSegment == 0 ? .fit : .keep }
     @objc private func protectionChanged(_ sender: NSSegmentedControl) { draft.composition.protectionScope = sender.selectedSegment == 0 ? .all : .selected }
     @objc private func steadyChanged(_ sender: NSButton) { draft.composition.steadyFraming = sender.state == .on }

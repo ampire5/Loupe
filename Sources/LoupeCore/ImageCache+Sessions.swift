@@ -191,6 +191,17 @@ extension ImageCache {
         reconcile()
     }
 
+    /// Retry a failed photo still in the visible session's focus, using the existing plan and shared URL entry.
+    /// Returns whether the failure was cleared. A pending retry has no failure to clear.
+    @discardableResult
+    public func retryFailed(_ url: URL, in session: CacheSessionID) -> Bool {
+        guard active != nil, let state = sessions[session], state.isVisible, state.focus?.scrubbing == false,
+              url == state.currentURL || url == state.companionURL, entries[url]?.failure != nil else { return false }
+        reset(url)
+        reconcile()
+        return true
+    }
+
     /// A session's photo on screen (nil: none). The viewer tells the cache whenever it changes; while the session is
     /// active or visible, its resident levels are never evicted, whatever the plan or the limit, so what is on screen
     /// is never degraded under it.

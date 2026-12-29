@@ -15,16 +15,25 @@ public struct FramingFitSample: Sendable, Identifiable {
     public var candidate: FramingErrorReport
     public var candidateView: FramingGeometry
     public var baselineView: FramingGeometry
-    public var bestProposalLoss: Double
+    public var bestProposalLoss: Double?
+    public var usedBaselineFallback: Bool
 }
 
 public struct FramingFitResult: Sendable {
+    public struct Validation: Sendable {
+        public let seriesCount: Int
+        public let baselineLoss: Double
+        public let candidateLoss: Double
+        public let regressions: [UUID]
+    }
+
     public var id = UUID()
     public var baseline: FramingProfile
     public var policy: FramingPolicy
     public var evaluations: Int
     public var trainingLoss: Double
-    public var validationLoss: Double?
+    public var validation: Validation?
+    public var validationLoss: Double? { validation?.candidateLoss }
     public var baselineTrainingLoss: Double
     public var samples: [FramingFitSample]
     public var exploratory: Bool
@@ -52,8 +61,15 @@ public enum FramingFitter {
         guard let first = training.first, profile.isValid, budget.maximumEvaluations > 0,
               budget.candidateLimit > 0, budget.epochs > 0 else { throw FramingLearningError.empty }
         guard Set(rows.map(\.id)).count == rows.count else { throw FramingLearningError.invalid }
-        let trainingSources = Set(training.map { $0.source.standardizedFileURL })
-        guard rows.filter(\.validation).allSatisfy({ !trainingSources.contains($0.source.standardizedFileURL) }) else { throw FramingLearningError.split }
+        let heldOut = rows.filter(\.validation)
+        let series = Dictionary(grouping: training, by: \.group)
+        let trainingSources = Dictionary(training.map { ($0.source.standardizedFileURL, $0.group) },
+                                         uniquingKeysWith: { first, _ in first })
+        for row in heldOut {
+            if series[row.group] != nil { throw FramingSeriesConflict.series(row.group) }
+            let source = row.source.standardizedFileURL
+            if let group = trainingSources[source] { throw FramingSeriesConflict.photo(source, group, row.group) }
+        }
         guard rows.allSatisfy({ $0.evidence == first.evidence }) else { throw FramingLearningError.stale }
         var tuned = profile, evaluations = 0
         func loss(_ profile: FramingProfile) -> Double {
@@ -78,7 +94,6 @@ public enum FramingFitter {
         let example = FramingFeatures.values(input: first.input.transform, boxes: first.boxes, evidence: first.evidence,
                                              crop: first.target.transform, kinds: kinds)
         var weights = Array(repeating: 0.0, count: example.count)
-        let series = Dictionary(grouping: training, by: \.group)
         // Stream one sample's proposals at a time. No dataset × candidate × feature tensor is retained.
         for epoch in 0..<budget.epochs {
             for row in training {
@@ -105,19 +120,33 @@ public enum FramingFitter {
         for row in rows {
             try Task.checkCancellation(); try await checkpoint()
             let baseline = FramingReplay.transform(reference: row, profile: profile)
-            let candidate = policy.predict(input: row.input.transform, boxes: row.boxes, evidence: row.evidence,
-                                          profile: profile, behavior: row.behavior) ?? baseline
-            let proposals = FramingCandidates.generate(reference: row, profile: tuned, limit: budget.candidateLimit)
+            let selection = policy.selection(input: row.input.transform, boxes: row.boxes, evidence: row.evidence,
+                                             profile: profile, behavior: row.behavior)
+            let candidate = selection.crop ?? baseline
             reports.append(.init(id: row.id, baseline: FramingEvaluation.measure(reference: row, predicted: baseline),
                 candidate: FramingEvaluation.measure(reference: row, predicted: candidate), candidateView: try FramingGeometry(candidate),
                 baselineView: try FramingGeometry(baseline),
-                bestProposalLoss: proposals.map { FramingEvaluation.measure(reference: row, predicted: $0).loss }.min() ?? 0))
+                bestProposalLoss: selection.proposals.lazy.map { FramingEvaluation.measure(reference: row, predicted: $0).loss }.min(),
+                usedBaselineFallback: selection.crop == nil))
         }
         let byID = Dictionary(uniqueKeysWithValues: reports.map { ($0.id, $0) })
-        let heldOut = rows.filter(\.validation)
+        let validation: FramingFitResult.Validation?
+        if heldOut.isEmpty {
+            validation = nil
+        } else {
+            let regressions = heldOut.compactMap { row -> (id: UUID, change: Double)? in
+                let report = byID[row.id]!
+                let change = report.candidate.loss - report.baseline.loss
+                return change > 0 ? (row.id, change) : nil
+            }.sorted { $0.change == $1.change ? $0.id.uuidString < $1.id.uuidString : $0.change > $1.change }
+            validation = .init(seriesCount: Set(heldOut.map(\.group)).count,
+                baselineLoss: FramingEvaluation.aggregate(heldOut) { byID[$0.id]!.baseline.loss },
+                candidateLoss: FramingEvaluation.aggregate(heldOut) { byID[$0.id]!.candidate.loss },
+                regressions: regressions.map(\.id))
+        }
         return .init(baseline: profile, policy: policy, evaluations: evaluations,
             trainingLoss: FramingEvaluation.aggregate(training) { byID[$0.id]!.candidate.loss },
-            validationLoss: heldOut.isEmpty ? nil : FramingEvaluation.aggregate(heldOut) { byID[$0.id]!.candidate.loss },
+            validation: validation,
             baselineTrainingLoss: initialLoss, samples: reports, exploratory: series.count < 3 || heldOut.isEmpty)
     }
 }

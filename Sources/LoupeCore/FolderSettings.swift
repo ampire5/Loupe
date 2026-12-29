@@ -116,12 +116,12 @@ public final class FolderSettings: @unchecked Sendable {
     /// Last selected non-off mode, inherited like the effect itself. Metadata shares the bounded
     /// folder entry and database batch, but never participates in Config layering or default saving.
     public func rememberedEffectMode(_ key: String, for folder: URL) -> String? {
-        guard key == "deband" || key == "grain" else { return nil }
+        guard key == "deband" || key == "grain" || key == "photo-transition" else { return nil }
         return merged(Self.chain(of: folder)[...], includingEffectMemory: true)[Self.effectMemoryPrefix + key]
     }
 
     public func setEffectMode(_ key: String, _ value: String, remembering previous: String?, for folder: URL) {
-        guard key == "deband" || key == "grain" else { return }
+        guard key == "deband" || key == "grain" || key == "photo-transition" else { return }
         change(folder) { values in
             if let mode = value != "off" ? value : previous, mode != "off" {
                 values[Self.effectMemoryPrefix + key] = mode

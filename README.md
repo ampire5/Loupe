@@ -23,6 +23,16 @@ whole folders of photos on a NAS — with the keyboard, the trackpad or an MX Ma
 
 ---
 
+## Three ways to view a collection
+
+- **Compare two shots.** Select two local photos in File View, then choose **Compare Selected Photos** from the context menu.
+- **Read a document.** Open a PDF, press **D** for a spread and **⌘F** to search its text. [PDF controls](#reading-pdfs)
+- **Build a sequence.** Enable **File → Plugins → Director**, restart Loupe and try Sequence or Story. Press **⌥G** to return to Classic. [Director controls](#director)
+
+![Photo comparison, PDF spreads and a Director story layout](docs/images/guide.svg)
+
+[Roadmap](ROADMAP.md)
+
 ## Why Loupe
 
 - **Huge images are not a special case.** A tiled Metal pyramid keeps 100–300 MP photos as fluid as a phone snapshot: zoom, pan, flick through a folder — no spinner, no blurry wait.
@@ -88,7 +98,7 @@ Measured on a MacBook Pro with M4 Max (36 GB), macOS 27, on the public images cr
 
 Lossy JPEG XL: 194 ms vs ImageIO's 580 ms. The 20 ms preview comes from `JxlDecoderGetDCImage`, a small addition to libjxl that Loupe ships with: you see the whole photo almost at once, and the full resolution replaces it a moment later.
 
-While you look, the toolbar's centre shows the file, its place in the folder, size, format and zoom, and the stats bar (`i`) is a dark strip along the window's top edge, as wide as the window and square, in the style of a camera's information screen, in one row: the facts on the left (place, size, weight, format, zoom), the file's name and the folder's in the middle, the file's date and the decode time at the right end (`stats-bar-rows=2` puts the names in a second row under the facts). Nothing in it moves or flickers when you step to another photo or folder: the facts of the photo before stay, grey, until the new one is in, and the news about the folder (`Loading folder…`) stands where its name is. White is what the photo is, grey the quiet facts, yellow a zoom you set, and the decode time goes green, amber and red as it gets slower. The strip is lightened from the left up to the photo's place in the folder. Its darkness (`stats-bar-opacity`), the progress (`stats-progress`, `stats-progress-opacity`), icons and monochrome look (`stats-icons`, `stats-monochrome`) and whether it shows beside the toolbar (`stats-bar-with-toolbar`) are settings. In full screen the toolbar is the system's (it slides in with the menu bar; `⌥⌘T` takes it away) and the stats bar floats over the picture; the key answers' place is `toast-position`. The info panel's Diagnostics (`⌘I`) adds the decoder, its timings, cache, memory and GPU frame times.
+While you look, the toolbar's centre shows the file, its place in the folder, size, format and zoom, and the stats bar (`i`) is a dark strip along the window's top edge, as wide as the window and square, in the style of a camera's information screen, in one row: the facts on the left (place, size, weight, format, zoom), the file's name and the folder's in the middle, the file's date and the decode time at the right end (`stats-bar-rows=2` puts the names in a second row under the facts). Nothing in it moves or flickers when you step to another photo or folder: the facts of the photo before stay, grey, until the new one is in, and the news about the folder (`Loading folder…`) stands where its name is. White is what the photo is, grey the quiet facts, yellow a zoom you set, and the decode time goes green, amber and red as it gets slower. When you change photos, a short progress bar appears above the photo counter for one second. Its filled portion shows how far you are through the folder. Its darkness (`stats-bar-opacity`), the progress (`stats-progress`, `stats-progress-opacity`), icons and monochrome look (`stats-icons`, `stats-monochrome`) and whether it shows beside the toolbar (`stats-bar-with-toolbar`) are settings. In full screen the toolbar is the system's (it slides in with the menu bar; `⌥⌘T` takes it away) and the stats bar floats over the picture; the key answers' place is `toast-position`. The info panel's Diagnostics (`⌘I`) adds the decoder, its timings, cache, memory and GPU frame times.
 
 <p align="center"><img src="docs/images/stats-bar.webp" alt="The stats bar over a Hubble galaxy: file name, 1 / 9, 11477×7965, 39.7 MB, JPEG, Fit 24 %, decode 359 ms"></p>
 
@@ -158,6 +168,23 @@ radius, protection padding and cut allowance for each class.
 
 In **Settings → Zoom & Pan**, choose how continuous zoom behaves at stops such as fit width, fit height and 100%. A slow gesture can settle at a stop, and continued movement carries the zoom past it.
 
+### Director
+
+Director is a built-in plugin for arranging photos into sequences and stories.
+It is off by default. Choose **File → Plugins → Director**, then quit and reopen
+Loupe to apply the change. The same command turns it off. Viewing profiles and
+marked examples stay on your Mac and remain available when you turn it back on.
+
+In **Single**, Play carries over to each photo as you browse. Pause keeps
+the camera still across photos until you press Play again. You can also
+right-click to pause or resume.
+
+With Director enabled, press **⌥G**, hold the **middle mouse button**, or
+click **Classic** in the toolbar to fit one photo. Repeat to return to the
+last Single, Sequence or Story mode at the current photo. A short middle
+click still toggles Fit / 100%. Rebind `toggle-director` in Key Bindings
+or `input.conf`. On a trackball use the button mapped to Middle.
+
 ### Folder panels
 
 While viewing a photo, bring the pointer to the right edge or press ⌃⌘→ for the neighbouring folders. The wheel, trackpad and visible scrollbar only browse folders; click or Return opens the selected folder. The open photo stays unchanged while browsing. Escape returns the selection to the open folder. The capsule pins the panel beside the photo or lets it float over it. Left and bottom slots use ⌃⌘← and ⌃⌘↓.
@@ -170,6 +197,32 @@ JPEG, HEIC/HEIF, AVIF, JPEG XL, WebP, PNG, GIF, TIFF and BMP, plus ZIP, CBZ (ZIP
 Videos and animated GIF and WebP files in filesystem folders use [optional playback](#optional-video-and-animation-playback).
 
 Choose **Settings → File Associations** to make Loupe the default for individual formats or all listed formats. macOS may ask you to confirm the changes.
+
+### Reading PDFs
+
+Open a PDF in Finder, File View or with **⌘O**. Each document has its own tab identity. If the current tab holds a photo playlist, opening a PDF preserves it in its tab. Reopening a closed document tab restores its page.
+
+Drag with the left button to pan. A flick coasts until a new press or a page edge. The mouse wheel turns pages or spreads, and a trackpad scrolls smoothly. Drag vertically with the right button to zoom. Double-click to return to the folder. For text selection, hold **⌥** while dragging or choose **… → Select Text**.
+
+The viewer uses the same key bindings as photos, including overrides in `input.conf`. The defaults are shown below.
+
+| Keys | PDF action |
+| --- | --- |
+| **D** / **⌥D** | Toggle two pages / shift the pairing by one page |
+| **←** / **→**, **PgUp** / **PgDn** | Previous / next page or spread |
+| **⇧** + arrows | Pan by a tenth of the view |
+| **0** / **W** / **H** / **X** | Fit page / fit width / fit height / fill |
+| **1** / **2** / **4** | 100% / 200% / 400% |
+| **Z** or middle click | Toggle fit and 100% |
+| **⌘L** | Select the page number |
+
+Click an internal link to jump to its destination. Use the left and right chevrons to retrace your steps, and the up and down arrows to turn pages.
+
+Choose one page or a spread on the toolbar. **Continuous** toggles scrolling in either layout. In narrow windows it shows two stacked pages. The zoom percentage resets the scale to 100% when clicked. **…** keeps the reading commands available when the window is too narrow for their buttons.
+
+Pinch or use **+** and **−** to zoom. **⌘0**, **⌘1** and **⌘2** still fit the page, show actual size and fit the width.
+
+Press **⌘F**, type a phrase and press Return. **⌘G** and **⇧⌘G** move between matches. Search uses the document’s text layer. Image-only scans need OCR before text search is available.
 
 ### Keys
 
@@ -323,7 +376,12 @@ brew install cmake ninja pkgconf
 scripts/make-app.sh --install      # → ~/Applications/Loupe.app
 ```
 
-Loupe links its decoders statically: libjpeg-turbo, brotli, highway, libjxl (v0.13.0 with [Loupe's DC preview patch](third_party/libjxl/dc-preview.patch), pinned in `scripts/build-deps.sh`) and libheif (LoupeBench only), arm64. The first build downloads them prebuilt into `.deps/arm64` (`scripts/deps.sh`), or builds them from source (`scripts/build-deps.sh`, with the tools above) when the recipe has no prebuilt archive yet. The app links them in, and `make-app.sh` checks that nothing links outside the system, so it runs without Homebrew. Homebrew's own `jpeg-xl` lacks the preview functions, so a plain `swift build` fails on purpose — the scripts point it at the build.
+Run `scripts/make-app.sh` for a local test build. Its `build/Loupe.app` omits the Playback extension point, so it
+does not add an entry to System Settings → General → Login Items & Extensions. `--install` adds the declaration
+to the installed copy. Use `--distribution` to package Playback in `build/Loupe.app` for distribution, as CI does
+for release and Homebrew Edge builds.
+
+Loupe links its archive and image decoders statically. `scripts/build-deps.sh` pins libarchive, unarr, libjpeg-turbo, brotli, highway and libjxl with [Loupe's DC preview patch](third_party/libjxl/dc-preview.patch). The same recipe provides libde265 and libheif for LoupeBench. `scripts/deps.sh` downloads the prebuilt libraries into `.deps/<arch>` or builds them from source when the recipe has no prebuilt archive yet. `make-app.sh` checks the resulting binary's library paths, so the app runs without Homebrew. Use the build scripts to give SwiftPM the pinned headers and libraries.
 
 ### Uninstall
 
@@ -390,7 +448,7 @@ Contributions are welcome. A full contributing guide is on the roadmap; until th
 
 ## Roadmap
 
-Next up are side-by-side photo comparison, photo-level favorites and an Unviewed filter. The roadmap also covers animated images, HDR and media-server plugins. See **[ROADMAP.md](ROADMAP.md)**.
+See the [roadmap](ROADMAP.md) for current viewing tools, individual favorites, HDR and format support.
 
 ## Image credits
 

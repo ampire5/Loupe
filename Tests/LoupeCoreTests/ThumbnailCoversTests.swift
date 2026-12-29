@@ -135,6 +135,9 @@ import Testing
         let fresh = ThumbnailStore(directory: dir, reader: reader, thumbSize: 32, limitBytes: 1 << 30,
                                    locate: locate, idleDelay: .zero, commitDelay: .seconds(3600))
         let reads = reader.readCount(samples[0])
+        #expect(await fresh.chapterJPEG(samples[0])?.isEmpty == false)
+        #expect(await fresh.chapterJPEG(folder.appendingPathComponent("missing.jpg")) == nil)
+        #expect(reader.readCount(samples[0]) == reads)
         #expect(await fresh.catalogThumbnail(samples[0], maxPixel: 64) != nil)
         #expect(reader.readCount(samples[0]) == reads)
         #expect(await fresh.catalogThumbnail(URL(fileURLWithPath: "/photos/a/zz.jpg"), maxPixel: 64) == nil)
@@ -232,6 +235,28 @@ private final class FakeListing: @unchecked Sendable {
         #expect(reader.priorities == [ThumbnailStore.coverReadPriority])
         let samples = await store.folderSamples(URL(fileURLWithPath: "/photos/f"), limit: 4)
         #expect(samples.map(\.lastPathComponent) == ["01.jpg", "04.jpg", "07.jpg", "10.jpg"])
+    }
+
+    @Test func navigationArtworkMatchesParentFolderMosaic() async throws {
+        let dir = tempDir()
+        defer { try? fm.removeItem(at: dir) }
+        let reader = ThumbReader(), listing = FakeListing()
+        let folder = URL(fileURLWithPath: "/photos/f")
+        let names = (1...10).map { String(format: "%02d.jpg", $0) }
+        photos(reader, in: folder.path, names)
+        reader.add(folder.appendingPathComponent("05.jpg"), TestJPEGs.gradient(width: 30, height: 60))
+        listing.set(folder.path, files: names)
+        let store = store(reader, dir: dir)
+        await store.setCoverListing(listing.lister)
+        let size = CGSize(width: 96, height: 64)
+        let artwork = try #require(await store.navigationFolderArtwork(folder, size: size, lastViewed: "05.jpg"))
+        let parentCells = try #require(await store.folderCover(folder, archive: false, in: loc(folder.path),
+                                                              maxPixel: 96, lastViewed: "05.jpg"))
+        #expect(parentCells.count == 4)
+        #expect(parentCells.first.map { $0.width < $0.height } == true)
+        let parent = try #require(AdaptiveFolderCover.make(parentCells, size: size))
+        #expect(artwork.width == 96 && artwork.height == 64)
+        #expect(artwork.dataProvider?.data as Data? == parent.dataProvider?.data as Data?)
     }
 
     /// The photo last viewed in the folder goes first.
@@ -780,6 +805,25 @@ private final class FakeListing: @unchecked Sendable {
         photos(reader, in: "/p/fill", ["1.jpg", "2.jpg"])
         listing.set("/p/fill", files: ["1.jpg", "2.jpg"])
         #expect(await store.folderCover(folder, archive: false, in: loc("/p/fill"), maxPixel: 64, modified: after)?.count == 2)
+    }
+
+    @Test func requestedPhotoNamesRefreshAnEmptyFolderWithoutAModificationDate() async {
+        let directory = tempDir()
+        defer { try? fm.removeItem(at: directory) }
+        let reader = ThumbReader(), listing = FakeListing()
+        let store = store(reader, dir: directory)
+        await store.setCoverListing(listing.lister)
+        let folder = URL(fileURLWithPath: "/p/first-photo")
+        let location = loc("/p/first-photo")
+        listing.set(folder.path, files: [])
+        #expect(await store.folderCard(folder, archive: false, in: location, maxPixel: 64)?.images.isEmpty == true)
+        photos(reader, in: folder.path, ["cat.jpg"])
+        listing.set(folder.path, files: ["cat.jpg"])
+        #expect(await store.folderCard(folder, archive: false, in: location, maxPixel: 64)?.images.isEmpty == true)
+        #expect(listing.calls == [folder.path])
+        let updated = await store.folderCard(folder, archive: false, in: location, maxPixel: 64, requirePhotoNames: true)
+        #expect(updated?.photoNames == ["cat.jpg"])
+        #expect(listing.calls == [folder.path, folder.path])
     }
 
     /// A folder whose date changed (emptied or changed in the Finder) is looked at again: its pictures from the

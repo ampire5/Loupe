@@ -24,10 +24,12 @@ private func action(_ code: UInt16, _ character: String? = nil, _ modifiers: Key
 /// Actions with no key of their own by default: they are on the mouse (spec §4; the info panel also has ⌘I in the menu),
 /// and input.conf can add a key. Framing confirmations have menu-owned Option shortcuts.
 /// The tab and window actions have no key or button at all (⌘T, ⌘N, ⌘W, ⌘⇧] / ⌘⇧[ are the menu's): input.conf only.
-private let mouseOnlyByDefault: Set<KeyAction> = [.toggleUpscaleOriginal, .toggleInfoPanel, .newTab, .newWindow, .closeTab, .nextTab, .previousTab,
-                                                       .openInNewTab, .openInNewWindow, .home,
+private let actionsWithoutDefaultKeys: Set<KeyAction> = [.toggleUpscaleOriginal, .toggleInfoPanel, .newTab, .newWindow, .closeTab, .nextTab, .previousTab,
+                                                       .openInNewTab, .openInNewWindow, .home, .showTabOverview,
                                                        .back, .reopenTab, .closeWindow,
-                                                       .screenShare, .manualZoom, .fillSubject,
+                                                       .nextUnseen, .previousUnseen, .firstUnseen,
+                                                       .nextReadingScreen, .previousReadingScreen, .skipReadingFile, .skipReadingFileBack,
+                                                       .cycleSubjectTarget, .screenShare, .manualZoom, .fillSubject,
                                                        .confirmDetail, .confirmOverview, .confirmDetailAndNext, .confirmOverviewAndNext,
                                                        .undoFramingFeedback, .showFramingFeedback, .compareFraming, .toggleFramingIntent]   // Explicit commands available to the toolbar and input.conf.
 
@@ -43,11 +45,11 @@ private let mouseOnlyByDefault: Set<KeyAction> = [.toggleUpscaleOriginal, .toggl
 @Test func everyActionHasLabel() {
     for a in KeyAction.allCases {
         let label = map.label(a)
-        #expect(mouseOnlyByDefault.contains(a) || !label.keys.isEmpty, "\(a) has no key text")
+        #expect(actionsWithoutDefaultKeys.contains(a) || !label.keys.isEmpty, "\(a) has no key text")
         #expect(!label.title.isEmpty, "\(a) has no title")
     }
     #expect(map.bindings.contains { $0.action == .toggleStrip })
-    for a in KeyAction.allCases where !mouseOnlyByDefault.contains(a) {
+    for a in KeyAction.allCases where !actionsWithoutDefaultKeys.contains(a) {
         #expect(map.bindings.contains { $0.action == a }, "\(a) is bound to no key")
     }
 }
@@ -61,7 +63,7 @@ private let usCharacters: [UInt16: (plain: String?, shifted: String?)] = [
     29: ("0", ")"), 18: ("1", "!"), 19: ("2", "@"), 20: ("3", "#"), 21: ("4", "$"), 82: ("0", "0"), 83: ("1", "1"), 84: ("2", "2"), 85: ("3", "3"),
     86: ("4", "4"), 24: ("=", "+"), 27: ("-", "_"), 69: ("+", "+"), 78: ("-", "-"),
     2: ("d", "D"), 13: ("w", "W"), 4: ("h", "H"), 7: ("x", "X"), 6: ("z", "Z"), 5: ("g", "G"), 46: ("m", "M"), 45: ("n", "N"), 3: ("f", "F"), 34: ("i", "I"), 17: ("t", "T"),
-    32: ("u", "U"), 38: ("j", "J"), 11: ("b", "B"), 1: ("s", "S"), 0: ("a", "A"), 8: ("c", "C"), 9: ("v", "V"), 37: ("l", "L"), 40: ("k", "K"), 35: ("p", "P"),
+    16: ("y", "Y"), 32: ("u", "U"), 38: ("j", "J"), 11: ("b", "B"), 1: ("s", "S"), 0: ("a", "A"), 8: ("c", "C"), 9: ("v", "V"), 37: ("l", "L"), 40: ("k", "K"), 35: ("p", "P"),
 ]
 
 /// `label` would fall back to the raw case name in the View section; every action has a title of its own instead.
@@ -111,15 +113,16 @@ private let usCharacters: [UInt16: (plain: String?, shifted: String?)] = [
         .zoomOut: "-", .panLeft: "⇧←", .panRight: "⇧→", .panUp: "⇧↑", .panDown: "⇧↓", .toggleFullScreen: "F",
         .cycleStats: "I", .toggleStrip: "T", .toggleStripPlacement: "⇧T", .cheatSheet: "?",
         .cycleFilter: "S", .saveFilters: "⇧S", .toggleAntiring: "A", .saveAntiring: "⇧A",
+        .togglePhotoTransition: "Y", .savePhotoTransition: "⇧Y",
         .toggleGrain: "J", .saveGrain: "⇧J", .toggleDeband: "N", .saveDeband: "⇧N", .toggleAutoColor: "C", .saveAutoColor: "⇧C", .toggleVibrance: "V", .saveVibrance: "⇧V",
         .cycleZoomStops: "U", .saveZoomStops: "⇧U", .toggleNeuralUpscale: "⌥U", .saveNeuralUpscale: "⌥⇧U",
         .toggleKeepZoom: "L", .saveKeepZoom: "⇧L", .toggleZoomCarry: "K", .saveZoomCarry: "⇧K", .cyclePanIndicators: "P", .savePanIndicators: "⇧P",
         .toggleSpread: "D", .saveSpread: "⇧D", .shiftSpread: "⌥D",
-        .toggleZoomSet: "G", .cycleSubjectTarget: "⌥G", .cycleDetectorMode: "M", .saveDetectorSize: "⌥⇧M", .previousDetectorMode: "⇧M", .previousTarget: "⌥⇧N", .toggleToolbarPin: "B", .nextTarget: "⌥N", .toggleSubjects: "⇧G", .rememberZoom: "⌥L", .toggleStepZoom: "⌥⇧G", .toggleSmartZoom: "⌥S",
+        .toggleZoomSet: "G", .toggleDirector: "⌥G", .cycleDetectorMode: "M", .saveDetectorSize: "⌥⇧M", .previousDetectorMode: "⇧M", .toggleToolbarPin: "B", .toggleSubjects: "⇧G", .rememberZoom: "⌥L", .toggleStepZoom: "⌥⇧G", .toggleSmartZoom: "⌥S",
         .zoomSubject: "⇧Z", .cycleStepPan: "⌥K", .saveStepPan: "⌥⇧K", .cycleZoomAnchor: "⌥Z", .saveZoomAnchor: "⌥⇧Z",
     ]
     for a in KeyAction.allCases {
-        #expect(map.label(a).keys == (mouseOnlyByDefault.contains(a) ? "" : expected[a]), "\(a): \(map.label(a).keys)")
+        #expect(map.label(a).keys == (actionsWithoutDefaultKeys.contains(a) ? "" : expected[a]), "\(a): \(map.label(a).keys)")
     }
     for b in map.bindings {
         for code in b.keyCodes { #expect(KeyMap.keyName(code) != nil, "keyCode \(code) has no name") }
@@ -312,6 +315,7 @@ private let usCharacters: [UInt16: (plain: String?, shifted: String?)] = [
         .fitWidth: ("w", []), .fitHeight: ("h", []), .fill: ("3", []), .toggleFitActual: ("z", []),
         .zoomIn: ("+", []), .zoomOut: ("-", []),
         .cycleFilter: ("s", []), .saveFilters: ("s", .shift), .toggleAntiring: ("a", []), .saveAntiring: ("a", .shift),
+        .togglePhotoTransition: ("y", []), .savePhotoTransition: ("y", .shift),
         .toggleGrain: ("j", []), .saveGrain: ("j", .shift), .toggleDeband: ("n", []), .saveDeband: ("n", .shift), .toggleAutoColor: ("c", []), .saveAutoColor: ("c", .shift), .toggleVibrance: ("v", []), .saveVibrance: ("v", .shift),
         .toggleStrip: ("t", []), .toggleStripPlacement: ("t", .shift), .cycleStats: ("i", []), .cheatSheet: ("?", []),
         .cycleZoomStops: ("u", []), .saveZoomStops: ("u", .shift), .toggleNeuralUpscale: ("u", .option), .saveNeuralUpscale: ("u", [.option, .shift]),
@@ -319,7 +323,7 @@ private let usCharacters: [UInt16: (plain: String?, shifted: String?)] = [
         .toggleZoomCarry: ("k", []), .saveZoomCarry: ("k", .shift),
         .cyclePanIndicators: ("p", []), .savePanIndicators: ("p", .shift),
         .toggleSpread: ("d", []), .saveSpread: ("d", .shift), .shiftSpread: ("d", .option),
-        .toggleZoomSet: ("g", []), .cycleSubjectTarget: ("g", .option), .cycleDetectorMode: ("m", []), .saveDetectorSize: ("m", [.option, .shift]), .nextTarget: ("n", .option), .toggleSubjects: ("g", .shift), .rememberZoom: ("l", .option), .toggleStepZoom: ("g", [.option, .shift]), .toggleSmartZoom: ("s", .option),
+        .toggleZoomSet: ("g", []), .cycleDetectorMode: ("m", []), .saveDetectorSize: ("m", [.option, .shift]), .toggleSubjects: ("g", .shift), .rememberZoom: ("l", .option), .toggleStepZoom: ("g", [.option, .shift]), .toggleSmartZoom: ("s", .option),
         .zoomSubject: ("z", .shift), .cycleStepPan: ("k", .option), .saveStepPan: ("k", [.option, .shift]),
         .cycleZoomAnchor: ("z", .option), .saveZoomAnchor: ("z", [.option, .shift]),
     ]

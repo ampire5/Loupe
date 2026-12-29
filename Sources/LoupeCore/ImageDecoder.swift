@@ -4,10 +4,17 @@ import Foundation
 public struct LevelImage: Sendable {
     public let image: DecodedImage
     public let level: Int
+    /// Dimensions before a thumbnail was resampled to fit the pyramid level.
+    let thumbnailPixelSize: PixelSize?
 
     public init(image: DecodedImage, level: Int) {
+        self.init(image: image, level: level, thumbnailPixelSize: nil)
+    }
+
+    init(image: DecodedImage, level: Int, thumbnailPixelSize: PixelSize?) {
         self.image = image
         self.level = level
+        self.thumbnailPixelSize = thumbnailPixelSize
     }
 }
 

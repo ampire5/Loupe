@@ -35,3 +35,17 @@ Validation on the local arm64 Mac, macOS 27.2:
 
 Intel performance and the originally reported persistent left gutter remain
 unverified. This change restores the summary appearance and native centring.
+
+## December 12 capture detail while resizing
+
+An AppKit fixture held the photo name, folder position, scale and width while adding capture facts.
+At an 800 pt status width the position button moved 68 pt in the control. The requested toolbar width
+also changed from 812 to 880 pt, including at the fixed widths around the 550 pt transition.
+
+The capture column now uses its previous 320 pt maximum as a stable preferred width. When compressed,
+it gives space back to the file and zoom columns. The 710 pt fixture keeps the full SmartZoom profile
+while the Info control retains the complete capture text. A wider fixture shows the full exposure line.
+Tests exercise the two capture states at 549, 550 and 551 pt, and the same update in the attached native
+toolbar in both appearances. They check the primary visible items, window-space button positions, focus
+and the zoom accessibility value. The native fullscreen policy benchmark is recorded separately in the
+[toolbar reveal report](2026-10-29-toolbar-reveal.md).

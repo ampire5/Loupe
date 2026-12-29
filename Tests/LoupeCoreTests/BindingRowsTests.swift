@@ -107,7 +107,8 @@ import Testing
         #expect(title("Back + move up/down") == "Next / previous folder")
         #expect(title("Panel + wheel") == "Previous / next folder")
         #expect(title("Gesture button + thumb wheel") == "Next / previous folder")
-        #expect(title("Back") == "Previous detected group in the selected profile")
+        #expect(title("Back") == nil)
+        #expect(title("Forward") == nil)
         #expect(title("Right + gesture button") == "Stats bar on/off")
     }
 

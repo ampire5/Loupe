@@ -147,12 +147,13 @@ import Testing
         #expect(places.allSatisfy { $0.kind == .place && !$0.isDimmed && !$0.canRename && !$0.canTrash })
     }
 
-    @Test func placesDimsMissingPin() async throws {
-        let root = try tree([], dirs: ["home"])
-        defer { try? fm.removeItem(at: root) }
-        let places = await BrowserListingSource.places(pins: [root.appendingPathComponent("gone")],
-                                                       home: root.appendingPathComponent("home"), volumes: [])
-        #expect(places.map(\.isDimmed) == [false, true])
+    @Test func placesDimsMissingPin() {
+        let home = URL(fileURLWithPath: "/home")
+        let gone = home.appendingPathComponent("gone")
+        let pending = home.appendingPathComponent("pending")
+        let places = BrowserListingSource.placeEntries([home, gone, pending],
+            reachable: [home.path: true, gone.path: false, pending.path: nil])
+        #expect(places.map(\.isDimmed) == [false, true, false])
     }
 
     @Test func placesKeepsVolumeUsableDuringAnotherAvailabilityCheck() async throws {

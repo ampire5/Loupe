@@ -110,6 +110,29 @@ import Testing
         viewer.setShowsOriginal(false)
         #expect(viewer.update(entry: entry, current: photo, scale: 0.5, visible: true, active: false, excluded: false) === enhanced)
         #expect(viewer.update(entry: entry, current: nil, scale: 0.5, visible: true, active: true, excluded: false) == nil)
+
+        // A Story lead can be outside the session cache, including in a ZIP.
+        let cache = ImageCache(loader: MetalPyramidLoader())
+        let deadline = ContinuousClock.now + .seconds(5)
+        var lead: TiledImage?
+        repeat {
+            lead = viewer.updateLead(photo, stamp: stamp, anchor: nil, cache: cache,
+                                     scale: 0.5, visible: true, active: true)
+            if lead == nil { try await Task.sleep(for: .milliseconds(15)) }
+        } while lead == nil && ContinuousClock.now < deadline
+        #expect(lead?.grid.imageSize == outputSize)
+        #expect(viewer.imageStatus(displaying: lead, orientation: .up)?.indicator == "Upscale 2×")
+        var page = RenderPage(image: source, orientation: .up, color: nil, rect: .zero)
+        page.upscaleImage = lead
+        #expect(page.displayedImage === source)
+        page.showsUpscaleAtFit = true
+        #expect(page.displayedImage === lead)
+        viewer.setShowsOriginal(true)
+        #expect(viewer.updateLead(photo, stamp: stamp, anchor: nil, cache: cache,
+                                  scale: 0.5, visible: true, active: true) == nil)
+        #expect(viewer.updateLead(folder.appendingPathComponent("other.jpg"), stamp: nil, anchor: nil,
+                                  cache: cache, scale: 2, visible: true, active: true) == nil)
+        #expect(viewer.storedCopy == nil)
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["LOUPE_TEST_UPSCALE_PHOTO"] != nil))
@@ -165,6 +188,18 @@ import Testing
         let listing = try BrowserListingSource.full(folder, archives: false)
         let badges = Dictionary(uniqueKeysWithValues: listing.map { ($0.name, $0.badge) })
         #expect(badges == ["0.jpg": "Upscale", "1.jpg": "Upscale", "2.jpg": "Upscale", "3.jpg": nil])
+
+        // Director advances to an unprepared lead while the navigation anchor stays at zero.
+        let deadline = ContinuousClock.now + .seconds(15)
+        var lead: TiledImage?
+        repeat {
+            lead = viewer.updateLead(files[3], stamp: copies[3].stamp, anchor: entry, cache: cache,
+                                     scale: 2, visible: true, active: true)
+            if lead == nil { try await Task.sleep(for: .milliseconds(15)) }
+        } while lead == nil && ContinuousClock.now < deadline
+        #expect(lead != nil && lead !== enhanced)
+        #expect(lead?.grid.imageSize.width == 2 * info.pixelSize.width)
+        #expect(viewer.imageStatus(displaying: lead, orientation: .up)?.indicator == "Upscale 2×")
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["LOUPE_TEST_BATCH_UPSCALE"] == "1"))

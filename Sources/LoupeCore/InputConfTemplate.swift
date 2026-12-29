@@ -41,6 +41,9 @@ public enum InputConfTemplate {
     #                                                  next-folder down goes to the next folder, up to
     #                                                  the previous one (previous-folder the reverse);
     #                                                  at most once per folder-scroll-repeat (loupe.conf)
+    #   next-unseen, previous-unseen, first-unseen      go to an unseen photo in the current selection
+    #   next-reading-screen, previous-reading-screen  move one screen on a long image
+    #   skip-reading-file, skip-reading-file-back      move to the next or previous file while reading
     #   ignore                                         remove the binding
 
     # ── Navigation ────────────────────────────────────────────────────────────────────────────────────
@@ -69,14 +72,12 @@ public enum InputConfTemplate {
     # 4 actual-400                                  # 400 %
     # 3 fill                                        # ordinary Fill, Manual zoom
     # KP3 fill                                      # ordinary Fill, Manual zoom
+    # Alt+g toggle-director                         # Classic photo / last Director mode
     # g toggle-zoom-set                             # Manual / SmartZoom (ordinary numeric presets stay fixed)
-    # Alt+g cycle-subject-target                    # zoom to a face / a person / an object / where the eye goes
     # m cycle-detector-mode                         # next SmartZoom profile
     # Shift+m previous-detector-mode                 # previous SmartZoom profile
     # Alt+s toggle-smart-zoom                       # Manual / SmartZoom; preserves view and profile
     # Alt+Shift+m save-detector-size                          # the size on screen as the mode's size (detector.conf)
-    # Alt+n next-target                                 # next detected group
-    # Alt+Shift+n previous-target                        # previous detected group
     # b toggle-toolbar-pin                           # pinned toolbar (stats hidden) / auto-hide, also in full screen
     # G toggle-subjects                             # show what Vision found: the subjects, the frame, its centre
     # Alt+Shift+g toggle-step-zoom                  # apply Auto (legacy mouse/key alias)
@@ -119,6 +120,8 @@ public enum InputConfTemplate {
     # C save-auto-color                             # save auto colour as default
     # v toggle-vibrance                             # vibrance in this folder, on/off
     # V save-vibrance                               # save vibrance as default
+    # y toggle-photo-transition                     # switch photo transitions for this folder
+    # Y save-photo-transition                       # save mode, timing and optical flow as defaults
     # j toggle-grain                                # folder grain on/off; restore the last enabled style
     # J save-grain                                  # save grain and parameters as default
     # n toggle-deband                               # folder debanding on/off
@@ -144,6 +147,7 @@ public enum InputConfTemplate {
     #   Bind them to a key or button like any other action:
     #   new-tab                                        new tab (as ⌘T)
     #   new-window                                     new window (as ⌘N)
+    #   show-tab-overview                              show the tabs in the current window
     #   close-tab                                      close tab (as ⌘W)
     #   close-window                                   close window with all its tabs (as ⇧⌘W)
     #   reopen-tab                                     reopen the last closed tab (as ⇧⌘T)
@@ -171,13 +175,11 @@ public enum InputConfTemplate {
 
     # ── Mouse ─────────────────────────────────────────────────────────────────────────────────────────
     # MX_GESTURE toggle-smart-zoom                  # Manual / SmartZoom, retaining the selected profile
-    # MBTN_BACK previous-target                     # previous detected group (File View: directory history)
     #   MBTN_BACK confirm-detail                      # confirm a comfortable inspection view
     #   MBTN_FORWARD confirm-overview                 # confirm overview composition
     #   MBTN_MID show-framing-feedback              # corrections for the object under the pointer
     # Other optional actions: confirm-detail-and-next, confirm-overview-and-next,
     # undo-framing-feedback, compare-framing, toggle-framing-intent.
-    # MBTN_FORWARD next-target                      # next detected group (File View: directory history)
     # MBTN_RIGHT+MBTN_BACK previous-detector-mode    # previous SmartZoom profile
     # MBTN_RIGHT+MBTN_FORWARD cycle-detector-mode    # next SmartZoom profile
     # Right-drag up/down zooms; using a right-button chord suspends zoom until release.
@@ -186,6 +188,7 @@ public enum InputConfTemplate {
     # MX_PANEL-long toggle-vibrance                 # long hold, then release: vibrance on/off; strength is in the toolbar
     # MX_PANEL toggle-auto-color                    # auto colour on/off
     # MX_PANEL+WHEEL add auto-color-strength 0.05    # hold panel + main wheel: auto colour strength
+    # MBTN_MID-long toggle-director                 # Classic photo / last Director mode
     # MBTN_MID toggle-fit-actual                     # Fit / 100%; current photo only while SmartZoom is on
     # MBTN_RIGHT+MBTN_MID fit-width                  # fit width
     #   No panel + thumb wheel: those controls need the same thumb.

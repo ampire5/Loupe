@@ -3,8 +3,21 @@ import HomeChrome
 import HomeScreenModel
 import LoupeCore
 
+enum ZoomWorkflow: Int, CaseIterable {
+    case manual, smart, cinema
+
+    init(mode: SmartZoomMode, cinematic: Bool) {
+        self = mode == .off ? .manual : (cinematic ? .cinema : .smart)
+    }
+
+    var title: String {
+        switch self { case .manual: "Manual"; case .smart: "SmartZoom"; case .cinema: "Cinema" }
+    }
+}
+
 enum ViewerStatusAction: Equatable {
-    case info, advanced
+    case workflow(ZoomWorkflow)
+    case info, advanced, labels, inspectDirector, moreLikeThis
     case position(Int), key(KeyAction), zoomPercent(Double)
     case mode(SmartZoomMode), profile(String), group(SubjectKind?)
 }
@@ -15,18 +28,22 @@ struct ViewerStatusChoices {
     var selectedGroup: SubjectKind?
 }
 
-/// One retained 46 pt surface, with content-sized sections and a bounded native toolbar width.
+/// One retained 36 pt surface, with content-sized sections and a bounded native toolbar width.
 @MainActor final class ViewerToolbarStatusView: NSView {
-    static let height: CGFloat = 46
-    private static let top: CGFloat = 24
-    private static let bottom: CGFloat = 5
+    static let height: CGFloat = 36
+    private static let top: CGFloat = 18
+    private static let bottom: CGFloat = 1
     private static let row: CGFloat = 17
     var onAction: ((ViewerStatusAction) -> Void)?
     var choices: (() -> ViewerStatusChoices)?
-    private let glass = ChromeGlass(style: .overMedia(.light), cornerRadius: 12)
+    // In a unified toolbar NSGlassEffectView samples even higher sibling
+    // layers on macOS 27. Keep the blur confined to the backdrop instead.
+    private let glass = NSVisualEffectView()
+    private let foreground = NSView()
     private let titleLabel = NSTextField(labelWithString: "Loupe")
     private let folderLabel = NSTextField(labelWithString: "")
     let positionButton = NSButton(title: "—", target: nil, action: nil)
+    private let labelsButton = NSButton(title: "", target: nil, action: nil)
     private let compactInfo = NSButton(title: "", target: nil, action: nil)
     let metadataButton = NSButton(title: "", target: nil, action: nil)
     private let exposureLabels = (0..<5).map { _ in NSTextField(labelWithString: "") }
@@ -38,6 +55,12 @@ struct ViewerStatusChoices {
     private let groupLabel = NSTextField(labelWithString: "Group")
     private let dividers = [NSView(), NSView()]
     private let progress = NSView()
+    private let cutClock = CutClockView()
+    func updateTransport(_ sample: MontageReadout) {
+        let hidden = cutClock.isHidden
+        cutClock.update(sample)
+        if hidden != cutClock.isHidden { needsLayout = true }
+    }
     private var status = ImageStatus()
     private var zoomTitle = "100%"
     private var percentTitle = "100%"
@@ -54,19 +77,37 @@ struct ViewerStatusChoices {
         // NSToolbar owns this view's frame. A self-width constraint becomes its fitting minimum on macOS 26.
         translatesAutoresizingMaskIntoConstraints = false
         appearance = NSAppearance(named: .darkAqua)
+        glass.material = .hudWindow
+        glass.blendingMode = .withinWindow
+        glass.state = .active
+        glass.wantsLayer = true
+        glass.layer?.cornerRadius = 12
+        glass.layer?.cornerCurve = .continuous
+        glass.layer?.masksToBounds = true
+        glass.layer?.borderWidth = 0.5
+        glass.layer?.borderColor = ProCameraStyle.separator.cgColor
         glass.frame = bounds
         glass.autoresizingMask = [.width, .height]
         addSubview(glass)
+        // Keep controls out of the effect subtree during native toolbar reparenting.
+        foreground.wantsLayer = true
+        foreground.layer?.cornerRadius = 12
+        foreground.layer?.cornerCurve = .continuous
+        foreground.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.35).cgColor
+        foreground.frame = glass.frame
+        foreground.autoresizingMask = [.width, .height]
+        addSubview(foreground, positioned: .above, relativeTo: glass)
         for label in [titleLabel, folderLabel, noExposure, profileLabel, groupLabel] + exposureLabels {
             label.font = .systemFont(ofSize: 11)
             label.textColor = ProCameraStyle.primary
             label.lineBreakMode = .byTruncatingMiddle
             label.maximumNumberOfLines = 1
-            glass.contentView.addSubview(label)
+            foreground.addSubview(label)
         }
         titleLabel.font = .systemFont(ofSize: 12, weight: .medium)
         for label in [folderLabel, noExposure, profileLabel, groupLabel] { label.textColor = ProCameraStyle.secondary }
         configure(positionButton, "Go to Photo", #selector(positionClicked))
+        configure(labelsButton, "Photo & Set Labels (⌘K)", #selector(labelsClicked), symbol: "tag")
         configure(compactInfo, "Photo information", #selector(infoClicked), symbol: "info.circle")
         configure(metadataButton, "Photo information", #selector(infoClicked))
         configure(zoomButton, "Zoom", #selector(zoomClicked))
@@ -85,11 +126,12 @@ struct ViewerStatusChoices {
         for divider in dividers {
             divider.wantsLayer = true
             divider.layer?.backgroundColor = ProCameraStyle.separator.withAlphaComponent(0.14).cgColor
-            glass.contentView.addSubview(divider)
+            foreground.addSubview(divider)
         }
         progress.wantsLayer = true
         progress.layer?.backgroundColor = ProCameraStyle.secondary.cgColor
-        glass.contentView.addSubview(progress)
+        foreground.addSubview(progress)
+        foreground.addSubview(cutClock)
         heightAnchor.constraint(equalToConstant: Self.height).isActive = true
         toolTip = "Current photo, EXIF and zoom controls"
     }
@@ -115,19 +157,23 @@ struct ViewerStatusChoices {
             button.image = Icons.symbol(symbol, pointSize: 11, description: label)
             button.imagePosition = .imageOnly
         }
-        glass.contentView.addSubview(button)
+        foreground.addSubview(button)
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        measuredSections = nil
         if window == nil { dismissPopover() }
     }
 
-    func update(_ new: ImageStatus, zoomMode: ZoomMode? = nil) {
-        guard !hasStatus || new != status || zoomMode != shownZoomMode else { return }
+    private var director: DirectorStatus?
+    func update(_ new: ImageStatus, zoomMode: ZoomMode? = nil, director: DirectorStatus? = nil) {
+        guard !hasStatus || new != status || zoomMode != shownZoomMode || self.director != director else { return }
+        self.director = director
         shownZoomMode = zoomMode
         hasStatus = true
         if new.photo != status.photo {
+            exposure = nil
             dismissPopover()
         } else if popover?.isShown == true, let page = popover?.contentViewController as? ViewerStatusPopover {
             if page.kind == .position, new.count != status.count { page.updatePhotoCount(new.count) }
@@ -137,19 +183,19 @@ struct ViewerStatusChoices {
         }
         status = new
         if !new.pending.contains(.exposure) || exposure == nil { exposure = new.facts.first { $0.kind == .exposure } }
-        zoomDetails = new.zoomDetails
+        zoomDetails = new.value(.zoom) == nil && director != nil ? nil : new.zoomDetails
         set(titleLabel, new.title.isEmpty ? "Loupe" : new.title)
         titleLabel.textColor = ProCameraStyle.color(new.titleTone, monochrome: false)
         // A root-volume display-name lookup would perform synchronous I/O. The pure path label suffices here.
-        set(folderLabel, new.note ?? new.folder.map { StatsLine.folderName(of: $0, volumeName: nil) } ?? "")
+        set(folderLabel, directorLine(director?.position ?? new.note ?? ""))
         folderLabel.textColor = ProCameraStyle.color(new.note == nil ? .quiet : new.noteTone, monochrome: false)
-        folderLabel.toolTip = new.note ?? new.folder?.path
+        folderLabel.toolTip = director?.hint ?? new.note ?? new.folder?.path
         set(positionButton, new.value(.position) ?? "—")
         positionButton.toolTip = new.value(.position).map { "Go to Photo (\($0))" } ?? "Go to Photo"
         positionButton.setAccessibilityValue(new.value(.position))
         let metadata = ([new.resolutionText] + [ImageStatus.Kind.megapixels, .format, .fileSize].map { new.value($0) })
             .compactMap { $0 }.joined(separator: " · ")
-        set(metadataButton, metadata.isEmpty ? "Photo info" : metadata)
+        set(metadataButton, director?.caption.title ?? (metadata.isEmpty ? "Photo info" : metadata))
         metadataButton.contentTintColor = new.stale ? ProCameraStyle.secondary : ProCameraStyle.primary
         let timings = [new.decodeMilliseconds.map { "Decode \($0) ms" }, new.upscale?.milliseconds.map { "Upscale \($0) ms" }]
             .compactMap { $0 }.joined(separator: " · ")
@@ -162,7 +208,7 @@ struct ViewerStatusChoices {
             set(exposureLabels[i], i < parts.count ? parts[i] : "")
             exposureLabels[i].textColor = new.stale ? ProCameraStyle.secondary : ProCameraStyle.primary
         }
-        set(noExposure, exposure.map { $0.parts.isEmpty ? $0.value : "" }
+        set(noExposure, director?.caption.description ?? exposure.map { $0.parts.isEmpty ? $0.value : "" }
             ?? (new.photo == nil ? "—" : (new.pending.contains(.exposure) || (metadata.isEmpty && new.titleTone != .warning)) ? "Reading EXIF…" : "No EXIF"))
         if let zoom = zoomDetails {
             set(profileButton, zoom.profile)
@@ -175,7 +221,7 @@ struct ViewerStatusChoices {
             case .fill: "Fill"
             default: nil
             }
-            percentTitle = percent
+            percentTitle = new.upscale?.indicator ?? percent
             let auto = zoom.mode == .off ? nil : zoom.mode == .frame ? "Auto" : "Pan"
             zoomTitle = [auto, preset, percent, new.upscale?.indicator].compactMap { $0 }.joined(separator: " · ")
             profileButton.toolTip = "Profile: " + zoom.profile
@@ -183,8 +229,8 @@ struct ViewerStatusChoices {
             groupButton.toolTip = "Group: " + zoom.group
             groupButton.setAccessibilityLabel("Subject group: " + zoom.group)
         } else {
-            percentTitle = "—"
-            zoomTitle = "—"
+            percentTitle = new.upscale?.indicator ?? "—"
+            zoomTitle = percentTitle
             set(profileButton, "—"); set(groupButton, "—")
             profileButton.toolTip = "SmartZoom profile"
             profileButton.setAccessibilityLabel("SmartZoom profile")
@@ -198,6 +244,7 @@ struct ViewerStatusChoices {
         zoomButton.setAccessibilityValue(zoomDetails == nil ? nil : zoomButton.title)
         zoomButton.contentTintColor = ProCameraStyle.color(new.facts.first { $0.kind == .zoom }?.tone ?? .normal,
                                                           monochrome: false)
+        labelsButton.isEnabled = new.photo.map { $0.isFileURL && Playlist.imageExtensions.contains($0.pathExtension.lowercased()) } ?? false
         let hasPhoto = new.photo != nil
         for button in [positionButton, compactInfo, metadataButton] {
             button.isEnabled = hasPhoto
@@ -205,6 +252,7 @@ struct ViewerStatusChoices {
         for button in [zoomButton, profileButton, groupButton] {
             button.isEnabled = hasPhoto && zoomDetails != nil
         }
+        measuredSections = nil
         // Progress is a frame change only; it never resizes the item or wakes the image renderer.
         needsLayout = true
     }
@@ -217,22 +265,26 @@ struct ViewerStatusChoices {
         if button.title != value { button.title = value }
     }
 
-    private var preferredSections: (file: CGFloat, capture: CGFloat, zoom: CGFloat) {
-        let exposureCells = exposure?.parts.isEmpty == false ? exposureLabels.filter { !$0.stringValue.isEmpty } : []
-        let exposureWidth = exposureCells.reduce(CGFloat(0)) { $0 + ceil($1.cell!.cellSize.width) + 1 }
-            + CGFloat(max(0, exposureCells.count - 1)) * 8
-        let metadataWidth = ceil(metadataButton.cell!.cellSize.width)
-        let capture = max(210, min(320, max(metadataWidth, exposureWidth) + 16))
+    // AppKit asks for the item width repeatedly during one layout pass.
+    // These uncompressed cell sizes depend on the status, not the allocation.
+    private typealias Sections = (file: CGFloat, capture: CGFloat, zoom: CGFloat, position: CGFloat)
+    private var measuredSections: Sections?
+    private var preferredSections: Sections {
+        if let measuredSections { return measuredSections }
+        let positionWidth = min(120, max(48, ceil(positionButton.cell!.cellSize.width) + 4))
+        // The long-exposure fixture clips compensation at 280 pt. Keep the existing 320 pt ceiling as the
+        // preference while EXIF loads, and give secondary values less space when the toolbar compresses.
+        let capture: CGFloat = 320
         let zoom = min(500, max(280, ceil(groupButton.cell!.cellSize.width) + 70,
             ceil(profileButton.cell!.cellSize.width) + 176))
-        let file = min(600, max(280, titleLabel.cell!.cellSize.width + 18,
+        let file = min(600, max(280, titleLabel.cell!.cellSize.width + (labelsButton.isEnabled ? 38 : 18),
             folderLabel.cell!.cellSize.width + positionWidth + 24))
-        return (ceil(file), ceil(capture), ceil(zoom))
+        let measured = (ceil(file), ceil(capture), ceil(zoom), positionWidth)
+        measuredSections = measured
+        return measured
     }
 
-    private var positionWidth: CGFloat {
-        min(120, max(48, ceil(positionButton.cell!.cellSize.width) + 4))
-    }
+    private var positionWidth: CGFloat { preferredSections.position }
 
     /// NSToolbar may compress below this, but extra window space belongs outside the glass surface.
     var preferredWidth: CGFloat {
@@ -243,31 +295,45 @@ struct ViewerStatusChoices {
         return sections.file + sections.capture + sections.zoom
     }
 
+    private func directorLine(_ position:String) -> String {
+        guard let folder = status.folder else { return position }
+        return [StatsLine.folderName(of:folder,volumeName:nil),position].filter { !$0.isEmpty }.joined(separator:" · ")
+    }
+
     override func layout() {
         super.layout()
         let preferred = preferredSections
         let width = min(bounds.width, preferredWidth)
+        if let director {
+            let compact = width < 550 || zoomDetails?.mode ?? .off == .off
+            set(folderLabel, directorLine(compact ? director.compact : director.position))
+            folderLabel.toolTip = director.hint
+        }
         glass.frame = NSRect(x: 0, y: 0, width: width, height: Self.height)
+        foreground.frame = glass.frame
         for label in exposureLabels { label.isHidden = exposure?.parts.isEmpty != false || label.stringValue.isEmpty }
         noExposure.isHidden = exposure?.parts.isEmpty == false
         if width < 550 || zoomDetails?.mode ?? .off == .off { layoutCompact(width: width); return }
         profileButton.isHidden = false
         groupButton.isHidden = false
-        let fileWidth = min(preferred.file, max(180, width - preferred.capture - preferred.zoom))
-        let captureWidth = min(preferred.capture, max(210, width - fileWidth - 230))
+        let captureMinimum: CGFloat = 210
+        let fileWidth = min(preferred.file, max(180, width - captureMinimum - preferred.zoom))
+        let captureWidth = min(preferred.capture, max(captureMinimum, width - fileWidth - preferred.zoom))
         let zoomWidth = width - fileWidth - captureWidth
         let captureRect = NSRect(x: fileWidth, y: 0, width: captureWidth, height: Self.height)
         let zoomRect = NSRect(x: fileWidth + captureWidth, y: 0, width: zoomWidth, height: Self.height)
         for (divider, x) in zip(dividers, [captureRect.minX, zoomRect.minX]) {
             divider.isHidden = false
-            divider.frame = backingAlignedRect(NSRect(x: x, y: 7, width: 1, height: 32), options: .alignAllEdgesNearest)
+            divider.frame = backingAlignedRect(NSRect(x: x, y: 4, width: 1, height: Self.height - 8), options: .alignAllEdgesNearest)
         }
         let top = Self.top, bottom = Self.bottom, row = Self.row
-        // ChromeGlass's content is unflipped. Both rows are placed explicitly in its coordinates.
+        // The foreground is unflipped. Both rows are placed explicitly in its coordinates.
         compactInfo.isHidden = true
         folderLabel.isHidden = false
         let positionWidth = positionWidth
-        titleLabel.frame = NSRect(x: 9, y: top, width: fileWidth - 18, height: row)
+        labelsButton.isHidden = !labelsButton.isEnabled
+        labelsButton.frame = NSRect(x: fileWidth - 25, y: top, width: 18, height: row)
+        titleLabel.frame = NSRect(x: 9, y: top, width: fileWidth - (labelsButton.isHidden ? 18 : 38), height: row)
         positionButton.isHidden = status.index == nil
         positionButton.frame = NSRect(x: fileWidth - positionWidth - 6, y: bottom, width: positionWidth, height: row)
         folderLabel.frame = NSRect(x: 9, y: bottom, width: max(0, fileWidth - (positionButton.isHidden ? 18 : positionWidth + 24)), height: row)
@@ -276,7 +342,14 @@ struct ViewerStatusChoices {
         metadataButton.isHidden = false
         metadataButton.frame = NSRect(x: captureRect.minX + 8, y: top, width: captureWidth - 16, height: row)
         noExposure.frame = NSRect(x: captureRect.minX + 8, y: bottom, width: captureWidth - 16, height: row)
-        layoutExposure(x: captureRect.minX + 8, width: captureWidth - 16, gap: 8)
+        if let director {
+            for label in exposureLabels { label.isHidden = true }
+            noExposure.isHidden = false
+            noExposure.toolTip = director.hint
+        } else {
+            noExposure.toolTip = nil
+            layoutExposure(x: captureRect.minX + 8, width: captureWidth - 16, gap: 8)
+        }
         let left = zoomRect.minX + 8, right = zoomRect.maxX - 8
         let inner = max(0, right - left)
         let labelled = inner >= 200
@@ -285,6 +358,14 @@ struct ViewerStatusChoices {
         let valueX = left + caption
         profileLabel.frame = NSRect(x: left, y: top, width: caption, height: row)
         groupLabel.frame = NSRect(x: left, y: bottom, width: caption, height: row)
+        zoomButton.isHidden = !cutClock.isHidden
+        if !cutClock.isHidden {
+            groupLabel.isHidden = true
+            groupButton.isHidden = true
+            profileButton.frame = NSRect(x: valueX, y: top, width: inner - caption, height: row)
+            cutClock.frame = NSRect(x: left, y: bottom, width: inner, height: row)
+            return
+        }
         let percentWidth = min(preferredZoomWidth, inner * 0.70)
         set(zoomButton, percentWidth < preferredZoomWidth ? percentTitle : zoomTitle)
         zoomButton.frame = NSRect(x: right - percentWidth, y: top, width: percentWidth, height: row)
@@ -301,8 +382,12 @@ struct ViewerStatusChoices {
         let right = width - inset
         compactInfo.isHidden = false
         compactInfo.frame = NSRect(x: inset, y: top, width: 17, height: row)
-        let titleX = compactInfo.frame.maxX + 3
-        let zoomWidth = min(preferredZoomWidth, width * 0.42)
+        labelsButton.isHidden = !labelsButton.isEnabled || width < 180
+        labelsButton.frame = NSRect(x: compactInfo.frame.maxX + 3, y: top, width: 18, height: row)
+        let titleX = (labelsButton.isHidden ? compactInfo : labelsButton).frame.maxX + 3
+        zoomButton.isHidden = !cutClock.isHidden
+        let zoomWidth = cutClock.isHidden ? min(preferredZoomWidth, width * 0.42) : min(185, width * 0.62)
+        cutClock.frame = NSRect(x: right - zoomWidth, y: top, width: zoomWidth, height: row)
         set(zoomButton, zoomWidth < preferredZoomWidth ? percentTitle : zoomTitle)
         zoomButton.frame = NSRect(x: right - zoomWidth, y: top, width: zoomWidth, height: row)
         titleLabel.frame = NSRect(x: titleX, y: top, width: max(0, zoomButton.frame.minX - gap - titleX), height: row)
@@ -341,7 +426,7 @@ struct ViewerStatusChoices {
     }
 
     /// Menus deliberately take a fresh snapshot on open, never on a photo update or layout pass.
-    func makeMenu(for kind: String) -> NSMenu {
+    func makeMenu(for kind: String, directorEnabled: Bool = MissionWorkspace.contextEditorEnabled) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
         func add(_ title: String, _ action: ViewerStatusAction, selected: Bool = false) {
@@ -359,6 +444,10 @@ struct ViewerStatusChoices {
         default: break
         }
         menu.addItem(.separator())
+        if kind == "profile", hasPhoto, directorEnabled {
+            add("Director Inspector", .inspectDirector)
+            add("More Like This…", .moreLikeThis)
+        }
         add("SmartZoom settings…", .advanced)
         return menu
     }
@@ -366,10 +455,15 @@ struct ViewerStatusChoices {
     private func showMenu(_ kind: String, from button: NSButton) {
         makeMenu(for: kind).popUp(positioning: nil, at: NSPoint(x: button.bounds.minX, y: button.bounds.minY - 4), in: button)
     }
-    private func showNumbers(_ kind: ViewerStatusPopover.Kind, from button: NSButton) {
+    var hasPhoto: Bool { status.photo != nil }
+    var trackingNumbers: Bool { popover?.isShown == true }
+    var onNumbersClosed: (() -> Void)?
+    func showNumbers(_ kind: ViewerStatusPopover.Kind, from button: NSView, anchor: NSRect? = nil) {
         let page: ViewerStatusPopover
         if let existing = numericPanels[kind] { page = existing }
         else { page = ViewerStatusPopover(kind: kind); numericPanels[kind] = page }
+        page.onClose = { [weak self] in self?.onNumbersClosed?() }
+        page.onCancel = { [weak self] in self?.dismissPopover() }
         page.onAction = { [weak self] action in
             switch action {
             case .key(.zoomIn), .key(.zoomOut), .key(.toggleKeepZoom): break
@@ -381,12 +475,13 @@ struct ViewerStatusChoices {
         if popover == nil { let p = NSPopover(); p.behavior = .transient; popover = p }
         popover?.contentViewController = page
         popover?.delegate = page
-        popover?.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        popover?.show(relativeTo: anchor ?? button.bounds, of: button, preferredEdge: .minY)
     }
     func dismissPopover() { popover?.performClose(nil) }
     @objc private func menuChosen(_ item: NSMenuItem) {
         if let action = item.representedObject as? ViewerStatusAction { onAction?(action) }
     }
+    @objc private func labelsClicked() { onAction?(.labels) }
     @objc private func infoClicked() { onAction?(.info) }
     @objc private func profileClicked() { showMenu("profile", from: profileButton) }
     @objc private func groupClicked() { showMenu("group", from: groupButton) }

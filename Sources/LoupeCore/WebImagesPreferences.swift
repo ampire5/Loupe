@@ -5,6 +5,9 @@ import Foundation
     public static let originalPrefetchChanged = Notification.Name("local.loupe.webImagesOriginalPrefetchChanged")
     public static let suggestedServer = "http://127.0.0.1:8888"
     private static let serverKey = "webImages.server"
+    public static let batchSizeKey = "webImages.batchSize"
+    public static let batchSizes = [5, 10, 25, 50, 100]
+    public static let defaultBatchSize = 10
     private static let folderKey = "webImages.saveFolder"
     private static let queryKey = "webImages.query"
     private static let minimumResolutionKey = "webImages.minimumResolution"
@@ -72,6 +75,7 @@ import Foundation
 
     public static func setSaveFolder(_ url: URL?) {
         UserDefaults.standard.set(url, forKey: folderKey)
+        NotificationCenter.default.post(name: changed, object: nil)
     }
 
     public static func selection(for server: URL) -> WebImageEngineSelection {

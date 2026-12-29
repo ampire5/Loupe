@@ -1,0 +1,5 @@
+https://github.com/alexiscn/MTTransitions/tree/66531b19368f8cd49d55e892db6f273d3fea4205/Source/Transitions
+Metal ports under the MIT license, adapted to equal-size Loupe render surfaces.
+MTMorphTransition.metal by paniq
+MTDreamyTransition.metal by mikolalysenko
+MTCrossWarpTransition.metal by Eke Péter

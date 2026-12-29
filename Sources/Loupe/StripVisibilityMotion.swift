@@ -20,7 +20,7 @@ import SlotModel
     }
 
     static func animate(_ view: NSView, from state: State, shown: Bool, slides: Bool, duration: TimeInterval,
-                        completion: (@MainActor @Sendable () -> Void)? = nil) {
+                        exitTravel: CGFloat = -16, completion: (@MainActor @Sendable () -> Void)? = nil) {
         view.layer?.removeAnimation(forKey: key)
         guard let layer = view.layer, view.window != nil, duration > 0 else { completion?(); return }
 
@@ -49,7 +49,7 @@ import SlotModel
                 slide.timingFunction = curve
             }
             slide.fromValue = state.y
-            slide.toValue = shown ? 0 : travel
+            slide.toValue = shown ? 0 : exitTravel
             slide.duration = time
             motion.animations?.append(slide)
         }

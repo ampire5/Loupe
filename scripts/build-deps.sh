@@ -2,7 +2,8 @@
 # The recipe of Loupe's decoders: static, for $DEPS_ARCH (arm64 or x86_64; the Mac's own architecture
 # unless set), built from source into .deps/<arch> (or $LOUPE_DEPS). The app links them in and bundles no dylibs (and
 # Homebrew builds no Intel bottles any more):
-#   libjpeg-turbo; brotli and highway; libjxl v0.13.0 with Loupe's DC image functions; libde265 and libheif (LoupeBench only, HEIC without AVIF).
+#   libarchive and unarr; libjpeg-turbo; brotli and highway; libjxl v0.13.0 with Loupe's DC image functions;
+#   libde265 and libheif (LoupeBench only, HEIC without AVIF).
 # Builds on either Mac, natively or as a cross build. Builds every time: scripts/deps.sh, which the build scripts call,
 # downloads the prebuilt result of this exact recipe instead, and runs this only when there is none. A change here is
 # a new recipe (a new prebuilt archive).
@@ -20,6 +21,8 @@ highway_version=1.4.0
 libde265_version=1.1.3
 # renovate: datasource=github-tags depName=strukturag/libheif extractVersion=^v(?<version>.+)$
 libheif_version=1.23.7
+# renovate: datasource=github-tags depName=libarchive/libarchive extractVersion=^v(?<version>.+)$
+libarchive_version=3.8.11
 unarr_commit=704ea083dd384b52ee375d5a786155d9b2642986   # v1.2.1
 libjxl_commit=5a7da83447212fe4900fc29ce97430b881caa67e   # v0.13.0
 libjxl_patch=third_party/libjxl/dc-preview.patch
@@ -43,6 +46,7 @@ clone() {   # repository tag-or-branch directory
 git init -q "$src/unarr"
 git -C "$src/unarr" fetch -q --depth 1 https://github.com/selmf/unarr "$unarr_commit"
 git -C "$src/unarr" -c advice.detachedHead=false checkout -q FETCH_HEAD
+clone libarchive/libarchive "v$libarchive_version" libarchive
 clone libjpeg-turbo/libjpeg-turbo "$jpeg_turbo_version" libjpeg-turbo
 clone google/brotli "v$brotli_version" brotli
 clone google/highway "$highway_version" highway
@@ -73,6 +77,11 @@ build() {   # directory, then its CMake options
     cmake --install "$out" >/dev/null
 }
 build unarr -DENABLE_7Z=OFF -DUSE_SYSTEM_BZ2=OFF -DUSE_SYSTEM_LZMA=OFF -DUSE_SYSTEM_ZLIB=OFF
+# Loupe registers only RAR readers. Keep macOS iconv for archive filenames.
+build libarchive -DENABLE_TEST=OFF -DENABLE_TAR=OFF -DENABLE_CPIO=OFF -DENABLE_CAT=OFF -DENABLE_UNZIP=OFF \
+    -DENABLE_OPENSSL=OFF -DENABLE_MD=OFF -DENABLE_LIBB2=OFF -DENABLE_LZ4=OFF -DENABLE_LZMA=OFF \
+    -DENABLE_ZSTD=OFF -DENABLE_ZLIB=OFF -DENABLE_BZip2=OFF -DENABLE_LIBXML2=OFF -DENABLE_EXPAT=OFF \
+    -DENABLE_PCREPOSIX=OFF -DENABLE_PCRE2POSIX=OFF
 build libjpeg-turbo -DENABLE_SHARED=OFF -DENABLE_STATIC=ON -DWITH_TURBOJPEG=ON -DCMAKE_ASM_NASM_COMPILER=nasm
 build brotli -DBROTLI_DISABLE_TESTS=ON
 build highway -DHWY_ENABLE_TESTS=OFF -DHWY_ENABLE_EXAMPLES=OFF -DHWY_ENABLE_CONTRIB=OFF
@@ -106,9 +115,9 @@ for pc in "$pcdir"/*.pc; do
 done
 for pc in "$pcdir"/*.pc; do mv "$pc.flat" "$pc"; done
 
-for lib in turbojpeg jxl jxl_threads heif unarr; do
+for lib in archive turbojpeg jxl jxl_threads heif unarr; do
     [[ $(lipo -archs "$prefix/lib/lib$lib.a") == "$arch" ]] \
         || { echo "error: lib$lib.a is not $arch only: $(lipo -archs "$prefix/lib/lib$lib.a")" >&2; exit 1; }
 done
 rm -rf "$src"
-echo "Decoders (libjpeg-turbo $jpeg_turbo_version, libjxl ${libjxl_commit:0:10}, libheif $libheif_version; macOS $min) installed in $prefix"
+echo "Decoders (libarchive $libarchive_version, libjpeg-turbo $jpeg_turbo_version, libjxl ${libjxl_commit:0:10}, libheif $libheif_version; macOS $min) installed in $prefix"

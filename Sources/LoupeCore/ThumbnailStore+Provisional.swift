@@ -84,7 +84,7 @@ extension ThumbnailStore {
     /// folder already synced under the mount table's key keeps it for the session: syncing it again under the
     /// resolved one would leave the first rows behind as a second folder in the catalog.
     public func knowLocation(of folder: URL, _ location: ThumbnailLocation) {
-        let dir = folder.appendingPathComponent("_").deletingLastPathComponent()
+        let dir = folder.appendingPathComponent("_", isDirectory: false).deletingLastPathComponent()
         guard locations[dir] == nil || shareLocated.contains(dir) else { return }
         if let open = folders[dir], !open.provisional { return }
         shareLocated.remove(dir)
@@ -99,6 +99,9 @@ extension ThumbnailStore {
         }
         folders[dir]?.location = location
         lookUpProvisional(dir, open.asked, location: location, fresh: true)
+        // The corrected folder key can expose annotations and masks that
+        // were missing when the tab opened under the provisional share key.
+        NotificationCenter.default.post(name:Self.personMasksReady,object:dir)
     }
 
     /// `url`'s location on a share from the mount table (`getfsstat` with `MNT_NOWAIT`, which asks no file system):

@@ -92,13 +92,14 @@ public struct PhotoMetadata: Equatable, Sendable, Codable {
             m.error = message
             return m
         }
-        guard FileManager.default.fileExists(atPath: url.path) else { return failed("File not found") }
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
         let source = PlaybackMedia.isFilesystemGIF(url) ? GIFPoster.read(url)?.source
             : CGImageSourceCreateWithURL(url as CFURL, options)
-        guard let source else { return failed("Not a readable image file") }
+        guard let source else {
+            return failed(FileManager.default.fileExists(atPath: url.path) ? "Not a readable image file" : "File not found")
+        }
         guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, options) as? [String: Any] else {
-            return failed("No image data in the file")
+            return failed(FileManager.default.fileExists(atPath: url.path) ? "No image data in the file" : "File not found")
         }
         let isPNG = CGImageSourceGetType(source) as String? == "public.png"
         let png = isPNG ? PNGText.readAll(url) : PNGText.Result()

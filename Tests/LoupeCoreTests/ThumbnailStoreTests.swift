@@ -242,8 +242,14 @@ final class Locked<T>: @unchecked Sendable {
         await store.setRequest(window: 1, visible, stamps: reader.stamps)
         #expect(reader.reads.isEmpty)
 
+        // Hold the visible read so scheduling can be checked independently of decode latency.
+        let gate = reader.hold(files[2])
+        defer { gate.open() }
         await store.setViewerActivity(.neighbours)
-        #expect(await eventually(.milliseconds(300)) { await store.status(files[2]) == .ready })
+        #expect(await store.jobs.values.map(\.url) == [files[2]])
+        #expect(await store.idleWake != nil)
+        gate.open()
+        #expect(await eventually { await store.status(files[2]) == .ready })
         #expect(reader.reads == [files[2]])
         await store.setViewerActivity(.current)
     }
@@ -575,6 +581,36 @@ final class Locked<T>: @unchecked Sendable {
         #expect(await eventually { await allReady(store, files) })
     }
 
+    @Test func pinnedRestoreMakesOnlyTheMissingJPEGAndReusesItsCatalogEntry() async throws {
+        let reader = ThumbReader()
+        let files = photos(2, in: reader)
+        let dir = tempDir()
+        defer { try? fm.removeItem(at: dir) }
+        let store = store(reader, dir: dir)
+
+        #expect(await store.restoredTabCover(files[0], folder: false, maxPixel: 202) == nil)
+        #expect(reader.reads.isEmpty)
+        #expect(await store.restoredTabCover(files[0], folder: false, maxPixel: 202, allowPinnedJPEGMiss: true) != nil)
+        #expect(reader.reads == [files[0]])
+
+        let reopened = self.store(reader, dir: dir)
+        #expect(await reopened.restoredTabCover(files[0], folder: false, maxPixel: 202) != nil)
+        #expect(reader.reads == [files[0]])
+    }
+
+    @Test func pinnedRestoreSkipsOversizedAndUnavailableJPEGs() async {
+        let reader = ThumbReader()
+        let large = URL(fileURLWithPath: "/photos/large.jpg", isDirectory: false)
+        let unavailable = URL(fileURLWithPath: "/photos/unavailable.jpg", isDirectory: false)
+        reader.add(large, Data(count: 8 * 1024 * 1024 + 1))
+        let store = store(reader, dir: nil)
+
+        for file in [large, unavailable] {
+            #expect(await store.restoredTabCover(file, folder: false, maxPixel: 202, allowPinnedJPEGMiss: true) == nil)
+        }
+        #expect(reader.reads.isEmpty)
+    }
+
     /// `thumbs-ahead = visible` (Home's request marked visible-only, `visible` the photos in view and the margin) and
     /// `off` (`visible` only those in view): only those are made, never the rest of the folder; the subtree walk the
     /// user started still runs, and another window's strip goes on outward.
@@ -671,6 +707,14 @@ final class Locked<T>: @unchecked Sendable {
             #expect(max(cell.width, cell.height) == 16)
             let image = try #require(await second.image(url))
             #expect(max(image.width, image.height) == 32)
+            let picture = await second.encodedCell(url, maxPixel: 16, stamp: again.stamp(of: url))
+            guard case .jpeg(let jpeg) = picture else {
+                Issue.record("The ready catalog cell should provide JPEG bytes")
+                continue
+            }
+            let encodedCell = try #require(ThumbnailMaker.decodeCell(jpeg, maxPixel: 32))
+            #expect(encodedCell.width == image.width && encodedCell.height == image.height)
+            #expect(await second.encodedCell(url, maxPixel: 16, stamp: FileStamp(modified: .distantPast, size: 0)) == nil)
         }
         try await Task.sleep(for: .milliseconds(30))
         #expect(again.reads.isEmpty)
@@ -1707,5 +1751,190 @@ final class Locked<T>: @unchecked Sendable {
         let after = try ThumbnailDatabase(directory: dir, thumbSize: 32).catalogedFiles()
         #expect(after.count == 2)
         #expect(Set(after.map(\.location.volume)) == ["net:link"])
+    }
+}
+
+extension ThumbnailStoreTests {
+    @Test func warmMasksOnFreshCatalogRows() async throws {
+        guard ProcessInfo.processInfo.environment["LOUPE_MASK_BENCH"] != nil else { return }
+        let reader = ThumbReader()
+        let store = store(reader,dir:tempDir(),thumbSize:384,commitDelay:.seconds(1))
+        let jpeg = TestJPEGs.gradient(width:480,height:320,progressive:false)
+        await store.enablePassiveLibrary(nil,cropQuality:true)
+        for i in 0..<4 {
+            let files = photos(12,folder:"/samples/mask-\(i)",in:reader)
+            for url in files { reader.add(url,jpeg) }
+            let start = ContinuousClock.now
+            await store.setRequest(window:0,request(files,current:6),stamps:reader.stamps)
+            let visible = [files[6],files[10]]
+            await store.prioritizeMasks(visible)
+            try #require(await eventually {
+                let states = await store.missingMaskStatus(visible)
+                return visible.allSatisfy { states[$0] == .empty }
+            })
+            print("WARM MASK",i,start.duration(to:.now))
+        }
+        await store.disablePassiveLibrary()
+    }
+
+    @Test func maskTimingOnNewFolder() async throws {
+        guard ProcessInfo.processInfo.environment["LOUPE_MASK_BENCH"] != nil else { return }
+        let reader = ThumbReader()
+        let store = store(reader,dir:tempDir(),thumbSize:384,commitDelay:.milliseconds(5))
+        let files = photos(24,folder:"/samples/new",in:reader)
+        let jpeg = TestJPEGs.gradient(width:480,height:320,progressive:false)
+        for file in files { reader.add(file,jpeg) }
+        await store.enablePassiveLibrary(nil,cropQuality:true)
+        let start = ContinuousClock.now
+        await store.setRequest(window:0,request(files,current:12),stamps:reader.stamps)
+        for count in [1,5,12,24] {
+            let ready = await eventually(.seconds(18)) {
+                let states = await store.missingMaskStatus(files)
+                return states.values.filter { $0 == .empty }.count >= count
+            }
+            print("MASK TIME",count,ready,start.duration(to:.now))
+            if !ready { break }
+        }
+        await store.disablePassiveLibrary()
+    }
+
+    @Test func coldMaskOnLastActivatedTab() async throws {
+        guard ProcessInfo.processInfo.environment["LOUPE_MASK_BENCH"] != nil else { return }
+        let reader = ThumbReader()
+        let store = store(reader,dir:tempDir(),thumbSize:384,commitDelay:.milliseconds(5))
+        let tabs = (0..<10).map { photos(4,folder:"/samples/\($0)",in:reader) }
+        let jpeg = TestJPEGs.gradient(width:480,height:320,progressive:false)
+        for file in tabs.flatMap({ $0 }) { reader.add(file,jpeg) }
+        await store.enablePassiveLibrary(nil,cropQuality:true)
+        let clock = ContinuousClock()
+        let start = clock.now
+        for (i,files) in tabs.enumerated() {
+            await store.setRequest(window:i,request(files,current:2),stamps:reader.stamps)
+        }
+        let active = tabs[9][2]
+        try #require(await eventually {
+            await store.missingMaskStatus([active])[active] == .empty
+        })
+        print("Cold active mask",start.duration(to:clock.now))
+        await store.disablePassiveLibrary()
+    }
+
+    private actor MaskTrace {
+        var starts = 0
+        var released = false
+        func release() { released = true }
+        func analyze() async -> Data {
+            starts += 1
+            let deadline = ContinuousClock.now + .seconds(5)
+            while !released && !Task.isCancelled && .now < deadline {
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            return Data()
+        }
+    }
+
+    @Test func priorityMaskSurvivesUnrelatedThumbnailStarts() async throws {
+        let reader = ThumbReader()
+        let files = photos(8, in: reader)
+        let store = store(reader, dir: tempDir())
+        let trace = MaskTrace()
+        func inject(_ s: isolated ThumbnailStore) {
+            s.passive.analyzeMask = { _ in await trace.analyze() }
+        }
+        await inject(store)
+        await store.enablePassiveLibrary(nil, cropQuality: true)
+        await store.setRequest(window: 1, request(files, visible: [0], visibleOnly: true), stamps: reader.stamps)
+        await store.prioritizeMasks([files[0]])
+        try #require(await eventually { await trace.starts == 1 })
+        for i in 4...7 {
+            await store.setRequest(window: 1, request(files, visible: [i], visibleOnly: true), stamps: reader.stamps)
+            try #require(await eventually { await store.status(files[i]) == .ready })
+        }
+        await trace.release()
+        try #require(await eventually { await store.missingMaskStatus([files[0]])[files[0]] == .empty })
+        #expect(await trace.starts == 1)
+        await store.disablePassiveLibrary()
+    }
+
+    @Test func changingStampDuringPriorityMaskDiscardsOldResult() async throws {
+        let reader = ThumbReader()
+        let files = photos(1, in: reader)
+        let store = store(reader, dir: tempDir())
+        let trace = MaskTrace()
+        func inject(_ s: isolated ThumbnailStore) {
+            s.passive.analyzeMask = { _ in await trace.analyze() }
+        }
+        await inject(store)
+        await store.enablePassiveLibrary(nil, cropQuality: true)
+        await store.setRequest(window: 1, request(files), stamps: reader.stamps)
+        try #require(await eventually { await trace.starts == 1 })
+        let old = reader.stamp(of: files[0])
+        reader.add(files[0], TestJPEGs.gradient(width: 240, height: 200))
+        try #require(reader.stamp(of: files[0]) != old)
+        await store.setRequest(window: 1, request(files), stamps: reader.stamps)
+        try #require(await eventually { await trace.starts == 2 })
+        #expect(await store.missingMaskStatus(files)[files[0]] == .waiting)
+        await trace.release()
+        try #require(await eventually { await store.missingMaskStatus(files)[files[0]] == .empty })
+        await store.disablePassiveLibrary()
+    }
+
+    @Test func homeFocusTracksViewportAndDropsViewerForecast() async throws {
+        let reader = ThumbReader()
+        let files = photos(12, in: reader)
+        let store = store(reader, dir: tempDir())
+        await store.enablePassiveLibrary({ _ in [] }, providers: ["motion"],
+            priority: PriorityPreview(provider: "motion", classify: { _ in [] }), cropQuality: true)
+        let home = request(files, current: 6, visible: [6,7,8], home: true, visibleOnly: true)
+        await store.setRequest(window: 1, home, stamps: reader.stamps)
+        try #require(await eventually { await allReady(store, Array(files[6...8])) })
+        #expect(Set(reader.reads) == Set(files[6...8]))
+        await store.pausePassiveLibrary(true)
+        var empty = home
+        empty.visible = []
+        await store.setRequest(window: 1, empty, stamps: reader.stamps)
+        #expect(await store.passive.focus.isEmpty)
+        await store.setRequest(window: 1, request(files, current: 6, visibleOnly: true), stamps: reader.stamps)
+        #expect(await store.passive.focus.map(\.position) == [6,7,5,8,4])
+        #expect(await Self.maskOrder(store).count == 5)
+        await store.setRequest(window: 2, request(files, current: 2, visibleOnly: true), stamps: reader.stamps)
+        await store.prioritizeContext(window: 2, masks: [files[1]], previews: [files[0]])
+        await store.prioritizeContext(window: 1, masks: [files[5]], previews: [files[4]])
+        #expect(await Self.maskOrder(store) == [files[1]])
+        #expect(await store.passive.focus.map(\.url) == [files[0]])
+        await store.setRequest(window: 2, empty, stamps: reader.stamps)
+        await store.prioritizeMasks([files[5]])
+        await store.prioritizeContextPreviews([files[5]])
+        #expect(await Self.maskOrder(store).isEmpty)
+        #expect(await store.passive.focus.isEmpty)
+        await store.disablePassiveLibrary()
+    }
+
+    @Test func maskQueueFollowsCurrentTabAndSkipsCompletedNegativeResults() async throws {
+        let reader = ThumbReader()
+        let files = photos(8,in:reader)
+        let store = store(reader,dir:tempDir(),commitDelay:.milliseconds(5))
+        await store.setRequest(window:1,request(files,current:5),stamps:reader.stamps)
+        try #require(await eventually { await settled(store,files) })
+        await store.pausePassiveLibrary(true)
+        await store.enablePassiveLibrary(nil,cropQuality:true)
+        #expect(await Self.maskOrder(store) == [5,6,4,7,3].map { files[$0] })
+        try await Self.recordEmptyMask(store,files[2])
+        await store.prioritizeMasks([files[3],files[2],files[4],files[3]])
+        #expect(await Self.maskOrder(store) == [files[3],files[4]])
+        let states = await store.missingMaskStatus([files[2],files[3]])
+        #expect(states[files[2]] == .empty)
+        #expect(states[files[3]] == .waiting)
+        await store.disablePassiveLibrary()
+        #expect(await Self.maskOrder(store).isEmpty)
+    }
+
+    private static func maskOrder(_ store:isolated ThumbnailStore) -> [URL] { store.passive.maskQueue }
+    private static func recordEmptyMask(_ store:isolated ThumbnailStore,_ url:URL) throws {
+        let id = try #require(store.ids[url])
+        let database = store.database()
+        let db = try #require(database)
+        try db.subjectIndex.db.run("INSERT OR REPLACE INTO foreground_maps(file_id,bits) VALUES(?,?)",
+                                    [.int(id),.blob(ForegroundMap.stored(Data()))])
     }
 }

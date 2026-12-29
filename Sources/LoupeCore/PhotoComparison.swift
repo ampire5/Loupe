@@ -4,9 +4,15 @@ import Foundation
 /// Two fixed viewports. Linked movement is measured in screen pixels, so it also
 /// works after the user aligns a detail in differently cropped photos.
 public struct PhotoComparison: Sendable {
-    public enum Side: CaseIterable, Sendable {
+    public enum Side: CaseIterable, Hashable, Sendable {
         case left, right
         public var other: Side { self == .left ? .right : .left }
+    }
+
+    public enum ZoomPreset: Sendable {
+        case fit, actualSize
+
+        var mode: ZoomMode { self == .fit ? .fit : .actual(1) }
     }
 
     private var left: ViewTransform
@@ -15,6 +21,7 @@ public struct PhotoComparison: Sendable {
     private var rightAvailable: Bool
     public var bothAvailable: Bool { leftAvailable && rightAvailable }
     private var initiallyFitted = true
+    private var actualPresets: Set<Side> = []
     public var isLinked: Bool {
         didSet { if isLinked != oldValue { initiallyFitted = false } }
     }
@@ -48,12 +55,26 @@ public struct PhotoComparison: Sendable {
             guard let size, size != self[side].imageSize else { continue }
             let previous = self[side]
             self[side] = ViewTransform(imageSize: size, viewSize: previous.viewSize, fitUpscale: previous.fitUpscale)
+            actualPresets.remove(side)
             sizeChanged = true
         }
         if bothAvailable && initiallyFitted && (!wasReady || sizeChanged) { fit() }
     }
 
-    private func isAvailable(_ side: Side) -> Bool { side == .left ? leftAvailable : rightAvailable }
+    public func isAvailable(_ side: Side) -> Bool { side == .left ? leftAvailable : rightAvailable }
+
+    /// An explicit retry should leave the currently visible photo where it is when the other photo recovers.
+    public mutating func preserveFramingOnArrival() { initiallyFitted = false }
+
+    public mutating func setZoomPreset(_ preset: ZoomPreset, from side: Side) {
+        guard isAvailable(side) else { return }
+        self[side] = self[side].withMode(preset.mode)
+        if isLinked { self[side.other] = self[side.other].withMode(preset.mode) }
+        let sides: Set<Side> = isLinked ? [.left, .right] : [side]
+        if preset == .actualSize { actualPresets.formUnion(sides) }
+        else { actualPresets.subtract(sides) }
+        initiallyFitted = false
+    }
 
     public enum MatchScaleLimit: Sendable {
         case missingPhoto, differentProportions, zoomLimit
@@ -72,6 +93,7 @@ public struct PhotoComparison: Sendable {
         guard canMatchScale(from: side) else { return }
         let other = side.other
         self[other] = self[other].zoomed(toScale: matchedScale(from: side), anchor: viewportCenter(other))
+        actualPresets.remove(other)
         initiallyFitted = false
     }
 
@@ -84,11 +106,10 @@ public struct PhotoComparison: Sendable {
             if bothAvailable { fit() }
             return
         }
-        let factor = bothAvailable && isLinked ? sharedZoomFactor(1, leftScale: leftScale, rightScale: rightScale) : 1
-        left.mode = .actual(leftScale * factor)
-        right.mode = .actual(rightScale * factor)
-        left = left.clamped
-        right = right.clamped
+        let canResizeTogether = bothAvailable && isLinked && actualPresets.isEmpty && left.mode != .fit && right.mode != .fit
+        let factor = canResizeTogether ? sharedZoomFactor(1, leftScale: leftScale, rightScale: rightScale) : 1
+        if left.mode != .fit { left = left.withMode(.actual(leftScale * factor)).clamped }
+        if right.mode != .fit { right = right.withMode(.actual(rightScale * factor)).clamped }
     }
 
     public mutating func pan(from side: Side, by delta: CGVector) {
@@ -125,12 +146,14 @@ public struct PhotoComparison: Sendable {
             : min(max(multiplier, lower), upper)
         guard factor != 1 else { return }
         self[side] = source.zoomed(toScale: source.scale * factor, anchor: anchor)
+        actualPresets.remove(side)
         if !bothAvailable { isLinked = false }
         if isLinked {
             let fromCenter = viewportCenter(side), toCenter = viewportCenter(other)
             let corresponding = CGPoint(x: anchor.x - fromCenter.x + toCenter.x,
                                         y: anchor.y - fromCenter.y + toCenter.y)
             self[other] = target.zoomed(toScale: target.scale * factor, anchor: corresponding)
+            actualPresets.remove(other)
         }
         initiallyFitted = false
     }

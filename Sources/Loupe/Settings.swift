@@ -19,23 +19,25 @@ extension Notification.Name {
 
 /// The app's current `Config` and input layout (`input.conf`), and the Zoom and Scaling menus that edit the config. The
 /// files are read at launch and again whenever the app becomes active, so an edit made in a text editor takes effect on
-/// switching back; a menu toggle re-reads the file first, then rewrites only its own key
+/// switching back. Edits are visible before persistence and merge only their own keys into the latest file
 /// (`ConfigText`), so hand-added stops and comments survive. Warnings go to stderr and,
 /// with `config-warnings`, into every window (`ConfigWarningsOverlay`).
 @MainActor final class Settings: NSObject, NSMenuItemValidation, NSMenuDelegate {
     static let shared = Settings()
-    /// Native key checks use an isolated suite for the remembered grain choice.
-    static let grainPreferences: UserDefaults = {
+    static let transitionMemory = "photoTransition.lastEnabledMode"
+    /// Native key checks use an isolated suite for remembered effects.
+    static let effectPreferences: UserDefaults = {
         if let suite = ProcessInfo.processInfo.environment["LOUPE_GRAIN_PREFERENCES_SUITE"],
            let preferences = UserDefaults(suiteName: suite) { return preferences }
         return .standard
     }()
     /// Benchmarks isolate remembered detector choices from the user's application preferences.
-    static let detectorPreferences: UserDefaults = {
+    static let detectorPreferences = detectorStore()
+    nonisolated static func detectorStore() -> UserDefaults {
         if let suite = ProcessInfo.processInfo.environment["LOUPE_DETECTOR_PREFERENCES_SUITE"],
            let preferences = UserDefaults(suiteName: suite) { return preferences }
         return .standard
-    }()
+    }
 
     private(set) var config = Config()
     /// The settings window's store, told which keys a reload changed; nil until the window is first opened.
@@ -70,14 +72,49 @@ extension Notification.Name {
     /// Every window's strip, told the strip keys on every reload.
     private let strips = NSHashTable<StripController>.weakObjects()
     /// `loupe.conf` (`Config.fileURL`, which `LOUPE_CONFIG_DIR` moves).
-    let fileURL = Config.fileURL
+    let fileURL: URL
     /// `input.conf`, next to loupe.conf (so `LOUPE_CONFIG_DIR` moves both).
     var inputFileURL: URL { fileURL.deletingLastPathComponent().appendingPathComponent(InputConf.fileName) }
     /// The effective keyboard and mouse layout: the built-in one with `input.conf` on top, made again on every reload.
     /// The viewer's keys, the menus' key equivalents and the cheat sheet read it.
     private(set) var inputMap = InputMap.standard
+    private(set) var inputText: String?
+    private let fileQueue = DispatchQueue(label: "local.loupe.settings.files", qos: .utility)
+    private let readSnapshot: @Sendable (URL, SettingsFileSnapshot.DetectorPreferences) -> SettingsFileSnapshot
+    typealias ConfigWriter = @Sendable ([String: SettingsConfigEdit], URL, Config) throws -> SettingsConfigFile.Document
+    private let writeConfig: ConfigWriter
+    private let detectorDefaults: UserDefaults
+    private var acceptedSnapshot = SettingsFileSnapshot.empty
+    private var snapshotRevision: UInt64 = 0
+    /// One worker operation at a time, with pending config edits coalesced by key.
+    private var reloadTask: Task<Void, Never>?
+    private var reloadRequested = false
+    private var reading = false
+    private var fileRevision: UInt64 = 0
+    private var acceptsFileChanges = true
+    private var pendingWrites = WriteBatch()
+    private var activeWrites: [String: SettingsConfigEdit] = [:]
+    private var temporaryValues: [String: String] = [:]
+    private var failedQuitEdits: [String: SettingsConfigEdit] = [:]
+    private var quitWriteError: Error?
+    var configWriteFailed: (([String], Error) -> Void)?
+
+    enum SaveResult: Equatable { case saved, failed, superseded }
+    private struct SaveReceipt {
+        let values: [String: String]
+        let finish: (SaveResult) -> Void
+    }
+
+    private struct WriteBatch {
+        var edits: [String: SettingsConfigEdit] = [:]
+        var receipts: [[String]: SaveReceipt] = [:]
+    }
     /// The `app-icon` last put in the Dock; nil until the first reload (the bundle's icon is showing).
     private var appliedIcon: String?
+    private var resolvedIconChoice: IconChoice?
+    private var iconCompilation: Task<Void, Never>?
+    private var pendingIconPackage: (choice: String, url: URL, revision: UInt64)?
+    private var iconRevision: UInt64 = 0
     /// The files' problems as of the last reload (what `Config.parse` reported, then `InputConf.parse`), for the
     /// windows' overlay; it is also what was last printed, so re-reading unchanged files on every activation stays
     /// quiet.
@@ -86,18 +123,35 @@ extension Notification.Name {
     /// `P`'s value of `pan-indicators` for this session, in every window, over loupe.conf's (M4b spec §5.4); nil:
     /// loupe.conf's. A reload keeps it; `⇧P` saves it and clears it.
     private(set) var panIndicatorsOverride: PanIndicatorMode?
+    private var panIndicatorsRevision: UInt64 = 0
     /// What the windows draw the pan indicators with.
     var panIndicators: PanIndicatorMode { panIndicatorsOverride ?? config.panIndicators }
 
     /// The checkbox stops, by menu item tag.
     private static let menuStops: [ZoomStop] = [.fitWidth, .fitHeight, .percent(100)]
 
+    init(fileURL: URL = Config.fileURL,
+         detectorDefaults: UserDefaults? = nil,
+         writeConfig: @escaping ConfigWriter = SettingsConfigFile.write,
+         readSnapshot: @escaping @Sendable (URL, SettingsFileSnapshot.DetectorPreferences) -> SettingsFileSnapshot
+            = SettingsFileSnapshot.read) {
+        self.fileURL = fileURL
+        self.detectorDefaults = detectorDefaults ?? Self.detectorPreferences
+        self.readSnapshot = readSnapshot
+        self.writeConfig = writeConfig
+        super.init()
+    }
+
     /// The file worker has already read/resolved this setup. Updating profiles needs no synchronous file I/O.
     func adoptDetectorProfiles(_ setup: DetectorSetup) {
+        if reloadTask != nil { reloadInBackground() }
         let previous = config
         var updated = setup
         updated.model = config.detectorSetup.model
         updated.installed = config.detectorSetup.installed
+        acceptedSnapshot.document.config.detectorSetup = updated
+        acceptedSnapshot.defaults.detectorSetup = updated
+        snapshotRevision &+= 1
         config.detectorSetup = updated
         SubjectFraming.detector = DetectorFraming(updated)
         settingsStore?.configDidReload(from: previous)
@@ -107,62 +161,252 @@ extension Notification.Name {
     /// `pushToStrips: false` is for a caller that is about to change the config and pushes the result itself;
     /// `applyingIcon: false` (the launch) leaves the Dock icon to a later `applyAppIcon`.
     func reload(pushToStrips: Bool = true, applyingIcon: Bool = true) {
-        var (detector, detectorWarnings) = DetectorSetup.load(from: DetectorSetup.fileURL)
-        if let selected = Self.detectorPreferences.string(forKey: DetectorModelCatalog.selectionKey) {
-            let url = URL(fileURLWithPath: selected)
-            if DetectorModelCatalog.installed(url) { detector.model = selected; detector.installed = true }
-            else { detectorWarnings.append("Selected detector model is unavailable; using configured model") }
+        fileRevision &+= 1
+        reloadRequested = false
+        apply(readSnapshot(fileURL, detectorPreferences), pushToStrips: pushToStrips, applyingIcon: applyingIcon)
+    }
+
+    /// Re-read all three files without waiting on the main thread. An older read is never applied after a newer
+    /// request or a foreground change that already loaded current settings.
+    func reloadInBackground() {
+        guard acceptsFileChanges else { return }
+        fileRevision &+= 1
+        reloadRequested = true
+        startFileWork()
+    }
+
+    private func startFileWork() {
+        guard reloadTask == nil else { return }
+        reloadTask = Task {
+            while reloadRequested || !pendingWrites.edits.isEmpty {
+                if !pendingWrites.edits.isEmpty {
+                    let batch = pendingWrites
+                    pendingWrites = WriteBatch()
+                    activeWrites = batch.edits
+                    await persist(batch)
+                    continue
+                }
+                reloadRequested = false
+                reading = true
+                let revision = fileRevision
+                let url = fileURL, preferences = detectorPreferences, read = readSnapshot
+                let previousIcon = appliedIcon
+                let (snapshot, icon) = await performFileWork {
+                    let snapshot = read(url, preferences)
+                    let choice = snapshot.config.appIcon
+                    let icon = choice == previousIcon ? nil : Self.prepareIcon(choice, restoringBundle: previousIcon != nil)
+                    return (snapshot, icon)
+                }
+                reading = false
+                guard revision == fileRevision else { continue }
+                // A tab can remember a detector choice without reloading loupe.conf, and launch can set the
+                // initial Dock icon while the file read is in flight.
+                guard preferences == detectorPreferences,
+                      previousIcon == appliedIcon || snapshot.config.appIcon == appliedIcon else {
+                    reloadRequested = true
+                    continue
+                }
+                apply(snapshot, pushToStrips: true, applyingIcon: false, preparedIcon: icon)
+            }
+            reloadTask = nil
         }
-        var defaults = Config()
-        defaults.detectorSetup = detector
-        defaults.detector = detector.on
-        defaults.detectorMode = detector.mode
-        let lastProfile = Self.detectorPreferences.dictionary(forKey: ZoomKeys.lastProfileKey) as? [String: String]
-        for (key, value) in ZoomKeys.recalledProfile(lastProfile, setup: detector) { _ = defaults.set(key, value) }
-        // Explicit saved Smart defaults in loupe.conf override detector.conf's starting profile.
-        let (loaded, fileWarnings) = Config.load(from: fileURL, defaults: defaults)
-        var configWarnings = fileWarnings
-        configWarnings += detectorWarnings
-        SubjectFraming.detector = DetectorFraming(detector)
+    }
+
+    func waitForFileWork() async {
+        await reloadTask?.value
+    }
+
+    /// The binding editor has already written this text. Update the active shortcuts in the same action.
+    func adoptInputText(_ text: String) {
+        fileRevision &+= 1
+        if reading { reloadRequested = true }
+        let parsed = InputConf.parse(text)
+        inputMap = InputMap(lines: parsed.lines)
+        inputText = text
+        acceptedSnapshot.inputMap = inputMap
+        acceptedSnapshot.inputText = text
+        acceptedSnapshot.inputWarnings = parsed.warnings
+        applyFileConfig(from: config, pushToStrips: true)
+    }
+
+    /// The caller commits the Settings window's active draft first. Quit waits for queued edits to reach disk.
+    func stopFileWorkForQuit() -> Task<Void, Never>? {
+        acceptsFileChanges = false
+        reloadRequested = false
+        fileRevision &+= 1
+        quitWriteError = nil
+        pendingWrites.edits.merge(failedQuitEdits) { current, _ in current }
+        failedQuitEdits.removeAll()
+        if !pendingWrites.edits.isEmpty { startFileWork() }
+        return activeWrites.isEmpty && pendingWrites.edits.isEmpty ? nil : reloadTask
+    }
+
+    /// Failed quit writes stay available while AppKit waits for the user's retry or discard decision.
+    func quitWriteFailure() -> (keys: [String], error: Error)? {
+        guard let quitWriteError, !failedQuitEdits.isEmpty else { return nil }
+        return (failedQuitEdits.keys.sorted(), quitWriteError)
+    }
+
+    private func performFileWork<T: Sendable>(_ work: @Sendable @escaping () -> T) async -> T {
+        await withCheckedContinuation { completion in
+            fileQueue.async { completion.resume(returning: work()) }
+        }
+    }
+
+    private var detectorPreferences: SettingsFileSnapshot.DetectorPreferences {
+        .init(selectedModel: detectorDefaults.string(forKey: DetectorModelCatalog.selectionKey),
+              lastProfile: detectorDefaults.dictionary(forKey: ZoomKeys.lastProfileKey) as? [String: String])
+    }
+
+    private func apply(_ snapshot: SettingsFileSnapshot, pushToStrips: Bool, applyingIcon: Bool,
+                       preparedIcon: PreparedIcon? = nil) {
+        acceptedSnapshot = snapshot
+        snapshotRevision &+= 1
+        temporaryValues.removeAll()
+        let stateUpdate = SettingsIOTiming()
+        SubjectFraming.detector = DetectorFraming(snapshot.config.detectorSetup)
         let previous = config
-        config = loaded
-        GrainToggle.remember(config.grain, preferences: Self.grainPreferences)
-        if config.deband != .off, Self.grainPreferences.string(forKey: "deband.lastEnabledMode") != config.deband.rawValue {
-            Self.grainPreferences.set(config.deband.rawValue, forKey: "deband.lastEnabledMode")
-        }
-        let (lines, inputWarnings) = Self.loadInput(from: inputFileURL)
-        inputMap = InputMap(lines: lines)
-        let found = configWarnings + HardwareAdvice.warnings(for: loaded, on: .current) + inputWarnings
+        config = liveFileConfig()
+        inputMap = snapshot.inputMap
+        inputText = snapshot.inputText
+        rememberEffects()
+        stateUpdate.finish("config-state")
+        applyFileConfig(from: previous, pushToStrips: pushToStrips, applyingIcon: applyingIcon,
+                        preparedIcon: preparedIcon)
+        SettingsPanel.inputFileDidReload(snapshot.inputText, from: inputFileURL)
+    }
+
+    private func applyFileConfig(from previous: Config, pushToStrips: Bool, applyingIcon: Bool = false,
+                                 preparedIcon: PreparedIcon? = nil) {
+        let apply = SettingsIOTiming()
+        let found = acceptedSnapshot.warnings
         if found != warnings {
-            for w in found { FileHandle.standardError.write(Data("loupe: \(w)\n".utf8)) }
             warnings = found
+            if !found.isEmpty {
+                fileQueue.async {
+                    for warning in found { FileHandle.standardError.write(Data("loupe: \(warning)\n".utf8)) }
+                }
+            }
         }
         pushLimits()
         pyramidFilter?.set(config.pyramidFilter)
         JXLSetting.shared.options = JXLOptions(config: config)
         pushThumbnailSettings()
         applyAppearance()
-        if applyingIcon { applyAppIcon() }
+        if let preparedIcon { applyAppIcon(preparedIcon, choice: config.appIcon) }
+        else if applyingIcon { applyAppIcon() }
+        apply.finish("config-apply")
+        let notify = SettingsIOTiming()
         if pushToStrips { pushToAllStrips() }
         settingsStore?.configDidReload(from: previous)
+        notify.finish("config-notify")
     }
 
-    /// `input.conf`'s lines and problems; a missing file is the built-in layout, not an error, and one that cannot be
-    /// read is reported (like loupe.conf in `Config.load`).
-    private static func loadInput(from url: URL) -> (lines: [InputLine], warnings: [String]) {
-        guard FileManager.default.fileExists(atPath: url.path) else { return ([], []) }
-        do {
-            return InputConf.parse(try String(contentsOf: url, encoding: .utf8))
-        } catch {
-            return ([], ["\(url.path): \(error.localizedDescription)"])
+    private func liveFileConfig() -> Config {
+        var next = acceptedSnapshot.config
+        for (key, value) in temporaryValues { _ = next.set(key, value) }
+        for edits in [activeWrites, pendingWrites.edits] {
+            for (key, edit) in edits where edit.preview {
+                edit.apply(key: key, to: &next, defaults: acceptedSnapshot.defaults)
+            }
+        }
+        return next
+    }
+
+    private func publishFileChanges(preparedIcon: PreparedIcon? = nil) {
+        let previous = config
+        config = liveFileConfig()
+        applyFileConfig(from: previous, pushToStrips: config != previous || warnings != acceptedSnapshot.warnings,
+                        preparedIcon: preparedIcon)
+    }
+
+    private func persist(_ batch: WriteBatch) async {
+        var revision = snapshotRevision
+        let defaults = acceptedSnapshot.defaults
+        let url = fileURL, write = writeConfig
+        let oldIcon = appliedIcon
+        let edits = batch.edits
+        let requestedIcon = edits["app-icon"]
+        let (result, hardware, icon) = await performFileWork {
+            do {
+                let document = try write(edits, url, defaults)
+                let choice = document.config.appIcon
+                let icon = choice == oldIcon ? nil : Self.prepareIcon(choice, restoringBundle: oldIcon != nil)
+                return (Result<SettingsConfigFile.Document, Error>.success(document),
+                        HardwareAdvice.warnings(for: document.config, on: .current), icon)
+            } catch {
+                let icon: PreparedIcon?
+                if let requestedIcon, requestedIcon.keepOnFailure, case .value(let choice) = requestedIcon.replacement {
+                    icon = Self.prepareIcon(choice, restoringBundle: oldIcon != nil)
+                } else {
+                    icon = nil
+                }
+                return (.failure(error), [], icon)
+            }
+        }
+        switch result {
+        case .success(let document):
+            var publication = (document, hardware, icon)
+            // Profile editor commits can update the detector defaults during the write. Parse against their latest
+            // state before telling a caller it can clear its folder or session override.
+            while revision != snapshotRevision {
+                revision = snapshotRevision
+                let defaults = acceptedSnapshot.defaults, oldIcon = appliedIcon
+                publication = await performFileWork {
+                    let (config, warnings) = Config.load(from: url, defaults: defaults)
+                    let choice = config.appIcon
+                    let icon = choice == oldIcon ? nil : Self.prepareIcon(choice, restoringBundle: oldIcon != nil)
+                    return (.init(config: config, warnings: warnings),
+                            HardwareAdvice.warnings(for: config, on: .current), icon)
+                }
+            }
+            activeWrites = [:]
+            temporaryValues.removeAll()
+            acceptedSnapshot.document = publication.0
+            acceptedSnapshot.hardwareWarnings = publication.1
+            publishFileChanges(preparedIcon: publication.2)
+            for receipt in batch.receipts.values {
+                let current = receipt.values.allSatisfy { key, value in
+                    pendingWrites.edits[key] == nil && config.text(forKey: key) == value
+                }
+                receipt.finish(current ? .saved : .superseded)
+            }
+        case .failure(let error):
+            activeWrites = [:]
+            if !acceptsFileChanges {
+                quitWriteError = error
+                for (key, edit) in batch.edits where pendingWrites.edits[key] == nil {
+                    failedQuitEdits[key] = edit
+                }
+            }
+            var unsaved = acceptedSnapshot.config
+            for (key, edit) in batch.edits where edit.keepOnFailure {
+                edit.apply(key: key, to: &unsaved, defaults: acceptedSnapshot.defaults)
+                temporaryValues[key] = unsaved.text(forKey: key)
+            }
+            publishFileChanges(preparedIcon: icon)
+            let keys = batch.edits.keys.sorted()
+            fileQueue.async {
+                FileHandle.standardError.write(Data("loupe: could not save \(url.path): \(error.localizedDescription)\n".utf8))
+            }
+            let reportedByReceipt = Set(batch.receipts.values.flatMap { $0.values.keys })
+            if keys.contains(where: { !reportedByReceipt.contains($0) }) { configWriteFailed?(keys, error) }
+            for receipt in batch.receipts.values { receipt.finish(.failed) }
+        }
+    }
+
+    private func rememberEffects() {
+        if config.photoTransition != .off, Self.effectPreferences.string(forKey: Self.transitionMemory) != config.photoTransition.rawValue {
+            Self.effectPreferences.set(config.photoTransition.rawValue, forKey: Self.transitionMemory)
+        }
+        GrainToggle.remember(config.grain, preferences: Self.effectPreferences)
+        if config.deband != .off, Self.effectPreferences.string(forKey: "deband.lastEnabledMode") != config.deband.rawValue {
+            Self.effectPreferences.set(config.deband.rawValue, forKey: "deband.lastEnabledMode")
         }
     }
 
     private func pushToAllStrips() {
-        GrainToggle.remember(config.grain, preferences: Self.grainPreferences)
-        if config.deband != .off, Self.grainPreferences.string(forKey: "deband.lastEnabledMode") != config.deband.rawValue {
-            Self.grainPreferences.set(config.deband.rawValue, forKey: "deband.lastEnabledMode")
-        }
+        rememberEffects()
         for strip in strips.allObjects { strip.apply(config) }
         NotificationCenter.default.post(name: .settingsChanged, object: nil)
     }
@@ -190,32 +434,83 @@ extension Notification.Name {
     func applyAppIcon() {
         let choice = config.appIcon
         guard choice != appliedIcon else { return }
-        let previous = appliedIcon
-        appliedIcon = choice
-        if let url = Self.appIconURL(choice), let image = NSImage(contentsOf: url) {
-            NSApp.applicationIconImage = image
-            return
+        applyAppIcon(Self.prepareIcon(choice, restoringBundle: appliedIcon != nil), choice: choice)
+    }
+
+    private enum PreparedIcon: Sendable {
+        case file(URL, Data)
+        case package(URL)
+        case bundle(URL?, Data?)
+        case missing
+    }
+
+    private nonisolated static func prepareIcon(_ choice: String, restoringBundle: Bool) -> PreparedIcon {
+        let timing = SettingsIOTiming()
+        defer { timing.finish("app-icon-read") }
+        if let url = appIconURL(choice), let data = try? Data(contentsOf: url), NSImage(data: data) != nil {
+            return .file(url, data)
         }
-        // Your own .icon not compiled yet: compiled now, set when done if it is still the choice.
-        if let package = Self.iconPackage(choice) {
-            Task { @MainActor in
-                guard let url = await IconPackage.compile(package), self.config.appIcon == choice,
-                      let image = NSImage(contentsOf: url) else { return }
-                NSApp.applicationIconImage = image
-            }
-            return
-        }
-        guard choice == AppIcon.bundle else {
-            FileHandle.standardError.write(Data("loupe: app-icon=\(choice): no such picture (looked in \(Self.userIcons.path) and the app bundle)\n".utf8))
-            return
-        }
+        if let package = iconPackage(choice) { return .package(package) }
+        guard choice == AppIcon.bundle else { return .missing }
+        let url = Bundle.main.url(forResource: "AppIcon", withExtension: "icns")
         // At launch the bundle's icon is already showing. Setting nil does not bring it back on macOS 26 (the Dock
         // keeps the alternate), so the bundle's icon is set explicitly, at 512 pt: NSWorkspace's image is 32 pt,
         // which the Dock and Cmd-Tab got as a pixelated bitmap.
-        if previous != nil {
-            let icon = NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath)
-            icon.size = NSSize(width: 512, height: 512)
-            NSApp.applicationIconImage = icon
+        guard restoringBundle else { return .bundle(url, nil) }
+        if let url, let data = try? Data(contentsOf: url) { return .bundle(url, data) }
+        let icon = NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath)
+        icon.size = NSSize(width: 512, height: 512)
+        return .bundle(nil, icon.tiffRepresentation)
+    }
+
+    private func applyAppIcon(_ prepared: PreparedIcon, choice: String) {
+        guard choice != appliedIcon else { return }
+        appliedIcon = choice
+        iconRevision &+= 1
+        pendingIconPackage = nil
+        switch prepared {
+        case .file(let url, let data):
+            resolvedIconChoice = IconChoice(word: choice, file: url)
+            setDockIcon(data)
+        case .bundle(let url, let data):
+            resolvedIconChoice = IconChoice(word: choice, file: url)
+            if let data { setDockIcon(data) }
+        case .package(let url):
+            resolvedIconChoice = IconChoice(word: choice)
+            compileAppIcon(choice, at: url)
+        case .missing:
+            resolvedIconChoice = IconChoice(word: choice)
+            fileQueue.async {
+                FileHandle.standardError.write(Data("loupe: app-icon=\(choice): no such picture (looked in \(Self.userIcons.path) and the app bundle)\n".utf8))
+            }
+        }
+    }
+
+    private func setDockIcon(_ data: Data) {
+        let decode = SettingsIOTiming()
+        let image = NSImage(data: data)
+        decode.finish("app-icon-construct")
+        guard let image else { return }
+        let update = SettingsIOTiming()
+        NSApp.applicationIconImage = image
+        update.finish("app-icon-appkit")
+    }
+
+    private func compileAppIcon(_ choice: String, at url: URL) {
+        pendingIconPackage = (choice, url, iconRevision)
+        guard iconCompilation == nil else { return }
+        iconCompilation = Task {
+            while let next = pendingIconPackage {
+                pendingIconPackage = nil
+                let compiled = await Task.detached(priority: .utility) { await IconPackage.compile(next.url) }.value
+                guard let compiled, iconRevision == next.revision, config.appIcon == next.choice else { continue }
+                let data = await performFileWork { try? Data(contentsOf: compiled) }
+                guard let data, iconRevision == next.revision, config.appIcon == next.choice,
+                      let image = NSImage(data: data) else { continue }
+                resolvedIconChoice = IconChoice(word: next.choice, file: compiled)
+                NSApp.applicationIconImage = image
+            }
+            iconCompilation = nil
         }
     }
 
@@ -230,11 +525,11 @@ extension Notification.Name {
     @objc func showIconPicker(_ sender: Any?) { iconPicker.show() }
 
     /// Where your own `app-icon` pictures go: ~/.config/loupe/icons/<name>.icns, .png or .icon (Icon Composer).
-    static var userIcons: URL { Config.directory.appendingPathComponent("icons", isDirectory: true) }
+    nonisolated static var userIcons: URL { Config.directory.appendingPathComponent("icons", isDirectory: true) }
 
     /// The file for an `app-icon` value: the path itself, else the user's picture of that name, else the bundled one.
     /// A `.icon` package gives its compiled .icns, nil until it is compiled (`iconPackage`, `IconPackage.compile`).
-    static func appIconURL(_ value: String) -> URL? {
+    nonisolated static func appIconURL(_ value: String) -> URL? {
         let files = FileManager.default
         if let package = iconPackage(value) { return IconPackage.compiled(package) }
         if AppIcon.isPath(value) {
@@ -250,7 +545,7 @@ extension Notification.Name {
 
     /// The Icon Composer package an `app-icon` value names: a path to a `.icon`, or ~/.config/loupe/icons/<name>.icon
     /// when there is no <name>.icns or .png (those go first, as before).
-    static func iconPackage(_ value: String) -> URL? {
+    nonisolated static func iconPackage(_ value: String) -> URL? {
         if AppIcon.isPath(value) {
             let url = URL(fileURLWithPath: (value as NSString).expandingTildeInPath)
             return IconPackage.isPackage(url) ? url : nil
@@ -304,7 +599,8 @@ extension Notification.Name {
     /// One `app-icon` value's picture, for the settings row: its file only, without reading the folder and its packs
     /// as `appIconChoices` does (~900 files: 20–25 ms of the main thread on an M4 Max).
     static func appIconChoice(_ value: String) -> IconChoice {
-        IconChoice(word: value, file: iconFile(value))
+        if let cached = shared.resolvedIconChoice, cached.word == value { return cached }
+        return IconChoice(word: value, file: iconFile(value))
     }
 
     /// The picture file of an `app-icon` value: its file (`appIconURL`), or for `owl` the bundle's own icon. An Icon
@@ -375,7 +671,6 @@ extension Notification.Name {
                              keyEquivalent: "")
         menu.addItem(off)
         menu.addItem(.viewerKey("Save Size for This Mode", .saveDetectorSize))
-        menu.addItem(.viewerKey("Next Target", .nextTarget))
         for (title, selector, key, advance) in [
             ("Confirm Comfortable Detail View", #selector(ViewerWindowController.saveDetailCrop(_:)), "1", false),
             ("Confirm Overview Composition", #selector(ViewerWindowController.saveOverviewCrop(_:)), "2", false),
@@ -554,7 +849,17 @@ extension Notification.Name {
         if menu is ZoomTopMenu {
             // The main window's folder value over loupe.conf's, like the Colour menu.
             let effective = viewer?.effectiveConfig ?? config
+            let keyWindow = NSApp.keyWindow
+            let comparisonViewer = keyWindow?.attachedSheet == nil ? keyWindow?.windowController as? ViewerWindowController : nil
             for item in menu.items {
+                if let preset = PhotoComparison.ZoomPreset(menuItem: item) {
+                    item.title = comparisonViewer?.comparisonZoomMenuTitle(preset) ?? preset.viewerMenuTitle
+                    if comparisonViewer?.isShowingComparison == true {
+                        PhotoComparisonView.showZoomKey(of: preset.keyAction, on: item, using: inputMap.keys)
+                    } else {
+                        item.showKey(of: preset.keyAction, using: inputMap.keys)
+                    }
+                }
                 switch item.representedObject as? String {
                 case KeyAction.cycleZoomStops.rawValue: item.title = "Zoom Stops: \(effective.zoomStopMode.title)"
                 case KeyAction.toggleKeepZoom.rawValue: item.state = effective.keepZoomPosition ? .on : .off
@@ -658,7 +963,8 @@ extension Notification.Name {
 
     @objc private func toggleZoomStop(_ sender: NSMenuItem) {
         guard Self.menuStops.indices.contains(sender.tag) else { return }
-        change("zoom-stops") { $0.toggleZoomStop(Self.menuStops[sender.tag]) }
+        let stop = Self.menuStops[sender.tag]
+        setZoomStop(stop, enabled: !config.hasZoomStop(stop), keepOnFailure: true)
     }
 
     @objc private func toggleHaptics(_ sender: NSMenuItem) {
@@ -678,16 +984,20 @@ extension Notification.Name {
     /// View › Pan Indicators: `mode` for the session, in every window.
     func setPanIndicators(_ mode: PanIndicatorMode) {
         panIndicatorsOverride = mode
+        panIndicatorsRevision &+= 1
         NotificationCenter.default.post(name: .settingsChanged, object: nil)
     }
 
-    /// `⇧P`: the session's mode into loupe.conf (`pan-indicators` only), which then is the windows' value again. False
-    /// when the file could not be written; the session's mode stays.
-    func savePanIndicators() -> Bool {
-        guard saveAsDefault(["pan-indicators": panIndicators.rawValue]) else { return false }
-        panIndicatorsOverride = nil
-        NotificationCenter.default.post(name: .settingsChanged, object: nil)
-        return true
+    /// `⇧P`: save the session's mode. A later session change keeps its override.
+    func savePanIndicators(then finish: @escaping (SaveResult) -> Void) {
+        let revision = panIndicatorsRevision
+        saveAsDefault(["pan-indicators": panIndicators.rawValue]) { [weak self] result in
+            if result == .saved, let self, revision == panIndicatorsRevision {
+                panIndicatorsOverride = nil
+                NotificationCenter.default.post(name: .settingsChanged, object: nil)
+            }
+            finish(result)
+        }
     }
 
     /// View › Pan Indicators: Auto / Always / Off, checked at the session's mode, then the item that shows `P`.
@@ -725,41 +1035,49 @@ extension Notification.Name {
         change("strip-window") { $0.stripWindow = mode }
     }
 
-    /// `⇧S` / `⇧A`: makes `values` (key → text, as in loupe.conf) the file's own, writing those keys and no others.
-    /// False when the file could not be written; unlike a menu `change`, the session then goes back to the file's
-    /// contents, so no window draws a default that was never saved.
-    func saveAsDefault(_ values: [String: String]) -> Bool {
-        // The texts come from `Config.text(forKey:)`, which `set` always takes.
-        let saved = change(values.keys.sorted()) { config in for (key, value) in values { _ = config.set(key, value) } }
-        if !saved { reload() }
-        return saved
+    /// Explicit saves acknowledge the actual file result before the viewer clears any more specific overrides.
+    func saveAsDefault(_ values: [String: String], then finish: ((SaveResult) -> Void)? = nil) {
+        let edits = values.mapValues { SettingsConfigEdit(.value($0), preview: finish == nil) }
+        enqueue(edits, receipt: finish.map { SaveReceipt(values: values, finish: $0) })
     }
 
-    @discardableResult
-    private func change(_ key: String, _ edit: (inout Config) -> Void) -> Bool { change([key], edit) }
-
-    /// Applies `edit` to the file's current contents and writes `keys` back; false if the write failed. A failed
-    /// write still changes this session's setting, and says why it was not saved. The strips hear of the result once,
-    /// not of the file's old contents first (a strip being dragged would jump back for a moment).
-    @discardableResult
-    private func change(_ keys: [String], _ edit: (inout Config) -> Void) -> Bool {
-        reload(pushToStrips: false)
-        let before = config
-        edit(&config)
-        // The settings window follows this edit like any other change of the config (`reload` above saw none).
-        // Announced from memory, not by re-reading: a failed write still changes the session, and the window shows it.
-        defer { settingsStore?.configDidReload(from: before) }
-        // `reload` set the file's old `pyramid-filter`; a menu pick of it must reach the loader too.
-        pyramidFilter?.set(config.pyramidFilter)
-        JXLSetting.shared.options = JXLOptions(config: config)
-        applyAppearance()
-        pushToAllStrips()
-        do {
-            try config.write(keys: keys, to: fileURL)
-            return true
-        } catch {
-            FileHandle.standardError.write(Data("loupe: could not save \(fileURL.path): \(error.localizedDescription)\n".utf8))
-            return false
+    func editConfigFile(_ edit: ConfigSettingsStore.FileEdit) {
+        switch edit {
+        case .set(let key, let value):
+            enqueue([key: SettingsConfigEdit(.value(value), preview: key != "app-icon")])
+        case .reset(let keys):
+            enqueue(Dictionary(keys.map { ($0, SettingsConfigEdit(.useDefault, preview: $0 != "app-icon")) },
+                               uniquingKeysWith: { first, _ in first }))
+        case .setZoomStop(let stop, let enabled):
+            setZoomStop(stop, enabled: enabled, keepOnFailure: false)
         }
+    }
+
+    private func setZoomStop(_ stop: ZoomStop, enabled: Bool, keepOnFailure: Bool) {
+        var edit = pendingWrites.edits["zoom-stops"] ?? SettingsConfigEdit(.existing, keepOnFailure: keepOnFailure)
+        edit.keepOnFailure = keepOnFailure
+        edit.setStop(.init(value: stop, enabled: enabled))
+        enqueue(["zoom-stops": edit])
+    }
+
+    /// Menu changes stay in this session if the file is unwritable. A later reload uses the file again.
+    private func change(_ key: String, _ edit: (inout Config) -> Void) {
+        var next = config
+        edit(&next)
+        guard let value = next.text(forKey: key) else { return }
+        enqueue([key: SettingsConfigEdit(.value(value), preview: key != "app-icon", keepOnFailure: true)])
+    }
+
+    private func enqueue(_ edits: [String: SettingsConfigEdit], receipt: SaveReceipt? = nil) {
+        guard acceptsFileChanges else { receipt?.finish(.superseded); return }
+        let edits = edits.filter { Config.keys.contains($0.key) }
+        guard !edits.isEmpty else { receipt?.finish(.saved); return }
+        fileRevision &+= 1
+        if reading { reloadRequested = true }
+        pendingWrites.edits.merge(edits) { _, latest in latest }
+        let superseded = receipt.flatMap { pendingWrites.receipts.updateValue($0, forKey: $0.values.keys.sorted()) }
+        publishFileChanges()
+        startFileWork()
+        superseded?.finish(.superseded)
     }
 }

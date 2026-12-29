@@ -80,6 +80,9 @@ public struct CacheFocus: Equatable, Sendable {
     /// through, and shown from its thumbnail. Nothing is planned, so no read or decode starts and those waiting are
     /// cancelled, as in fast stepping; what is resident stays (eviction is lazy). Dropping the flag plans as before.
     public var scrubbing: Bool
+    /// The context renderer owns projected panel decodes. Retain compressed
+    /// sources until single view resumes.
+    public var panelPlayback = false
     /// `exif-orientation`: photos are shown turned by their orientation, so Lfit is the fit of the oriented size
     /// (`TileGrid.previewLevel(forScreen:orientation:)`); off, of the stored one.
     public var appliesOrientation: Bool
@@ -196,9 +199,23 @@ public enum CachePlan {
             direction = focus.direction < 0 ? -1 : 1
         }
 
+        private mutating func planFiles() {
+            var files = 0
+            for index in neighbours() {
+                if files >= limits.files { break }
+                if isPlannable(index) && add(index, .bytes) { files += 1 }
+            }
+        }
+
         mutating func run() {
             let current = focus.current
             let nextGroup = group(ahead: true, unit: 1), previousGroup = group(ahead: false, unit: 1)
+
+            if focus.panelPlayback && companionPage == nil {
+                _ = add(current, .bytes, exempt: true)
+                planFiles()
+                return
+            }
 
             // 1-2. The current photo: what is on screen, then the sharp version once the user stays.
             if focus.needsFull {
@@ -244,11 +261,7 @@ public enum CachePlan {
             }
 
             // 5. Compressed bytes, nearest first.
-            var files = 0
-            for index in neighbours() {
-                if files >= limits.files { break }
-                if isPlannable(index) && add(index, .bytes) { files += 1 }
-            }
+            planFiles()
 
             // 5a. On a discrete card, full decodes kept ready in system memory, so a step onto the photo is an upload:
             // the photos on screen, then the neighbours nearest first (two ahead for one behind), each only while

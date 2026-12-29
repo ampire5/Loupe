@@ -11,9 +11,10 @@ import LoupeCore
     var fileViewPluginActions: (() -> [HomeMenuItem])?
     var onFileViewPluginAction: ((String) -> Void)?
     var canCompareFileViewSelection: ((URL) -> Bool)?
+    var onLibraryMatches: ((BrowserEntry) -> Void)?
     var onCompareFileViewSelection: (() -> Void)?
     private lazy var everythingPage = EverythingSearchPage(loadConnection: SavedEverythingConnection.load) { [weak self] url, isFolder in
-        if isFolder { self?.view?.show(.folder(url), selecting: nil) }
+        if isFolder { self?.sourceTarget?.navigate(.folder(url), selecting: nil) }
         else { self?.onEverythingOpen?(url) }
     }
 
@@ -21,9 +22,34 @@ import LoupeCore
     var onWebImagesSettings: (() -> Void)?
     var onFileListingComplete: (() -> Void)?
     private(set) var completedFileListing: BrowserLocation?
+    var makeLibraryPage: (() -> LibraryPage?)?
+    private var mountedCategories: LibraryPage?
+    var categories: LibraryPage? {
+        if mountedCategories == nil {
+            mountedCategories = makeLibraryPage?()
+            mountedCategories?.state.providers = [
+                CollectionProvider(id: HomeCollections.webImages, name: "Web Images", search: { [weak self] topic in
+                    guard let self else { return }
+                    if let topic { webPage().suggest(topic) }
+                    sourceTarget?.navigate(.source(HomeCollections.webImages), selecting: nil)
+                }, browseSaved: { [weak self] in
+                    guard let folder = WebImagesPreferences.saveFolder else {
+                        self?.onWebImagesSettings?()
+                        return
+                    }
+                    self?.sourceTarget?.navigate(.folder(folder), selecting: nil)
+                })
+            ]
+            mountedCategories?.tabVisible = webImagesTabVisible
+        }
+        return mountedCategories
+    }
     private var webImagesPage: WebImagesPage?
     var webImagesTabVisible = true {
-        didSet { webImagesPage?.tabVisible = webImagesTabVisible }
+        didSet {
+            webImagesPage?.tabVisible = webImagesTabVisible
+            mountedCategories?.tabVisible = webImagesTabVisible
+        }
     }
     func webImagesPreferencesChanged() { webImagesPage?.preferencesChanged() }
 
@@ -31,6 +57,9 @@ import LoupeCore
         if let webImagesPage { return webImagesPage }
         let page = WebImagesPage(openSettings: { [weak self] in self?.onWebImagesSettings?() }) {
             [weak self] result, search in self?.onWebImageOpen?(result, search)
+        }
+        page.configureFolderNavigation { [weak self] folder in
+            self?.sourceTarget?.navigate(.folder(folder), selecting: nil)
         }
         page.tabVisible = webImagesTabVisible
         webImagesPage = page
@@ -41,6 +70,7 @@ import LoupeCore
     let collections: CollectionSource
     let photos: PhotosBrowserSource
     private var historyObserver: NSObjectProtocol?
+    private var historyListing = 0
     private func isPhotos(_ location: BrowserLocation?) -> Bool {
         if case .source(let id) = location { return PhotosLocation.owns(id) }
         return false
@@ -56,19 +86,42 @@ import LoupeCore
         self.photos = photos ?? PhotosBrowserSource()
         historyObserver = NotificationCenter.default.addObserver(forName: FileViewHistory.didChange,
             object: folders.fileViewHistory, queue: .main) { [weak self] note in
-                guard let dates = note.userInfo?["dates"] as? [URL: Date] else { return }
-                MainActor.assumeIsolated { self?.view?.setLastViewed(dates) }
+                let dates = note.userInfo?["dates"] as? [URL: Date] ?? [:]
+                let invalidated = note.userInfo?["invalidated"] as? Bool == true
+                let repaired = note.userInfo?["repaired"] as? Bool == true
+                let move = note.userInfo?["pathMove"] as? PathMove
+                let coalescedMoves = note.userInfo?["pathMovesCoalesced"] as? Bool == true
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    if invalidated {
+                        self.folders.viewingHistoryInvalidated()
+                        return
+                    }
+                    if repaired { self.folders.viewingHistoryRepaired() }
+                    if move != nil || coalescedMoves { self.folders.viewingHistoryMoved(move, coalesced: coalescedMoves) }
+                    guard !dates.isEmpty else { return }
+                    self.folders.viewed(dates)
+                    if case .folder = self.sourceTarget?.location { return } // FolderBrowserSource applies listing URL aliases.
+                    guard self.sourceTarget?.isSourceHidden == false else { return }
+                    self.sourceTarget?.setLastViewed(dates)
+                }
             }
     }
 
     isolated deinit { if let historyObserver { NotificationCenter.default.removeObserver(historyObserver) } }
 
-    /// The browser both halves draw into.
+    /// Native attachment for windows using the compatibility browser.
     weak var view: HomeBrowserView? {
         didSet {
-            folders.view = view
-            collections.view = view
-            photos.view = view
+            sourceTarget = view
+        }
+    }
+
+    weak var sourceTarget: (any BrowserSourceTarget)? {
+        didSet {
+            folders.sourceTarget = sourceTarget
+            collections.sourceTarget = sourceTarget
+            photos.sourceTarget = sourceTarget
         }
     }
 
@@ -85,7 +138,7 @@ import LoupeCore
     }
 
     func supportsRecursiveListing(in folder: URL) -> Bool {
-        folder.isFileURL && !ArchivePath.isArchive(folder)
+        folders.supportsRecursiveListing(in: folder)
     }
 
     func listRecursively(in folder: URL) -> AsyncThrowingStream<BrowserListing, Error> {
@@ -94,22 +147,30 @@ import LoupeCore
 
     private func withViewingHistory(_ stream: AsyncThrowingStream<BrowserListing, Error>,
                                     at location: BrowserLocation) -> AsyncThrowingStream<BrowserListing, Error> {
-        let history = folders.fileViewHistory
+        historyListing += 1
+        let listing = historyListing, history = folders.fileViewHistory
         return AsyncThrowingStream { continuation in
-            let task = Task {
+            let task = Task { [weak self] in
                 do {
                     for try await original in stream {
                         try Task.checkCancellation()
+                        guard let self, self.historyListing == listing else { break }
                         continuation.yield(original)
-                        if original.complete, self.view?.location == location, Self.isLocalFileView(location) {
+                        guard original.complete else { continue }
+                        if Self.isLocalFileView(location) {
+                            guard self.sourceTarget?.location == location else { continue }
                             self.completedFileListing = location
                             self.onFileListingComplete?()
+                            continue // FolderBrowserSource uses the same lookup for the marks and the dates.
                         }
-                        let dates = await history.lastViewed(original.entries.filter(\.isFile).map(\.url))
+                        guard self.isPhotos(location) else { continue }
+                        let snapshot = await history.readSnapshot(original.entries.filter(\.isFile).map(\.url))
                         try Task.checkCancellation()
-                        // Optional history never holds back the already available listing or rebuilds its tree.
+                        // An optional date never holds back the listing or rebuilds its tree.
                         await Task.yield()
-                        if self.view?.location == location { self.view?.setLastViewed(dates) }
+                        if self.historyListing == listing, self.sourceTarget?.location == location,
+                           snapshot.epoch == history.currentEpoch,
+                           self.sourceTarget?.isSourceHidden == false { self.sourceTarget?.setLastViewed(snapshot.result.dates) }
                     }
                     continuation.finish()
                 } catch { continuation.finish(throwing: error) }
@@ -132,8 +193,8 @@ import LoupeCore
 
     /// The first `visible` of `ids` are in view: a folder's cards in view get their covers before the margin's.
     func wantImages(_ ids: [String], visible: Int, width: CGFloat) {
-        if isPhotos(view?.location) { photos.wantImages(ids, width: width) }
-        else if case .source = view?.location, view?.location != .source(HomeFavorites.sourceID) {
+        if isPhotos(sourceTarget?.location) { photos.wantImages(ids, width: width) }
+        else if case .source = sourceTarget?.location, sourceTarget?.location != .source(HomeFavorites.sourceID) {
             collections.wantImages(ids, width: width)
         } else {
             folders.wantImages(ids, visible: visible, width: width)
@@ -157,6 +218,9 @@ import LoupeCore
         guard entry.kind == .collection else {
             var items = folders.menu(for: entry, in: location)
             if Self.isLocalFileView(location), entry.url.isFileURL {
+                if onLibraryMatches != nil, entry.isContainer || Playlist.imageExtensions.contains(entry.url.pathExtension.lowercased()) {
+                    items.append(HomeMenuItem(id: "library-labels", title: entry.isContainer ? "Set Labels…" : "Photo & Set Labels…"))
+                }
                 if canCompareFileViewSelection?(entry.url) == true {
                     items.append(HomeMenuItem(id: "compare-photos", title: "Compare Selected Photos"))
                 }
@@ -170,6 +234,10 @@ import LoupeCore
     }
 
     func perform(_ item: String, on entry: BrowserEntry, in location: BrowserLocation) {
+        if item == "library-labels", Self.isLocalFileView(location), entry.url.isFileURL {
+            onLibraryMatches?(entry)
+            return
+        }
         if item == "compare-photos", Self.isLocalFileView(location) {
             onCompareFileViewSelection?()
             return
@@ -231,7 +299,11 @@ import LoupeCore
 
     func setCardStyle(_ style: CardStyle, for location: BrowserLocation) { folders.setCardStyle(style, for: location) }
 
+    var startPage: MissionStartPage?
+
     func info(for source: String) -> HomeSourceInfo {
+        if source == MissionStartPage.sourceID { return HomeSourceInfo(title: "New Tab", page: startPage) }
+        if source == LibraryPage.sourceID { return HomeSourceInfo(title: "Collections", page: categories) }
         if source == HomeCollections.webImages { return HomeSourceInfo(title: "Web Images", page: webPage()) }
         if source == HomeCollections.everything { return HomeSourceInfo(title: "Everything", page: everythingPage) }
         if source == HomeFavorites.sourceID {
@@ -246,6 +318,8 @@ import LoupeCore
         let (favorites, places) = await folders.sidebarPlaces()
         var sections = [
             HomeSidebarSection(id: "library", title: nil, rows: [
+                HomeSidebarRow(id: MissionStartPage.sourceID, title: "Start", symbol: "house",
+                               location: MissionStartPage.location),
                 HomeSidebarRow(id: HomeCollections.recent, title: "Recent", symbol: "clock",
                                location: .source(HomeCollections.recent)),
                 HomeFavorites.sourceRow,
@@ -255,6 +329,8 @@ import LoupeCore
                                location: .source(PhotosLocation.root)),
             ]),
         ]
+        sections[0].rows.append(HomeSidebarRow(id: LibraryPage.sourceID, title: "Collections",
+                                              symbol: "person.2", location: LibraryPage.location))
         sections[0].rows.append(HomeSidebarRow(id: HomeCollections.webImages, title: "Web Images",
                                               symbol: "photo.badge.magnifyingglass", location: .source(HomeCollections.webImages)))
         if !favorites.isEmpty { sections.append(.favorites(favorites)) }

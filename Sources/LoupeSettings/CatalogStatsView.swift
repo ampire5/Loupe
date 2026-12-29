@@ -19,7 +19,7 @@ struct CatalogStatsView: View {
                         Text("Folders")
                         Text("Files")
                         Text("Thumbnails")
-                        Text("Size")
+                        Text("JPEG size")
                     }
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
@@ -29,6 +29,14 @@ struct CatalogStatsView: View {
                     Divider()
                     row("All", stats.total).fontWeight(.semibold)
                 }
+                .monospacedDigit()
+                VStack(alignment:.leading,spacing:3) {
+                    Text("Thumbnail database  \(bytes(stats.thumbnailDatabaseBytes))")
+                    Text("Catalog and metadata  \(bytes(stats.catalogBytes))")
+                    Text("Includes \(stats.maskCount) person masks  ·  \(bytes(stats.maskBytes))")
+                        .foregroundStyle(.secondary)
+                }
+                .font(.caption)
                 .monospacedDigit()
                 HStack {
                     Text("On disk: \(bytes(stats.diskBytes)) (Caches/Loupe)")

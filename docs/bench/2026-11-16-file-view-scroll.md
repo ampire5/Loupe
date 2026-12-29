@@ -281,3 +281,37 @@ in both builds.
 The empty first picture arrived 67, 1 and 44 ms earlier in the three pairs. Warm results
 varied in both directions. At the first picture this second change took median footprint
 from 431 to 428 MiB with an empty catalog and from 395 to 449 MiB with a warm catalog.
+
+## December 12 listing-index experiments
+
+The 12,000-JPEG APFS fixture ran at 1200 × 800 pt on the M4 Max. The grid probe now records the next
+main-queue turn, first visible card, first committed picture and complete viewport from one folder-selection
+timestamp. The main-queue turn is a proxy for the earliest chance to service another input. The maximum gap
+between polls can include OS scheduling. Peak footprint is the lifetime process peak at viewport fill.
+
+A Time Profiler capture of the warmed control attributed about 39 ms of inclusive main-thread sample weight
+to the listing index, split across live and cached listings. A contiguous sampled run in grid layout was about
+33 ms. The worker samples attributed 69 ms to arranging entries and 143 ms to thumbnail requests, including
+100 ms of catalog synchronization. These weights describe sampled stacks and can overlap. A viewport request
+for the same file and stamp arrays takes `ThumbnailStore.setRequest`'s existing equality path and skips grouping.
+
+Five alternating pairs per variant. Each time cell shows median / maximum in milliseconds. Footprint is MiB.
+
+| Variant and catalog | First picture control → candidate | Fill control → candidate | Main CPU to first picture | Peak footprint |
+| --- | ---: | ---: | ---: | ---: |
+| Both indexes on worker, empty | 414 / 483 → 435 / 700 | 477 / 553 → 518 / 2083 | 285 / 309 → 290 / 292 | 430 / 435 → 428 / 436 |
+| Both indexes on worker, warm | 446 / 548 → 381 / 424 | 446 / 548 → 385 / 443 | 320 / 341 → 293 / 298 | 448 / 454 → 418 / 455 |
+| Catalog index on worker, empty | 425 / 511 → 415 / 450 | 481 / 622 → 468 / 486 | 286 / 321 → 291 / 293 | 428 / 434 → 428 / 432 |
+| Catalog index on worker, warm | 428 / 497 → 469 / 501 | 428 / 497 → 469 / 518 | 306 / 324 → 302 / 333 | 456 / 468 → 458 / 465 |
+
+The second series started during the tail of a concurrent test build. Its empty-catalog variant runs the same
+indexing code in both branches and serves as a timing control. Neither experiment improved both catalog states.
+File View retains its existing index path. The next main-queue turn still took about 125–141 ms by median in
+the tested windows, above the 100 ms transition target.
+
+The extended `grid-supersede` switches from A through B to C and confirms the requested selection and the
+identity of C's visible images after the first picture. The local run reached C's first picture in 78.6 ms and
+reported four matching pictures and zero unexpected images. These samples cover local APFS on Apple silicon.
+The final debug replay also sampled the transition, found zero foreign card IDs, and retained the scroll offset
+and selected entry after the destination settled.
+SMB, Intel and physical display scanout were outside the December 12 run.

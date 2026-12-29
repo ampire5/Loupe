@@ -2,36 +2,56 @@
 # Builds build/Loupe.app (release, for $DEPS_ARCH: the Mac's own architecture unless set, scripts/libjxl-env.sh). Only
 # the Loupe product is built. Its decoders (libjpeg-turbo, Loupe's own libjxl and their dependencies) are linked in
 # statically (scripts/build-deps.sh), so the app bundles no dylibs; libheif is not linked by the app.
-# Usage: scripts/make-app.sh [--install] [--label NAME]   (--install copies the app to ~/Applications; --label, or
-# env LOUPE_BUILD_LABEL, names the build in Loupe › About Loupe, e.g. L7)
+# Usage: scripts/make-app.sh [--install] [--distribution] [--label NAME] [--navigation-rc]
+# Playback is declared in the installed app (--install) and in distribution bundles (--distribution).
+# --label, or env LOUPE_BUILD_LABEL, names the build in Loupe › About Loupe, e.g. L7.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 install=0
+distribution=0
+navigation_rc=0
+configuration=release
 label=${LOUPE_BUILD_LABEL:-}
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --install) install=1 ;;
+        --distribution) distribution=1 ;;
+        --navigation-rc) navigation_rc=1 ;;
         --label) label=${2:?--label needs a name}; shift ;;
         --label=*) label=${1#--label=} ;;
         *) echo "error: unknown argument $1" >&2; exit 1 ;;
     esac
     shift
 done
+if [[ $navigation_rc == 1 ]]; then
+    [[ ${LOUPE_ZOOM_LAB:-0} == 0 ]] || exit 2
+    label=${label:-Navigation RC}
+fi
 . scripts/libjxl-env.sh
-swift build -c release --triple "$DEPS_TRIPLE" --product Loupe
+swift build -c "$configuration" --jobs 4 --triple "$DEPS_TRIPLE" "${DEPS_LINKER_ARGS[@]}" --product Loupe
 app=build/Loupe.app
+if [[ ${LOUPE_ZOOM_LAB:-0} == 1 ]]; then
+    [[ $install == 0 && $distribution == 0 ]] || exit 2
+    app="build/Loupe Zoom Lab.app"
+fi
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-built=$(swift build -c release --triple "$DEPS_TRIPLE" --show-bin-path)/Loupe
+built=$(swift build -c "$configuration" --triple "$DEPS_TRIPLE" "${DEPS_LINKER_ARGS[@]}" --show-bin-path)/Loupe
 cp "$built" "$app/Contents/MacOS/Loupe"
 # Immutable grain pattern banks and their provenance/license accompany the render module.
 grain_bundle="$(dirname "$built")/Loupe_LoupeRender.bundle"
 [[ -d "$grain_bundle" ]] || { echo "error: missing grain resource bundle" >&2; exit 1; }
 cp -R "$grain_bundle" "$app/Contents/Resources/"
+mkdir -p "$app/Contents/Resources/Collections"
+cp Web/Collections/dist/{app.js,Svelte-LICENSE.txt} "$app/Contents/Resources/Collections/"
 mkdir -p "$app/Contents/Resources/Licenses/libplacebo"
+mkdir -p "$app/Contents/Resources/Licenses/MTTransitions"
+cp third_party/MTTransitions/LICENSE third_party/MTTransitions/SOURCE "$app/Contents/Resources/Licenses/MTTransitions/"
 cp third_party/libplacebo/LICENSE third_party/libplacebo/SOURCE "$app/Contents/Resources/Licenses/libplacebo/"
 mkdir -p "$app/Contents/Resources/Licenses/libjxl"
 cp third_party/libjxl/LICENSE third_party/libjxl/PATENTS "$app/Contents/Resources/Licenses/libjxl/"
+mkdir -p "$app/Contents/Resources/Licenses/libarchive"
+cp third_party/libarchive/COPYING "$app/Contents/Resources/Licenses/libarchive/"
 mkdir -p "$app/Contents/Resources/Licenses/unarr"
 cp third_party/unarr/{AUTHORS,COPYING,SOURCE} "$app/Contents/Resources/Licenses/unarr/"
 cp LICENSE "$app/Contents/Resources/Licenses/unarr/GPL-3.0"
@@ -52,6 +72,8 @@ check_links() {
         while IFS= read -r line; do
             [[ -n "$line" ]] || continue
             case "$line" in
+                */libarchive*.dylib)
+                    echo "error: $file links $line instead of static libarchive" >&2; bad=1 ;;
                 /usr/lib/* | /System/*) ;;
                 @rpath/*)
                     name=${line#@rpath/}
@@ -78,9 +100,14 @@ if ! check_links; then
 fi
 cp Resources/Info.plist "$app/Contents/Info.plist"
 # SwiftPM does not emit Xcode's extension-point registration file. Ship the declaration
-# that matches AppExtensionPoint.playback in EmbeddedPlayback.swift.
-mkdir -p "$app/Contents/Extensions"
-cp Resources/Loupe.appexpt "$app/Contents/Extensions/Loupe.appexpt"
+# that matches AppExtensionPoint.playback in EmbeddedPlayback.swift only where playback is needed.
+add_playback_extension_point() {
+    mkdir -p "$1/Contents/Extensions"
+    cp Resources/Loupe.appexpt "$1/Contents/Extensions/Loupe.appexpt"
+}
+if [[ $distribution == 1 ]]; then
+    add_playback_extension_point "$app"
+fi
 # The build's identity for About Loupe (LoupeCore BuildInfo): commit (+dirty with uncommitted changes, the local
 # Package.resolved and release.yaml aside), branch, build time with its time zone and the label. A tag checkout
 # (detached HEAD) names CI's ref (GITHUB_REF_NAME), else "detached". Git is asked only when this tree is a repository's
@@ -97,7 +124,20 @@ for pair in "LoupeBuildCommit=$commit" "LoupeBuildBranch=$branch" "LoupeBuildDat
     "LoupeBuildLabel=$label"; do
     plutil -replace "${pair%%=*}" -string "${pair#*=}" "$app/Contents/Info.plist"
 done
-# Document icons, one per format (CFBundleTypeIconFile in Info.plist), from the image lab's doc_icons.sh.
+plist="$app/Contents/Info.plist"
+plutil -replace LoupeNavigationRC -bool true "$plist"
+plutil -replace LoupeZoomLab -bool true "$plist"
+if [[ ${LOUPE_CONTEXT_EDITOR:-1} == 1 ]]; then
+    plutil -replace LoupeContextEditor -bool true "$plist"
+fi
+if [[ ${LOUPE_ZOOM_LAB:-0} == 1 ]]; then
+    plutil -replace LoupeNavigationRC -bool false "$plist"
+    plutil -replace CFBundleIdentifier -string local.loupe.zoom763 "$plist"
+    for key in CFBundleName CFBundleDisplayName; do
+        plutil -replace "$key" -string "Loupe Zoom Lab" "$plist"
+    done
+fi
+# Document icons, one per format (CFBundleTypeIconFile in Info.plist).
 cp Resources/DocumentIcons/*.icns "$app/Contents/Resources/"
 # App icon: the Icon Composer package (art.png rendered outside this repository) is compiled by
 # actool into Assets.car (Liquid Glass icon, CFBundleIconName) plus AppIcon.icns (CFBundleIconFile, for older
@@ -134,16 +174,39 @@ fi
 # the bundle ID and the certificate, the same for every build, so TCC grants (network volumes, Accessibility) survive
 # rebuilds; ad hoc it is the build's own hash, and every new build must be allowed again.
 if security find-identity -p codesigning | grep -q '"Local Code Signing"'; then
-    codesign --force --sign "Local Code Signing" --entitlements Resources/Loupe.entitlements "$app"
+    signing_identity="Local Code Signing"
 else
     echo "warning: no \"Local Code Signing\" identity: signed ad hoc, TCC grants must be given again" >&2
-    codesign --force --sign - --entitlements Resources/Loupe.entitlements "$app"
+    signing_identity=-
 fi
-codesign --verify --deep --strict "$app"
+sign_app() {
+    codesign --force --sign "$signing_identity" --entitlements Resources/Loupe.entitlements "$1"
+    codesign --verify --deep --strict "$1"
+}
+sign_app "$app"
 echo "Built $app"
 if [[ $install == 1 ]]; then
     mkdir -p "$HOME/Applications"
-    rm -rf "$HOME/Applications/Loupe.app"
-    cp -R "$app" "$HOME/Applications/"
+    install_tmp=$(mktemp -d "$HOME/Applications/.loupe-install.XXXXXX")
+    staged_app="$install_tmp/Loupe.app"
+    previous_app="$install_tmp/previous"
+    installed_app="$HOME/Applications/Loupe.app"
+    # Keep a staged previous version if restoring it fails or installation is interrupted.
+    trap 'if [[ ! -e "$previous_app" && ! -L "$previous_app" ]]; then rm -rf "$install_tmp"; fi' EXIT
+    cp -R "$app" "$staged_app"
+    if [[ $distribution == 0 ]]; then
+        add_playback_extension_point "$staged_app"
+        sign_app "$staged_app"
+    fi
+    if [[ -e "$installed_app" || -L "$installed_app" ]]; then
+        mv "$installed_app" "$previous_app"
+    fi
+    if ! mv "$staged_app" "$installed_app"; then
+        if [[ -e "$previous_app" || -L "$previous_app" ]]; then
+            mv "$previous_app" "$installed_app" || echo "Previous installation saved at $previous_app" >&2
+        fi
+        exit 1
+    fi
+    rm -rf "$install_tmp"
     echo "Installed to ~/Applications/Loupe.app"
 fi

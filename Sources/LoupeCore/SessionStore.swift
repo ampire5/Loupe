@@ -52,12 +52,14 @@ public final class SessionStore: @unchecked Sendable {
         self.now = now
     }
 
-    /// Last Session becomes `s` within `debounce`, without its windows that show only Home (spec §2.6); a snapshot of
-    /// Home alone leaves it as it is.
-    public func saveLast(_ snapshot: SessionSnapshot) {
-        guard !snapshot.isOnlyHome else { return }
+    /// Last Session becomes `s` within `debounce`, omitting plain Home windows.
+    /// An explicit final unpin can replace a pinned Home session with a plain Home session.
+    public func saveLast(_ snapshot: SessionSnapshot, replacingPinnedHome: Bool = false) {
         var s = snapshot
-        s.windows.removeAll { SessionSnapshot(windows: [$0]).isOnlyHome }
+        if !replacingPinnedHome {
+            guard !snapshot.isOnlyHome else { return }
+            s.windows.removeAll { SessionSnapshot(windows: [$0]).isOnlyHome }
+        }
         let schedule = lock.withLock { () -> Bool in
             pendingLast = s
             lastInMemory = s

@@ -16,12 +16,20 @@ public struct DetectorSetup: Equatable, Sendable {
         /// 0.2…1, as `subject-size`.
         public var size: Double
         public var composition = CompositionOptions()
+        /// Sparse overrides. Older profiles inherit the viewer's camera defaults.
+        public internal(set) var camera: [String: String] = [:]
     }
 
     /// `detector`: on in a new tab.
     public var on = false
     /// `model`: the compiled model's path (`~` for home; relative: to detector.conf's folder); empty: none.
     public var model = ""
+    var supplementalModel = ""
+    var supplementalLabels = Set<String>()
+
+    var usesSupplement: Bool {
+        !supplementalModel.isEmpty && supplementalModel != model && !supplementalLabels.isEmpty
+    }
     /// `look`: where the model looks: the photo whole, and on each person Vision found (a small part of a person seen
     /// at the model's input size). At least one.
     public var lookWhole = true, lookPeople = true
@@ -38,6 +46,21 @@ public struct DetectorSetup: Equatable, Sendable {
     public var composition = CompositionOptions()
     /// `heads`: the classes framed as a face is, grown to the head with its hair (`SubjectFraming.head`).
     public var heads: [SubjectKind] = []
+    /// Profile-independent cues supplied by the detector owner.
+    public var directorRear: Set<SubjectKind> = []
+    public var directorContext: [SubjectKind] = []
+    public var directorGroupOnly: Set<SubjectKind> = []
+    /// Generic, optional side-panel-only preferences kept alongside the detector owner's configuration.
+    package var panelDetails: Set<SubjectKind> = []
+    package var panelReserve: Set<SubjectKind> = []
+    package var panelPeople: Set<SubjectKind> = []
+    package var pairedKinds: Set<SubjectKind> = []
+    package var lowerBodyPairKinds: Set<SubjectKind> = []
+    package var insetKinds: Set<SubjectKind> = []
+    package var contactKinds: Set<SubjectKind> = []
+    package var featuredDetails: Set<SubjectKind> = []
+    package var visibilityRequired: Set<SubjectKind> = []
+    package var portraitCompanions: Set<SubjectKind> = []
     /// `[classes]`: the model's labels that count, and the names the chains call them by, in the file's order.
     public var classes: [(label: String, kind: SubjectKind)] = []
     public var modes: [Mode] = []
@@ -47,9 +70,18 @@ public struct DetectorSetup: Equatable, Sendable {
     public init() {}
 
     public static func == (a: DetectorSetup, b: DetectorSetup) -> Bool {
-        a.on == b.on && a.model == b.model && a.lookWhole == b.lookWhole && a.lookPeople == b.lookPeople
+        a.on == b.on && a.model == b.model
+            && a.supplementalModel == b.supplementalModel && a.supplementalLabels == b.supplementalLabels
+            && a.lookWhole == b.lookWhole && a.lookPeople == b.lookPeople
             && a.mode == b.mode && a.score == b.score && a.reach == b.reach && a.minFrame == b.minFrame
-            && a.margin == b.margin && a.composition == b.composition && a.heads == b.heads && a.classes.map(\.label) == b.classes.map(\.label)
+            && a.margin == b.margin && a.composition == b.composition && a.heads == b.heads && a.directorRear == b.directorRear
+            && a.directorContext == b.directorContext && a.directorGroupOnly == b.directorGroupOnly
+            && a.panelDetails == b.panelDetails && a.panelReserve == b.panelReserve && a.panelPeople == b.panelPeople && a.pairedKinds == b.pairedKinds
+            && a.lowerBodyPairKinds == b.lowerBodyPairKinds && a.insetKinds == b.insetKinds && a.contactKinds == b.contactKinds
+            && a.classes.map(\.label) == b.classes.map(\.label)
+            && a.featuredDetails == b.featuredDetails
+            && a.visibilityRequired == b.visibilityRequired
+            && a.portraitCompanions == b.portraitCompanions
             && a.classes.map(\.kind) == b.classes.map(\.kind) && a.modes == b.modes && a.installed == b.installed
     }
 
@@ -59,12 +91,29 @@ public struct DetectorSetup: Equatable, Sendable {
     /// The model is set and its file is there.
     public var detects: Bool { installed && !classes.isEmpty }
 
+    /// Configured passes. A cached photo can reuse these results instead of running inference again.
+    package var analysisPassSummary: String {
+        guard detects else { return "Vision — no custom detector available." }
+        func title(_ path: String) -> String {
+            URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+        }
+        var passes = ["Primary: " + title(model) + " (\(classes.count) mapped labels)"]
+        if usesSupplement {
+            passes.append("Supplement: " + title(supplementalModel) + " (\(supplementalLabels.count) selected labels)")
+        }
+        let areas = [lookWhole ? "whole photo" : nil, lookPeople ? "person crops" : nil].compactMap { $0 }
+        passes.append("Passes: " + areas.joined(separator: " + ") + " · same-class overlaps merged")
+        return passes.joined(separator: "\n")
+    }
+
     /// Detection identity excludes framing/profile choices, which do not change inference.
     public var analysisID: String {
         guard detects else { return "vision" }
+        let supplement = usesSupplement
+            ? "|supplement=\(supplementalModel)|labels=" + supplementalLabels.sorted().joined(separator: ",") : ""
         return "model:" + URL(fileURLWithPath: model).standardizedFileURL.path
             + "|" + classes.map { $0.label + "=" + $0.kind.rawValue }.joined(separator: ",")
-            + "|whole=\(lookWhole)|people=\(lookPeople)"
+            + "|whole=\(lookWhole)|people=\(lookPeople)" + supplement
     }
 
     /// The kinds the model gives, each once, in `[classes]`' order.
@@ -76,6 +125,10 @@ public struct DetectorSetup: Equatable, Sendable {
 
     /// The model's file: `model` with `~` expanded, relative to `folder`.
     public func modelURL(relativeTo folder: URL = Config.directory) -> URL? {
+        Self.resolve(model, relativeTo: folder)
+    }
+
+    private static func resolve(_ model: String, relativeTo folder: URL) -> URL? {
         guard !model.isEmpty else { return nil }
         let path = (model as NSString).expandingTildeInPath
         return path.hasPrefix("/") ? URL(fileURLWithPath: path) : folder.appendingPathComponent(path)
@@ -101,6 +154,36 @@ public struct DetectorSetup: Equatable, Sendable {
                 setup.installed = FileManager.default.fileExists(atPath: model.appendingPathComponent("coremldata.bin").path)
                 if !setup.installed { warnings.append("detector.conf: no compiled model at \(model.path)") }
             }
+            if let extra = resolve(setup.supplementalModel, relativeTo: url.deletingLastPathComponent()) {
+                if DetectorModelCatalog.installed(extra) {
+                    setup.supplementalModel = extra.standardizedFileURL.path
+                } else {
+                    warnings.append("detector.conf: no supplemental model at \(extra.path)")
+                    setup.supplementalModel = ""
+                }
+            }
+            let policyURL = url.deletingLastPathComponent().appendingPathComponent("panel-priorities.json")
+            if FileManager.default.fileExists(atPath: policyURL.path) {
+                do {
+                    let policy = try JSONDecoder().decode([String: [String]].self, from: Data(contentsOf: policyURL))
+                    func kinds(_ key: String) -> Set<SubjectKind> {
+                        Set((policy[key] ?? []).compactMap(SubjectKind.init(rawValue:)).filter { !$0.isCombination })
+                    }
+                    setup.panelDetails = kinds("detail")
+                    setup.panelReserve = kinds("reserve")
+                    setup.panelPeople = kinds("person")
+                    setup.pairedKinds = kinds("paired")
+                    setup.lowerBodyPairKinds = kinds("paired-lower-limbs")
+                    setup.pairedKinds.formUnion(setup.lowerBodyPairKinds)
+                    setup.insetKinds = kinds("inset")
+                    setup.contactKinds = kinds("contact")
+                    setup.featuredDetails = kinds("featured-detail")
+                    setup.visibilityRequired = kinds("visibility-required")
+                    setup.portraitCompanions = kinds("portrait-companion")
+                } catch {
+                    warnings.append("panel-priorities.json: invalid panel preferences")
+                }
+            }
             return (setup, warnings)
         } catch {
             return (DetectorSetup(), ["\(url.path): \(error.localizedDescription)"])
@@ -112,6 +195,7 @@ public struct DetectorSetup: Equatable, Sendable {
     /// kind is reported and left out, a mode without a target left is left out.
     public static func parse(_ text: String) -> (DetectorSetup, [String]) {
         var setup = DetectorSetup()
+        var cameraValidator = Config()
         var warnings: [String] = []
         enum Section { case top, classes, mode }
         var section = Section.top
@@ -147,6 +231,15 @@ public struct DetectorSetup: Equatable, Sendable {
                     ok = false
                 }
             case .mode:
+                if Config.profileCameraKeys.contains(key) {
+                    if cameraValidator.set(key, value) == .ok,
+                       key != "smart-zoom" || cameraValidator.smartZoomMode != .off {
+                        chains[chains.count - 1].mode.camera[key] = cameraValidator.text(forKey: key)
+                    } else {
+                        warnings.append("\(at): bad value for \(rawKey): \(value)")
+                    }
+                    continue
+                }
                 if let valid = chains[chains.count - 1].mode.composition.set(key, value) {
                     if !valid { warnings.append("\(at): bad value for \(rawKey): \(value)") }; continue
                 }
@@ -169,6 +262,10 @@ public struct DetectorSetup: Equatable, Sendable {
                     if let v = onOff(value) { setup.on = v } else { ok = false }
                 case "model":
                     setup.model = value
+                case "supplemental-model":
+                    setup.supplementalModel = value
+                case "supplemental-labels":
+                    setup.supplementalLabels = Set(value.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) })
                 case "look":
                     let places = Set(value.lowercased().split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) })
                     if places.isEmpty || !places.isSubset(of: ["whole", "people"]) { ok = false } else {
@@ -185,6 +282,15 @@ public struct DetectorSetup: Equatable, Sendable {
                     if let v = share(value), (0...1).contains(v) { setup.minFrame = v; warnings.append("\(at): min-frame is deprecated; use max-zoom") } else { ok = false }
                 case "margin":
                     if let v = share(value), (0...1).contains(v) { setup.margin = v } else { ok = false }
+                case "director-rear", "director-context", "director-group-only":
+                    let kinds = value.split(separator: ",").compactMap { SubjectKind(rawValue: String($0)) }
+                    if kinds.count != value.split(separator: ",").count || (key != "director-context" && kinds.contains(where: \.isCombination)) {
+                        ok = false
+                    } else if key == "director-context" {
+                        setup.directorContext = kinds
+                    } else if key == "director-group-only" {
+                        setup.directorGroupOnly = Set(kinds)
+                    } else { setup.directorRear = Set(kinds) }
                 case "heads":
                     let kinds = value.split(separator: ",").map { SubjectKind(rawValue: String($0)) }
                     if kinds.contains(nil) { ok = false } else { setup.heads = kinds.compactMap { $0 } }
@@ -193,6 +299,11 @@ public struct DetectorSetup: Equatable, Sendable {
                 }
             }
             if !ok { warnings.append("\(at): bad value for \(rawKey): \(value)") }
+        }
+        let unknown = setup.supplementalLabels.subtracting(setup.classes.map(\.label))
+        if !unknown.isEmpty {
+            warnings.append("detector.conf: unmapped supplemental labels: " + unknown.sorted().joined(separator: ", "))
+            setup.supplementalLabels.subtract(unknown)
         }
         // The chains name the classes declared (anywhere in the file) or Vision's kinds.
         let known = Set(setup.kinds)
@@ -211,6 +322,19 @@ public struct DetectorSetup: Equatable, Sendable {
                 }
             }
             if m.chain.isEmpty { warnings.append("detector.conf:\(line): [\(m.name)] has no chain") } else { setup.modes.append(m) }
+        }
+        setup.directorContext.removeAll { kind in
+            guard !kind.parts.allSatisfy(known.contains) else { return false }
+            warnings.append("detector.conf: director-context names an unknown class in \(kind.rawValue)")
+            return true
+        }
+        for kind in setup.directorGroupOnly.subtracting(known) {
+            warnings.append("detector.conf: director-group-only names no class \(kind.rawValue)")
+            setup.directorGroupOnly.remove(kind)
+        }
+        for kind in setup.directorRear.subtracting(known) {
+            warnings.append("detector.conf: director-rear names no class \(kind.rawValue)")
+            setup.directorRear.remove(kind)
         }
         for h in setup.heads where !known.contains(h) { warnings.append("detector.conf: heads names no class \(h.rawValue)") }
         return (setup, warnings)
@@ -288,11 +412,29 @@ public struct DetectorSetup: Equatable, Sendable {
 /// What framing a custom class follows: detector.conf's numbers, which `SubjectBoxes.boxes` and `SubjectFraming` read
 /// for the detector's kinds (the app sets them on every reload; Vision's kinds keep their own rules).
 public struct DetectorFraming: Equatable, Sendable {
+    package func prefersDetail(_ kind: SubjectKind) -> Bool {
+        directorContext.contains(kind) || kind.parts.contains { panelDetails.contains($0) || panelReserve.contains($0) }
+    }
+
     public var score = 0.5
     public var reach = 0.5
     public var minFrame = 0.2
     public var margin = 0.08
     public var heads: Set<SubjectKind> = []
+    public var directorRear: Set<SubjectKind> = []
+    public var directorContext: [SubjectKind] = []
+    public var directorGroupOnly: Set<SubjectKind> = []
+    /// Generic, optional side-panel-only preferences kept alongside the detector owner's configuration.
+    package var panelDetails: Set<SubjectKind> = []
+    package var panelReserve: Set<SubjectKind> = []
+    package var panelPeople: Set<SubjectKind> = []
+    package var pairedKinds: Set<SubjectKind> = []
+    package var lowerBodyPairKinds: Set<SubjectKind> = []
+    package var insetKinds: Set<SubjectKind> = []
+    package var contactKinds: Set<SubjectKind> = []
+    package var featuredDetails: Set<SubjectKind> = []
+    package var visibilityRequired: Set<SubjectKind> = []
+    package var portraitCompanions: Set<SubjectKind> = []
     /// The detector's kinds in detector.conf's order (Show Subjects lists them so).
     public var kinds: [SubjectKind] = []
 
@@ -304,6 +446,19 @@ public struct DetectorFraming: Equatable, Sendable {
         minFrame = setup.minFrame
         margin = setup.margin
         heads = Set(setup.heads)
+        directorRear = setup.directorRear
+        directorContext = setup.directorContext
+        directorGroupOnly = setup.directorGroupOnly
+        panelDetails = setup.panelDetails
+        panelReserve = setup.panelReserve
+        panelPeople = setup.panelPeople
+        pairedKinds = setup.pairedKinds
+        lowerBodyPairKinds = setup.lowerBodyPairKinds
+        insetKinds = setup.insetKinds
+        contactKinds = setup.contactKinds
+        featuredDetails = setup.featuredDetails
+        visibilityRequired = setup.visibilityRequired
+        portraitCompanions = setup.portraitCompanions
         kinds = setup.kinds
     }
 }

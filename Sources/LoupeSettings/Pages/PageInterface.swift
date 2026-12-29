@@ -16,12 +16,10 @@ extension SettingsPanel {
                         + "everything in one row, the file's name and the folder's in the middle, between the facts and "
                         + "the date. Default One."),
             .toggle("stats-progress", "Folder progress", symbol: "rectangle.lefthalf.filled",
-                    description: "The strip is lightened from the left up to the photo's place in the folder "
-                        + "(N/M). Default on.",
+                    description: "Briefly show a progress bar above the photo counter when you change photos. Default on.",
                     nested: [
                         .number("stats-progress-opacity", "Brightness", step: 0.01,
-                                description: "How much lighter the passed part is: white over the strip at this "
-                                    + "opacity. 0.02–0.6, default 0.15."),
+                                description: "Brightness of the folder progress bar. 0.02–0.6, default 0.15."),
                     ]),
             .toggle("stats-modified", "Modification date", symbol: "calendar",
                     description: "Show when the file was last modified. Default on."),
@@ -56,11 +54,71 @@ extension SettingsPanel {
             ], symbol: "rectangle.topthird.inset.filled",
                     description: "Always visible keeps the upper toolbar and tab bar expanded while tabs are shown, "
                         + "so they stay in place for switching. Auto-hide reveals both together at the screen edge. "
-                        + "B temporarily switches pinning. Default Auto-hide with toolbar."),
+                        + "Restored windows remember the pin set with B until you change this setting. "
+                        + "Default Auto-hide with toolbar."),
         ]),
         SettingsSection("Toasts", rows: [
             .choice("toast-position", "Position", Self.toastPositions, symbol: "align.horizontal.center",
                     description: "Where shortcut feedback appears in the viewer. Default Bottom."),
+        ]),
+        SettingsSection("Photo Transitions", rows: [
+            .choice("photo-transition", "Effect", [
+                (word: "off", title: "Off"),
+                (word: "optical-flow-raw", title: "Optical Flow Raw"), (word: "optical-flow-smooth", title: "Optical Flow Smooth"),
+                (word: "dissolve", title: "Dissolve"), (word: "cross-warp", title: "CrossWarp"),
+                (word: "dreamy", title: "Dreamy"), (word: "morph", title: "Morph"),
+                (word: "slide", title: "Short Slide"),
+            ], symbol: "square.on.square", description: "Y toggles transitions for this folder. Shift-Y saves the effect and all transition settings as defaults.", nested: [
+                .number("photo-transition-duration", "Duration", unit: "ms", step: 10,
+                        description: "0–1500 ms, default 600. Set to 0 for an immediate change."),
+                .number("photo-transition-debounce", "Debounce", unit: "ms", step: 10,
+                        description: "Skip effects when steps are closer than this. 0 disables debounce. Default 160 ms."),
+                .number("photo-transition-resume", "Resume after", unit: "ms", step: 10,
+                        description: "After rapid steps, resume on the next step after this gap. At least Debounce. Default 240 ms."),
+            ], off: ["off"]),
+        ]),
+        SettingsSection("Optical Flow", rows: [
+            .choice("photo-flow-analysis", "Analysis", [(word: "480", title: "480 px"), (word: "960", title: "960 px"),
+                        (word: "1440", title: "1440 px"), (word: "1920", title: "1920 px")],
+                    description: "Maximum analysis dimension. Default 1920 px."),
+            .number("photo-flow-warp", "Warp", unit: "%", step: 5, description: "Motion strength, 0–200%. Default 100%."),
+            .number("photo-flow-smoothing", "Smooth smoothing", unit: "%", step: 5, description: "Smooth motion field, 0–200%. Default 100%."),
+            .number("photo-flow-raw-smoothing", "Raw smoothing", unit: "%", step: 5, description: "Raw motion field, 0–200%. Default 80%."),
+            .toggle("photo-flow-adaptive", "Adaptive smoothing", description: "Preserve local image and motion boundaries."),
+            .toggle("photo-flow-subpixel", "Subpixel refinement", description: "Refine fractional motion between pixels."),
+            .toggle("photo-flow-occlusion", "Occlusion handling", description: "Favor the more visible warped image in overlapping regions."),
+        ]),
+        SettingsSection("Cinematic Motion", rows: [
+            .toggle("cinematic-motion", "Move the camera with SmartZoom", symbol: "movieclapper",
+                    description: "These defaults apply to Vision and profiles without saved camera settings. Manual input stops the camera.", nested: [
+                .choice("cinematic-style", "Camera style", [
+                    (word: "subtle", title: "Subtle"), (word: "cinematic", title: "Cinematic"),
+                    (word: "explore", title: "Explore"), (word: "director", title: "Director"),
+                ], description: "Subtle moves directly to the subject or through a group view. Cinematic uses up to three shots. Explore visits up to four. Director varies the route and automatic ending on repeat visits."),
+                .toggle("cinematic-attention", "Skip repeated views",
+                        description: "Track which subjects are already clear. Keep the selected ending and skip stops that reveal little."),
+                .toggle("cinematic-close-ups", "Favor close-ups",
+                        description: "Auto framing gives individual subjects more space on screen. Zoom and crop limits still apply."),
+                .choice("cinematic-ending", "Final framing", [
+                    (word: "automatic", title: "Automatic"), (word: "subject", title: "Primary Subject"),
+                    (word: "group", title: "Primary Group"), (word: "overview", title: "Overview"),
+                    (word: "original", title: "Original View"),
+                ], description: "Automatic favors a clear profile favorite and keeps tied subjects together. Overview fits the photo. Original View restores the starting zoom and position."),
+                .number("cinematic-move-duration", "Base movement time", unit: "ms", step: 100,
+                        description: "The camera adjusts this time to the distance and style. Set to 0 for static framing."),
+                .number("cinematic-pause-duration", "Pause between subjects", unit: "ms", step: 100,
+                        description: "0–3000 ms."),
+                .number("cinematic-max-zoom", "Maximum magnification", unit: "× Fit", step: 0.1,
+                        description: "1–4 times the size of the whole fitted photo."),
+                .number("cinematic-final-crop", "Final crop", unit: "%", step: 1,
+                        description: "0–100% extra zoom in SmartZoom Auto and the final Cinema shot, within crop and zoom limits. 0 keeps the original framing."),
+                .number("cinematic-intensity", "Movement strength", step: 0.1,
+                        description: "0–1. Lower values keep more of the photo in view."),
+            ]),
+        ]),
+        SettingsSection("Photo Slideshow", rows: [
+            .number("photo-slideshow-dwell", "Minimum time per photo", unit: "s", step: 1, symbol: "play.rectangle.fill",
+                    description: "1–30 seconds from the first visible frame. Default 3."),
         ]),
         SettingsSection("Two Pages", rows: [
             .toggle("spread", "Two pages", symbol: "book.pages",

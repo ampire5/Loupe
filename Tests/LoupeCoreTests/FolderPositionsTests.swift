@@ -239,3 +239,25 @@ private func waitForWrites(_ p: FolderPositions, atLeast n: Int) async throws {
     p.record(folder: folder(1), file: "b.jpg", keepingView: false)
     #expect(p.view(in: folder(1)) == nil)
 }
+
+@Test func pdfViewsSurviveRenameAndReopenWithoutEvictingPhotoFolders() throws {
+    let dir = tempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let db = try open(dir)
+    let p = FolderPositions(database: db, capacity: 2)
+    let a = folder(1).appendingPathComponent("a.pdf")
+    let b = folder(1).appendingPathComponent("b.pdf")
+    let renamed = folder(2).appendingPathComponent("c.pdf")
+    p.record(folder: folder(1), file: "photo.jpg")
+    p.recordPDF("pdf:0", for: a)
+    p.recordPDF("pdf:1", for: b)
+    p.flush()
+    p.recordPDF("pdf:5", for: a)
+    p.movePaths(from: b, to: renamed)
+    p.flush()
+    let again = FolderPositions(database: try open(dir))
+    #expect(again.pdfView(for: a) == "pdf:5")
+    #expect(again.pdfView(for: b) == nil)
+    #expect(again.pdfView(for: renamed) == "pdf:1")
+    #expect(again.fileName(in: folder(1)) == "photo.jpg")
+}

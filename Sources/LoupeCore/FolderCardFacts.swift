@@ -64,10 +64,18 @@ public struct FolderCardFacts: Sendable {
         return FolderVisit(index: index, count: count, visited: recent.opened)
     }
 
-    /// The card's facts. `visit`: the folder's last visit (progress, ✓, "+N new"; none without one). `config`: the
-    /// folder's effective config (`config(for:base:settings:)`): ⧉ with `spread`, RTL with `spread-direction=rtl`
-    /// while two pages are on. ✓ is the last photo reached with nothing new since.
-    public func cardSummary(visit: FolderVisit?, config: Config) -> CardSummary {
+    /// Recent uses the kit's collection cards. Their subtitle and bar expose progress without changing the card
+    /// identity, order or cover. Positive arrivals get their own badge so they don't displace the position.
+    package static func applyResume(_ resume: ResumeSummary, to card: inout BrowserEntry) {
+        card.subtitle = resume.cardLine ?? card.subtitle
+        card.progress = resume.fraction
+        if let arrivals = resume.newPhotos, arrivals > 0 {
+            card.badge = "+\(BrowserSummary.number(arrivals)) new"
+        }
+    }
+
+    /// Presentations supply the count and check mark. The saved position supplies the visit date and new-photo label.
+    public func cardSummary(visit: FolderVisit?, config: Config, coverage: PhotoProgress? = nil) -> CardSummary {
         var card = CardSummary(twoPages: config.spread, rightToLeft: config.spread && config.spreadRightToLeft)
         switch problem {
         case .broken: card.problem = .broken
@@ -88,11 +96,14 @@ public struct FolderCardFacts: Sendable {
             }
         }
         if let visit {
-            card.viewed = visit.progress()
             card.visited = visit.visited   // for a Recent stand-in this is the entry's `opened`
-            card.seen = max(0, visit.index + 1)   // "137 / 248": seen as counted at the visit, of the photos now
             if let summary { card.new = max(0, FolderVisit.new(since: visit, summary: summary, newer: photoDates)) }
-            card.done = visit.done && card.new == 0
+        }
+        if let coverage, coverage.isComplete, problem == nil {
+            card.photos = coverage.total
+            card.seen = coverage.viewed
+            card.viewed = coverage.fraction
+            card.done = coverage.done
         }
         return card
     }

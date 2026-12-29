@@ -100,7 +100,38 @@ public enum EmbeddedColorSpace {
 
 /// The profile description of an ICC profile: its 'desc' tag, in the v2 (`desc`, ASCII) or v4 (`mluc`, UTF-16BE) form.
 /// A parse of the header's tag table, microseconds, so it can run on the launch path; nil for anything malformed.
-enum ICCDescription {
+package enum ICCDescription {
+    /// Matrix-only RGB profiles can differ in dates, descriptions and preferred intent.
+    /// Compare the actual transform, including white and black points. Never equate
+    /// profiles by name or accept an unknown transform (LUT, adaptation tag, etc.).
+    package static func sameMatrix(_ a: CGColorSpace, _ b: CGColorSpace) -> Bool {
+        guard let lhs = a.copyICCData() as Data?, let rhs = b.copyICCData() as Data?,
+              let transform = matrixTags(lhs) else { return false }
+        return transform == matrixTags(rhs)
+    }
+
+    static func matrixTags(_ profile: Data) -> [Int: Data]? {
+        profile.withUnsafeBytes { raw -> [Int: Data]? in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            guard u32(bytes, 0) == bytes.count, u32(bytes, 16) == tag("RGB "), u32(bytes, 20) == tag("XYZ "),
+                  u32(bytes, 36) == tag("acsp"), let count = u32(bytes, 128), (7...10).contains(count),
+                  bytes[8] == 2, bytes.count >= 132 + count * 12 else { return nil }
+            let required = Set(["rXYZ", "gXYZ", "bXYZ", "rTRC", "gTRC", "bTRC", "wtpt"].map(tag))
+            var result: [Int: Data] = [:]
+            for index in 0..<count {
+                let entry = 132 + index * 12
+                guard let key = u32(bytes, entry) else { return nil }
+                if key == tag("desc") || key == tag("cprt") { continue }
+                guard required.contains(key) || key == tag("bkpt"), result[key] == nil,
+                      let start = u32(bytes, entry + 4), let size = u32(bytes, entry + 8),
+                      start >= 132 + count * 12, start + size <= bytes.count,
+                      (12...20).contains(size) else { return nil }
+                result[key] = Data(bytes[start..<(start + size)])
+            }
+            return required.isSubset(of: result.keys) ? result : nil
+        }
+    }
+
     static func read(_ data: Data?) -> String? {
         guard let data, data.count > 132 else { return nil }
         return data.withUnsafeBytes { raw -> String? in

@@ -44,6 +44,10 @@ public final class MetalContext: @unchecked Sendable {
 
     let library: MTLLibrary   // internal: tests reflect on the compiled structs
     private let lock = NSLock()
+    private let montageLock = NSLock()
+    private var montagePipelines: [TileKey: MTLRenderPipelineState] = [:]
+    private var montagePreparing: [MTLPixelFormat: [@Sendable () -> Void]] = [:]
+    private var montagePrepared = Set<MTLPixelFormat>()
     private var tilePipelines: [TileKey: MTLRenderPipelineState] = [:]
     private var resamplePipelines: [ResampleKey: MTLComputePipelineState] = [:]
     private var metalFXPipelines: [MetalFXKey: MTLRenderPipelineState] = [:]
@@ -288,6 +292,60 @@ public final class MetalContext: @unchecked Sendable {
         return state
     }
 
+    /// Warm the montage variants once on a utility queue. On the first request a viewer may
+    /// present the ordinary photo until the variants are ready; a callback wakes its render loop.
+    public func prepareMontagePipelines(pixelFormat: MTLPixelFormat, ready: @escaping @Sendable () -> Void) {
+        montageLock.lock()
+        if montagePrepared.contains(pixelFormat) {
+            montageLock.unlock()
+            ready()
+            return
+        }
+        if montagePreparing[pixelFormat] != nil {
+            montagePreparing[pixelFormat]?.append(ready)
+            montageLock.unlock()
+            return
+        }
+        montagePreparing[pixelFormat] = [ready]
+        montageLock.unlock()
+        DispatchQueue.global(qos: .utility).async { [self] in
+            let raw = TileRenderer.unormFormat(of: pixelFormat)
+            var compiled: [TileKey: MTLRenderPipelineState] = [:]
+            for alpha in [false, true] {
+                for curveTable in [false, true] {
+                    guard let format = curveTable ? raw : pixelFormat else { continue }
+                    for colorLUT in [false, true] {
+                        let key = TileKey(pixelFormat: format, nearest: false, alpha: alpha,
+                                          curveTable: curveTable, colorLUT: colorLUT)
+                        let descriptor = MTLRenderPipelineDescriptor()
+                        descriptor.label = "montage"
+                        descriptor.vertexFunction = Self.function(library, "montageVertex")
+                        descriptor.fragmentFunction = Self.function(library, "montageFragment", alpha: alpha,
+                                                                    curveTable: curveTable, colorLUT: colorLUT)
+                        descriptor.colorAttachments[0].pixelFormat = format
+                        if let pipeline = try? device.makeRenderPipelineState(descriptor: descriptor) {
+                            compiled[key] = pipeline
+                        }
+                    }
+                }
+            }
+            montageLock.lock()
+            montagePipelines.merge(compiled) { existing, _ in existing }
+            montagePrepared.insert(pixelFormat)
+            let callbacks = montagePreparing.removeValue(forKey: pixelFormat) ?? []
+            montageLock.unlock()
+            callbacks.forEach { $0() }
+        }
+    }
+
+    func montagePipeline(pixelFormat: MTLPixelFormat, alpha: Bool, curveTable: Bool, colorLUT: Bool) -> MTLRenderPipelineState? {
+        let key = TileKey(pixelFormat: pixelFormat, nearest: false, alpha: alpha,
+                          curveTable: curveTable, colorLUT: colorLUT)
+        montageLock.lock()
+        defer { montageLock.unlock() }
+        return montagePipelines[key]
+    }
+
     /// The path a frame of `mode` really takes: `.metalfx` is drawn as Lanczos-3 magnification (`metalFXFallback`)
     /// on a GPU without a spatial scaler, and while the last attempt to make a renderer's scaler or textures failed;
     /// `.ewaLanczos` likewise on a GPU that cannot filter its weight table (`supportsEWA`): the rules
@@ -502,6 +560,7 @@ final class CurveTables: @unchecked Sendable {
     /// 2.65 ms instead of 2.18 (docs/bench/2026-10-15-m3b-render.md). Nil for `.srgb`, whose frames the `_srgb` drawable
     /// encodes.
     let inverse: MTLTexture?
+    let photoTransfer: PhotoTransfer?
     private let device: MTLDevice
     private let lock = NSLock()
     private var uploadTable: MTLBuffer?
@@ -510,7 +569,8 @@ final class CurveTables: @unchecked Sendable {
     init?(curve: ColorCurve, device: MTLDevice) {
         self.curve = curve
         self.device = device
-        guard case .table(_, let table) = curve else {
+        guard case .table(let forward, let table) = curve else {
+            photoTransfer = nil
             inverse = nil
             return
         }
@@ -526,6 +586,13 @@ final class CurveTables: @unchecked Sendable {
                         bytesPerRow: levels.count * MemoryLayout<UInt16>.stride)
         texture.label = "inverse curve"
         inverse = texture
+        d.width = forward.count
+        d.pixelFormat = .r32Float
+        photoTransfer = device.makeTexture(descriptor: d).map { decode in
+            decode.replace(region: MTLRegionMake1D(0, forward.count), mipmapLevel: 0, withBytes: forward,
+                           bytesPerRow: forward.count * MemoryLayout<Float>.stride)
+            return PhotoTransfer(forward: decode, inverse: texture)
+        }
     }
 
     /// `MetalContext.premultipliedLinearTable(decode:)` with this curve's decode, as a 64 KiB shared buffer: made by the

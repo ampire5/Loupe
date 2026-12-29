@@ -89,7 +89,7 @@ public struct RMBZoomCoast: Sendable {
             || (heading < 0 && ZoomLimit.atLower(r.scale, of: limits)) {
             coast.halt()
         }
-        return (zoom.transform(toScale: r.scale), stops.justHit)
+        return (zoom.transform(toScale: r.scale).withFitMode(for: r.hitStop), stops.justHit)
     }
 }
 

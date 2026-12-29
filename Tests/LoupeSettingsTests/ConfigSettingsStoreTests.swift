@@ -110,6 +110,21 @@ struct ConfigSettingsStoreTests {
         #expect(model.value(key) == "none")
     }
 
+    @Test func standardCheckboxSendsAnIndividualStopEditToTheApplication() throws {
+        let fixture = try Fixture("zoom-stops=75%,fit-width\n")
+        var edits: [(ZoomStop, Bool)] = []
+        let store = ConfigSettingsStore(fileURL: fixture.file, current: { fixture.config }, reload: {}, editFile: {
+            if case .setZoomStop(let stop, let enabled) = $0 { edits.append((stop, enabled)) }
+            else { Issue.record("Expected an individual stop edit") }
+        })
+        let model = SettingsModel(store: store)
+        StandardZoomStops.toggle(.fitWidth, in: model)
+
+        #expect(edits.count == 1)
+        #expect(edits.first?.0 == .fitWidth)
+        #expect(edits.first?.1 == false)
+    }
+
     @Test func readOnlyFileIsNotOverwritten() throws {
         let f = try Fixture("toast-duration=2000\n")
         try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: f.file.path)

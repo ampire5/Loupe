@@ -26,12 +26,12 @@ case "${1:-}" in
     core|render|full) mode=$1; shift ;;
 esac
 nice=()
-report_build "Loupe (build)" swift build --build-tests --triple "$DEPS_TRIPLE"
+report_build "Loupe (build)" swift build --build-tests --triple "$DEPS_TRIPLE" "${DEPS_LINKER_ARGS[@]}"
 if [[ $(uname -m) == "$DEPS_ARCH" ]]; then
-    tests() { "${nice[@]}" swift test --skip-build --triple "$DEPS_TRIPLE" "$@"; }
+    tests() { "${nice[@]}" swift test --skip-build --triple "$DEPS_TRIPLE" "${DEPS_LINKER_ARGS[@]}" "$@"; }
 else
     helper=$(dirname "$(xcrun --find swift)")/../libexec/swift/pm/swiftpm-testing-helper
-    bundle=$(swift build --triple "$DEPS_TRIPLE" --show-bin-path)/LoupePackageTests.xctest/Contents/MacOS/LoupePackageTests
+    bundle=$(swift build --triple "$DEPS_TRIPLE" "${DEPS_LINKER_ARGS[@]}" --show-bin-path)/LoupePackageTests.xctest/Contents/MacOS/LoupePackageTests
     if [[ -x "$helper" && -f "$bundle" ]]; then
         # The bundle finds swift-testing where swift test would point it; DYLD_* goes through arch's -e, as
         # /usr/bin/arch drops it from its own environment.
@@ -42,7 +42,7 @@ else
                 --testing-library swift-testing "$@"
         }
     else
-        tests() { "${nice[@]}" arch "-$DEPS_ARCH" swift test --skip-build --triple "$DEPS_TRIPLE" "$@"; }
+        tests() { "${nice[@]}" arch "-$DEPS_ARCH" swift test --skip-build --triple "$DEPS_TRIPLE" "${DEPS_LINKER_ARGS[@]}" "$@"; }
     fi
 fi
 # Every pass runs, a failed one too; the script fails if any did.

@@ -28,6 +28,7 @@ private struct FileAssociationsView: View {
             if !model.status.isEmpty { Text(model.status).accessibilityAddTraits(.updatesFrequently) }
             ForEach(model.failures, id: \.self) { Text($0).foregroundStyle(.secondary).textSelection(.enabled) }
             group("Images", formats: AssociationFormat.images)
+            group("Documents", formats: AssociationFormat.documents)
             group("Comic books", formats: AssociationFormat.comics)
             group("Video", formats: AssociationFormat.videos)
         }

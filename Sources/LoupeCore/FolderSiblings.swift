@@ -189,6 +189,15 @@ public actor FolderNavigator {
         return Self.target(folder, entries)
     }
 
+    /// Keep a superseded Recent listing within the shared Home I/O budget while its share answers.
+    package static func recentContents(of folder: URL) async -> FolderTarget? {
+        await HomeGrid.value(within: .seconds(10)) { () -> FolderTarget? in
+            let folder = folder.standardizedFileURL
+            guard let entries = try? FolderSiblings.listEntries(folder) else { return nil }
+            return Self.target(folder, entries)
+        } ?? nil
+    }
+
     private static func target(_ folder: URL, _ entries: [DirectoryEntry]) -> FolderTarget? {
         let imageEntries = entries
             .filter { !$0.isDirectory && Playlist.mediaExtensions.contains($0.url.pathExtension.lowercased()) }

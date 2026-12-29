@@ -29,6 +29,7 @@ import LoupeCore
             DebugLog.log("folder watch \(folder.lastPathComponent): \(isPaused ? "paused" : "resumed")")
             if isPaused {
                 cancelPoll()
+                if debounceTask != nil { missedSince = missedSince ?? .now }
                 debounceTask?.cancel()   // the re-read when the pause is lifted covers it
                 debounceTask = nil
             } else {
@@ -37,6 +38,9 @@ import LoupeCore
         }
     }
     private var source: DispatchSourceFileSystemObject?
+    #if DEBUG
+    var isWatchingDirectoryEvents: Bool { source != nil && !isPaused }
+    #endif
     /// Opens the folder off the main thread (the path lookup can go to a share's server).
     private let opener = FolderOpener()
     private var debounceTask: Task<Void, Never>?

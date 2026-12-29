@@ -8,6 +8,7 @@ public struct ImageStatus: Equatable, Sendable {
     /// Structured controls for the toolbar; the stats line remains a human-readable description.
     public struct ZoomDetails: Equatable, Sendable {
         public var mode: SmartZoomMode
+        public var cinematic = false
         public var profile: String
         public var group: String
         public var scale: Double
@@ -159,4 +160,36 @@ public struct ImageStatus: Equatable, Sendable {
     /// The style guide's decimal size (E): `52.3 MB`, `148 MB`, `1.3 GB`, `850 B`. Not locale-dependent, so a slot is
     /// measured once.
     public static func fileSizeText(_ bytes: Int) -> String { FileFactsText.size(Int64(bytes)) }
+}
+
+extension ImageStatus {
+    /// The displayed lead can advance independently of the session's navigation anchor.
+    public mutating func showLead(_ url:URL,index:Int,count:Int,counted:Bool,size:CGSize?,metadata:FileFacts?,bytes:Int? = nil) {
+        let resident = photo == url && !stale && titleTone != .warning
+        self.index = index
+        self.count = counted ? count : nil
+        progress = counted ? StatsLine.progress(index:index,count:count) : 0
+        photo = url
+        folder = url.deletingLastPathComponent()
+        titleTone = .normal
+        stale = false
+        compactZoom = nil
+        zoomDetails?.group = "—"
+        facts.removeAll { !resident || $0.kind == .position || $0.kind == .zoom }
+        facts.insert(.init(.position,StatsLine.position(index:index,companion:nil,count:count,counted:counted)),at:0)
+        guard !resident else { return }
+        decodeMilliseconds = nil
+        upscale = nil
+        pending = []
+        if let size, size.width > 0, size.height > 0, size.width.isFinite, size.height.isFinite {
+            let w = Int(size.width), h = Int(size.height)
+            facts.append(.init(.size,"\(w)×\(h)"))
+            if let mp = FileFactsText.megapixels(FileFacts(width:w,height:h)) {
+                facts.append(.init(.megapixels,mp,tone:.quiet))
+            }
+        }
+        if let exposure = metadata.flatMap(Self.exposureFact) { facts.append(exposure) }
+        if let bytes, bytes > 0 { facts.append(.init(.fileSize,Self.fileSizeText(bytes),tone:.quiet)) }
+        if let type = metadata?.typeIdentifier { facts.append(.init(.format,StatsLine.formatName(type))) }
+    }
 }

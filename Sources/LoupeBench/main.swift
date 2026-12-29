@@ -41,6 +41,29 @@ if getenv("MallocLargeCache") == nil {
     fail("cannot re-execute with MallocLargeCache=0 (errno \(errno)); run with MallocLargeCache=0 set")
 }
 
+if CommandLine.arguments.dropFirst().first == "subject-index" {
+    guard CommandLine.arguments.count >= 3 else { fail("usage: LoupeBench subject-index Catalog.db [category ...]") }
+    let kinds = CommandLine.arguments.dropFirst(3).map { name in
+        guard let kind = SubjectKind(rawValue: name) else { fail("invalid category") }
+        return kind
+    }
+    do {
+        let index = try SubjectIndex(existingCatalog: URL(fileURLWithPath: CommandLine.arguments[2]))
+        var cursor: Int64 = 0
+        let start = Date()
+        while let next = try index.importBatch(after: cursor, limit: SubjectIndex.batchSize) { cursor = next }
+        print("Import ms", Int(Date().timeIntervalSince(start) * 1000))
+        for (kind, count) in try index.counts(minimumScore: 0.5).sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
+            print(kind.rawValue, count)
+        }
+        if !kinds.isEmpty {
+            let page = try index.matches(all: kinds, minimumScore: 0.5, after: 0, limit: 100)
+            print("First page", page.count)
+        }
+        exit(0)
+    } catch { fail(String(describing: error)) }
+}
+
 if CommandLine.arguments.dropFirst().first == "inspector" {
     InspectorBench.main(Array(CommandLine.arguments.dropFirst(2)))
 }

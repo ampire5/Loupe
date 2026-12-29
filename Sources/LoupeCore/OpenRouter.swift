@@ -2,7 +2,7 @@ import Foundation
 
 /// What is being opened (windows-and-tabs spec §2.2).
 public enum OpenTarget: Equatable, Sendable {
-    case file(URL)                 // a photo, a zip to enter, or a zip entry
+    case file(URL)                 // a photo, a PDF, a zip to enter, or a zip entry
     case folder(URL)               // a directory to enter (the caller checked the path is one)
     case stashGallery(id: String)
     case photos(album: String, asset: String)
@@ -44,19 +44,32 @@ public enum OpenRouter {
     /// recently active (ties: the first in `tabs`). `front`: the front viewer tab (nil: no window). `force`: no matching,
     /// a new tab beside `front` (a new window without a front tab) or a new window, whatever `openIn` says.
     public static func route(_ target: OpenTarget, tabs: [TabFacts], front: Int?, openIn: OpenIn,
-                             force: OpenForce? = nil) -> OpenDecision {
-        if force == nil, let hit = match(target, in: tabs) { return hit }
+                             force: OpenForce? = nil, preservingRestoredTabs:Bool = false) -> OpenDecision {
+        if force == nil, let hit = match(target, in: tabs) {
+            // Reuse an exact match. A folder match must not navigate a
+            // restored tab away from its saved photo during cold launch.
+            if preservingRestoredTabs, case .file = target, case .focus(_, .some) = hit {
+                return newDestination(front:front,openIn:openIn)
+            }
+            return hit
+        }
         guard let front else { return .newWindow }
         switch force {
         case .tab: return .newTab(besideTab: front)
         case .window: return .newWindow
         case nil: break
         }
+        if preservingRestoredTabs { return newDestination(front:front,openIn:openIn) }
         switch openIn {
         case .tab: return .newTab(besideTab: front)
         case .window: return .newWindow
         case .replace: return .replace(tab: front)
         }
+    }
+
+    private static func newDestination(front:Int?,openIn:OpenIn) -> OpenDecision {
+        guard let front, openIn != .window else { return .newWindow }
+        return .newTab(besideTab:front)
     }
 
     /// Several opens at once: the first of each folder (archive), in the given order. A file is keyed by its folder, a
@@ -72,9 +85,10 @@ public enum OpenRouter {
         }
     }
 
-    /// The folder a file belongs to: its archive for a zip entry, a zip itself for a zip, else the parent.
+    /// Documents and archives own a tab each. Photos share a tab with their folder or archive.
     public static func folder(of url: URL) -> URL {
         let url = url.standardizedFileURL
+        if PDFFile.matches(url) { return url }
         if let archive = ArchivePath.split(url)?.archive { return archive }
         return ArchivePath.isArchive(url) ? url : url.deletingLastPathComponent()
     }
@@ -100,6 +114,7 @@ public enum OpenRouter {
             if let t = latest(tabs.filter { $0.folder != nil && path($0.current) == url.path }) {
                 return .focus(tab: t.tab, open: nil)
             }
+            if PDFFile.matches(url) { return nil }
             // a zip that is itself a tab's folder
             if let t = latest(tabs.filter { path($0.folder) == url.path }) {
                 return .focus(tab: t.tab, open: nil)

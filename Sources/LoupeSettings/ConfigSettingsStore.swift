@@ -7,6 +7,12 @@ import SettingsKit
 /// File writes keep comments/order and reload; folder writes use the app's bounded persistence path.
 @MainActor
 public final class ConfigSettingsStore: SettingsStore {
+    public enum FileEdit {
+        case set(key: String, value: String)
+        case reset([String])
+        case setZoomStop(ZoomStop, enabled: Bool)
+    }
+
     private let fileURL: URL
     private let current: () -> Config
     private let reload: () -> Void
@@ -14,8 +20,9 @@ public final class ConfigSettingsStore: SettingsStore {
     private let clearFolder: (String, URL) -> Void
     private let mergedFolderValues: ((URL) -> [String: String])?
     private let editFolder: ((String, String, URL) -> Void)?
-    /// Quality controls edit the shown folder; their defaults are saved explicitly by the viewer commands.
-    public static let folderFilterKeys = Config.scalingFolderKeys + EffectFolderKeys.keys(.grain)
+    private let editFile: ((FileEdit) -> Void)?
+    /// Quality and transition controls edit the shown folder; their defaults are saved explicitly by the viewer commands.
+    public static let folderFilterKeys = Config.scalingFolderKeys + EffectFolderKeys.keys(.grain) + Config.transitionFolderKeys
     private let profile: MachineProfile
     private let defaults: UserDefaults
     public static let thumbnailKeys: Set<String> = ["thumbnail-format", "thumbnail-quality"]
@@ -30,6 +37,7 @@ public final class ConfigSettingsStore: SettingsStore {
                 clearFolder: @escaping (String, URL) -> Void = { _, _ in },
                 folderValues: ((URL) -> [String: String])? = nil,
                 editFolder: ((String, String, URL) -> Void)? = nil,
+                editFile: ((FileEdit) -> Void)? = nil,
                 profile: MachineProfile = .current, defaults: UserDefaults = .standard) {
         self.defaults = defaults
         self.fileURL = fileURL
@@ -39,6 +47,7 @@ public final class ConfigSettingsStore: SettingsStore {
         self.clearFolder = clearFolder
         self.mergedFolderValues = folderValues
         self.editFolder = editFolder
+        self.editFile = editFile
         self.profile = profile
     }
 
@@ -132,12 +141,16 @@ public final class ConfigSettingsStore: SettingsStore {
         if let editFolder, Self.folderFilterKeys.contains(key), let folder = folder() {
             guard validate(value, forKey: key) == nil else {
                 throw NSError(domain: "LoupeSettings", code: 1,
-                              userInfo: [NSLocalizedDescriptionKey: "Not a valid filter setting"])
+                              userInfo: [NSLocalizedDescriptionKey: "Not a valid folder setting"])
             }
             let parsed = Config.parse("\(key)=\(value)").0
             guard let canonical = parsed.text(forKey: key) else { return }
             editFolder(key, canonical, folder.url)
             NotificationCenter.default.post(name: .settingsStoreDidChange, object: self, userInfo: ["keys": [key]])
+            return
+        }
+        if let editFile {
+            editFile(.set(key: key, value: value))
             return
         }
         // Only a missing file starts empty; any other read failure must not clobber the file.
@@ -148,6 +161,13 @@ public final class ConfigSettingsStore: SettingsStore {
         try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try updated.write(to: fileURL, atomically: true, encoding: .utf8)
         reload()
+    }
+
+    /// A standard checkbox edits one stop. A text-field edit still replaces the complete list.
+    public func enqueueZoomStop(_ stop: ZoomStop, enabled: Bool) -> Bool {
+        guard let editFile else { return false }
+        editFile(.setZoomStop(stop, enabled: enabled))
+        return true
     }
 
     /// Reset to Default: the keys' lines leave the file (comments stay), so a default that depends on this Mac
@@ -161,6 +181,10 @@ public final class ConfigSettingsStore: SettingsStore {
         }
         let keys = keys.filter { !Self.thumbnailKeys.contains($0) }
         guard !keys.isEmpty else { return }
+        if let editFile {
+            editFile(.reset(keys))
+            return
+        }
         guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
         let existing = try String(contentsOf: fileURL, encoding: .utf8)
         let updated = ConfigText.removing(keys, in: existing)

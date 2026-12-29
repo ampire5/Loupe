@@ -59,8 +59,8 @@ enum RarArchive {
         let previous = uselocale(locale)
         defer { uselocale(previous); freelocale(locale) }
         try withExtendedLifetime(input) {
-            guard archive_read_support_format_rar(reader) == LOUPE_ARCHIVE_OK,
-                  archive_read_support_format_rar5(reader) == LOUPE_ARCHIVE_OK else { throw ArchiveError.damaged }
+            guard archive_read_support_format_rar(reader) == ARCHIVE_OK,
+                  archive_read_support_format_rar5(reader) == ARCHIVE_OK else { throw ArchiveError.damaged }
             let status = archive_read_open2(reader, Unmanaged.passUnretained(input).toOpaque(), nil, { _, ctx, result in
                 Unmanaged<Input>.fromOpaque(ctx!).takeUnretainedValue().fill(result!)
             }, { _, ctx, request in
@@ -69,13 +69,13 @@ enum RarArchive {
                 input.offset += Int(skipped)
                 return skipped
             }, nil)
-            guard status == LOUPE_ARCHIVE_OK else { throw input.error ?? failure(reader) }
+            guard status == ARCHIVE_OK else { throw input.error ?? failure(reader) }
             while true {
                 try io.step()
                 var header: OpaquePointer?
                 let status = archive_read_next_header(reader, &header)
-                if status == LOUPE_ARCHIVE_EOF { return }
-                guard status == LOUPE_ARCHIVE_OK, let header else { throw input.error ?? failure(reader) }
+                if status == ARCHIVE_EOF { return }
+                guard status == ARCHIVE_OK, let header else { throw input.error ?? failure(reader) }
                 guard archive_entry_filetype(header) == S_IFREG, archive_entry_hardlink(header) == nil,
                       let path = archive_entry_pathname_utf8(header), let name = String(validatingCString: path) else { continue }
                 let size = archive_entry_size(header)

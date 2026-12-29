@@ -19,6 +19,29 @@ import HomeScreenModel
     private let folderY = ThumbnailLocation(volume: "uuid:ABCD-1234", folder: "/2024/05", name: "")
     private let folderZ = ThumbnailLocation(volume: "net://user@server/L$", folder: "/Other", name: "")
 
+    @Test func openingWaitsForBriefCatalogHeaderLock() async throws {
+        let directory = tempDir()
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: directory) }
+        let path = directory.appendingPathComponent("Catalog.db").path
+        let (ready, signal) = AsyncStream<Void>.makeStream()
+        let lock = Task.detached {
+            defer { signal.finish() }
+            let db = try SQLiteConnection(path: path, pragmas: [])
+            try db.execute("BEGIN EXCLUSIVE")
+            signal.yield(())
+            try await Task.sleep(for: .milliseconds(100))
+            try db.execute("ROLLBACK")
+        }
+        for await _ in ready { break }
+        let opened = Task.detached {
+            let database = try ThumbnailDatabase(directory: directory, thumbSize: 512)
+            return try database.storedBytes()
+        }
+        try await lock.value
+        #expect(try await opened.value == 0)
+    }
+
     private func tempDir() -> URL {
         fm.temporaryDirectory.appendingPathComponent("loupe-thumbdb-\(UUID().uuidString)")
     }
@@ -138,6 +161,18 @@ import HomeScreenModel
         #expect(try db.hasThumbnail([back["b.jpg"]!]).isEmpty)
     }
 
+    @Test func restoredTabsOnlyUseCachedImagesInsideTheirOwnFolder() throws {
+        let db = try open(tempDir())
+        let sibling = ThumbnailLocation(volume: folderX.volume, folder: "/AlbumOther", name: "")
+        try putAll(db, db.sync(folder: sibling, files: listing(["other.jpg"])))
+        #expect(try db.restoredCover(folderX, file: false) == nil)
+        let child = folderX.subfolder("Child")
+        try putAll(db, db.sync(folder: child, files: listing(["sample.jpg"])))
+        #expect(try db.restoredCover(folderX, file: false) == jpeg(0))
+        #expect(try db.restoredCover(child.sibling("sample.jpg"), file: true) == jpeg(0))
+        #expect(try db.restoredCover(child.sibling("missing.jpg"), file: true) == nil)
+    }
+
     @Test func putAndGetThumbnail() throws {
         let db = try open(tempDir())
         let ids = try db.sync(folder: folderX, files: listing(["a.jpg", "b.jpg"]))
@@ -217,6 +252,64 @@ import HomeScreenModel
         #expect(try db.subjects([a, b]) == [a: boxes, b: boxes])
         _ = try db.sync(folder: folderX, files: [(name: "a.jpg", stamp: stamp(99)), (name: "b.jpg", stamp: stamp(of: "b.jpg"))])
         #expect(try db.subjects([a, b]) == [b: boxes])
+    }
+
+    @Test func subjectIndexSeparatesAnalysesAndInvalidatesWithFiles() throws {
+        let db = try open(tempDir())
+        let ids = try db.sync(folder: folderX, files: listing(["a.jpg", "b.jpg"]))
+        let a = try #require(ids["a.jpg"]), b = try #require(ids["b.jpg"])
+        let cat = try #require(SubjectKind(rawValue: "cat"))
+        let ball = try #require(SubjectKind(rawValue: "ball"))
+        let rect = CGRect(x: 0.1, y: 0.2, width: 0.3, height: 0.4)
+        var boxes = SubjectBoxes(faces: [rect], people: [], objects: [], saliency: [],
+                                 detections: [.init(kind: cat, rect: rect, score: 0.6)])
+        boxes.analysisID = "first"
+        try db.putSubjects([(a, boxes), (b, boxes)])
+        boxes.analysisID = "second"
+        boxes.detections = [.init(kind: ball, rect: rect, score: 0.9)]
+        try db.putSubjects([(a, boxes)])
+        let index = db.subjectIndex
+        #expect(try index.counts(minimumScore: 0.5) == [cat: 2, ball: 1, .face: 2])
+        #expect(try index.matches(all: [cat, ball], minimumScore: 0.5, after: 0, limit: 1).isEmpty)
+        boxes.detections.append(.init(kind: cat, rect: rect, score: 0.7))
+        try db.putSubjects([(a, boxes), (a, boxes)])
+        #expect(try index.counts(minimumScore: 0.8) == [ball: 1, .face: 2])
+        let matches = try index.matches(all: [cat, ball, cat], minimumScore: 0.5, after: 0, limit: 1)
+        #expect(matches.map(\.location.name) == ["a.jpg"])
+        let page = try index.matches(all: [.face], minimumScore: 0.5, after: 0, limit: 1)
+        let first = try #require(page.first)
+        #expect(try index.matches(all: [.face], minimumScore: 0.5, after: first.id, limit: 1).count == 1)
+        try db.clearThumbnails()
+        #expect(try index.counts(minimumScore: 0.5)[cat] == 2)
+        _ = try db.sync(folder: folderX, files: [(name: "a.jpg", stamp: stamp(99))])
+        #expect(try index.counts(minimumScore: 0).isEmpty)
+    }
+
+    @Test func subjectImportResumesAndSkipsInvalidAndOldRows() throws {
+        let dir = tempDir()
+        let db = try open(dir)
+        let ids = try db.sync(folder: folderX, files: listing(["a.jpg", "b.jpg", "c.jpg", "d.jpg"]))
+        let sql = try SQLiteConnection(path: dir.appendingPathComponent("Catalog.db").path, pragmas: [])
+        try sql.execute("DROP TRIGGER subject_record")
+        var boxes = SubjectBoxes(faces: [], people: [CGRect(x: 0, y: 0, width: 1, height: 1)], objects: [], saliency: [])
+        try db.putSubjects([(ids["a.jpg"]!, boxes), (ids["b.jpg"]!, boxes)])
+        boxes.version = 0
+        try db.putSubjects([(ids["c.jpg"]!, boxes)])
+        try sql.run("INSERT INTO file_subjects VALUES(?,?)", [.int(ids["d.jpg"]!), .blob(Data([0xff]))])
+        let index = try SubjectIndex(existingCatalog: dir.appendingPathComponent("Catalog.db"))
+        for _ in 0..<2 {
+            var cursor: Int64 = 0, pages = 0
+            while let next = try index.importBatch(after: cursor, limit: 2) {
+                #expect(next > cursor)
+                cursor = next
+                pages += 1
+            }
+            #expect(pages == 2)
+            #expect(try index.counts(minimumScore: 0) == [.person: 2])
+        }
+        var count: Int64 = 0
+        try sql.query("SELECT count(*) FROM subject_hits", []) { count = $0.int(0) }
+        #expect(count == 2)
     }
 
     /// Boxes found by another version of the detection are not served.
@@ -317,11 +410,14 @@ import HomeScreenModel
         let names = ["a.jpg", "b.jpg"]
         let ids = try db.sync(folder: folderX, files: listing(names))
         try putAll(db, ids)
-        #expect(try db.reopenIfDeleted() == .nothing)
+        var replacements = 0
+        #expect(try db.reopenIfDeleted(beforeReplacing: { replacements += 1 }) == .nothing)
+        #expect(replacements == 0)
 
         try remove(dir, "Thumbs.db", "Thumbs.db-wal", "Thumbs.db-shm")
-        #expect(try db.reopenIfDeleted() == .thumbnails)
-        #expect(try db.reopenIfDeleted() == .nothing)
+        #expect(try db.reopenIfDeleted(beforeReplacing: { replacements += 1 }) == .thumbnails)
+        #expect(try db.reopenIfDeleted(beforeReplacing: { replacements += 1 }) == .nothing)
+        #expect(replacements == 1)
         #expect(try db.sync(folder: folderX, files: listing(names)) == ids)     // the catalog survived
         #expect(try db.hasThumbnail(Array(ids.values)).isEmpty)
         try putAll(db, ids)

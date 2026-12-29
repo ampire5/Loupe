@@ -47,6 +47,10 @@ import LoupeCore
     private let captionBox = NSView()
     /// The marks' layers, in points with the origin top left (flipped here if the view's layer is not).
     private let marksLayer = CALayer()
+    private let tint = CALayer()
+    private var preview:ForegroundMap?
+    private var tintTask:Task<Void,Never>?
+    private var montageCaption:String?
     /// One per mark of the photo's overlay, then the crop's: the dark line under, the coloured one; a label's text
     /// layer, by mark; the centre's cross.
     private var strokes: [(under: CAShapeLayer, over: CAShapeLayer)] = []
@@ -58,6 +62,7 @@ import LoupeCore
         isHidden = true
         autoresizingMask = [.width, .height]
         wantsLayer = true
+        layer?.addSublayer(tint)
         layer?.addSublayer(marksLayer)
         captionBox.wantsLayer = true
         captionBox.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.55).cgColor
@@ -91,12 +96,14 @@ import LoupeCore
         get { !isHidden }
         set {
             isHidden = !newValue
-            if newValue { refresh(); scheduleSettle() } else { settle?.cancel(); crop = nil; made = nil }
+            if newValue { refresh(); scheduleSettle() } else { settle?.cancel(); crop = nil; made = nil; montageCaption = nil; updateTint(nil) }
         }
     }
 
     /// The photo and transform the viewer just handed the render loop.
-    func show(_ url: URL?, transform: ViewTransform) {
+    func show(_ url: URL?, transform: ViewTransform, mask:ForegroundMap? = nil) {
+        montageCaption = nil
+        if isOn { marksLayer.isHidden = false; updateTint(mask) }
         let moved = url != self.url || transform.visibleRect != self.transform.visibleRect
         if url != self.url { crop = nil }
         self.url = url
@@ -104,6 +111,59 @@ import LoupeCore
         guard isOn else { return }
         refresh()
         if moved { scheduleSettle() }
+    }
+
+    func showMontage(_ frame:MontageFrame,supplemental:Bool = false,maskStates:[String]? = nil) {
+        guard isOn else { return }
+        settle?.cancel()
+        updateTint(nil)
+        made = nil
+        marksLayer.isHidden = true
+        let counts = maskStates ?? frame.panels.map { $0.subjectPreview.map { String($0.count) } ?? "–" }
+        let shape = switch frame.layoutMask {
+        case 42: "Silhouette seam"
+        case 37: "Foreground cutout"
+        case 40,41: "Diagonal"
+        case 32...36: "Framing"
+        default: "Panels"
+        }
+        let boxes = frame.panels.map { String($0.diagnosticBoxes.count) }
+        let label = supplemental ? shape+" · Includes catalog preview" : shape
+        let text = label+" · Vision masks  "+counts.joined(separator:" / ")+" · Boxes  "+boxes.joined(separator:" / ")
+        guard montageCaption != text else { return }
+        montageCaption = text
+        captionField.stringValue = text
+        captionField.sizeToFit()
+        placeCaption()
+    }
+
+    private func updateTint(_ mask:ForegroundMap?) {
+        guard preview != mask else { return }
+        tintTask?.cancel()
+        preview = mask
+        tint.contents = nil
+        guard let mask else { return }
+        tintTask = Task(priority:.userInitiated) { [weak self] in
+            let image = await Self.previewImage(mask)
+            guard !Task.isCancelled, let self, self.preview == mask else { return }
+            self.tint.contents = image
+        }
+    }
+
+    @concurrent private static func previewImage(_ mask:ForegroundMap) async -> CGImage? {
+        let side = ForegroundMap.side
+        let palette:[UInt32] = [0xffb8cc00,0xff086bff,0xffff4782,0xffff8c0d]
+        var pixels = [UInt32](repeating:0,count:side*side)
+        for i in 0..<mask.count {
+            guard !Task.isCancelled, let plane = mask.instance(i) else { return nil }
+            for (offset,byte) in plane.bits.enumerated() where byte != 0 {
+                for bit in 0..<8 where byte & (1 << bit) != 0 { pixels[offset*8+bit] = palette[i] }
+            }
+        }
+        guard let provider = CGDataProvider(data:pixels.withUnsafeBytes { Data($0) } as CFData) else { return nil }
+        return CGImage(width:side,height:side,bitsPerComponent:8,bitsPerPixel:32,bytesPerRow:side*4,
+                       space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:.init(rawValue:CGImageAlphaInfo.premultipliedLast.rawValue),
+                       provider:provider,decode:nil,shouldInterpolate:true,intent:.defaultIntent)
     }
 
     /// One pending look at the crop, restarted by every move; none while off.
@@ -133,7 +193,7 @@ import LoupeCore
     /// Asks the source again (the boxes came, the chain changed, the view moved): the layers and the caption are made
     /// again when it says something else, else only moved.
     func refresh() {
-        guard isOn else { return }
+        guard isOn, montageCaption == nil else { return }
         let s = url.flatMap { source?($0) }
         let cropBoxes = crop.flatMap { $0.url == url ? $0.boxes : nil }
         let scale = window?.backingScaleFactor ?? 1
@@ -252,6 +312,13 @@ import LoupeCore
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
+        if preview != nil {
+            let top = transform.viewPoint(forImage:.zero)
+            let end = transform.viewPoint(forImage:CGPoint(x:transform.imageSize.width,y:transform.imageSize.height))
+            let scale = window?.backingScaleFactor ?? 1
+            tint.frame = CGRect(x:top.x/scale,y:top.y/scale,width:(end.x-top.x)/scale,height:(end.y-top.y)/scale)
+            tint.opacity = 0.34
+        }
         marksLayer.frame = bounds
         // Top-left origin for the marks, whether or not AppKit flipped the view's layer.
         marksLayer.isGeometryFlipped = layer?.contentsAreFlipped() == false

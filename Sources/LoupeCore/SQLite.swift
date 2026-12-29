@@ -64,10 +64,10 @@ public final class SQLiteConnection {
     /// `auto_vacuum`) only take effect on a new file and must come before `journal_mode=WAL`, which writes
     /// the header. The file's header is read before returning, so a file that is not a database fails here
     /// (`SQLITE_NOTADB`) rather than at the first query.
-    public init(path: String, pragmas: [String]) throws {
+    public init(path: String, pragmas: [String], readOnly: Bool = false) throws {
         self.path = path
         var handle: OpaquePointer?
-        let rc = sqlite3_open_v2(path, &handle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX, nil)
+        let rc = sqlite3_open_v2(path, &handle, (readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE) | SQLITE_OPEN_NOMUTEX, nil)
         guard rc == SQLITE_OK, let handle else {
             let message = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "cannot open"
             sqlite3_close_v2(handle)
@@ -117,13 +117,18 @@ public final class SQLiteConnection {
 
     /// Runs a query and calls `row` for each result row.
     public func query(_ sql: String, _ args: [SQLiteValue], row: (SQLiteRow) throws -> Void) throws {
+        try queryWhile(sql, args) { try row($0); return true }
+    }
+
+    /// Reset as soon as the caller has enough rows, including on a cached statement.
+    func queryWhile(_ sql: String, _ args: [SQLiteValue], row: (SQLiteRow) throws -> Bool) throws {
         let statement = try prepared(sql, args)
         defer { sqlite3_reset(statement) }
         while true {
             let rc = sqlite3_step(statement)
             if rc == SQLITE_DONE { return }
             guard rc == SQLITE_ROW else { throw lastError(rc) }
-            try row(SQLiteRow(statement: statement))
+            if try !row(SQLiteRow(statement: statement)) { return }
         }
     }
 

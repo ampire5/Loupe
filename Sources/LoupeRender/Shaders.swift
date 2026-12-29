@@ -469,6 +469,345 @@ enum Shaders {
         return encodeOutput(displayGrain(c,1.f,in.levelPos,in.position.xy,grainTexture,grain),inverse);
     }
 
+    // All panels of a collage share a resident image pyramid. The fragment samples only panels
+    // whose feathered rectangles contain the pixel. No intermediate drawable-sized textures.
+    struct MontageUniforms {
+        float2 canvasOrigin;
+        float canvasScale;
+        float2 viewSize;
+        float softness;
+        uint count;
+        uint curved;
+        uint mirror; // 0 background, 1 soft margins, 2 sharp margins
+        float2 axes;
+        float foldOpacity;
+        int layout;
+        uint backgroundPanels;
+    };
+    struct MontagePanelUniforms {
+        float4 rect;
+        float4 source;
+        float2 extent;
+        float2 levelSize;
+        int4 orient;
+        float2 shift;
+        uint columns;
+        uint pad;
+        TransparencyParams backdrop;
+        GrainParams grain;
+    };
+
+    static float montageMask(float2 position, constant MontagePanelUniforms& panel,
+                             constant MontageUniforms& info) {
+        float spread = info.softness;
+        float2 p = position;
+        if (info.curved != 0 && spread > 0.5) {
+            float2 uv = position / info.viewSize;
+            p += spread * 0.64 * float2(sin(uv.y * 5.3 + 0.2), sin(uv.x * 6.2 - 1.05));
+        }
+        float2 lo = panel.rect.xy;
+        float2 hi = lo + panel.rect.zw;
+        if (spread < 0.5) {
+            return all(position >= lo) && all(position < hi) ? 1.0 : 0.0;
+        }
+        float2 distance = min(p - lo, hi - p);
+        float2 local = position - lo;
+        // Keep the outside of the screen opaque, even for curved seams.
+        for (uint i = 0; i < 2; i++) {
+            if ((lo[i] < 0.01 && local[i] < panel.rect[i + 2] * 0.5) ||
+                (hi[i] >= info.viewSize[i] - 0.01 && local[i] > panel.rect[i + 2] * 0.5)) {
+                distance[i] = spread;
+            }
+        }
+        float2 coverage = smoothstep(float2(-spread), float2(spread), distance);
+        return coverage.x * coverage.y;
+    }
+
+    static float4 montageSample(float2 position, constant MontagePanelUniforms& panel,
+                                constant MontageUniforms& info, bool lead,
+                                texture2d_array<float, access::sample> slots,
+                                texture3d<float, access::sample> lut,
+                                texture3d<float, access::sample> from,
+                                constant ColorLUTParams& cube,
+                                texture2d_array<float, access::sample> grainTexture) {
+        constexpr sampler sampleTile(coord::pixel, address::clamp_to_edge, filter::linear);
+        float2 uv = panel.source.xy + (position - panel.rect.xy) * (panel.source.zw / panel.rect.zw);
+        if ((panel.pad & 0x80000000u) != 0u) uv.x = 2.0 * panel.source.x + panel.source.z - uv.x;
+        if (lead && any(info.axes != 0.0)) {
+            // Reflect only the far half-space, before orientation and tile selection.
+            float2 side = sign(info.axes);
+            uv -= 2.0 * side * max(side * uv - info.axes, 0.0);
+        }
+        float2 nearest = clamp(uv, 0.0, 1.0);
+        float overscan = length((uv - nearest) * panel.rect.zw / panel.source.zw);
+        // A narrow feather into a neutral matte. No reflected subjects,
+        // additional texture taps, or dependence on the resident mip level.
+        float feather = clamp(min(panel.rect.z, panel.rect.w) * 0.018, 1.0, 24.0);
+        const float4 matte = float4(0.018, 0.018, 0.018, 1.0);
+        if (info.mirror == 3 && overscan >= feather) return matte;
+        if (overscan > 0.0 && (info.mirror == 1 || info.mirror == 2)) {
+            uv = 1.0 - abs(fract(uv * 0.5) * 2.0 - 1.0);
+        } else uv = nearest;
+        float2 p = orientedToStored(panel.orient, panel.shift, uv * panel.extent);
+        p = clamp(p, float2(0.5), panel.levelSize - 0.5);
+        uint2 slot = uint2(p) / kTileSize;
+        float2 local = p - float2(slot * kTileSize) + float(kApron);
+        uint slice = slot.y * panel.columns + slot.x;
+        float4 sample = slots.sample(sampleTile, local, slice);
+        if (info.mirror == 1 && overscan > 0.0) {
+            // Defocus reflected margins without allocating a blurred image. The tile's
+            // eight-pixel apron keeps the four taps valid, even beside a tile boundary.
+            float radius = min(4.0, overscan * 0.05);
+            float2 low = max(float2(radius + 0.5), 0.5 - p + local);
+            float2 high = min(float2(kSlotSize - 0.5 - radius), panel.levelSize - 0.5 - p + local);
+            float2 c0 = clamp(local - float2(radius, radius), low, max(low, high));
+            float2 c1 = clamp(local + float2(radius, radius), low, max(low, high));
+            sample = (sample + slots.sample(sampleTile, c0, slice)
+                       + slots.sample(sampleTile, c1, slice)
+                       + slots.sample(sampleTile, float2(c0.x, c1.y), slice)
+                       + slots.sample(sampleTile, float2(c1.x, c0.y), slice)) * 0.2;
+        }
+        float4 c = colorCube(sample, lut, from, cube);
+        float alpha = kAlpha ? c.a : 1.0;
+        if (kAlpha) c = composite(c, panel.backdrop, position);
+        c = displayGrain(c, alpha, p, position, grainTexture, panel.grain);
+        if (info.mirror == 3) c = mix(c, matte, smoothstep(0.0, feather, overscan));
+        if (info.mirror == 1) c.rgb *= 1.0 - 0.32 * smoothstep(0.0, 44.0, overscan);
+        return c;
+    }
+
+    struct MontageVarying { float4 position [[position]]; };
+    vertex MontageVarying montageVertex(uint vid [[vertex_id]]) {
+        float2 corner = float2((vid << 1) & 2, vid & 2);
+        MontageVarying out;
+        out.position = float4(corner * 2.0 - 1.0, 0.0, 1.0);
+        return out;
+    }
+
+    // 160x160 one-bit instance, little-endian. Interpolate a soft edge
+    // around occupied samples without modifying the underlying photograph.
+    float matteSample(constant uint* bits, int2 p) {
+        p = clamp(p,int2(0),int2(159));
+        return float((bits[p.y*5+p.x/32] >> (p.x%32)) & 1u);
+    }
+
+    float foregroundAlpha(constant uint* bits, float2 uv, float softness) {
+        if (any(uv < 0.0) || any(uv > 1.0)) return 0.0;
+        float2 p = uv*160.0-0.5;
+        int2 a = int2(floor(p));
+        float2 t = fract(p);
+        float sum = 0.0;
+        for (int y=-1;y<=1;y++) {
+            float row = 0.0;
+            for (int x=-1;x<=1;x++) {
+                int2 b = a+int2(x,y);
+                float top = mix(matteSample(bits,b),matteSample(bits,b+int2(1,0)),t.x);
+                float bottom = mix(matteSample(bits,b+int2(0,1)),matteSample(bits,b+int2(1,1)),t.x);
+                row += mix(top,bottom,t.y)*(x==0 ? 2.0 : 1.0);
+            }
+            sum += row*(y==0 ? 2.0 : 1.0);
+        }
+        float feather = clamp(softness,0.06,0.5);
+        return smoothstep(0.5-feather,0.5+feather,sum/16.0);
+    }
+
+    fragment float4 montageFragment(MontageVarying in [[stage_in]],
+                                     constant uint* boundary [[buffer(4)]],
+                                     constant uint* preview [[buffer(5)]],
+                                     constant float4* regions [[buffer(7)]],
+                                     constant MontageUniforms& info [[buffer(0)]],
+                                     constant MontagePanelUniforms* panels [[buffer(1)]],
+                                     constant ColorLUTParams* cubes [[buffer(2), function_constant(kColorLUT)]],
+                                     constant float4& background [[buffer(3)]],
+                                     texture1d<float, access::sample> inverse [[texture(3), function_constant(kCurveTable)]],
+                                     array<texture3d<float, access::sample>, 8> luts [[texture(15), function_constant(kColorLUT)]],
+                                     array<texture3d<float, access::sample>, 8> previous [[texture(23), function_constant(kColorLUT)]],
+                                     texture2d_array<float, access::sample> grainTexture [[texture(6)]],
+                                     array<texture2d_array<float, access::sample>, 8> photos [[texture(7)]]) {
+        float2 position = (in.position.xy - info.canvasOrigin) / info.canvasScale;
+        if (any(position < 0.0) || any(position >= info.viewSize)) return background;
+        if (info.mirror == 0) {
+            float2 uv = panels[0].source.xy + (position - panels[0].rect.xy)
+                        * (panels[0].source.zw / panels[0].rect.zw);
+            if (any(uv < 0.0) || any(uv >= 1.0)) return background;
+        }
+        float3 sum = 0.0;
+        float weight = 0.0;
+        float matte = 0.0;
+        if ((info.layout == 37 || info.layout == 39) && info.count == 2) {
+            float4 r = panels[1].rect;
+            float2 local = (position-r.xy)/r.zw;
+            if (all(local >= 0.0) && all(local <= 1.0)) {
+                float4 c = panels[1].source;
+                float feather = info.softness*160.0/min(r.z,r.w);
+                if (info.layout == 39) {
+                    // Cell-local contour stays fixed during pan and zoom.
+                    float2 uv = clamp(local,0.016,0.984);
+                    matte = foregroundAlpha(boundary,uv,feather);
+                    float edge = clamp(info.softness,1.0,0.08*r.w);
+                    if (r.y > 1.0) matte *= smoothstep(0.0,edge,local.y*r.w);
+                    if (r.y+r.w < info.viewSize.y-1.0) matte *= smoothstep(0.0,edge,(1.0-local.y)*r.w);
+                } else {
+                    matte = foregroundAlpha(boundary,c.xy+local*c.zw,feather);
+                }
+            }
+        }
+        // During a phrase a moving crop can overlap the outgoing page.
+        // Select the top rectangle once and sample only that photograph.
+        uint front = 0;
+        if (info.layout == 60) {
+            for (uint j = 0; j < info.count; ++j) {
+                float4 r = panels[j].rect;
+                if (all(position >= r.xy) && all(position < r.xy+r.zw)) front = j;
+            }
+            if ((info.backgroundPanels & (1u << front)) != 0u) {
+                float4 r = panels[front].rect;
+                float4 s = panels[front].source;
+                float2 uv = s.xy + (position-r.xy)*s.zw/r.zw;
+                if (any(uv < 0.0) || any(uv >= 1.0)) return background;
+            }
+            // Flight rectangles have hard ownership. Skip the general
+            // mask and weighted accumulation loop for ordinary playback.
+            if (panels[front].pad == 0 && info.foldOpacity == 1.0) {
+                float4 c = montageSample(position, panels[front], info, front == 0, photos[front],
+                                         luts[front], previous[front], cubes[front], grainTexture);
+                return encodeOutput(float4(c.rgb, 1.0), inverse);
+            }
+        }
+        for (uint i = 0; i < info.count; i++) {
+            if (info.layout == 60 && i != front) continue;
+            float w;
+            if (info.layout == 60) {
+                w = 1.0;
+            } else if ((abs(info.layout) == 1 || abs(info.layout) == 3) && info.count == 2) {
+                // The two panels overlap by 16% of the canvas. The seam
+                // stays inside that overlap, including its feather.
+                float2 uv = position / info.viewSize;
+                float y = uv.y - 0.5;
+                float seam = abs(info.layout) == 3 ? 0.055 - 0.44*y*y : y*0.12;
+                float offset = (uv.x - 0.5) * sign(float(info.layout)) + seam;
+                float edge = clamp(info.softness / info.viewSize.x, 0.0001, 0.02);
+                float lead = smoothstep(-edge,edge,offset);
+                w = i == 0 ? lead : 1.0-lead;
+            } else if ((info.layout == 37 || info.layout == 39) && info.count == 2) {
+                w = i == 0 ? 1.0-matte : matte;
+            } else if ((info.layout >= 40 && info.layout <= 42) && info.count == 2) {
+                float4 a = panels[0].rect, b = panels[1].rect;
+                float y = in.position.y/info.viewSize.y;
+                float seam = mix(max(a.x,b.x),min(a.x+a.z,b.x+b.z),info.layout == 40 ? y : 1.0-y);
+                if (info.layout == 42) {
+                    float t = y*32.0;
+                    uint k = min(31u,uint(t));
+                    seam = info.viewSize.x*mix(as_type<float>(boundary[k]),as_type<float>(boundary[k+1]),fract(t));
+                }
+                float edge = clamp(info.softness,1.0,max(1.0,min(min(a.z,b.z)*0.04,min(seam-max(a.x,b.x),min(a.x+a.z,b.x+b.z)-seam))));
+                float right = smoothstep(seam-edge,seam+edge,in.position.x);
+                w = panels[i].rect.x < 1.0 ? 1.0-right : right;
+            } else if (info.layout == 38) {
+                // Non-overlapping medallions on a continuous photograph.
+                float alpha = 0.0;
+                for (uint j = (i == 0 ? 1u : i); j < (i == 0 ? info.count : i+1); ++j) {
+                    float4 r = panels[j].rect;
+                    float2 uv = (position-r.xy)/r.zw - 0.5;
+                    if (any(abs(uv) > 0.5)) continue;
+                    float feather = clamp(info.softness/min(r.z,r.w),0.002,0.055);
+                    alpha = 1.0-smoothstep(0.5-feather,0.5,length(uv));
+                    break;
+                }
+                w = i == 0 ? 1.0-alpha : alpha;
+            } else if (info.layout >= 32 && info.layout <= 36) {
+                // Disjoint cards. Only the two inward corners are rounded.
+                float slope = float(info.layout - 34)*0.16;
+                float alpha = 0.0;
+                for (uint j = (i == 0 ? 1u : i); j < (i == 0 ? info.count : i+1); ++j) {
+                    float4 r = panels[j].rect;
+                    float2 p = position-r.xy;
+                    if (any(p < 0.0) || any(p > r.zw)) continue;
+                    float y = p.y/r.w;
+                    float trim = abs(slope)*(slope < 0.0 ? 1.0-y : y);
+                    float dx = (r.x < 1.0 ? r.z-p.x : p.x)-trim*r.z;
+                    float radius = min(r.z,r.w)*0.055;
+                    // Feather only edges adjoining the photo beneath. The
+                    // outer screen edges stay opaque even for a large feather.
+                    float top = r.y < 1.0 ? r.w : p.y;
+                    float bottom = r.y+r.w >= info.viewSize.y-1.0 ? r.w : r.w-p.y;
+                    float2 q = radius-float2(dx,min(top,bottom));
+                    float d = length(max(q,float2(0.0)))+min(max(q.x,q.y),0.0)-radius;
+                    float feather = clamp(info.softness,1.0,max(1.0,min(r.z,r.w)*0.14));
+                    alpha = 1.0-smoothstep(-feather,0.0,d);
+                    break;
+                }
+                w = i == 0 ? 1.0-alpha : alpha;
+            } else if (info.layout == 5 && info.count == 2) {
+                float4 r = panels[1].rect;
+                float radius = min(r.z,r.w)*0.12;
+                float2 q = abs(position-r.xy-r.zw*0.5)-r.zw*0.5+radius;
+                float d = length(max(q,float2(0.0)))+min(max(q.x,q.y),0.0)-radius;
+                float inset = 1.0-smoothstep(-clamp(info.softness,1.0,max(1.0,radius*0.22)),0.0,d);
+                w = i == 0 ? 1.0-inset : inset;
+            } else if (info.layout == 4 && info.count == 2) {
+                float4 r = panels[1].rect;
+                float radius = r.z*0.5;
+                float d = distance(position, r.xy+r.zw*0.5);
+                float inset = 1.0-smoothstep(radius-clamp(info.softness,1.0,radius*0.10),radius,d);
+                w = i == 0 ? 1.0-inset : inset;
+            } else if (info.layout >= 16 && info.layout < 32 && info.count == 2) {
+                // Inward-only blend. Preserve the entire base outside the
+                // insert and keep protected edges close to pixel sharp.
+                float4 r = panels[1].rect;
+                float2 p = position - r.xy;
+                float4 distances = float4(p, r.zw-p);
+                float spread = max(1.0, min(info.softness, min(r.z,r.w)*0.12));
+                float4 widths = select(float4(spread), float4(min(spread,2.0)),
+                                       (int4(info.layout) & int4(1,2,4,8)) != int4(0));
+                float4 a = smoothstep(float4(0.0),widths,distances);
+                float inset = a.x*a.y*a.z*a.w;
+                w = i == 0 ? 1.0-inset : inset;
+            } else if (info.layout == 2 && info.count == 2) {
+                float inset = montageMask(position,panels[1],info);
+                w = i == 0 ? 1.0-inset : inset;
+            } else {
+                w = montageMask(position, panels[i], info);
+            }
+            if (w <= 0.0) continue;
+            float4 c = montageSample(position, panels[i], info, i == 0, photos[i], luts[i], previous[i], cubes[i], grainTexture);
+            if (i == 0 && info.foldOpacity < 1.0) {
+                float4 original = montageSample(position, panels[i], info, false, photos[0], luts[i], previous[i], cubes[i], grainTexture);
+                c = mix(original, c, info.foldOpacity);
+            }
+            uint debug = panels[i].pad & 0x7fffffffu;
+            if (debug != 0) {
+                float2 p = (position-panels[i].rect.xy)/panels[i].rect.zw;
+                if ((panels[i].pad & 0x80000000u) != 0u) p.x = 1.0 - p.x;
+                uint boxes = (debug >> 3) & 31u;
+                float4 crop = boxes == 0 ? panels[i].source : regions[i*20];
+                float2 uv = crop.xy+p*crop.zw;
+                if (all(uv >= 0.0) && all(uv < 1.0)) {
+                    for (uint j=0;j<(debug & 7u);j++) {
+                        if (matteSample(preview+(debug>>8)+800*j,int2(uv*160.0)) == 0.0) continue;
+                        float3 tint = j==0 ? float3(0.0,0.8,0.72) : j==1 ? float3(1,0.42,0.03)
+                            : j==2 ? float3(0.51,0.28,1) : float3(0.05,0.55,1);
+                        c.rgb = mix(c.rgb,tint,0.24);
+                        break;
+                    }
+                    float2 scale = panels[i].rect.zw / max(crop.zw,float2(0.00001));
+                    for (uint j=0;j<boxes;j++) {
+                        float4 box = regions[i*20+j+1];
+                        if (box.z <= 0) continue;
+                        float2 edge = (abs(uv-box.xy-0.5*box.zw)-0.5*box.zw)*scale;
+                        if (abs(max(edge.x,edge.y)) <= (j==0 ? 2.5 : 1.25)) {
+                            c.rgb = j==0 ? float3(1.0) : float3(1.0,0.75,0.08);
+                            break;
+                        }
+                    }
+                }
+            }
+            sum += w * c.rgb;
+            weight += w;
+        }
+        return weight > 0.0 ? encodeOutput(float4(sum / weight, 1.0), inverse) : background;
+    }
+
     // ---- resample -------------------------------------------------------------------------
     //
     // M3a spec §3.2: a separable filter in linear light over the drawable, 16×16 threads per group, dispatched with

@@ -8,6 +8,36 @@ import Testing
 
 @Suite(.timeLimit(.minutes(1)))
 struct ImageCacheTests {
+    @Test func panelPlaybackReadsNeighboursAndResumesSingleDecode() async {
+        let rig = Rig()
+        let files = fileURLs(3)
+        var focus = CacheFocus(count: files.count, current: 0, direction: 1, dwelling: true,
+                               needsFull: false, screen: rigScreen)
+        focus.panelPlayback = true
+        await rig.cache.setFocus(files: files, focus: focus)
+        #expect(await eventually { await rig.state(files[1]) == .bytes })
+        #expect(await rig.settle())
+        #expect(await rig.state(files[0]) == .bytes)
+        await rig.focus(files, 0, dwelling: true)
+        #expect(await eventually { await rig.state(files[0]) == .full })
+        await rig.clear()
+    }
+
+    @Test func expensivePreviewOnlyKeepsFullDecodeForReservedNeighbour() async {
+        var limits = CacheLimits.at3G
+        limits.full = 1
+        limits.previews = 4
+        let rig = Rig(limits: limits)
+        let files = fileURLs(4)
+        for file in files { rig.decoder.setPreviewNeedsFull(file) }
+        await rig.focus(files, 0, dwelling: true, needsFull: true)
+        #expect(await rig.settle())
+        #expect(rig.decoder.calls(files[1]) == [.probe, .full])
+        #expect(rig.decoder.calls(files[2]).contains(.preview(1)))
+        #expect(!rig.decoder.calls(files[2]).contains(.full))
+        await rig.clear()
+    }
+
     /// Every decode is held during the burst, so the jobs started for passed photos are either still waiting
     /// (and must be cancelled: never decoded) or decoding on one of the three slots (lazy eviction, spec §11.1:
     /// their result is uploaded if it fits). Nothing passed is decoded at full resolution.
@@ -243,6 +273,126 @@ struct ImageCacheTests {
         #expect(await eventually { atLeast(.preview, await rig.state(files[3])) })
         #expect(await rig.cache.entry(files[3])?.failure == nil)
         await rig.clear()
+    }
+
+    @Test(arguments: [0, 1]) func restoredReadWaitsForARetryOfTheFailedPage(_ failedIndex: Int) async {
+        let rig = Rig()
+        let session = CacheSessionID(1)
+        let photos = fileURLs(2)
+        let failed = photos[failedIndex], sibling = photos[1 - failedIndex]
+        let outage = AsyncGate()
+        outage.open(.failure(ReadError.notResponding))
+        rig.reader.hang(failed, on: outage)
+        await rig.open(session, active: true, visible: true)
+        await rig.focus(session, photos, 0, companion: 1)
+        #expect(await rig.settle())
+        #expect(await rig.cache.entry(failed)?.failure != nil)
+        let siblingPyramid = await rig.cache.entry(sibling)?.pyramid
+        #expect(siblingPyramid != nil)
+
+        let restored = AsyncGate()
+        defer { restored.open() }
+        rig.reader.hang(failed, on: restored)
+        await rig.cache.setPinned(session, photos[0], companion: photos[1])
+        #expect(await rig.settle())
+        #expect(rig.reader.readCount(failed) == 1)
+        #expect(await rig.cache.entry(failed)?.failure != nil)
+        #expect(await rig.cache.entry(sibling)?.pyramid === siblingPyramid)
+        #expect(await rig.cache.retryFailed(failed, in: session))
+        #expect(await rig.cache.entry(failed)?.failure == nil)
+        #expect(await eventually { rig.reader.readCount(failed) == 2 })
+        #expect(!(await rig.cache.retryFailed(failed, in: session)))
+        #expect(!(await rig.cache.retryFailed(sibling, in: session)))
+        restored.open()
+        #expect(await rig.settle())
+        #expect(atLeast(.preview, await rig.state(failed)))
+        #expect(rig.reader.readCount(failed) == 2 && rig.reader.readCount(sibling) == 1)
+        #expect(await rig.cache.entry(sibling)?.pyramid === siblingPyramid)
+        await rig.cache.unregister(session)
+    }
+
+    @Test func retryOfSharedPhotoCoalescesAcrossSessionsAndSurvivesClosingOne() async {
+        let rig = Rig()
+        let first = CacheSessionID(1), second = CacheSessionID(2)
+        let photo = fileURL(0)
+        let outage = AsyncGate()
+        outage.open(.failure(ReadError.notResponding))
+        rig.reader.hang(photo, on: outage)
+        await rig.open(first, active: true, visible: true)
+        await rig.open(second, active: false, visible: true)
+        await rig.focus(first, [photo], 0)
+        await rig.focus(second, [photo], 0)
+        #expect(await rig.settle())
+        #expect(await rig.cache.entry(photo)?.failure != nil)
+
+        let restored = AsyncGate()
+        defer { restored.open() }
+        rig.reader.hang(photo, on: restored)
+        #expect(await rig.cache.retryFailed(photo, in: second))
+        #expect(await eventually { rig.reader.readCount(photo) == 2 })
+        #expect(!(await rig.cache.retryFailed(photo, in: first)))
+        await rig.cache.unregister(second)
+        restored.open()
+        #expect(await rig.settle())
+        #expect(atLeast(.preview, await rig.state(photo)))
+        #expect(rig.reader.readCount(photo) == 2)
+        await rig.cache.unregister(first)
+    }
+
+    @Test func retryOfCorruptPhotoFailsOnceAndAStaleRequestIsIgnored() async {
+        let rig = Rig()
+        let session = CacheSessionID(1)
+        let photos = fileURLs(2)
+        let broken = photos[0]
+        rig.decoder.failOnce(broken)
+        await rig.open(session, active: true, visible: true)
+        await rig.focus(session, photos, 0)
+        #expect(await rig.settle())
+        let failure = await rig.cache.entry(broken)?.failure
+        #expect(failure != nil)
+
+        rig.decoder.failOnce(broken)
+        #expect(await rig.cache.retryFailed(broken, in: session))
+        #expect(await rig.settle())
+        #expect(await rig.cache.entry(broken)?.failure == failure)
+        #expect(rig.reader.readCount(broken) == 2)
+
+        await rig.focus(session, photos, 1)
+        #expect(!(await rig.cache.retryFailed(broken, in: session)))
+        #expect(await rig.settle())
+        #expect(await rig.cache.entry(broken)?.failure == failure)
+        #expect(rig.reader.readCount(broken) == 2)
+        await rig.cache.unregister(session)
+    }
+
+    @Test func hiddenOrClosedSessionCannotRestartAFailedRead() async {
+        let rig = Rig()
+        let session = CacheSessionID(1)
+        let photo = fileURL(0)
+        let outage = AsyncGate()
+        outage.open(.failure(ReadError.notResponding))
+        rig.reader.hang(photo, on: outage)
+        await rig.open(session, active: true, visible: true)
+        await rig.focus(session, [photo], 0)
+        #expect(await rig.settle())
+        #expect(await rig.cache.entry(photo)?.failure != nil)
+
+        let restored = AsyncGate()
+        defer { restored.open() }
+        rig.reader.hang(photo, on: restored)
+        await rig.cache.setVisibility(session, visible: false)
+        #expect(!(await rig.cache.retryFailed(photo, in: session)))
+        #expect(await rig.cache.entry(photo)?.failure != nil)
+        #expect(rig.reader.readCount(photo) == 1)
+        await rig.cache.setVisibility(session, visible: true)
+        #expect(await rig.cache.retryFailed(photo, in: session))
+        #expect(await eventually { rig.reader.readCount(photo) == 2 })
+        await rig.cache.unregister(session)
+        #expect(!(await rig.cache.retryFailed(photo, in: session)))
+        restored.open()
+        #expect(await rig.settle())
+        #expect(await rig.cache.entry(photo) == nil)
+        #expect(rig.reader.readCount(photo) == 2)
     }
 
     @Test func tooLargeRefusedBeforeDecode() async {
@@ -1229,15 +1379,20 @@ struct ImageCacheTests {
         let files = fileURLs(10)
         let log = TraceEvents()
         await rig.cache.setTrace { log.add($0) }
-        let held = BlockingGate()
+        // A decodeWait trace also precedes a job that immediately takes the slot.
+        // Admit n2 only once n1 owns it, independent of read completion order.
+        let read = AsyncGate(), held = BlockingGate()
+        rig.reader.hang(files[2], on: read)
         rig.decoder.gateFullCalls(files[1], [held])
         await rig.focus(files, 0, dwelling: true, needsFull: true)
         #expect(await eventually { rig.decoder.calls(files[1]).contains(.full) })
+        read.open()
         #expect(await eventually {
             log.events.contains { $0.url == files[2] && $0.kind == .decodeWait && $0.goal == .ready }
         })
         #expect(log.events.contains { $0.url == files[2] && $0.kind == .probeWait && $0.goal == .ready },
                 "fixture: the ready job probed n2 itself")
+        #expect(await rig.cache.inspect([files[2]])[0]?.jobs[.ready] == true, "fixture: n2 is still waiting")
         await rig.focus(files, 2, needsFull: true, previous: 0)
         #expect(await eventually { await rig.state(files[2]) == .full }, "sharp while n1's ready decode is held")
         #expect(!log.events.contains { $0.url == files[2] && $0.kind == .readyAwait })

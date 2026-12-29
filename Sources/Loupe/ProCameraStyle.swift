@@ -14,6 +14,7 @@ import LoupeCore
 enum ProCameraStyle {
     static let primary = NSColor.white
     static let secondary = NSColor.white.withAlphaComponent(0.62)
+    static let readoutSecondary = NSColor.white.withAlphaComponent(0.78)
     static let separator = NSColor.white.withAlphaComponent(0.24)
     static let yellow = NSColor(srgbRed: 1, green: 0.84, blue: 0.04, alpha: 1)
     // Lighter than the system's own, so that they hold on the strip over a white sky (about 4:1 for the green, the
@@ -30,8 +31,8 @@ enum ProCameraStyle {
     /// A soft shadow that keeps text readable on whatever the picture is.
     static let shadow: NSShadow = {
         let shadow = NSShadow()
-        shadow.shadowColor = NSColor.black.withAlphaComponent(0.9)
-        shadow.shadowBlurRadius = 1.5
+        shadow.shadowColor = NSColor.black.withAlphaComponent(0.56)
+        shadow.shadowBlurRadius = 1
         shadow.shadowOffset = NSSize(width: 0, height: -1)
         return shadow
     }()
@@ -75,7 +76,7 @@ enum ProCameraStyle {
     /// One fact as it is drawn: the symbol (with `icons`) and the value in the colour of its tone, the position's number
     /// lit and its total dim.
     static func text(_ fact: ImageStatus.Fact, _ options: Options) -> NSAttributedString {
-        let tint = color(fact.tone, monochrome: options.monochrome)
+        let tint = fact.tone == .quiet ? readoutSecondary : color(fact.tone, monochrome: options.monochrome)
         let result = NSMutableAttributedString()
         // EXIF already carries conventional labels (f/, ISO, mm, EV). Repeating a glyph for
         // every value crowds the line; quiet separators make those values easier to scan.
@@ -85,17 +86,24 @@ enum ProCameraStyle {
             result.append(plain(value, options.size, .medium, tint, options))
             return result
         }
-        if options.icons { result.append(icon(symbol(fact.kind), tint: tint, options)) }
+        if options.icons { result.append(icon(symbol(fact.kind), tint: secondary, options)) }
         switch fact.kind {
         case .position:
             let parts = fact.value.components(separatedBy: " / ")
             result.append(plain(parts[0], options.size, .semibold, primary, options))
-            if parts.count > 1 { result.append(plain(" / " + parts[1], options.size, .medium, secondary, options)) }
+            if parts.count > 1 { result.append(plain(" / " + parts[1], options.size, .medium, readoutSecondary, options)) }
         case .fileSize, .megapixels:
             result.append(plain(fact.value, options.size, .medium, tint, options))
-        case .exposure:
-            result.append(plain(fact.value, options.size, .semibold, tint, options))
-        case .size, .format, .zoom:
+        case .zoom:
+            // Keep the mode and detector legible without painting the whole line yellow.
+            if let percent = fact.value.lastIndex(of: "%"),
+               let split = fact.value[..<percent].range(of: " · ", options: .backwards) {
+                result.append(plain(String(fact.value[..<split.upperBound]), options.size, .medium, readoutSecondary, options))
+                result.append(plain(String(fact.value[split.upperBound...]), options.size, .semibold, tint, options))
+            } else {
+                result.append(plain(fact.value, options.size, .semibold, tint, options))
+            }
+        case .format, .size, .exposure:
             result.append(plain(fact.value, options.size, .semibold, tint, options))
         }
         return result
@@ -103,10 +111,15 @@ enum ProCameraStyle {
 
     /// A line of the quieter facts (the date, the decode time): a symbol and the text in the colour of its tone.
     static func detail(_ symbol: String, _ value: String, tone: ImageStatus.Tone, _ options: Options) -> NSAttributedString {
-        let tint = color(tone, monochrome: options.monochrome)
+        let tint = tone == .quiet ? readoutSecondary : color(tone, monochrome: options.monochrome)
         let result = NSMutableAttributedString()
-        if options.icons { result.append(icon(symbol, tint: tint, options)) }
-        result.append(plain(value, options.size, .medium, tint, options))
+        if options.icons { result.append(icon(symbol, tint: secondary, options)) }
+        if symbol == decodeSymbol, value.hasPrefix("Decode ") {
+            result.append(plain("Decode ", options.size, .medium, readoutSecondary, options))
+            result.append(plain(String(value.dropFirst("Decode ".count)), options.size, .medium, tint, options))
+        } else {
+            result.append(plain(value, options.size, .medium, tint, options))
+        }
         return result
     }
 

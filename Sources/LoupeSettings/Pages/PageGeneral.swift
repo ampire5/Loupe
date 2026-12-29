@@ -65,6 +65,10 @@ extension SettingsPanel {
         ]),
         SettingsSection("Home", [
             SettingsCard([
+                .choice("category-language", "Category language", [
+                    (word: "en", title: "English"), (word: "ru", title: "Русский"),
+                ], symbol: "character.bubble",
+                description: "People & Categories searches both languages and aliases regardless of the display language."),
                 .choice("home-tab", "Open Home to", [
                     (word: "recent", title: "Recent"), (word: "sessions", title: "Sessions"),
                     (word: "folders", title: "Folders"), (word: "stash", title: "Stash"),
@@ -83,7 +87,7 @@ extension SettingsPanel {
                             + "⌥⌘P on Home. Default: On."),
                 .number("home-sidebar-width", "Sidebar width", unit: "pt", step: 10, symbol: "rectangle.lefthalf.inset.filled",
                         description: "Dragging the sidebar's right edge sets it too. 180–1600 pt, shown at most a third of "
-                            + "the window (400 pt in any window). Default 384."),
+                            + "the window (400 pt in any window). Default 296."),
                 .toggle("home-sidebar-compact", "Combine single-folder branches", symbol: "arrow.right.to.line",
                         description: "Show folders with just one subfolder on one line, such as a › b › c. Default: On."),
                 .choice("home-sidebar-indent", "Tree indent", [
@@ -99,19 +103,22 @@ extension SettingsPanel {
                             + "again further down, under one row of the folders left out (it opens the last of them). "
                             + "0 never, else 3–20. Default 0."),
                 .number("browser-card-size", "Thumbnail size", unit: "pt", step: 20, symbol: "square.grid.3x3.square",
-                        description: "The wanted thumbnail width on Home; the thumbnails grow to fill the width, "
-                            + "folder and Recent cards are 1.6 times as wide. ⌘= / ⌘− there change the column count. "
-                            + "60–480 pt, default 387."),
+                        description: "Target thumbnail width in File View. The grid fits the available width. "
+                            + "⌘= / ⌘− change thumbnail size. 60–960 pt, default 177."),
                 .choice("grid-style", "Photo thumbnail shape", [
                     (word: "square", title: "Square"), (word: "aspect", title: "Aspect"),
                 ], symbol: "photo.on.rectangle",
                 description: "Square crops photos to fill each thumbnail. Aspect shows the whole photo. "
-                    + "⌥T in Folders. Default: Square."),
+                    + "⌥T in Folders. Default: Aspect."),
+                .toggle("zen-mode", "Zen Mode", symbol: "moon",
+                        description: "Hide captions and metadata on tabs and grid tiles in every window. Turn off to restore your choices."),
+                .toggle("tab-captions", "Show tab captions", symbol: "text.below.photo",
+                        description: "Show titles and details on tab previews. Zen Mode temporarily hides them."),
                 .choice("grid-names", "Thumbnail labels", [
                     (word: "auto", title: "By size"), (word: "off", title: "Off"), (word: "photo", title: "On photo"),
                     (word: "below", title: "Below"),
                 ], symbol: "character.textbox",
-                description: "By size shows names and details below thumbnails 160 pt or wider, and on hover for smaller ones. "
+                description: "Automatic labels appear below Fit thumbnails and on Square photos. With hover metadata, Square shows names on hover and selection. "
                     + "The bar shows the selected name even when labels are off. ⌥N in Folders. Default: By size."),
                 .choice("folder-cover", "Folder covers", [
                     (word: "grid", title: "Grid"), (word: "hero", title: "Hero"), (word: "stack", title: "Stack"),

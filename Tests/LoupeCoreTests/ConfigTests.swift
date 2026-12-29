@@ -1,5 +1,5 @@
+import MouseContract
 import Testing
-import LogiHIDPP
 import Foundation
 @testable import LoupeCore
 
@@ -498,6 +498,7 @@ import Foundation
     strip-fade-in=80
     strip-fade-out=400
     strip-jump-preview=no
+    strip-viewing-coverage=no
     strip-loading-indicator=yes
     thumb-size=768
     thumb-cache-size=512M
@@ -513,6 +514,7 @@ import Foundation
     expected.stripFadeInMilliseconds = 80
     expected.stripFadeOutMilliseconds = 400
     expected.stripJumpPreview = false
+    expected.stripViewingCoverage = false
     expected.stripLoadingIndicator = true
     expected.thumbSize = 768
     expected.thumbCacheBytes = 512 << 20
@@ -525,7 +527,7 @@ import Foundation
     let c = Config()
     #expect(c.stripWindow == .over && c.stripHeight == 105 && c.stripHideDelayMilliseconds == 150)
     #expect(c.stripCellMax == 1.5 && c.stripCornerRadius == 8 && c.stripScrollDirection == .natural)
-    #expect(c.stripJumpPreview && c.stripLoadingIndicator)
+    #expect(c.stripJumpPreview && c.stripLoadingIndicator && c.stripViewingCoverage)
     #expect(c.thumbSize == 512 && c.thumbCacheBytes == 2 << 30)
 }
 
@@ -598,11 +600,13 @@ import Foundation
     c.stripScrollDirection = .reversed
     c.stripHideDelayMilliseconds = 250
     c.stripJumpPreview = false
+    c.stripViewingCoverage = false
     c.stripLoadingIndicator = true
     c.thumbSize = 1024
     c.thumbCacheBytes = 3 << 29
     let keys = ["strip-window", "strip-height", "strip-cell-max", "strip-corner-radius",
-                "strip-scroll-direction", "strip-hide-delay", "strip-jump-preview", "strip-loading-indicator", "thumb-size", "thumb-cache-size"]
+                "strip-scroll-direction", "strip-hide-delay", "strip-jump-preview", "strip-viewing-coverage",
+                "strip-loading-indicator", "thumb-size", "thumb-cache-size"]
     for key in keys { #expect(Config.keys.contains(key), "\(key)") }
     let text = keys.compactMap { k in c.text(forKey: k).map { "\(k)=\($0)" } }.joined(separator: "\n")
     #expect(text.contains("thumb-cache-size=1536M"))
@@ -1197,10 +1201,23 @@ import Foundation
 
 /// One valid and one invalid sample value per key (nil: the key has no invalid value).
 private let keySamples: [String: (valid: String, invalid: String?)] = [
+    "cinematic-attention": ("yes", "maybe"),
+    "cinematic-close-ups": ("yes", "maybe"),
+    "cinematic-style": ("explore", "fast"), "cinematic-ending": ("subject", "last"),
+    "cinematic-motion": ("yes", "maybe"), "cinematic-move-duration": ("0", "6001"),
+    "cinematic-pause-duration": ("800", "-1"), "cinematic-max-zoom": ("2.5", "0.9"),
+    "cinematic-final-crop": ("35", "101"),
+    "cinematic-intensity": ("0.4", "1.1"),
+    "photo-slideshow-dwell": ("17", "0"),
     // Unknown tokens are warned about by `parse`, not refused: the list always takes (spec §8.4).
     "zoom-stops": ("fit-height, 200%", nil), "zoom-stop-mode": ("fixed", "maybe"),
+    "long-image-reading": ("yes", "maybe"), "long-image-overlap": ("15", "91"),
+    "subject-pan-detents": ("yes", "maybe"),
     "trackpad-navigation-haptics": ("no", "maybe"), "trackpad-haptic-pattern": ("alignment", "strong"),
     "zoom-stop-breakaway": ("0.125", "0"), "zoom-stop-haptics": ("no", "maybe"), "rmb-zoom-speed": ("2", "9"), "rmb-zoom-inertia": ("yes", "maybe"),
+    "trackball-pan-speed": ("0.8", "0"),
+    "trackball-zoom-speed": ("4.2", "9"), "trackball-video-speed": ("0.125", "0"),
+    "trackball-pan-auto": ("yes", "maybe"), "trackball-ring-zoom": ("yes", "maybe"),
     "thumb-wheel-zoom": ("no", "maybe"), "thumb-zoom-speed": ("4", "9"), "thumb-zoom-stops": ("tick", "stop"),
     "thumb-zoom-invert": ("yes", "maybe"),
     "archive-folders": ("no", "maybe"),
@@ -1214,9 +1231,14 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
     "spread": ("yes", "maybe"), "spread-shift": ("yes", "maybe"), "spread-direction": ("rtl", "up"), "spread-landscape": ("pair", "both"),
     "spread-wide-ratio": ("1.25", "2.1"),
     "pan-indicators": ("always", "sometimes"), "pan-indicators-hide": ("800", "5001"), "pan-indicators-on-switch": ("yes", "maybe"),
+    "photo-transition-debounce": ("80", "-1"), "photo-transition-resume": ("320", "1501"),
+    "photo-transition": ("slide", "zoom"), "photo-transition-duration": ("120", "1501"),
+    "photo-flow-analysis": ("960", "1000"), "photo-flow-warp": ("75", "201"),
+    "photo-flow-smoothing": ("150", "-1"), "photo-flow-raw-smoothing": ("60", "201"),
+    "photo-flow-adaptive": ("no", "maybe"), "photo-flow-subpixel": ("no", "maybe"), "photo-flow-occlusion": ("no", "maybe"),
     "launch-reveal": ("immediate", "later"),
     "open-in": ("window", "new"), "new-window-fullscreen": ("no", "yes"), "playback-autoplay": ("yes", "maybe"), "appearance": ("dark", "sepia"),
-    "home-tab": ("stash", "grid"), "home-start": ("folders", "home"), "home-sidebar": ("no", "maybe"), "home-path-bar": ("no", "maybe"), "home-sidebar-width": ("180", "1601"), "home-sidebar-compact": ("no", "maybe"), "home-sidebar-indent": ("even", "wide"), "home-sidebar-folders-first": ("no", "maybe"), "home-sidebar-reroot": ("3", "2"), "browser-card-size": ("60", "59"), "grid-style": ("aspect", "round"), "grid-names": ("photo", "above"), "folder-cover": ("stack", "mosaic"), "folder-cards": ("list", "huge"), "grid-style-memory": ("folder", "window"), "recent-count": ("12", "201"), "session-restore": ("last", "always"),
+    "home-tab": ("stash", "grid"), "home-start": ("folders", "home"), "category-language": ("ru", "fr"), "home-sidebar": ("no", "maybe"), "home-path-bar": ("no", "maybe"), "home-sidebar-width": ("180", "1601"), "home-sidebar-compact": ("no", "maybe"), "home-sidebar-indent": ("even", "wide"), "home-sidebar-folders-first": ("no", "maybe"), "home-sidebar-reroot": ("3", "2"), "browser-card-size": ("60", "59"), "grid-style": ("square", "round"), "grid-names": ("photo", "above"), "zen-mode": ("yes", "maybe"), "tab-captions": ("no", "maybe"), "folder-cover": ("stack", "mosaic"), "folder-cards": ("list", "huge"), "grid-style-memory": ("folder", "window"), "recent-count": ("12", "201"), "session-restore": ("last", "always"),
     "thumbs-ahead": ("visible", "nope"), "thumbs-depth": ("3", "4"), "thumbs-pill-delay": ("2.5", "-1"),
     "cache-idle-trim": ("45", "1441"), "cache-idle-keep": ("preview", "none"), "keep-share": ("30", "81"),
     "jxl-threads-current": ("6", "17"), "jxl-threads-other": ("3", "0"), "jxl-dc-preview": ("no", "maybe"),
@@ -1240,7 +1262,8 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
     "strip-window": ("beside", "wide"), "strip-height": ("120", "10"), "strip-cell-max": ("1", "2"),
     "strip-corner-radius": ("4", "99"), "strip-scroll-direction": ("reversed", "sideways"),
     "strip-hide-delay": ("800", "-1"), "strip-fade-in": ("100", "5000"), "strip-fade-out": ("100", "5000"),
-    "strip-jump-preview": ("no", "maybe"), "strip-loading-indicator": ("no", "maybe"),
+    "strip-jump-preview": ("no", "maybe"), "strip-viewing-coverage": ("no", "maybe"),
+    "strip-loading-indicator": ("no", "maybe"),
     "thumb-size": ("768", "100"), "thumb-cache-size": ("0", "-5"), "folder-poll": ("2000", "100"), "folder-view-memory": ("no", "maybe"),
     "folder-scroll-gesture": ("no", "maybe"), "folder-scroll-direction": ("reversed", "left"), "folder-scroll-threshold": ("100", "1"),
     "folder-scroll-repeat": ("500", "50"), "config-warnings": ("no", "maybe"), "folder-toast": ("no", "maybe"),
@@ -1297,7 +1320,7 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
                                         "spread-wide-ratio"])
     #expect(Config.detectorFolderKeys == ["detector", "detector-mode"])
     #expect(Config.folderKeys == Config.scalingFolderKeys + Config.colorFolderKeys + Config.zoomFolderKeys + Config.spreadFolderKeys
-            + Config.detectorFolderKeys)
+            + Config.detectorFolderKeys + Config.transitionFolderKeys)
     // The custom detector's keys are a tab's and a folder's only: detector.conf, not loupe.conf, holds the rest.
     #expect(Config.folderKeys.filter { !Config.detectorFolderKeys.contains($0) }.allSatisfy(Config.keys.contains))
 }
@@ -1432,6 +1455,107 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
     #expect(bad == Config() && warnings.count == 1)
 }
 
+@Test func transitionDefaultsIncludeOnlyEffectTimingAndFlow() {
+    let values = ["photo-transition": "off", "photo-transition-debounce": "75", "photo-transition-resume": "260",
+                  "photo-transition-duration": "550", "photo-flow-warp": "40", "photo-flow-analysis": "960",
+                  "photo-flow-smoothing": "75", "photo-flow-raw-smoothing": "50", "photo-flow-adaptive": "no",
+                  "photo-flow-subpixel": "no", "photo-flow-occlusion": "no"]
+    #expect(Set(Config.transitionFolderKeys) == Set(values.keys))
+    let (effective, rejected) = Config().applying(values)
+    #expect(rejected.isEmpty)
+    for (key, value) in values { #expect(effective.text(forKey: key) == value) }
+}
+
+@Test func photoTransitionSettingsRoundTripWithIndependentDuration() {
+    let defaults = Config()
+    #expect(defaults.photoTransition == .dissolve)
+    #expect(defaults.photoTransitionDurationMilliseconds == 600)
+    for (word, duration) in [("off", 180), ("dissolve", 90), ("slide", 0), ("dissolve", 1500), ("slide", 700),
+                             ("morph", 500), ("dreamy", 300), ("cross-warp", 400), ("optical-flow-smooth", 600), ("optical-flow-raw", 600)] {
+        let text = "photo-transition=\(word)\nphoto-transition-duration=\(duration)"
+        let (config, warnings) = Config.parse(text)
+        #expect(warnings.isEmpty)
+        #expect(config.photoTransition.rawValue == word)
+        #expect(config.photoTransitionDurationMilliseconds == duration)
+        #expect(config.text(forKey: "photo-transition") == word)
+        #expect(config.text(forKey: "photo-transition-duration") == String(duration))
+    }
+    for line in ["photo-transition=zoom", "photo-transition-duration=-1", "photo-transition-duration=1501"] {
+        let (config, warnings) = Config.parse(line)
+        #expect(config == defaults)
+        #expect(warnings.count == 1)
+    }
+}
+
+@Test func opticalFlowSettingsRoundTrip() {
+    let defaults = Config().photoOpticalFlow
+    #expect(defaults.analysisWidth == 1920 && defaults.warpPercent == 100 && defaults.smoothingPercent == 100)
+    #expect(defaults.adaptiveSmoothing && defaults.subpixel && defaults.occlusion)
+    #expect(Config().photoFlowRawSmoothingPercent == 80)
+    let text = """
+        photo-flow-analysis=960
+        photo-flow-warp=75
+        photo-flow-smoothing=150
+        photo-flow-raw-smoothing=65
+        photo-flow-adaptive=no
+        photo-flow-subpixel=no
+        photo-flow-occlusion=no
+        """
+    let (config, warnings) = Config.parse(text)
+    #expect(warnings.isEmpty)
+    #expect(config.photoOpticalFlow.analysisWidth == 960 && config.photoOpticalFlow.warpPercent == 75)
+    #expect(config.photoOpticalFlow.smoothingPercent == 150 && !config.photoOpticalFlow.adaptiveSmoothing)
+    #expect(config.photoFlowRawSmoothingPercent == 65)
+    #expect(!config.photoOpticalFlow.subpixel && !config.photoOpticalFlow.occlusion)
+    for line in text.split(separator: "\n") {
+        let pair = line.split(separator: "=")
+        #expect(config.text(forKey: String(pair[0])) == String(pair[1]))
+    }
+    for line in ["photo-flow-analysis=1000", "photo-flow-warp=-1", "photo-flow-smoothing=201", "photo-flow-subpixel=maybe"] {
+        let (invalid, warnings) = Config.parse(line)
+        #expect(invalid.photoOpticalFlow == defaults && warnings.count == 1)
+    }
+}
+
+@Test func cinematicMotionSettingsAreIndependentOfPhotoTransitions() {
+    let defaults = Config()
+    #expect(!defaults.cinematicMotion)
+    #expect(defaults.cinematicStyle == .cinematic && defaults.cinematicEnding == .automatic)
+    for style in CinematicStyle.allCases {
+        #expect(Config.parse("cinematic-style=\(style.rawValue)").0.cinematicStyle == style)
+    }
+    for ending in CinematicEnding.allCases {
+        #expect(Config.parse("cinematic-ending=\(ending.rawValue)").0.cinematicEnding == ending)
+    }
+    #expect(defaults.cinematicMoveMilliseconds == 1400)
+    #expect(defaults.cinematicPauseMilliseconds == 300)
+    #expect(defaults.cinematicMaxZoom == 2)
+    #expect(defaults.cinematicIntensity == 0.8)
+    let (config, warnings) = Config.parse("""
+        cinematic-motion=yes
+        cinematic-move-duration=0
+        cinematic-pause-duration=700
+        cinematic-max-zoom=1.5
+        cinematic-intensity=0.25
+        """)
+    #expect(warnings.isEmpty)
+    #expect(config.cinematicMotion && config.photoTransition == .dissolve)
+    #expect(config.cinematicMoveMilliseconds == 0)
+    #expect(config.cinematicPauseMilliseconds == 700)
+    #expect(config.cinematicMaxZoom == 1.5)
+    #expect(config.cinematicIntensity == 0.25)
+}
+
+@Test func photoSlideshowDwellDoesNotEnableMotion() {
+    #expect(Config().photoShowDwellSeconds == 3)
+    let (config, warnings) = Config.parse("photo-slideshow-dwell=30")
+    #expect(warnings.isEmpty)
+    #expect(config.photoShowDwellSeconds == 30)
+    #expect(config.text(forKey: "photo-slideshow-dwell") == "30")
+    #expect(!config.cinematicMotion && config.photoTransition == .dissolve)
+    #expect(Config.parse("photo-slideshow-dwell=31").0.photoShowDwellSeconds == 3)
+}
+
 @Test func launchRevealKey() throws {
     #expect(Config().launchReveal == .settled && Config().text(forKey: "launch-reveal") == "settled")
     let (c, w) = Config.parse("launch-reveal=Immediate")
@@ -1469,8 +1593,8 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
 @Test func m4cMouseKeysDefaultsAndParse() {
     let d = Config()
     #expect(d.mouseLongPressMilliseconds == 400 && d.mouseMoveStep == 20 && d.mouseHaptics)
-    #expect(d.hapticZoomStop == HapticChoice(pattern: .subtleCollision) && d.hapticLimit == HapticChoice(pattern: .sharpCollision)
-            && d.hapticStep == HapticChoice(pattern: .whisperCollision) && d.hapticToggle == HapticChoice(pattern: .sharpStateChange))
+    #expect(d.hapticZoomStop == PointerHapticChoice(pattern: .subtleCollision) && d.hapticLimit == PointerHapticChoice(pattern: .sharpCollision)
+            && d.hapticStep == PointerHapticChoice(pattern: .whisperCollision) && d.hapticToggle == PointerHapticChoice(pattern: .sharpStateChange))
     #expect(d.text(forKey: "mouse-long-press") == "400" && d.text(forKey: "mouse-move-step") == "20"
             && d.text(forKey: "mouse-haptics") == "yes")
     #expect(d.text(forKey: "haptic-zoom-stop") == "subtle-collision" && d.text(forKey: "haptic-limit") == "sharp-collision"
@@ -1482,8 +1606,8 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
     let (c, w) = Config.parse("mouse-long-press=150\nmouse-move-step=4.5\nmouse-haptics=no\nhaptic-step=none\nhaptic-limit=knock\nhaptic-zoom-stop=0x1b\nhaptic-toggle=Damp_Collision\n")
     #expect(w.isEmpty && c.mouseLongPressMilliseconds == 150 && c.mouseMoveStep == 4.5 && !c.mouseHaptics)
     #expect(c.hapticStep == nil && c.text(forKey: "haptic-step") == "none")
-    #expect(c.hapticLimit == HapticChoice(pattern: .knock) && c.hapticZoomStop == HapticChoice(pattern: .whisperCollision)
-            && c.hapticToggle == HapticChoice(pattern: .dampCollision))
+    #expect(c.hapticLimit == PointerHapticChoice(pattern: .knock) && c.hapticZoomStop == PointerHapticChoice(pattern: .whisperCollision)
+            && c.hapticToggle == PointerHapticChoice(pattern: .dampCollision))
     #expect(Config.parse(Config.keys.compactMap { k in c.text(forKey: k).map { "\(k)=\($0)" } }.joined(separator: "\n")) == (c, []))
     for bad in ["mouse-long-press=149", "mouse-long-press=2001", "mouse-move-step=3", "mouse-move-step=201",
                 "mouse-haptics=maybe", "haptic-toggle=bzzz", "haptic-limit=15"] {
@@ -1495,17 +1619,17 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
 
 @Test func hapticArmedAndDetentKeys() {
     let d = Config()
-    #expect(d.hapticLongArmed == HapticChoice(pattern: .dampStateChange) && d.hapticDetent == HapticChoice(pattern: .dampCollision))
+    #expect(d.hapticLongArmed == PointerHapticChoice(pattern: .dampStateChange) && d.hapticDetent == PointerHapticChoice(pattern: .dampCollision))
     #expect(d.text(forKey: "haptic-long-armed") == "damp-state-change" && d.text(forKey: "haptic-detent") == "damp-collision")
     for key in ["haptic-long-armed", "haptic-detent"] { #expect(Config.keys.contains(key), "\(key)") }
     let (c, w) = Config.parse("haptic-long-armed=0x1b strong\nhaptic-detent=knock\n")
-    #expect(w.isEmpty && c.hapticLongArmed == HapticChoice(pattern: .whisperCollision, strong: true)
-            && c.hapticDetent == HapticChoice(pattern: .knock))
+    #expect(w.isEmpty && c.hapticLongArmed == PointerHapticChoice(pattern: .whisperCollision, strong: true)
+            && c.hapticDetent == PointerHapticChoice(pattern: .knock))
     #expect(c.text(forKey: "haptic-long-armed") == "whisper-collision strong" && c.text(forKey: "haptic-detent") == "knock")
     let (n, nw) = Config.parse("haptic-long-armed=none\nhaptic-detent=none\n")
     #expect(nw.isEmpty && n.hapticLongArmed == nil && n.hapticDetent == nil
             && n.text(forKey: "haptic-long-armed") == "none" && n.text(forKey: "haptic-detent") == "none")
-    #expect(Config.parse("haptic-detent=4").0.hapticDetent == HapticChoice(pattern: .subtleCollision))
+    #expect(Config.parse("haptic-detent=4").0.hapticDetent == PointerHapticChoice(pattern: .subtleCollision))
     #expect(Config.parse(Config.keys.compactMap { k in c.text(forKey: k).map { "\(k)=\($0)" } }.joined(separator: "\n")) == (c, []))
     #expect(Config.parse(Config.keys.compactMap { k in n.text(forKey: k).map { "\(k)=\($0)" } }.joined(separator: "\n")) == (n, []))
     for bad in ["haptic-long-armed=bzzz", "haptic-detent=bzzz", "haptic-detent=strong", "haptic-long-armed=none strong",
@@ -1518,9 +1642,9 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
 @Test func hapticValueSpellings() {
     let (c, w) = Config.parse("haptic-end=  Sharp_Collision   STRONG \nhaptic-step=sharp state change\n"
                               + "haptic-limit=0X0C\nhaptic-detent=4\tstrong\nhaptic-toggle=NONE\n")
-    #expect(w.isEmpty && c.hapticEnd == HapticChoice(pattern: .sharpCollision, strong: true)
-            && c.hapticStep == HapticChoice(pattern: .sharpStateChange) && c.hapticLimit == HapticChoice(pattern: .knock)
-            && c.hapticDetent == HapticChoice(pattern: .subtleCollision, strong: true) && c.hapticToggle == nil)
+    #expect(w.isEmpty && c.hapticEnd == PointerHapticChoice(pattern: .sharpCollision, strong: true)
+            && c.hapticStep == PointerHapticChoice(pattern: .sharpStateChange) && c.hapticLimit == PointerHapticChoice(pattern: .knock)
+            && c.hapticDetent == PointerHapticChoice(pattern: .subtleCollision, strong: true) && c.hapticToggle == nil)
     #expect(c.text(forKey: "haptic-end") == "sharp-collision strong" && c.text(forKey: "haptic-step") == "sharp-state-change"
             && c.text(forKey: "haptic-toggle") == "none")
 }
@@ -1537,7 +1661,7 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
 @Test func m4cStrongStrengthAndPatternKeys() {
     let d = Config()
     #expect(d.hapticStrongStrength == 80)
-    #expect(d.hapticEnd == HapticChoice(pattern: .sharpCollision, strong: true))
+    #expect(d.hapticEnd == PointerHapticChoice(pattern: .sharpCollision, strong: true))
     #expect(d.text(forKey: "haptic-strong-strength") == "80" && d.text(forKey: "haptic-end") == "sharp-collision strong")
     for key in ["haptic-strong-strength", "haptic-end"] {
         #expect(Config.keys.contains(key), "\(key)")
@@ -1546,8 +1670,8 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
     let (c, w) = Config.parse("haptic-strong-strength=81\n"
                               + "haptic-end=sharp-collision strong\nhaptic-step=whisper-collision strong\nhaptic-limit=knock\n")
     #expect(w.isEmpty)
-    #expect(c.hapticEnd == HapticChoice(pattern: .sharpCollision, strong: true) && c.hapticStep == HapticChoice(pattern: .whisperCollision, strong: true))
-    #expect(c.hapticLimit == HapticChoice(pattern: .knock, strong: false))
+    #expect(c.hapticEnd == PointerHapticChoice(pattern: .sharpCollision, strong: true) && c.hapticStep == PointerHapticChoice(pattern: .whisperCollision, strong: true))
+    #expect(c.hapticLimit == PointerHapticChoice(pattern: .knock, strong: false))
     #expect(c.text(forKey: "haptic-end") == "sharp-collision strong" && c.text(forKey: "haptic-step") == "whisper-collision strong")
     #expect(Config.parse(Config.keys.compactMap { k in c.text(forKey: k).map { "\(k)=\($0)" } }.joined(separator: "\n")) == (c, []))
     let factory = Config.parse("haptic-end=none").0
@@ -1651,8 +1775,8 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
 }
 
 @Test func homeSidebarWidthParsesAndDefaults() {
-    #expect(Config().homeSidebarWidth == 384)
-    #expect(Config().text(forKey: "home-sidebar-width") == "384")
+    #expect(Config().homeSidebarWidth == 296)
+    #expect(Config().text(forKey: "home-sidebar-width") == "296")
     #expect(Config.parse("home-sidebar-width=1600").0.homeSidebarWidth == 1600)
     #expect(Config.parse("home-sidebar-width=179").1 == ["loupe.conf:1: bad option 'home-sidebar-width=179'"])
 }
@@ -1699,23 +1823,25 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
 
 @Test func homeTabFoldersParses() {
     #expect(Config.parse("home-tab=folders").0.homeTab == .folders)
-    #expect(Config().text(forKey: "browser-card-size") == "387")
+    #expect(Config().text(forKey: "browser-card-size") == "177")
 }
 
 @Test func browserCardSizeRange() {
-    #expect(Config().browserCardSize == 387)
+    #expect(Config().browserCardSize == 177)
+    #expect(Config.parse("browser-card-size=387").0.browserCardSize == 387)
     #expect(Config.parse("browser-card-size=60").0.browserCardSize == 60)
     #expect(Config.parse("browser-card-size=480").0.browserCardSize == 480)
     var c = Config()
     #expect(c.set("browser-card-size", "59") == .badValue)
-    #expect(c.set("browser-card-size", "481") == .badValue)
+    #expect(Config.parse("browser-card-size=960").0.browserCardSize == 960)
+    #expect(c.set("browser-card-size", "961") == .badValue)
 }
 
 @Test func gridDefaults() {
     let d = Config()
-    #expect(d.gridStyle == .square && d.text(forKey: "grid-style") == "square")
+    #expect(d.gridStyle == .aspect && d.text(forKey: "grid-style") == "aspect")
     #expect(d.gridNames == .auto && d.text(forKey: "grid-names") == "auto")
-    #expect(d.browserCardSize == 387)
+    #expect(d.browserCardSize == 177)
 }
 
 @Test func folderCoverKey() {
@@ -1823,8 +1949,8 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
     // A bad value of one is Home's to ignore, too.
     #expect(Config().applying(["folder-cards": "huge"]).rejected.isEmpty)
     // `grid-style` in a folder's settings is the toggle's (`grid-style-memory=folder`), read by Home, not applied.
-    let styled = Config().applying(["grid-style": "aspect"])
-    #expect(styled.rejected.isEmpty && styled.config.gridStyle == .square)
+    let styled = Config().applying(["grid-style": "square"])
+    #expect(styled.rejected.isEmpty && styled.config.gridStyle == .aspect)
     // Other keys that are no folder keys are still reported.
     #expect(Config().applying(["strip-height": "100"]).rejected == ["strip-height=100"])
 }
@@ -1984,4 +2110,22 @@ private let keySamples: [String: (valid: String, invalid: String?)] = [
     var c = Config()
     #expect(c.set("subject-recheck", "yes") == .ok && c.text(forKey: "subject-recheck") == "yes")
     #expect(c.set("subject-recheck", "maybe") == .badValue)
+}
+
+@Test func zenTemporarilyOverridesLabels() {
+    var (config, errors) = Config.parse("tab-captions=yes\nzen-mode=yes\ngrid-names=below")
+    #expect(errors.isEmpty)
+    #expect(!config.showsTabCaptions && config.tabCaptions && config.gridNames == .below)
+    config.zenMode = false
+    #expect(config.showsTabCaptions && config.gridNames == .below)
+    config.tabCaptions = false
+    #expect(!config.showsTabCaptions)
+}
+
+@Test func legacyRollerStepIsReadOnly() {
+    let (config, warnings) = Config.parse("trackball-roller-step=3")
+    #expect(warnings.isEmpty)
+    #expect(config.trackballRollerStep == 3)
+    #expect(!Config.keys.contains("trackball-roller-step"))
+    #expect(!Config.parse("trackball-roller-step=1.5").1.isEmpty)
 }

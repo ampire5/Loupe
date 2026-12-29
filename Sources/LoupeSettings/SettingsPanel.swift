@@ -19,8 +19,11 @@ public struct SettingsPanelContext {
     /// The Latin character a key code types, with or without Shift, on the ASCII-capable layout
     /// (`KeyboardLayout.translate`): the key recorder binds a letter by it.
     public var translateKey: (UInt16, Bool) -> String?
-    /// Re-reads input.conf into the app (`Settings.reload()`) after the Key Bindings page wrote it.
+    /// Re-reads input.conf into the app after the Key Bindings page wrote it.
     public var reloadInput: @MainActor () -> Void
+    /// The app's accepted input.conf text. The standalone panel reads its own file when there is no app snapshot.
+    public var inputFileText: (@MainActor () -> String?)?
+    public var applyInputText: (@MainActor (String) -> Void)?
     /// The menus' shortcuts for the Key Bindings page (`MenuShortcuts.rows`).
     public var menuRows: @MainActor () -> [(input: String, title: String)]
     /// The thumbnail catalog's folder (`Caches/Loupe`) for the Catalog card; nil: thumbnails only in memory.
@@ -35,6 +38,8 @@ public struct SettingsPanelContext {
                 iconChoice: (@MainActor (String) -> IconChoice?)? = nil, iconFolder: URL? = nil,
                 translateKey: @escaping (UInt16, Bool) -> String? = { _, _ in nil },
                 reloadInput: @escaping @MainActor () -> Void = {},
+                inputFileText: (@MainActor () -> String?)? = nil,
+                applyInputText: (@MainActor (String) -> Void)? = nil,
                 menuRows: @escaping @MainActor () -> [(input: String, title: String)] = { [] },
                 catalogDirectory: URL? = nil, clearThumbnails: @escaping @MainActor () async -> Bool = { false },
                 showPlaybackExtensions: @escaping @MainActor () -> Void = {}) {
@@ -45,6 +50,8 @@ public struct SettingsPanelContext {
         self.iconFolder = iconFolder
         self.translateKey = translateKey
         self.reloadInput = reloadInput
+        self.inputFileText = inputFileText
+        self.applyInputText = applyInputText
         self.menuRows = menuRows
         self.catalogDirectory = catalogDirectory
         self.clearThumbnails = clearThumbnails
@@ -80,6 +87,11 @@ public struct SettingsPanelContext {
         model?.refreshFolderOverrides()
     }
 
+    public static func inputFileDidReload(_ text: String?, from url: URL) {
+        guard bindingSource?.fileURL == url else { return }
+        bindingSource?.applyFileText(text)
+    }
+
     /// Brings the window to the front, making it on the first call (on the page it was last on). Later calls keep
     /// the first store.
     /// - Parameter page: a page id to open, or nil for the page the window is on.
@@ -87,7 +99,8 @@ public struct SettingsPanelContext {
         self.context = context
         if bindingSource?.fileURL != context.inputURL {
             bindingSource = InputBindingSource(fileURL: context.inputURL, reload: context.reloadInput,
-                                               translateKey: context.translateKey, menuRows: context.menuRows)
+                                               translateKey: context.translateKey, menuRows: context.menuRows,
+                                               inputFileText: context.inputFileText, applyInputText: context.applyInputText)
         }
         if controller == nil {
             let model = SettingsModel(store: store)
@@ -112,5 +125,9 @@ public struct SettingsPanelContext {
     public static func close() {
         guard let window = controller?.window, window.isVisible else { return }
         controller?.close()
+    }
+
+    public static func endEditing() {
+        controller?.endEditing()
     }
 }

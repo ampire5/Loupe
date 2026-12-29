@@ -46,3 +46,23 @@ the return-to-frame and comparison checks. The median comparison-tab creation co
 main-thread CPU, the median return 6 ms, and the single File View comparison open 148 ms.
 The windows used the benchmark's occlusion override, so these are workload costs without a visible
 presentation measurement.
+
+## December 12 comparison commands
+
+The bundled AppKit probe used two equal-proportion JPEGs with the same filename in different branches.
+It checked the File and toolbar commands in both source directions, including distinct origin labels. Five
+rounds opened the shared Zoom menu, exercised linked Actual Size and Fit, exercised independent Actual Size,
+and verified that both source-tab transforms survived. The run used the fixture's occlusion fallback.
+
+| Action | Median main-thread CPU | Maximum |
+| --- | ---: | ---: |
+| Open comparison tab | 148.895 ms | 164.546 ms |
+| Both at 100% | 0.254 ms | 0.305 ms |
+| Fit both | 0.138 ms | 0.208 ms |
+| Active pane at 100% | 0.072 ms | 0.080 ms |
+| Return to comparison | 11.881 ms | 13.330 ms |
+
+A local app test exercised a companion path that was missing, then corrupt, then restored. Repeating Retry
+while the failed side was loading shared the request, and the healthy pane kept its framing. The cache suite
+also exercises a reader that resumes answering, the same URL in two sessions, and a close during a pending read.
+The network timeout variant uses an injected reader failure. Live SMB recovery and Intel are still unmeasured.

@@ -11,12 +11,14 @@ import LoupeCore
     private let status = NSTextField(wrappingLabelWithString: "")
     private let details = NSTextView()
     private let previews = [FramingCropPreview(), FramingCropPreview(), FramingCropPreview()]
+    private let previewTitles = ["Your reference", "First", "Second"].map { NSTextField(labelWithString: $0) }
     private var buttons: [String: NSButton] = [:]
     private var votes: [NSButton] = []
     private var previewTask: Task<Void, Never>?
     private let previewLoader = FramingPreviewLoader()
     private var previewKey = ""
     private var hasPreview = false
+    private var reviewedRegression: UUID?
     var previewReady: Bool { hasPreview }
     private var selected: FramingReference? {
         coordinator.references.indices.contains(table.selectedRow) ? coordinator.references[table.selectedRow] : nil
@@ -43,7 +45,7 @@ import LoupeCore
         root.addArrangedSubview(NSTextField(wrappingLabelWithString:
             "Adjust the photo in its viewer, then remember it. Keep related photos in one series. Reserve entire series for validation."))
         table.identifier = .init("learning.references"); table.dataSource = self; table.delegate = self; table.rowHeight = 26
-        for (id, title, width) in [("file", "Photo", 270.0), ("series", "Series (edit to regroup)", 330.0), ("validation", "Validation", 85.0), ("error", "Candidate / best proposal", 175.0)] {
+        for (id, title, width) in [("file", "Photo", 270.0), ("series", "Series (edit to regroup)", 330.0), ("validation", "Validation", 85.0), ("error", "Baseline → Fit Loss", 175.0)] {
             let col = NSTableColumn(identifier: .init(id)); col.title = title; col.width = width; table.addTableColumn(col)
         }
         let scroll = NSScrollView(); scroll.documentView = table; scroll.hasVerticalScroller = true
@@ -51,12 +53,14 @@ import LoupeCore
         scroll.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -32).isActive = true
         scroll.heightAnchor.constraint(equalToConstant: 170).isActive = true
         addRow([button("fit", "Fit preferences", #selector(fit)), button("cancel", "Cancel fit", #selector(cancelFit)),
-                button("reload", "Reload references", #selector(reload)), button("compare-next", "Next comparison", #selector(nextComparison))])
-        status.font = .systemFont(ofSize: 12); root.addArrangedSubview(status)
+                button("reload", "Reload references", #selector(reload)), button("compare-next", "Next comparison", #selector(nextComparison)),
+                button("worst-changes", "Show worst changes", #selector(showWorstChanges))])
+        status.identifier = .init("learning.status"); status.font = .systemFont(ofSize: 12); root.addArrangedSubview(status)
         let previewRow = NSStackView(); previewRow.spacing = 8; previewRow.distribution = .fillEqually
-        for (i, title) in ["Your reference", "First", "Second"].enumerated() {
+        for i in previews.indices {
+            previewTitles[i].identifier = .init("learning.crop-title.\(i)")
             previews[i].identifier = .init("learning.preview.\(i)"); previews[i].clipsToBounds = true
-            let column = NSStackView(views: [NSTextField(labelWithString: title), previews[i]])
+            let column = NSStackView(views: [previewTitles[i], previews[i]])
             column.orientation = .vertical; column.alignment = .leading; previewRow.addArrangedSubview(column)
             previews[i].widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
             previews[i].heightAnchor.constraint(equalToConstant: 175).isActive = true
@@ -68,7 +72,8 @@ import LoupeCore
             voteRow.addArrangedSubview(vote); votes.append(vote)
         }
         root.addArrangedSubview(voteRow)
-        details.isEditable = false; details.isSelectable = true; details.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        details.identifier = .init("learning.details"); details.isEditable = false; details.isSelectable = true
+        details.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
         let report = NSScrollView(); report.documentView = details; report.hasVerticalScroller = true
         root.addArrangedSubview(report); report.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -32).isActive = true
         report.heightAnchor.constraint(greaterThanOrEqualToConstant: 75).isActive = true
@@ -90,6 +95,7 @@ import LoupeCore
         previewTask?.cancel(); previewLoader.cancelPending(); coordinator.cancel(); coordinator.changed = nil; didClose?()
     }
     private func refresh() {
+        if coordinator.result == nil { reviewedRegression = nil }
         let oldID = selected?.id
         table.reloadData()
         if let oldID, let i = coordinator.references.firstIndex(where: { $0.id == oldID }) { table.selectRowIndexes(IndexSet(integer: i), byExtendingSelection: false) }
@@ -97,13 +103,17 @@ import LoupeCore
         status.stringValue = coordinator.message
         if let result = coordinator.result {
             status.stringValue += String(format: "  ·  training %.3f → %.3f", result.baselineTrainingLoss, result.trainingLoss)
-            if let loss = result.validationLoss { status.stringValue += String(format: "  ·  validation %.3f", loss) }
+            if let validation = result.validation {
+                status.stringValue += String(format: "  ·  validation loss %.3f → %.3f across %d reserved series",
+                                             validation.baselineLoss, validation.candidateLoss, validation.seriesCount)
+            }
         }
         buttons["fit"]?.isEnabled = !coordinator.running && coordinator.references.contains { !$0.validation }
         buttons["cancel"]?.isEnabled = coordinator.isFitting
         for id in ["remove", "reload", "save", "save-next"] { buttons[id]?.isEnabled = !coordinator.running }
         buttons["apply"]?.isEnabled = coordinator.canApply; buttons["persist"]?.isEnabled = coordinator.canApply
         buttons["undo"]?.isEnabled = coordinator.canUndo
+        buttons["worst-changes"]?.isEnabled = !coordinator.running && coordinator.result?.validation?.regressions.isEmpty == false
         updateSelection()
     }
     func numberOfRows(in tableView: NSTableView) -> Int { coordinator.references.count }
@@ -117,32 +127,51 @@ import LoupeCore
             let field = NSTextField(string: reference.group); field.tag = row; field.target = self; field.action = #selector(series(_:))
             field.isEnabled = !coordinator.running; return field
         case "error":
-            let result = coordinator.result?.samples.first { $0.id == reference.id }
-            return NSTextField(labelWithString: result.map { String(format: "%.3f / %.3f", $0.candidate.loss, $0.bestProposalLoss) } ?? "—")
+            let sample = coordinator.result?.samples.first { $0.id == reference.id }
+            let text = sample.map {
+                $0.usedBaselineFallback ? String(format: "%.3f · used baseline", $0.baseline.loss)
+                    : String(format: "%.3f → %.3f", $0.baseline.loss, $0.candidate.loss)
+            }
+            return NSTextField(labelWithString: text ?? "—")
         default: return NSTextField(labelWithString: reference.source.lastPathComponent)
         }
     }
     func tableViewSelectionDidChange(_ notification: Notification) { updateSelection() }
     private func updateSelection() {
-        guard let selected else { details.string = "Save a reference crop to begin."; return }
+        guard let selected else {
+            reviewedRegression = nil
+            details.string = "Save a reference crop to begin."
+            updateVoting()
+            return
+        }
+        if reviewedRegression != selected.id { reviewedRegression = nil }
         let sample = coordinator.result?.samples.first { $0.id == selected.id }
         if let sample {
-            details.string = String(format: "Viewport: X %+.1f%% · Y %+.1f%% · scale %+.1f%% · overlap %.1f%%\n",
+            let best = sample.bestProposalLoss.map { String(format: "%.3f", $0) } ?? "unavailable"
+            let fitted = sample.usedBaselineFallback ? "used baseline" : String(format: "%.3f", sample.candidate.loss)
+            details.string = String(format: "Loss · baseline %.3f · fit %@ · best proposal %@\n", sample.baseline.loss, fitted, best)
+                + String(format: "Viewport: X %+.1f%% · Y %+.1f%% · scale %+.1f%% · overlap %.1f%%\n",
                 sample.candidate.dx * 100, sample.candidate.dy * 100, (exp(sample.candidate.logScale) - 1) * 100, sample.candidate.overlap * 100)
                 + String(format: "Group: X %+.1f%% · Y %+.1f%%\n", sample.candidate.groupDX * 100, sample.candidate.groupDY * 100)
                 + sample.candidate.elements.sorted { $0.loss > $1.loss }.map(\.summary).joined(separator: "\n")
         } else { details.string = "\(selected.instances.count) detected elements · \(selected.behavior.rawValue) · \(selected.intent.title)\nFit preferences to see per-object errors." }
         let key = selected.id.uuidString + (coordinator.result?.id.uuidString ?? "baseline")
+        let isReviewing = reviewedRegression != nil && sample != nil
+        let firstTitle = isReviewing ? "Baseline" : "First"
+        if key != previewKey || previewTitles[1].stringValue != firstTitle {
+            previewTitles[1].stringValue = firstTitle
+            previewTitles[2].stringValue = isReviewing ? (sample?.usedBaselineFallback == true ? "Baseline fallback" : "Fitted") : "Second"
+            let baseline = sample?.baselineView.transform ?? FramingReplay.transform(reference: selected, profile: coordinator.profile)
+            let candidate = sample?.candidateView.transform ?? baseline
+            let candidateFirst = !isReviewing && Self.candidateFirst(index: table.selectedRow, run: coordinator.result?.id ?? selected.id)
+            let views = [selected.target.transform, candidateFirst ? candidate : baseline, candidateFirst ? baseline : candidate]
+            for i in previews.indices { previews[i].geometry = try? FramingGeometry(views[i]) }
+        }
         guard key != previewKey else { updateVoting(); return }
         previewKey = key; previewTask?.cancel(); hasPreview = false; updateVoting()
         for preview in previews { preview.image = nil }
-        let baseline = FramingReplay.transform(reference: selected, profile: coordinator.profile)
-        let candidate = sample?.candidateView.transform ?? baseline
-        let first = Self.candidateFirst(index: table.selectedRow, run: coordinator.result?.id ?? selected.id)
-        let views = [selected.target.transform, first ? candidate : baseline, first ? baseline : candidate]
-        for i in previews.indices { previews[i].geometry = try? FramingGeometry(views[i]) }
         previewTask = Task { [weak self] in
-            guard let loader = self?.previewLoader else { return }
+            guard !Task.isCancelled, let loader = self?.previewLoader else { return }
             let image = await loader.image(source: selected.source, applied: selected.boxes.applied, revision: selected.sourceRevision)
             guard let self, !Task.isCancelled, previewKey == key else { return }
             hasPreview = image != nil
@@ -152,7 +181,8 @@ import LoupeCore
         }
     }
     private func updateVoting() {
-        for vote in votes { vote.isEnabled = hasPreview && selected?.validation == true && coordinator.result != nil && !coordinator.running }
+        let canVote = reviewedRegression == nil && hasPreview && selected?.validation == true && coordinator.result != nil && !coordinator.running
+        for vote in votes { vote.isEnabled = canVote }
     }
     @objc private func save() { capture?(false) }
     @objc private func saveNext() { capture?(true) }
@@ -170,14 +200,31 @@ import LoupeCore
     }
     @objc private func series(_ sender: NSTextField) {
         guard coordinator.references.indices.contains(sender.tag), !sender.stringValue.isEmpty else { return }
-        let r = coordinator.references[sender.tag]; coordinator.group(r.id, name: sender.stringValue, validation: r.validation)
+        let r = coordinator.references[sender.tag]
+        guard sender.stringValue != r.group else { return }
+        coordinator.group(r.id, name: sender.stringValue, validation: r.validation)
     }
     @objc private func nextComparison() {
+        reviewedRegression = nil
         let rows = coordinator.references.enumerated().filter { $0.element.validation }.map(\.offset)
-        if let next = rows.first(where: { $0 > table.selectedRow }) ?? rows.first { table.selectRowIndexes(IndexSet(integer: next), byExtendingSelection: false) }
+        if let next = rows.first(where: { $0 > table.selectedRow }) ?? rows.first { selectAndReveal(next) }
+    }
+    @objc private func showWorstChanges() {
+        guard let regressions = coordinator.result?.validation?.regressions, !regressions.isEmpty else { return }
+        let current = reviewedRegression.flatMap { regressions.firstIndex(of: $0) }
+        let next = regressions[((current ?? -1) + 1) % regressions.count]
+        guard let row = coordinator.references.firstIndex(where: { $0.id == next }) else { return }
+        reviewedRegression = next
+        selectAndReveal(row)
+    }
+    private func selectAndReveal(_ row: Int) {
+        let alreadySelected = table.selectedRow == row
+        table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        table.scrollRowToVisible(row)
+        if alreadySelected { updateSelection() }
     }
     @objc private func vote(_ sender: NSButton) {
-        guard let selected, let result = coordinator.result else { return }
+        guard reviewedRegression == nil, let selected, let result = coordinator.result else { return }
         let choices: [FramingComparisonVote.Choice] = [.first, .second, .equal, .bothPoor]
         coordinator.vote(reference: selected.id, choice: choices[sender.tag],
                          candidateFirst: Self.candidateFirst(index: table.selectedRow, run: result.id))

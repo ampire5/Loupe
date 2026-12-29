@@ -90,7 +90,7 @@ public struct PrimaryClickGestures: Sendable {
     }
 
     /// True after two nearby, completed plain clicks. A force press never enters the pair.
-    public mutating func mouseUp(at point: CGPoint, interval: TimeInterval) -> Bool {
+    public mutating func mouseUp(at point: CGPoint, interval: TimeInterval, systemPair: Bool = false) -> Bool {
         defer { press = nil }
         guard let press, press.physical, press.valid,
               distance(press.start.point, point) < GestureAxisLock.slop else {
@@ -99,7 +99,7 @@ public struct PrimaryClickGestures: Sendable {
         }
         let start = press.start
         if let lastClick, start.time >= lastClick.time, start.time - lastClick.time <= interval,
-           distance(lastClick.point, start.point) < GestureAxisLock.slop {
+           (systemPair || distance(lastClick.point, start.point) < GestureAxisLock.slop) {
             self.lastClick = nil
             return true
         }

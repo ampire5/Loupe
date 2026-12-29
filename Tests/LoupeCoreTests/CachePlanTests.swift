@@ -545,3 +545,16 @@ private func pairFocus(current: Int = 10, companion: Int? = 11, step: Int = 2, d
     let items = plan(focus(count: count, current: current), CacheLimits.at3G, f)
     #expect(items.first { $0.index == current + 1 && $0.goal == .preview }?.cost == Costs(near).preview)
 }
+
+@Test func panelPlaybackKeepsCompressedNeighboursAndRestoresSinglePlan() {
+    var state = focus()
+    let original = plan(state)
+    state.panelPlayback = true
+    let panels = plan(state)
+    #expect(panels.allSatisfy { $0.goal == .bytes })
+    #expect(panels.first?.index == 100)
+    #expect(panels.contains { $0.index == 101 && $0.goal == .bytes })
+    #expect(!panels.contains { $0.goal == .ready })
+    state.panelPlayback = false
+    #expect(plan(state) == original)
+}

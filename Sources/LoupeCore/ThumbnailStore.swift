@@ -168,6 +168,8 @@ public actor ThumbnailStore {
     private var nextCellDecodeID: UInt64 = 0
     /// Saved upscale previews use a separate read path. A decode started before invalidation is not cached.
     var cellEpoch = 0
+    private var tabOverviewSubscriber: (id: UUID, continuation: AsyncStream<Void>.Continuation, epoch: TabOverviewThumbnailEpoch)?
+    private var tabOverviewInvalidationPending = false
     /// Files whose `cell` or `image` came back nil while pending: told about when they turn up in the database, which
     /// (unlike a newly made thumbnail) would otherwise go unannounced.
     var missed: Set<URL> = []
@@ -269,6 +271,8 @@ public actor ThumbnailStore {
         case cancelled
     }
 
+    var passive = PassiveLibrary()
+    var directorVectors:DirectorCache?
     var activity = CacheActivity.idle
     /// Covers' thumbnail reads in flight (`coverCell`), by number: cancelled when the viewer's current photo needs the
     /// share (`setActivity(.current)`), and made again once the viewer is idle.
@@ -330,6 +334,49 @@ public actor ThumbnailStore {
         onThumbnail = handler
     }
 
+    /// The one visible overview uses a coalesced signal from the existing thumbnail lifecycle.
+    package func tabOverviewInvalidations(epoch: TabOverviewThumbnailEpoch) -> AsyncStream<Void> {
+        let id = UUID()
+        let (values, continuation) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+        guard !Task.isCancelled else {
+            epoch.invalidate()
+            continuation.finish()
+            return values
+        }
+        tabOverviewSubscriber?.epoch.invalidate()
+        tabOverviewSubscriber?.continuation.finish()
+        tabOverviewSubscriber = (id, continuation, epoch)
+        continuation.onTermination = { [weak self] _ in
+            Task(priority: .utility) { await self?.endTabOverviewInvalidations(id) }
+        }
+        continuation.yield(())
+        return values
+    }
+
+    private func endTabOverviewInvalidations(_ id: UUID) {
+        guard tabOverviewSubscriber?.id == id else { return }
+        tabOverviewSubscriber?.epoch.invalidate()
+        tabOverviewSubscriber = nil
+    }
+
+    func invalidateTabOverviewThumbnails() {
+        guard let tabOverviewSubscriber else { return }
+        tabOverviewSubscriber.epoch.invalidate()
+        scheduleTabOverviewThumbnailChange()
+    }
+
+    private func scheduleTabOverviewThumbnailChange() {
+        guard tabOverviewSubscriber != nil, !tabOverviewInvalidationPending else { return }
+        tabOverviewInvalidationPending = true
+        // A relisting or cache reset can invalidate many cells in one turn of this actor.
+        Task(priority: .utility) { [weak self] in await self?.publishTabOverviewInvalidation() }
+    }
+
+    private func publishTabOverviewInvalidation() {
+        tabOverviewInvalidationPending = false
+        tabOverviewSubscriber?.continuation.yield(())
+    }
+
     // MARK: - Requests
 
     /// What window `window` (an id the caller picks) needs now; nil when it closed. A new listing (other files
@@ -342,6 +389,14 @@ public actor ThumbnailStore {
     @discardableResult
     public func setRequest(window: Int, _ request: ThumbnailRequest?, stamps: [URL: FileStamp]) async -> [URL] {
         defer { replan() }
+        if let owner = passive.last?.window {
+            let relinquished = owner == window && (request?.files.isEmpty != false ||
+                (windows[window]?.request.isKey == true && request?.isKey == false) ||
+                windows[window]?.request.isHome != request?.isHome)
+            if relinquished || (owner != window && request?.isKey == true) {
+                clearPreviewPriority()
+            }
+        }
         guard let request else {
             windows[window] = nil
             closeUnshownFolders()
@@ -351,7 +406,15 @@ public actor ThumbnailStore {
         // Equal arrays and dictionaries of one playlist compare by identity first: free on every step.
         if let old = windows[window], old.request.files == request.files, old.stamps == stamps {
             windows[window]?.request = request
+            let viewportChanged = request.isHome && (old.request.visibleOnly != request.visibleOnly ||
+                (request.visibleOnly && old.request.visible != request.visible))
+            passiveRequest(window, request, changed: false, viewportChanged: viewportChanged)
             return []
+        }
+        // Preempt the old set before resolving a new listing on a slow volume.
+        if passive.last?.window == window {
+            clearPreviewPriority()
+            passiveInput()
         }
         let listings = Self.listings(request.files, stamps)
         let unstamped = Self.unstamped(request.files, stamps, except: listings)
@@ -359,6 +422,7 @@ public actor ThumbnailStore {
         await openListings(listings) { $0.windows[window]?.listings }
         await openProvisional(unstamped) { $0.windows[window]?.provisional }
         await reopenWalkFolders()
+        if let latest = windows[window]?.request { passiveRequest(window, latest, changed: true) }
         // This request's files among them (another call may have opened some meanwhile: each takes its own).
         let changed = request.files.filter { provisionalChanged.contains($0) }
         provisionalChanged.subtract(changed)
@@ -402,7 +466,9 @@ public actor ThumbnailStore {
     static let neighbourReads = 1
 
     private func setActivity(_ activity: CacheActivity) {
+        if self.activity == .current && activity != .current { scheduleTabOverviewThumbnailChange() }
         self.activity = activity
+        if activity != .idle { passiveInput() } else { schedulePassive() }
         switch activity {
         case .idle, .neighbours:
             if idleSince == nil { idleSince = .now }
@@ -417,6 +483,25 @@ public actor ThumbnailStore {
     }
 
     // MARK: - Pictures
+
+    package enum EncodedCell: Sendable {
+        case jpeg(Data)
+        case image(CGImage)
+    }
+
+    /// Prefer the encoded, EXIF-oriented cell from the same cache as `cell`. The
+    /// presentation sizes JPEGs itself. A decoded cell may outlive its encoded bytes.
+    package func encodedCell(_ url: URL, maxPixel: Int, stamp: FileStamp?) async -> EncodedCell? {
+        guard !Task.isCancelled else { return nil }
+        // A stamped real listing can render before its store request has reconciled
+        // the catalog. In that interval, keep waiting for the current revision.
+        if let stamp, listed[url] != stamp, made[url]?.stamp != stamp {
+            missed.insert(url)
+            return nil
+        }
+        if let jpeg = storedJPEG(url) { return .jpeg(jpeg) }
+        return await cell(url, maxPixel: maxPixel).map(EncodedCell.image)
+    }
 
     /// The thumbnail at most `maxPixel` on its long side, from memory or the database; nil while it is not
     /// made (making it is the queue's business, not the caller's). Counts as an access for the size limit.
@@ -577,6 +662,10 @@ public actor ThumbnailStore {
     public func keepSubjects(_ boxes: [URL: SubjectBoxes]) {
         let items = boxes.compactMap { url, b in ids[url].map { (id: $0, boxes: b) } }
         _ = perform("subjects", { try $0.putSubjects(items) })
+        if passive.enabled, wantsDisk {
+            for item in items { queueObjects(item.id) }
+            schedulePassive()
+        }
     }
 
     private static func aspect(_ size: PixelSize) -> Double? {
@@ -601,6 +690,7 @@ public actor ThumbnailStore {
         defer { replan() }
         let sizeChanged = thumbSize != self.thumbSize
         let toMemory = self.limitBytes > 0 && limitBytes == 0
+        if sizeChanged || toMemory { invalidateTabOverviewThumbnails() }
         if sizeChanged || limitBytes == 0 { closeDatabase() }
         if toMemory, let directory { ThumbnailDatabase.removeFiles(in: directory) }
         self.thumbSize = thumbSize
@@ -628,31 +718,16 @@ public actor ThumbnailStore {
         resyncFolders()   // which also queues what memory holds for the database
     }
 
-    /// "Clean Up Thumbnails": drops the catalog rows (and thumbnails) of files that are gone from volumes
-    /// mounted now. Listing every catalogued folder takes a while on a share, so only that runs off the
-    /// actor (strips keep getting their cells meanwhile); the rows are read and deleted on the store's own
-    /// connection, the one writer (spec §3.2).
-    public func cleanUp() async {
-        defer { replan() }
-        guard database() != nil else { return }
-        commit()
-        guard let rows = perform("clean-up", { try $0.catalogedFiles() }) else { return }
-        let epoch = databaseEpoch
-        let gone = await Self.offActor { () -> [Int64] in
-            let files = MountedFiles()
-            return rows.filter { files.isPresent($0.location) == false }.map(\.id)
-        }
-        // Databases made anew meanwhile number their files afresh: these ids would hit other files.
-        guard !gone.isEmpty, epoch == databaseEpoch, case .open = disk else { return }
-        _ = perform("clean-up", { try $0.deleteFiles(gone) })
-        if let bytes = perform("count", { try $0.storedBytes() }) { storedBytes = bytes }
-        refreshStored()
-    }
+    // Independent of foreground covers. See docs/bench/catalog-maintenance.md.
+    static let maintenanceWidth = max(1, min(3, Machine.physicalCores / 4))
+    nonisolated let maintenanceThreads = CoverThreads(limit: ThumbnailStore.maintenanceWidth + ThumbnailStore.coverOfflineTimeouts)
 
     /// "Clear Thumbnail Cache": every thumbnail goes, in memory and in `Thumbs.db` (the catalog stays); the
     /// open folders' thumbnails are made again.
     public func clear() async {
+        resetPassiveJobs()
         defer { replan() }
+        invalidateTabOverviewThumbnails()
         commitTimer?.cancel()
         commitTimer = nil
         uncommitted = []
@@ -710,6 +785,7 @@ public actor ThumbnailStore {
     /// catalog learns the listing.
     func open(_ dir: URL, _ listing: [ListedFile], location: ThumbnailLocation?, partial: Bool = false,
               kept: Set<String> = []) {
+        invalidateTabOverviewThumbnails()
         let stamps = Dictionary(listing.map { ($0.url, $0.stamp) }, uniquingKeysWith: { first, _ in first })
         // Served from the catalog before its stamps (`openProvisional`): the stamps it was catalogued at are its
         // listing's, so only what changed since is forgotten, and told to the caller.
@@ -775,6 +851,7 @@ public actor ThumbnailStore {
         if let walk = walkWindow { shown.formUnion(walk.listings.keys) }
         let gone = folders.filter { !shown.contains($0.key) }
         guard !gone.isEmpty else { return }
+        invalidateTabOverviewThumbnails()
         let goneFiles = gone.values.flatMap { $0.listing.map(\.url) }
         if goneFiles.contains(where: uncommitted.contains) { commit() }
         for url in goneFiles {

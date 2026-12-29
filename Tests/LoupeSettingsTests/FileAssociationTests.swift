@@ -26,7 +26,7 @@ struct FileAssociationTests {
         let extensions = formats.flatMap { $0.extensions.split(separator: ",").map {
             $0.trimmingCharacters(in: CharacterSet(charactersIn: " ."))
         } }
-        #expect(Set(extensions) == Playlist.mediaExtensions.union(["cbz", "cbr"]))
+        #expect(Set(extensions) == Playlist.mediaExtensions.union(["cbz", "cbr", "pdf"]))
         #expect(Set(formats.map(\.id)).count == formats.count)
         #expect(Set(formats.map(\.id)).isDisjoint(with: ["public.movie", "public.image", "public.zip-archive"]))
     }

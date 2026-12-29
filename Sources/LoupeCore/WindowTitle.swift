@@ -14,7 +14,9 @@ public enum WindowTitle {
     /// A restored tab not shown yet.
     public static func text(of tab: SessionSnapshot.Tab) -> String {
         switch tab {
-        case .file(let path, _): ArchivePath.shortName(URL(fileURLWithPath: path))
+        case .file(let path, _):
+            if let url = URL(string: path), PhotosLocation.asset(in: url) != nil { url.lastPathComponent }
+            else { ArchivePath.shortName(URL(fileURLWithPath: path, isDirectory: false)) }
         case .gallery(_, _, _, _, let file, _): file ?? "Stash"
         case .home(let home), .homeOver(let home, _, _, _): title(of: home)
         }

@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="244" viewBox="0 0 960 244" role="img">
+<title>Photo comparison, PDF spreads and a Director story layout</title>
+<rect width="960" height="244" rx="20" fill="#101827"/>
+<g transform="translate(160,0)">
+<path d="M145 85h30m-9 -9 9 9 -9 9" fill="none" stroke="#667a96" stroke-linecap="round" stroke-linejoin="round" stroke-width="3"/>
+<rect x="-91" y="34" width="86" height="100" rx="4" fill="#327483"/>
+<circle cx="-32.5" cy="65.0" r="11.2" fill="#ffe5ab"/>
+<path d="M-91 131 l31.0 -55.0 20.6 33.0 15.5 -18.0 L-5 131Z" fill="#14263d"/>
+<rect x="5" y="34" width="86" height="100" rx="4" fill="#99605c"/>
+<circle cx="63.5" cy="65.0" r="11.2" fill="#ffe5ab"/>
+<path d="M5 131 l31.0 -55.0 20.6 33.0 15.5 -18.0 L91 131Z" fill="#14263d"/>
+<path d="M0 30v108" fill="none" stroke="#7edacf" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"/>
+<text x="0" y="179" text-anchor="middle" font-family="Helvetica,Arial,sans-serif" font-size="22" font-weight="600" fill="#7edacf">Compare</text>
+<text x="0" y="210" text-anchor="middle" font-family="Helvetica,Arial,sans-serif" font-size="17" font-weight="400" fill="#d5e0f1">Two photos side by side</text>
+</g>
+<g transform="translate(480,0)">
+<path d="M145 85h30m-9 -9 9 9 -9 9" fill="none" stroke="#667a96" stroke-linecap="round" stroke-linejoin="round" stroke-width="3"/>
+<rect x="-73" y="30" width="70" height="108" rx="4" fill="#ebf3ff"/>
+<rect x="-65" y="40" width="54" height="48" rx="4" fill="#327483"/>
+<circle cx="-28.3" cy="54.9" r="6.2" fill="#ffe5ab"/>
+<path d="M-65 85 l19.4 -26.4 13.0 15.8 9.7 -8.6 L-11 85Z" fill="#14263d"/>
+<rect x="-65" y="97" width="54" height="3" rx="1" fill="#7992a7"/>
+<rect x="-65" y="105" width="54" height="3" rx="1" fill="#7992a7"/>
+<rect x="-65" y="113" width="54" height="3" rx="1" fill="#7992a7"/>
+<rect x="-65" y="121" width="40" height="3" rx="1" fill="#7992a7"/>
+<rect x="3" y="30" width="70" height="108" rx="4" fill="#ebf3ff"/>
+<rect x="11" y="40" width="54" height="48" rx="4" fill="#4e568d"/>
+<circle cx="47.7" cy="54.9" r="6.2" fill="#ffe5ab"/>
+<path d="M11 85 l19.4 -26.4 13.0 15.8 9.7 -8.6 L65 85Z" fill="#14263d"/>
+<rect x="11" y="97" width="54" height="3" rx="1" fill="#7992a7"/>
+<rect x="11" y="105" width="54" height="3" rx="1" fill="#7992a7"/>
+<rect x="11" y="113" width="54" height="3" rx="1" fill="#7992a7"/>
+<rect x="11" y="121" width="40" height="3" rx="1" fill="#7992a7"/>
+<text x="0" y="179" text-anchor="middle" font-family="Helvetica,Arial,sans-serif" font-size="22" font-weight="600" fill="#92baff">Read</text>
+<text x="0" y="210" text-anchor="middle" font-family="Helvetica,Arial,sans-serif" font-size="17" font-weight="400" fill="#d5e0f1">Single pages or spreads</text>
+</g>
+<g transform="translate(800,0)">
+<rect x="-96" y="32" width="112" height="104" rx="4" fill="#99605c"/>
+<circle cx="-19.8" cy="64.2" r="13.5" fill="#ffe5ab"/>
+<path d="M-96 133 l40.3 -57.2 26.9 34.3 20.2 -18.7 L16 133Z" fill="#14263d"/>
+<rect x="22" y="32" width="62" height="50" rx="4" fill="#4e568d"/>
+<circle cx="64.2" cy="47.5" r="6.5" fill="#ffe5ab"/>
+<path d="M22 79 l22.3 -27.5 14.9 16.5 11.2 -9.0 L84 79Z" fill="#14263d"/>
+<rect x="22" y="86" width="62" height="50" rx="4" fill="#327483"/>
+<circle cx="64.2" cy="101.5" r="6.5" fill="#ffe5ab"/>
+<path d="M22 133 l22.3 -27.5 14.9 16.5 11.2 -9.0 L84 133Z" fill="#14263d"/>
+<text x="0" y="179" text-anchor="middle" font-family="Helvetica,Arial,sans-serif" font-size="22" font-weight="600" fill="#ffbb85">Director</text>
+<text x="0" y="210" text-anchor="middle" font-family="Helvetica,Arial,sans-serif" font-size="17" font-weight="400" fill="#d5e0f1">Sequences and stories</text>
+</g>
+</svg>

@@ -8,10 +8,7 @@ public enum ZoomStop: Hashable, Sendable {
     /// Physical-pixel percent: 100 = one image pixel per screen pixel.
     case percent(Double)
 
-    /// The mode the stop's scale is taken from. A gesture resting on the stop does not switch to it: a gesture gives a
-    /// scale, a key a mode, so a pinch that halts on fit width is carried to the next photo by `keep-zoom-as` like any
-    /// other pinch (a turned photo would otherwise jump to its own fit width); W asks for the mode itself. The stats
-    /// bar still names the stop (`StatsLine.modeText`).
+    /// The mode used to calculate the stop's scale for the current photo and viewport.
     public var mode: ZoomMode {
         switch self {
         case .fitWidth: return .fitWidth
@@ -110,7 +107,7 @@ public struct ZoomStopGesture: Sendable {
     private var resting: ZoomStop?
     private var lastTime: TimeInterval?
     private var velocity: Double?
-    var isRestingOnStop: Bool {
+    package var isRestingOnStop: Bool {
         resting != nil || stops.contains { abs($0.scale - current) <= Self.reachTolerance * current }
     }
 
@@ -296,6 +293,15 @@ public struct ZoomStopGesture: Sendable {
 public enum ZoomStepBump: Sendable { case stop, limit }
 
 extension ViewTransform {
+    /// A captured fit stop carries the axis to another photo. The gesture has already placed the image at this scale.
+    public func withFitMode(for stop: ZoomStop?) -> ViewTransform {
+        switch stop {
+        case .fitWidth: withMode(.fitWidth)
+        case .fitHeight: withMode(.fitHeight)
+        case .percent, nil: self
+        }
+    }
+
     /// One step of `zoom-step` (M4c spec §12.3; the gesture button + wheel): the zoom keys' √2 step (`zoomedStep`), at
     /// `anchor` (view pixels; the image point under it stays put), that never jumps over a stop of `stops`: a stop
     /// between the scale and the step's target is where it lands, at the stop's scale, as a right-button zoom halts on
@@ -311,7 +317,7 @@ extension ViewTransform {
                : $0.scale < s * (1 - tolerance) && $0.scale >= target * (1 - tolerance)
         }
         if let stop = up ? between.first : between.last {   // the nearest (`scales` ascend)
-            return (zoomed(toScale: stop.scale, anchor: anchor), .stop)
+            return (zoomed(toScale: stop.scale, anchor: anchor).withFitMode(for: stop.stop), .stop)
         }
         let clamped = min(max(target, limits.lowerBound), limits.upperBound)
         return (zoomed(toScale: clamped, anchor: anchor), clamped == target ? nil : .limit)

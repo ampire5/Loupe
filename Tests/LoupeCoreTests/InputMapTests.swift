@@ -1,3 +1,4 @@
+import MouseContract
 import Testing
 @testable import LoupeCore
 
@@ -7,6 +8,14 @@ import Testing
         let parsed = InputConf.parse(text)
         #expect(parsed.warnings.isEmpty, "\(parsed.warnings)")
         return InputMap(lines: parsed.lines)
+    }
+
+    @Test func defaultSpaceCanBeDistinguishedFromTheSameCustomAction() {
+        #expect(InputMap.standard.usesDefaultSpace)
+        #expect(map("Shift+SPACE next").usesDefaultSpace)
+        #expect(!map("SPACE next").usesDefaultSpace)
+        #expect(!map("SPACE ignore").usesDefaultSpace)
+        #expect(lookup(map("SPACE next"), 49) == lookup(InputMap.standard, 49))
     }
 
     private func lookup(_ m: InputMap, _ code: UInt16, _ character: String? = nil, _ modifiers: KeyModifiers = [],
@@ -52,9 +61,12 @@ import Testing
         #expect(m.mouse(.panel, .wheel) == .add(key: "auto-color-strength", step: 0.05))
         #expect(m.mouse(.panel, .withRightWheel) == nil)
         #expect(m.mouse(.middle, .tap) == .action(.toggleFitActual))
+        #expect(m.mouse(.middle, .long) == .action(.toggleDirector))
         #expect(m.mouse(.middle, .withRight) == .action(.fitWidth))
-        #expect(m.mouse(.back, .tap) == .action(.previousTarget))
-        #expect(m.mouse(.forward, .tap) == .action(.nextTarget))
+        #expect(m.readerMouse(.back, .tap) == .action(.previous))
+        #expect(m.readerMouse(.forward, .tap) == .action(.next))
+        #expect(m.mouse(.back, .tap) == nil)
+        #expect(m.mouse(.forward, .tap) == nil)
         #expect(m.mouse(.back, .withRight) == .action(.previousDetectorMode))
         #expect(m.mouse(.forward, .withRight) == .action(.cycleDetectorMode))
         #expect(m.mouse(.right, .wheel) == .action(.nextFolder))
@@ -64,6 +76,13 @@ import Testing
         #expect(m.mouse(.right, .thumbWheel) == nil)
         #expect(m.mouse(.panel, .move) == nil)
         #expect(m.mouse(.back, .long) == nil)
+    }
+
+    @Test func readerSideTapsRespectExplicitBindings() {
+        let layout = map("MBTN_BACK ignore\nMBTN_FORWARD fit")
+        #expect(layout.readerMouse(.back, .tap) == nil)
+        #expect(layout.readerMouse(.forward, .tap) == .action(.fit))
+        #expect(layout.readerMouse(.forward, .long) == nil)
     }
 
     @Test func folderStepFollowsTheWheel() {
@@ -144,12 +163,12 @@ import Testing
         var m = map("MX_PANEL ignore")
         #expect(m.mouse(.panel, .tap) == nil)
         #expect(m.mouse(.panel, .withRight) == nil)
-        #expect(m.divertedCIDs.contains(0x01A0))
+        #expect(m.divertedControls.contains(.panel))
         m = map("MX_PANEL ignore\nMX_PANEL-long ignore\nMX_PANEL+WHEEL ignore\nMX_PANEL+MOVE ignore\nMBTN_RIGHT+MX_PANEL ignore\nMBTN_RIGHT+MX_PANEL+WHEEL ignore")
-        #expect(m.divertedCIDs == [0x00C3])
+        #expect(m.divertedControls == [.gesture])
         #expect(m.kinds(of: .panel).isEmpty)
         m = map("MX_GESTURE ignore\nMX_GESTURE+WHEEL ignore\nMBTN_RIGHT+MX_GESTURE ignore")
-        #expect(m.divertedCIDs == [0x01A0])                               // the gesture button goes back to the system
+        #expect(m.divertedControls == [.panel])                               // the gesture button goes back to the system
         // Keys: the key goes to `super.keyDown`; its neighbours keep their actions.
         m = map("SPACE ignore")
         #expect(lookup(m, 49, " ") == .unbound)
@@ -191,8 +210,8 @@ import Testing
     @Test func thumbWheelBindingWantsWheel() {
         let m = map("MX_GESTURE+MX_THUMB add vibrance-amount 0.05")
         #expect(m.wantsThumbWheel)
-        #expect(m.divertedCIDs.isSuperset(of: [0x00C3]))
-        #expect(m.divertedCIDs == [0x01A0, 0x00C3])
+        #expect(m.divertedControls.isSuperset(of: [.gesture]))
+        #expect(m.divertedControls == [.panel, .gesture])
         #expect(m.kinds(of: .gesture) == [.tap, .withRight, .thumbWheel])
         #expect(m.mouse(.gesture, .thumbWheel) == .add(key: "vibrance-amount", step: 0.05))
     }
@@ -260,7 +279,7 @@ import Testing
         let m = InputMap(lines: parsed.lines)
         expectStandardKeys(m, "template")
         expectStandardMouse(m, "template")
-        #expect(m.divertedCIDs == InputMap.standard.divertedCIDs)
+        #expect(m.divertedControls == InputMap.standard.divertedControls)
         #expect(m.mouseLabels().map(\.input) == InputMap.standard.mouseLabels().map(\.input))
         let bound = Set(parsed.lines.map { InputBound(trigger: $0.trigger, action: $0.action) })
         for b in KeyMap.standard.bindings {

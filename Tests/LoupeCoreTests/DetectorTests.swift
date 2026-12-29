@@ -105,6 +105,8 @@ private let cat = SubjectKind(rawValue: "cat")!, dog = SubjectKind(rawValue: "do
     c.detector = true
     c.detectorSetup.installed = false
     #expect(ZoomRules(config: c).detector == nil && ZoomKeys.toggledDetector(c) == nil)
+    let editor = ZoomRules(config: c, editingProfile: true)
+    #expect(editor.detector?.name == "pets" && editor.chain.map(\.rawValue) == ["cat+dog", "cat"])
     // The tab's keys.
     var t = Config()
     #expect(t.set("detector", "yes") == .ok && t.detector && t.text(forKey: "detector") == "yes")
@@ -228,4 +230,43 @@ private let cat = SubjectKind(rawValue: "cat")!, dog = SubjectKind(rawValue: "do
     #expect(ZoomKeys.modeAfterM(c) == "pets")
     c.detector = true
     #expect(ZoomKeys.modeAfterM(c) == "play")
+}
+
+@Test func detectorSupplementFiltersLabelsAndMergesOverlaps() {
+    var (setup, warnings) = DetectorSetup.parse("""
+    supplemental-model = other.mlmodelc
+    supplemental-labels = DOG, BALL, UNKNOWN
+    """ + "\n" + file)
+    setup.installed = true
+    #expect(warnings.contains { $0.contains("UNKNOWN") })
+    var primary = setup
+    primary.supplementalModel = ""
+    #expect(setup.analysisID != primary.analysisID)
+    let result = ModelDetector.detect(setup: setup, shouldContinue: { true }) { path, names in
+        if path == setup.model {
+            #expect(names["CAT_FACE"] == cat)
+            return [found(dog, 0, 0, 0.2)]
+        }
+        #expect(path == "other.mlmodelc")
+        #expect(names == ["DOG": dog, "BALL": ball])
+        return [found(dog, 0, 0, 0.2, score: 0.6), found(ball, 0, 0, 0.2)]
+    }
+    #expect(result?.count == 2)
+    #expect(result?.first { $0.kind == dog }?.score == 0.9)
+    setup.model = setup.supplementalModel
+    #expect(!setup.usesSupplement)
+}
+
+@Test func detectorSupplementNeverReturnsPartialResults() {
+    let setup = DetectorSetup.parse("supplemental-model = other.mlmodelc\nsupplemental-labels = DOG\n" + file).0
+    var calls = 0
+    let cancelled = ModelDetector.detect(setup: setup, shouldContinue: { calls == 0 }) { _, _ in
+        calls += 1
+        return []
+    }
+    #expect(cancelled == nil && calls == 1)
+    let failed = ModelDetector.detect(setup: setup, shouldContinue: { true }) { path, _ in
+        path == setup.model ? [] : nil
+    }
+    #expect(failed == nil)
 }

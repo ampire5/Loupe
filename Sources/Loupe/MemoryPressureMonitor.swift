@@ -33,20 +33,25 @@ import LoupeRender
     private var chain: Task<Void, Never>?
 
     private func apply(_ level: MemoryPressure, simulated: Bool) {
+        PDFPreviews.pressure(level)
+        TabOverviewController.applyMemoryPressure(level)
+        RenderLoop.setPhotoTransitionPressure(level)
         let cache = cache, previous = chain
         chain = Task {
             await previous?.value
-            guard DebugLog.isEnabled else {
+            async let pdfThumbnails: Void = PDFNavigationWorker.shared.setMemoryPressure(level)
+            if DebugLog.isEnabled {
+                let before = await cache.stats()
                 await cache.setMemoryPressure(level)
-                return
+                let after = await cache.stats()
+                DebugLog.log("memory pressure \(level)\(simulated ? " (simulated)" : ""): limit "
+                             + "\(before.effectiveLimitBytes >> 20) -> \(after.effectiveLimitBytes >> 20) MB "
+                             + "(cache-memory \(after.limitBytes >> 20) MB), used \(before.usedBytes >> 20) -> "
+                             + "\(after.usedBytes >> 20) MB")
+            } else {
+                await cache.setMemoryPressure(level)
             }
-            let before = await cache.stats()
-            await cache.setMemoryPressure(level)
-            let after = await cache.stats()
-            DebugLog.log("memory pressure \(level)\(simulated ? " (simulated)" : ""): limit "
-                         + "\(before.effectiveLimitBytes >> 20) -> \(after.effectiveLimitBytes >> 20) MB "
-                         + "(cache-memory \(after.limitBytes >> 20) MB), used \(before.usedBytes >> 20) -> "
-                         + "\(after.usedBytes >> 20) MB")
+            await pdfThumbnails
         }
     }
 

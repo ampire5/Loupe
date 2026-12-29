@@ -24,13 +24,47 @@ import LoupeCore
     private var rest: Timer?
     private static var nextCoverClient = 1 << 48
     private let coverClient: Int
-    private var coverWanted: [URL] = []
+    private struct CoverRequest: Equatable, Sendable {
+        let folder: URL
+        let token = UUID().uuidString
+        let rowsVersion: UInt64
+        let needsMembership: Bool
+    }
+    private var coverWanted: [CoverRequest] = []
     private var coverSend: Task<Void, Never>?
-    private var metadata: [FolderStripID: (text: String, images: [CGImage], count: Int?, progress: Double?)] = [:]
+    private var historyObserver: NSObjectProtocol?
+    private struct FolderMetadata {
+        let details: [String]
+        let images: [CGImage]
+        let count: Int?
+        let folders: Int?
+        var coverage: PhotoProgress.FolderRead?
+
+        var photoCount: Int? {
+            if let coverage = coverage?.current, coverage.isComplete { return coverage.total }
+            return count
+        }
+        var progress: Double? { coverage?.current?.fraction }
+        var text: String {
+            var lines: [String] = []
+            if let photoCount {
+                let photos = "\(photoCount) photos"
+                lines.append(folders.map { "\(photos) · \($0) folders" } ?? photos)
+            }
+            lines += details
+            if let progress = coverage?.current, progress.isComplete, progress.total > 0 {
+                lines.append("Viewed: \(progress.viewed) of \(progress.total)")
+            }
+            return lines.joined(separator: "\n")
+        }
+    }
+    private var metadata: [FolderStripID: FolderMetadata] = [:]
     var onPreview: ((FolderStripID?, CGImage?) -> Void)?
     var onOpen: ((FolderTarget, FolderStripID, UInt64) -> Void)?
     var onMessage: ((String) -> Void)?
     var visit: ((URL) -> FolderVisit?)?
+    var fileViewHistory: FileViewHistory? { didSet { observeFileViewHistory() } }
+    var photoNamesForCoverage: (@Sendable (FolderCard) -> [String]?)?
 
     init(source: any FolderStripSource, store: ThumbnailStore) {
         coverClient = Self.nextCoverClient; Self.nextCoverClient += 1
@@ -56,12 +90,28 @@ import LoupeCore
         cancelInteraction(); load?.cancel(); pictures?.cancel()
         self.source = source; rows = []; rowsVersion &+= 1
         strip.forgetAll(); metadata.removeAll(); actualOpened = id; branchRoot = id; state.synchronize(id)
+        sendCovers([])
         if visible { reload() }
     }
+    #if DEBUG
+    func benchProgress(for folder: URL) -> PhotoProgress? { metadata[.folder(folder)]?.coverage?.current }
+    #endif
+
     func setVisible(_ shown: Bool) {
         guard visible != shown else { return }
         visible = shown
-        if shown { reload(); readPictures() } else { cancelInteraction(); load?.cancel(); load = nil; pictures?.cancel(); pictures = nil; sendCovers([]) }
+        rowsVersion &+= 1
+        observeFileViewHistory()
+        if shown {
+            reload()
+            readPictures()
+        } else {
+            cancelInteraction()
+            load?.cancel(); load = nil
+            pictures?.cancel(); pictures = nil
+            metadata.removeAll()
+            sendCovers([])
+        }
     }
     func synchronize(opened id: FolderStripID) {
         guard actualOpened != id else { return }
@@ -213,21 +263,97 @@ import LoupeCore
         }
         return true
     }
-    /// Coalesce wants; the existing queue owns admission, foreground pause and cancellation accounting.
-    private func sendCovers(_ urls: [URL]) {
-        coverWanted = urls
+    private func observeFileViewHistory() {
+        let center = NotificationCenter.default
+        if let historyObserver { center.removeObserver(historyObserver) }
+        historyObserver = nil
+        guard visible, let fileViewHistory else { return }
+        historyObserver = center.addObserver(forName: FileViewHistory.didChange, object: fileViewHistory, queue: .main) {
+            [weak self] note in
+            let receipts = note.userInfo?["dates"] as? [URL: Date] ?? [:]
+            let repaired = note.userInfo?["repaired"] as? Bool == true
+            let invalidated = note.userInfo?["invalidated"] as? Bool == true
+            let move = note.userInfo?["pathMove"] as? PathMove
+            let coalescedMoves = note.userInfo?["pathMovesCoalesced"] as? Bool == true
+            MainActor.assumeIsolated {
+                self?.historyChanged(receipts, repaired: repaired, invalidated: invalidated, move: move,
+                                     coalescedMoves: coalescedMoves)
+            }
+        }
+    }
+
+    func refreshCoverage(for folder: URL) {
+        guard visible, let request = coverWanted.first(where: { $0.folder.path == folder.path }) else { return }
+        let id = FolderStripID.folder(request.folder)
+        metadata[id]?.coverage = nil
+        if let i = coverRow(for: request) {
+            strip.setRow(i, title: title(rows[i]), detail: metadata[id]?.photoCount.map { "\($0) photos" } ?? "", progress: nil)
+        }
+        sendCovers(coverWanted.map(\.folder), refreshing: [request.folder])
+        place(animated: false)
+    }
+
+    private func historyChanged(_ receipts: [URL: Date], repaired: Bool, invalidated: Bool,
+                                move: PathMove?, coalescedMoves: Bool) {
+        guard visible, !coverWanted.isEmpty else { return }
+        let parents = Set(receipts.keys.lazy.filter { $0.isFileURL && PhotoProgress.includes($0) }
+            .map { $0.standardizedFileURL.deletingLastPathComponent().path })
+        let moveParents = move.map { Set([($0.from as NSString).deletingLastPathComponent,
+                                           ($0.to as NSString).deletingLastPathComponent]) } ?? []
+        var refreshing = Set<URL>()
+        for request in coverWanted {
+            let path = request.folder.standardizedFileURL.path
+            let moved = coalescedMoves || moveParents.contains(path) || move.map {
+                $0.moved(path) != nil || path == $0.to || path.hasPrefix($0.to + "/")
+            } == true
+            let id = FolderStripID.folder(request.folder)
+            let existing = metadata[id]?.coverage?.current
+            let lostHistory = invalidated && (request.needsMembership || metadata[id] != nil)
+            let repairedCoverage = repaired && (existing?.isComplete == false || (request.needsMembership && existing == nil))
+            if parents.contains(path) || lostHistory || moved || repairedCoverage {
+                refreshing.insert(request.folder)
+            }
+            if lostHistory || moved {
+                metadata[id]?.coverage = nil
+                if let i = coverRow(for: request) {
+                    strip.setRow(i, title: title(rows[i]), detail: metadata[id]?.photoCount.map { "\($0) photos" } ?? "", progress: nil)
+                }
+            }
+        }
+        guard !refreshing.isEmpty else { return }
+        sendCovers(coverWanted.map(\.folder), refreshing: refreshing)
+        if invalidated || move != nil || coalescedMoves { place(animated: false) }
+    }
+
+    private func coverRow(for request: CoverRequest) -> Int? {
+        guard visible, !Task.isCancelled, rowsVersion == request.rowsVersion, coverWanted.contains(request) else { return nil }
+        return rows.firstIndex { $0.id == .folder(request.folder) }
+    }
+
+    /// Each row keeps its queue key until it leaves the viewport, changes generation or receives new evidence.
+    /// A new key cancels that row's work, including any history read already started after its cover was ready.
+    private func sendCovers(_ urls: [URL], refreshing: Set<URL> = []) {
+        let previous = Dictionary(coverWanted.map { ($0.folder, $0) }, uniquingKeysWith: { first, _ in first })
+        coverWanted = urls.map { folder in
+            let refresh = refreshing.contains(folder)
+            if let request = previous[folder], request.rowsVersion == rowsVersion, !refresh { return request }
+            return CoverRequest(folder: folder, rowsVersion: rowsVersion, needsMembership: refresh || visit?(folder) != nil)
+        }
         guard coverSend == nil else { return }
         coverSend = Task { [weak self] in
             guard let self else { return }
             while true {
-                let wanted = coverWanted, version = rowsVersion
-                let store = self.store, client = coverClient
+                let wanted = coverWanted, store = self.store, client = coverClient
+                let history = fileViewHistory, photoNamesForCoverage = self.photoNamesForCoverage
+                let requests = Dictionary(uniqueKeysWithValues: wanted.map { ($0.token, $0) })
                 let mosaicLayout = HomeMosaic.Layout(rawValue: Settings.shared.config.folderCover.rawValue) ?? .hero
-                await store.coverQueue.want(wanted.map(\.path), visible: wanted.count, client: client,
+                await store.coverQueue.want(wanted.map(\.token), visible: wanted.count, client: client,
                     // Conservatively share Home's measured single network lane even for local folders.
                     // Classification itself can block; resolving is done inside the admitted work below.
-                    isNetwork: { _ in true }, work: { [weak self] path in
-                        let folder = URL(fileURLWithPath: path)
+                    isNetwork: { _ in true }, work: { [weak self] token in
+                        guard let request = requests[token] else { return true }
+                        let folder = request.folder
+                        let requiresMembership = history != nil && photoNamesForCoverage != nil && request.needsMembership
                         let resolved = await store.folderLocation(folder)
                         let location: ThumbnailLocation?, network: Bool
                         switch resolved {
@@ -237,34 +363,51 @@ import LoupeCore
                         }
                         guard !Task.isCancelled else { return true }
                         guard let made = await store.folderCard(folder, archive: ArchivePath.isArchive(folder), in: location,
-                                                               network: network, maxPixel: 320) else { return false }
+                                                               network: network, maxPixel: 320,
+                                                               requirePhotoNames: requiresMembership) else { return false }
                         guard !Task.isCancelled else { return true }
                         let cover = HomeMosaic.make(made.images, size: CGSize(width: 320, height: 320.0 / 1.5), layout: mosaicLayout)
-                        await MainActor.run { [weak self] in
-                            guard let self, visible, rowsVersion == version, coverWanted.contains(folder),
-                                  let i = rows.firstIndex(where: { $0.id == .folder(folder) }) else { return }
+                        let published = await MainActor.run { [weak self] in
+                            guard let self, let i = coverRow(for: request) else { return false }
+                            let id = FolderStripID.folder(folder)
                             var lines: [String] = []
-                            if let summary = made.summary {
-                                lines.append("\(summary.photos) photos · \(summary.folders) folders")
-                                if let first = summary.first, let last = summary.last {
-                                    lines.append(first.formatted(date: .abbreviated, time: .omitted) + " – " + last.formatted(date: .abbreviated, time: .omitted))
-                                }
+                            if let first = made.summary?.first, let last = made.summary?.last {
+                                lines.append(first.formatted(date: .abbreviated, time: .omitted) + " – " + last.formatted(date: .abbreviated, time: .omitted))
                             }
-                            let visit = visit?(folder)
-                            if let visit { lines.append(visit.done ? "All photos viewed" : "Last viewed: \(visit.index + 1) of \(visit.count)") }
-                            let names = rows.filter { $0.parent == .folder(folder) }.map(\.title)
+                            if let visit = visit?(folder) { lines.append("Last viewed: \(visit.index + 1) of \(visit.count)") }
+                            let names = rows.filter { $0.parent == id }.map(\.title)
                             if !names.isEmpty { lines.append("Subfolders: " + names.joined(separator: " · ")) }
-                            metadata[.folder(folder)] = (lines.joined(separator: "\n"), Array(made.images.prefix(5)), made.summary?.photos, visit?.progress())
+                            let info = FolderMetadata(details: lines, images: Array(made.images.prefix(5)),
+                                                      count: made.summary?.photos, folders: made.summary?.folders,
+                                                      coverage: made.problem == nil ? metadata[id]?.coverage : nil)
+                            metadata[id] = info
                             strip.setImage(cover, forItem: i)
-                            strip.setRow(i, title: title(rows[i]), detail: made.summary.map { "\($0.photos) photos" } ?? "", progress: visit?.progress())
-                            if state.browsed == .folder(folder) { self.place(animated: false) }
+                            showMetadata(info, at: i)
+                            return true
                         }
-                        return true
+                        guard published, !Task.isCancelled else { return true }
+                        if let history, let photoNamesForCoverage {
+                            let coverage = await PhotoProgress.forFolder(folder, photoNames: photoNamesForCoverage(made), history: history)
+                            await MainActor.run { [weak self] in
+                                let id = FolderStripID.folder(folder)
+                                guard let self, let i = coverRow(for: request), var info = metadata[id] else { return }
+                                info.coverage = coverage
+                                metadata[id] = info
+                                showMetadata(info, at: i)
+                            }
+                        }
+                        return !requiresMembership || !made.summaryPending
                     })
                 if wanted == coverWanted { coverSend = nil; return }
             }
         }
     }
+
+    private func showMetadata(_ info: FolderMetadata, at i: Int) {
+        strip.setRow(i, title: title(rows[i]), detail: info.photoCount.map { "\($0) photos" } ?? "", progress: info.progress)
+        if state.browsed == rows[i].id { place(animated: false) }
+    }
+
     private func readPictures() {
         pictures?.cancel()
         guard visible else { return }
@@ -273,7 +416,7 @@ import LoupeCore
         for id in metadata.keys where !ids.contains(id) {
             if let i = rows.firstIndex(where: { $0.id == id }) { strip.setImage(nil, forItem: i) }
         }
-        for i in wanted { strip.setRow(i, title: title(rows[i]), detail: metadata[rows[i].id]?.count.map { "\($0) photos" } ?? "", progress: metadata[rows[i].id]?.progress) }
+        for i in wanted { strip.setRow(i, title: title(rows[i]), detail: metadata[rows[i].id]?.photoCount.map { "\($0) photos" } ?? "", progress: metadata[rows[i].id]?.progress) }
         sendCovers(wanted.compactMap { if case .folder(let url) = rows[$0].id { url } else { nil } })
         metadata = metadata.filter { ids.contains($0.key) }
         let snapshot = rows, version = rowsVersion
@@ -295,12 +438,11 @@ import LoupeCore
                 if metadata[row.id] != nil { continue }
                 let visit = visit?(folder), count = counts[folder]
                 var lines: [String] = []
-                if let count { lines.append("\(count) photos") }
-                if let visit { lines.append(visit.done ? "All photos viewed" : "Last viewed: \(visit.index + 1) of \(visit.count)") }
+                if let visit { lines.append("Last viewed: \(visit.index + 1) of \(visit.count)") }
                 let children = snapshot.filter { $0.parent == row.id }.map(\.title)
                 if !children.isEmpty { lines.append("Subfolders: " + children.joined(separator: " · ")) }
-                metadata[row.id] = (lines.joined(separator: "\n"), images, count, visit?.progress())
-                strip.setRow(i, title: title(row), detail: count.map { "\($0) photos" } ?? "", progress: visit?.progress())
+                metadata[row.id] = FolderMetadata(details: lines, images: images, count: count, folders: nil)
+                strip.setRow(i, title: title(row), detail: count.map { "\($0) photos" } ?? "", progress: nil)
                 strip.setImage(images.first, forItem: i)
                 if state.browsed == row.id { place(animated: false) }
             }

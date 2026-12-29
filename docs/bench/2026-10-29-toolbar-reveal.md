@@ -83,3 +83,69 @@ unmeasured. Release bundle label: `File View Toolbar Trial`.
 The internal-bar trial was rejected and removed on 2026-10-30. Home now pins the
 existing native toolbar, while the viewer restores its native autohiding policy.
 See [the Photos investigation and verification](2026-10-30-photos-toolbar.md).
+
+## First reveal after restoring File View
+
+On an M4 Max with macOS 27.2.1, a fullscreen File View window restored a
+two-tab fullscreen session with File View over a synthetic photo on the
+selected tab. After leaving File View, a pointer probe measured the time from
+entering the top screen edge until the centre of a native toolbar item reached
+30 pt inside the display. The restored window stayed key during both initial attempts.
+
+| Entry policy | First hover | Second hover | After switching apps |
+|---|---:|---:|---:|
+| File View entered with native edge tracking disabled | Still hidden after 1.35 s | Still hidden after 1.35 s | 292 ms |
+| Native edge tracking installed on entry | 425 ms | 410 ms | 401 ms |
+| Native edge tracking installed on entry, original window left open | 437 ms | 353 ms | 360 ms |
+| Mixed File View and photo-view tabs, updated entry policy | 432 ms | 424 ms | 395 ms |
+
+The original window could be closed or left open and the old policy still
+missed the initial hover. Requesting AppKit's native auto-hide policy on entry
+initializes edge tracking. Once the host exists, File View pins the retained
+toolbar and the viewer can restore auto-hide on the same host.
+The legacy run with an inactive photo-view tab also revealed the toolbar. Its
+first hover took 430 ms.
+
+## Viewer toolbar visibility on December 12
+
+| Viewer state or event | Current effect |
+| --- | --- |
+| Windowed, toolbar enabled, no explicit unpin | Keep the viewer toolbar visible. |
+| Windowed, toolbar enabled, B unpins | Reveal at the window's top edge and allow the status bar while the toolbar is hidden. |
+| Windowed, toolbar disabled, no explicit pin | Hide the viewer toolbar and stop the reveal controller. |
+| Selected fullscreen viewer, Auto tabs, toolbar enabled | Let AppKit hide and reveal the toolbar and tab bar. |
+| Selected fullscreen viewer, shown tabs or explicit pin | Keep the header visible. An explicit unpin takes precedence over the shown-tabs preference. |
+| Selected fullscreen File View | Keep its toolbar visible and pinned. Return to the viewer restores its reveal policy. |
+| Selected fullscreen comparison | Hide the toolbar explicitly, after configuring native auto-hide. |
+| Fullscreen tab switched during transition | Leave the previous tab's toolbar alone. Apply the selected tab's policy again when the native host is ready. |
+| Fullscreen entry fails | Reset native auto-hide, restore windowed preference and reapply the windowed reveal controller. |
+| Close or exit before layout reconciliation | The deferred update leaves the closed window or windowed toolbar alone. |
+
+## December 19 — separate native tab and toolbar rows
+
+Measured in an isolated Loupe debug bundle on arm64 macOS 27.3, with a
+1040 × 720 window displaying a synthetic local folder. AppKit's expanded
+trailing accessory behaves differently depending on the linked SDK, even on
+the same running OS. The executable retained a macOS 26.0 deployment target
+in both runs.
+
+| Link SDK | Accessory frame in File View | Native path toolbar frame | Result |
+| --- | --- | --- | --- |
+| 26.0 | x 78, y 562, 962 × 158 | x 151, y 570, 666 × 32 | Toolbar overlaps accessory; its controls cannot reliably receive hits. |
+| 27.3 | x 78, y 602, 962 × 118 | x 151, y 570, 666 × 32 | Native toolbar lies entirely below the 118 pt tab strip. |
+
+The build scripts now pass the active SDK version to the linker. A guarded
+runtime check preserves the previous layout when either the OS or the link SDK
+is older. In a 3072 × 1728 real fullscreen window, the expanded title row was
+118 pt above a 51 pt toolbar. Pinned content ended at y 1559, while automatic
+hiding restored its top to y 1728. The direct-folder benchmark exercised
+logical tabs in both fullscreen viewer and File View, including live auto-hide
+and re-pinning and the return to windowed mode. The path control also grew
+and returned with a 260 pt window resize.
+
+The actual native-toolbar benchmark recorded main-thread CPU time for three
+File View visits and returns (92.982 / 11.441 ms, 61.313 / 10.483 ms,
+58.713 / 10.079 ms). Pinning the fullscreen header cost 0.976 ms and unpinning
+0.483 ms. The sort action cost 1.610 ms. These measurements are from the arm64
+Mac; the older SDK fallback and Intel performance have not been measured on
+an Intel Mac.

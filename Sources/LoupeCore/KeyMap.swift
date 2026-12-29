@@ -2,6 +2,8 @@
 /// and the `?` cheat sheet read the same table (`KeyMap.standard`).
 public enum KeyAction: String, CaseIterable, Sendable {
     case previous, next, previousFolder, nextFolder, first, last
+    case nextUnseen, previousUnseen, firstUnseen
+    case nextReadingScreen, previousReadingScreen, skipReadingFile, skipReadingFileBack
     case exitFullScreen
     case fit, actual100, actual200, actual400, fitWidth, fitHeight, fill, toggleFitActual, zoomIn, zoomOut
     case toggleKeepZoom, saveKeepZoom
@@ -13,7 +15,7 @@ public enum KeyAction: String, CaseIterable, Sendable {
     case toggleZoomSet, screenShare, fillSubject, cycleSubjectTarget
     /// SmartZoom profiles: M / ⇧M cycle forward / backward; ⌥⇧M saves the framed size in detector.conf.
     /// N / ⇧N cycle the groups detected on the current photo.
-    case cycleDetectorMode, previousDetectorMode, saveDetectorSize, nextTarget, previousTarget
+    case cycleDetectorMode, previousDetectorMode, saveDetectorSize
     /// Optional explicit feedback; also assignable to mouse buttons through input.conf.
     case confirmDetail, confirmOverview, confirmDetailAndNext, confirmOverviewAndNext
     case undoFramingFeedback, showFramingFeedback, compareFraming, toggleFramingIntent
@@ -23,7 +25,7 @@ public enum KeyAction: String, CaseIterable, Sendable {
     /// `⌥L`: the tab's zoom choices (`ZoomKeys.layered`) written for the folder at once.
     case rememberZoom
     /// `⌥⇧G`: `step-zoom` for the tab, framing every next photo on its subject or not.
-    case toggleSmartZoom, manualZoom
+    case toggleSmartZoom, toggleDirector, manualZoom
     case toggleStepZoom
     case toggleFullScreen, cycleStats, toggleStrip, toggleStripPlacement, cheatSheet, toggleInfoPanel
     case cyclePanIndicators, savePanIndicators
@@ -33,9 +35,10 @@ public enum KeyAction: String, CaseIterable, Sendable {
     case cycleFilter, saveFilters, toggleAntiring, saveAntiring
     case toggleAutoColor, saveAutoColor, toggleVibrance, saveVibrance
     /// Global output grain; restores the last enabled style.
+    case togglePhotoTransition, savePhotoTransition
     case toggleGrain, saveGrain, toggleDeband, saveDeband
     /// Tabs and windows, as ⌘T, ⌘N, ⌘W and ⌘⇧] / ⌘⇧[ do: no built-in key or button, only `input.conf` lines.
-    case newTab, newWindow, closeTab, nextTab, previousTab
+    case newTab, newWindow, closeTab, nextTab, previousTab, showTabOverview
     /// File › Open in New Tab / Open in New Window: the Open panel, then a new tab or window whatever `open-in` says.
     case openInNewTab, openInNewWindow
     /// Home in this tab (File › Home, ⇧⌘H).
@@ -126,7 +129,7 @@ public struct KeyMap: Sendable, Equatable {
     }
 
     /// The actions whose keys work in a viewer window whatever it shows: Home over the viewer, a page with no photo.
-    public static let windowActions: Set<KeyAction> = [.toggleFullScreen]
+    public static let windowActions: Set<KeyAction> = [.toggleFullScreen, .showTabOverview]
 
     /// `lookup` for a key pressed while the viewer does not have the keys: a `windowActions` key (or its swallowed
     /// repeat), else `.unbound`, so every other key stays with what is on screen.
@@ -184,9 +187,9 @@ public struct KeyMap: Sendable, Equatable {
         .fit, .actual100, .actual200, .actual400, .fitWidth, .fitHeight, .fill, .toggleFitActual, .zoomIn, .zoomOut,
         .cycleZoomStops, .saveZoomStops, .toggleNeuralUpscale, .saveNeuralUpscale, .toggleUpscaleOriginal, .toggleKeepZoom, .saveKeepZoom, .toggleZoomCarry, .saveZoomCarry,
         .zoomSubject, .cycleStepPan, .saveStepPan, .cycleZoomAnchor, .saveZoomAnchor,
-        .toggleZoomSet, .screenShare, .fillSubject, .cycleSubjectTarget, .cycleDetectorMode, .saveDetectorSize, .nextTarget, .toggleSubjects, .rememberZoom, .toggleStepZoom, .toggleSmartZoom, .manualZoom,
+        .toggleZoomSet, .screenShare, .fillSubject, .cycleSubjectTarget, .cycleDetectorMode, .saveDetectorSize, .toggleSubjects, .rememberZoom, .toggleStepZoom, .toggleSmartZoom, .manualZoom,
         .cycleFilter, .saveFilters, .toggleAntiring, .saveAntiring, .toggleAutoColor, .saveAutoColor, .toggleVibrance, .saveVibrance, .toggleGrain, .saveGrain, .toggleDeband, .saveDeband,
-        .toggleStrip, .toggleStripPlacement, .cycleStats, .cheatSheet, .cyclePanIndicators, .savePanIndicators, .toggleInfoPanel,
+        .togglePhotoTransition, .savePhotoTransition, .toggleStrip, .toggleStripPlacement, .cycleStats, .cheatSheet, .cyclePanIndicators, .savePanIndicators, .toggleInfoPanel,
         .toggleSpread, .saveSpread, .shiftSpread,
     ]
 
@@ -274,6 +277,13 @@ public struct KeyMap: Sendable, Equatable {
         .next: ("Next photo", .navigation),
         .previousFolder: ("Previous folder", .navigation),
         .nextFolder: ("Next folder", .navigation),
+        .nextUnseen: ("Next unseen photo", .navigation),
+        .previousUnseen: ("Previous unseen photo", .navigation),
+        .firstUnseen: ("First unseen photo", .navigation),
+        .nextReadingScreen: ("Next reading screen", .navigation),
+        .previousReadingScreen: ("Previous reading screen", .navigation),
+        .skipReadingFile: ("Skip to next file", .navigation),
+        .skipReadingFileBack: ("Skip to previous file", .navigation),
         .first: ("First photo", .navigation),
         .last: ("Last photo", .navigation),
         .browse: ("Folder browser on this photo's folder", .navigation),
@@ -306,13 +316,12 @@ public struct KeyMap: Sendable, Equatable {
         .fillSubject: ("Fill the window, centred on the subject", .zoom),
         .cycleSubjectTarget: ("Zoom to: a face / a person / an object / where the eye goes (this folder)", .zoom),
         .previousDetectorMode: ("Previous SmartZoom profile", .zoom),
-        .previousTarget: ("Previous detected group in the selected profile", .zoom),
         .toggleToolbarPin: ("Pin toolbar / automatically hide it", .view),
         .cycleDetectorMode: ("Next SmartZoom profile", .zoom),
         .saveDetectorSize: ("Save the size on screen as the custom detector's mode's size (detector.conf)", .zoom),
-        .nextTarget: ("The next target found on the photo, framed on the next steps too", .zoom),
         .toggleSubjects: ("Show or hide what Vision found: the subjects, the frame, its centre", .view),
         .rememberZoom: ("Save settings of the active zoom workflow for this folder", .zoom),
+        .toggleDirector: ("Classic photo / last Director mode", .zoom),
         .toggleSmartZoom: ("SmartZoom on/off, preserving the current view", .zoom),
         .manualZoom: ("Manual zoom, preserving the current view and SmartZoom profile", .zoom),
         .toggleStepZoom: ("Apply automatic SmartZoom crop (legacy alias)", .zoom),
@@ -335,6 +344,8 @@ public struct KeyMap: Sendable, Equatable {
         .toggleFullScreen: ("Toggle full screen", .view),
         .exitFullScreen: ("Leave full screen", .view),
         .cycleStats: ("Stats bar on/off", .view),
+        .togglePhotoTransition: ("Photo transitions on/off (this folder)", .view),
+        .savePhotoTransition: ("Save photo transitions as default", .view),
         .toggleStrip: ("Hide or show the strip", .view),
         .toggleStripPlacement: ("Strip beside or over the photo", .view),
         .cheatSheet: ("Show or hide this sheet", .view),
@@ -346,6 +357,7 @@ public struct KeyMap: Sendable, Equatable {
         .shiftSpread: ("Shift the pairs by a page (this folder)", .view),
         .newTab: ("New tab", .tabs),
         .newWindow: ("New window", .tabs),
+        .showTabOverview: ("Show tab overview", .tabs),
         .closeTab: ("Close tab", .tabs),
         .closeWindow: ("Close window (all its tabs)", .tabs),
         .reopenTab: ("Reopen the last closed tab", .tabs),
@@ -428,9 +440,9 @@ public struct KeyMap: Sendable, Equatable {
         KeyBinding(character: "k", modifiers: .shift, allowsRepeat: false, action: .saveZoomCarry),
         KeyBinding(character: "k", allowsRepeat: false, action: .toggleZoomCarry),
         KeyBinding(character: "g", modifiers: [.option, .shift], allowsRepeat: false, action: .toggleStepZoom),   // before ⇧G, ⌥G
+        KeyBinding(character: "g", modifiers: .option, allowsRepeat: false, action: .toggleDirector),
         KeyBinding(character: "g", modifiers: .shift, allowsRepeat: false, action: .toggleSubjects),   // before plain g
         KeyBinding(character: "g", allowsRepeat: false, action: .toggleZoomSet),
-        KeyBinding(character: "g", modifiers: .option, allowsRepeat: false, action: .cycleSubjectTarget),
         KeyBinding(character: "k", modifiers: .option, allowsRepeat: false, action: .cycleStepPan),
         KeyBinding(character: "k", modifiers: [.option, .shift], allowsRepeat: false, action: .saveStepPan),
         KeyBinding(character: "z", modifiers: .option, allowsRepeat: false, action: .cycleZoomAnchor),
@@ -445,8 +457,6 @@ public struct KeyMap: Sendable, Equatable {
         KeyBinding(character: "m", modifiers: [.option, .shift], allowsRepeat: false, action: .saveDetectorSize),
         KeyBinding(character: "m", modifiers: .shift, allowsRepeat: false, action: .previousDetectorMode),
         KeyBinding(character: "m", allowsRepeat: false, action: .cycleDetectorMode),
-        KeyBinding(character: "n", modifiers: [.option, .shift], allowsRepeat: false, action: .previousTarget),
-        KeyBinding(character: "n", modifiers: .option, allowsRepeat: false, action: .nextTarget),
         KeyBinding(character: "n", modifiers: .shift, allowsRepeat: false, action: .saveDeband),
         KeyBinding(character: "n", allowsRepeat: false, action: .toggleDeband),
         KeyBinding(character: "b", allowsRepeat: false, action: .toggleToolbarPin),
@@ -459,6 +469,8 @@ public struct KeyMap: Sendable, Equatable {
         KeyBinding(character: "f", allowsRepeat: false, action: .toggleFullScreen),
         KeyBinding(character: "i", allowsRepeat: false, action: .cycleStats),
         // ⇧T first, as plain letters ignore Shift.
+        KeyBinding(character: "y", modifiers: .shift, allowsRepeat: false, action: .savePhotoTransition),
+        KeyBinding(character: "y", allowsRepeat: false, action: .togglePhotoTransition),
         KeyBinding(character: "t", modifiers: .shift, allowsRepeat: false, action: .toggleStripPlacement),
         KeyBinding(character: "t", allowsRepeat: false, action: .toggleStrip),
         // Pan indicators: ⇧ first, as plain letters ignore Shift.

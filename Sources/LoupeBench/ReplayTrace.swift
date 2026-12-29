@@ -17,6 +17,14 @@ struct TraceRecord {
     let time: ContinuousClock.Instant
 }
 
+struct ReplayDepartureWork {
+    var decodeMs = 0.0
+    var uploadMs = 0.0
+    var noRevisitMs = 0.0
+    var distantFullDecodeMs = 0.0
+    var distantOtherLevelZeroMs = 0.0
+}
+
 /// All trace records of a script run, from any thread.
 final class TraceLog: @unchecked Sendable {
     private let lock = NSLock()
@@ -31,6 +39,54 @@ final class TraceLog: @unchecked Sendable {
     var all: [TraceRecord] { lock.withLock { records } }
 
     func events(for url: URL) -> [TraceRecord] { lock.withLock { records.filter { $0.url.path == url.path } } }
+
+    /// Counts observed decode and upload spans that started for the current photo and completed after it was left.
+    /// Work after the next visit can be useful again. Work without such a visit could not be used by this replay.
+    func workAfterDeparture(_ visits: [StepRecord], files: [URL]) -> [Int: ReplayDepartureWork] {
+        struct Stage: Hashable {
+            let url: URL
+            let goal: CacheGoal?
+            let isDecode: Bool
+        }
+        var starts: [Stage: ContinuousClock.Instant] = [:]
+        var result: [Int: ReplayDepartureWork] = [:]
+        let fileIndex = Dictionary(files.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        for event in all.sorted(by: { $0.time < $1.time }) {
+            let stage: Stage
+            switch event.kind {
+            case "decodeStart", "decodeDone": stage = Stage(url: event.url, goal: event.goal, isDecode: true)
+            case "uploadStart", "uploadDone": stage = Stage(url: event.url, goal: event.goal, isDecode: false)
+            default: continue
+            }
+            if event.kind.hasSuffix("Start") {
+                starts[stage] = event.time
+                continue
+            }
+            guard let start = starts.removeValue(forKey: stage) else { continue }
+            // This is a prerequisite for the proposed priority change, not attribution of a preview miss.
+            let levelZeroPreview = event.level == 0 && (stage.goal == .preview || stage.goal == .coarse)
+            if stage.isDecode, stage.goal == .full || levelZeroPreview, let file = fileIndex[event.url] {
+                for (i, visit) in visits.enumerated() where visit.rapid && abs(file - visit.index) > 1 {
+                    let end = visit.startedAt + .seconds(visit.elapsedMs / 1000)
+                    let overlap = min(event.time, end) - max(start, visit.startedAt)
+                    guard overlap > .zero else { continue }
+                    if stage.goal == .full { result[i, default: ReplayDepartureWork()].distantFullDecodeMs += durationMs(overlap) }
+                    else { result[i, default: ReplayDepartureWork()].distantOtherLevelZeroMs += durationMs(overlap) }
+                }
+            }
+            guard let from = visits.lastIndex(where: { $0.startedAt <= start }),
+                  files[visits[from].index] == event.url,
+                  let departure = visits[(from + 1)...].firstIndex(where: { $0.index != visits[from].index }),
+                  event.time > visits[departure].startedAt else { continue }
+            let nextVisit = visits[(departure + 1)...].first { $0.index == visits[from].index }
+            let end = min(nextVisit?.startedAt ?? event.time, event.time)
+            let ms = durationMs(end - visits[departure].startedAt)
+            if stage.isDecode { result[from, default: ReplayDepartureWork()].decodeMs += ms }
+            else { result[from, default: ReplayDepartureWork()].uploadMs += ms }
+            if nextVisit == nil { result[from, default: ReplayDepartureWork()].noRevisitMs += ms }
+        }
+        return result
+    }
 }
 
 /// FileReader with read-stage tracing: `readSubmitted` when the cache asks (the job enters the FIFO I/O queue),
