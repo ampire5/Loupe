@@ -224,8 +224,10 @@ import Testing
         debug.diagnosticBoxes = [CGRect(x:0.4,y:0.4,width:0.3,height:0.2)]
         let combined = try await render(a,panels:[debug],softness:0,panelImages:[a],layout:0)
         #expect(combined[(25*100+50)*4+1] > 230)
-        #expect(combined[(25*100+30)*4+1] > combined[(25*100+65)*4+1])
-        #expect(combined[(25*100+65)*4+1] > 0)
+        let leftGreen = combined[(25*100+30)*4+1]
+        let rightGreen = combined[(25*100+65)*4+1]
+        #expect(leftGreen > rightGreen)
+        #expect(rightGreen > 0)
         subject.boundary = bits
         let isolated = try await render(a,panels:[background,subject],softness:2,panelImages:[a,b],layout:37)
         #expect(isolated[(25*100+50)*4] == 255 && isolated[(25*100+10)*4] == 0)
