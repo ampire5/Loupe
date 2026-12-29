@@ -51,8 +51,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/ampire5/SettingsKit.git",
       "state" : {
-        "revision" : "77ef853a0e7186c247d7cbadfdac58df6ab6064b",
-        "version" : "0.9.0"
+        "revision" : "a493f8b9ba8f1902832f6a2d55bc4097717a1c3e",
+        "version" : "0.10.0"
       }
     },
     {
