@@ -9,7 +9,7 @@ let package = Package(
         .executable(name: "LoupeBench", targets: ["LoupeBench"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/ampire5/EverythingMac.git", from: "0.1.0"),
+        .package(url: "https://github.com/ampire5/EverythingMac.git", from: "0.1.3"),
         // Shared grid tools and indexed folder search require HomeScreenKit 0.24.
         .package(url: "https://github.com/ampire5/HomeScreenKit.git", exact: "0.24.0"),
         .package(url: "https://github.com/ampire5/InfoPanelKit.git", from: "0.2.1"),
