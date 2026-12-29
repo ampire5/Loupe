@@ -23,6 +23,16 @@ whole folders of photos on a NAS — with the keyboard, the trackpad or an MX Ma
 
 ---
 
+## Three ways to view a collection
+
+- **Compare two shots.** Select two local photos in File View, then choose **Compare Selected Photos** from the context menu.
+- **Read a document.** Open a PDF, press **D** for a spread and **⌘F** to search its text. [PDF controls](#reading-pdfs)
+- **Build a sequence.** Enable **File → Plugins → Director**, restart Loupe and try Sequence or Story. Press **⌥G** to return to Classic. [Director controls](#director)
+
+![Photo comparison, PDF spreads and a Director story layout](docs/images/guide.svg)
+
+[Roadmap](ROADMAP.md)
+
 ## Why Loupe
 
 - **Huge images are not a special case.** A tiled Metal pyramid keeps 100–300 MP photos as fluid as a phone snapshot: zoom, pan, flick through a folder — no spinner, no blurry wait.
@@ -438,7 +448,7 @@ Contributions are welcome. A full contributing guide is on the roadmap; until th
 
 ## Roadmap
 
-Next up are side-by-side photo comparison, photo-level favorites and an Unviewed filter. The roadmap also covers animated images, HDR and media-server plugins. See **[ROADMAP.md](ROADMAP.md)**.
+See the [roadmap](ROADMAP.md) for current viewing tools, individual favorites, HDR and format support.
 
 ## Image credits
 

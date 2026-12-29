@@ -5,11 +5,18 @@ Loupe is made by one person in their spare time, so there are no dates here — 
 ## Next
 
 - **Light, dark or system theme everywhere.** Home, the folder browser and the keys cheat sheet follow the choice in Settings, as the Settings window already does.
-- **Compare two photos side by side.** Two images in one window with zoom and pan locked together — for picking the best shot of a burst, the best of several AI renders, or checking an edit against the original.
 - **Photo favorites and viewing status.** Mark individual photos and filter by *Unviewed*.
 - **Stash: write back.** Rating, O count and Organized from the viewer; `F` for full screen on the Stash tab.
 
-## Implemented in the next release
+## Available in 0.8.0
+
+- Compare two local photos side by side. Open CBZ and CBR archives as folders and upscale both pages of a spread.
+- Search PDFs, follow links, switch between continuous and paged reading and return to the last page.
+- Browse collections by date and use adaptive covers in the Metal grid.
+- Turn on Director for sequences and stories. Classic stays available while Director is enabled.
+- Navigate long images one screen at a time and use calibrated trackball input.
+
+## Earlier milestones
 
 - Favorite folders appear in the sidebar and as cover cards on a Favorites page.
 - File View can include photos from subfolders, and sidebar folders can open in new tabs.
@@ -34,4 +41,4 @@ Loupe is made by one person in their spare time, so there are no dates here — 
 
 - **Developer ID signing and notarization** — not for now. Install with Homebrew (it clears the quarantine flag) or allow the app once in System Settings.
 - **macOS before 26.** Loupe is built on Metal and the macOS 26 interface. Intel Macs are built for as long as they get macOS 26.
-- **Editing.** Loupe shows photos; colour adjustments are never written to your files.
+- **Editing.** Viewer colour adjustments leave the original file unchanged. Batch upscaling has a separate, explicit replacement command with backups.
