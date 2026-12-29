@@ -9,7 +9,10 @@ public enum PDFFile {
 
     /// Draw just the first crop box at card resolution on the thumbnail worker.
     static func cover(_ url: URL, maxSide: Int, fileSize: Int) throws -> (Data, ImageInfo) {
-        guard maxSide > 0, let document = CGPDFDocument(url as CFURL), document.isUnlocked,
+        // Even the header (%PDF-x.y) and EOF marker alone need 13 bytes.
+        // CoreGraphics can crash under Rosetta when opening a truncated file.
+        guard maxSide > 0, fileSize >= 13,
+              let document = CGPDFDocument(url as CFURL), document.isUnlocked,
               let page = document.page(at: 1) else { throw DecodeError.unreadable }
         let image = try raster(page, maxSide: maxSide)
         var info = ImageInfo(pixelSize: PixelSize(width: image.width, height: image.height), typeIdentifier: "com.adobe.pdf",
