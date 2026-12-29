@@ -22,7 +22,7 @@ libde265_version=1.1.3
 # renovate: datasource=github-tags depName=strukturag/libheif extractVersion=^v(?<version>.+)$
 libheif_version=1.23.7
 # renovate: datasource=github-tags depName=libarchive/libarchive extractVersion=^v(?<version>.+)$
-libarchive_version=3.8.11
+libarchive_version=3.8.12
 unarr_commit=704ea083dd384b52ee375d5a786155d9b2642986   # v1.2.1
 libjxl_commit=5a7da83447212fe4900fc29ce97430b881caa67e   # v0.13.0
 libjxl_patch=third_party/libjxl/dc-preview.patch
